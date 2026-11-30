@@ -347,7 +347,6 @@ public class AccentPaletteTests
         // 复古电台视觉增强语义色门禁
         ("StudioOnAirColor", "footer", 4.5, "演播室 ON AIR 红灯文字"),
         ("VfdPeakColor", "stage", 3.0, "VFD 频谱峰值图形"),
-        ("FmDialNeedleColor", "stage", 3.0, "FM 刻度尺指针图形"),
     };
 
     private static Dictionary<string, Color> BuildBackgrounds(Dictionary<string, Color> table)

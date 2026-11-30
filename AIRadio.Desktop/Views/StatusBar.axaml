@@ -87,7 +87,7 @@
 
     <Border Background="{DynamicResource SurfaceFooter}" Padding="22,0">
         <Grid ColumnDefinitions="Auto,*,Auto">
-            <TextBlock x:Name="StationCallSignText" Text="{Binding StationCallSign}" FontSize="11" FontFamily="Consolas"
+            <TextBlock x:Name="StationCallSignText" Text="TUANRADIO FM" FontSize="11" FontFamily="Consolas"
                        Foreground="{DynamicResource ShellText}" VerticalAlignment="Center"/>
             <TextBlock Grid.Column="1" Text="{Binding PlaybackRecoveryMessage}"
                        IsVisible="{Binding HasPlaybackRecoveryFailure}"

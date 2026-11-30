@@ -60,7 +60,7 @@
                    TextWrapping="Wrap"/>
         <local:StarfieldView x:Name="Starfield"
                              IsHitTestVisible="False"/>
-        <Grid x:Name="ClockLayer" ColumnDefinitions="*,Auto,*" Margin="24,6,24,26" IsVisible="{Binding !IsLyricsMode}">
+        <Grid x:Name="ClockLayer" ColumnDefinitions="*,Auto,*" Margin="24,10" IsVisible="{Binding !IsLyricsMode}">
             <local:SpectrumView x:Name="ClockSpectrumLeft" Grid.Column="0" DataContext="{Binding SpectrumVM}"
                                 HorizontalAlignment="Stretch" Cursor="Hand"
                                 Margin="0,0,18,0"/>
@@ -113,21 +113,6 @@
                                 HorizontalAlignment="Stretch" Cursor="Hand"
                                 Margin="18,0,0,0"/>
         </Grid>
-
-        <!-- 模拟 FM 频率刻度尺：独立停靠底带、左对齐留出右侧 WeatherIndicator 安全边距，
-             歌词模式下隐藏，且 IsHitTestVisible="False" 不干扰中栏与频谱列点击路由 -->
-        <local:FmDialView x:Name="FmDial"
-                          Height="20"
-                          MaxWidth="420"
-                          HorizontalAlignment="Left"
-                          VerticalAlignment="Bottom"
-                          Margin="18,0,200,5"
-                          IsHitTestVisible="False"
-                          IsVisible="{Binding !IsLyricsMode}"
-                          Frequency="{Binding CurrentFmFrequency}"
-                          BandLabel="{Binding CurrentFmBandLabel}"
-                          NeedleBrush="{DynamicResource FmDialNeedleColor}"
-                          TickBrush="{DynamicResource FmDialTickColor}"/>
 
         <!-- 环境指示器（天气）：时钟/歌词两种模式常显（位于 LyricsLayer 之后保证两种模式下均在最上层可悬停）；
              常显图标与精简天气（天气描述 + 温度），悬停出完整详情（含城市名）。
