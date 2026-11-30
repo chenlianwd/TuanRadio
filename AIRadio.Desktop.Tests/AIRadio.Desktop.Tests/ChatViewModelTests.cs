@@ -609,14 +609,342 @@ public class ChatViewModelTests
     [InlineData("有类似的软件吗", false)]
     [InlineData("新歌这个词我不太懂", false)]
     [InlineData("放一首歌", false)]              // 显式播放意图走歌曲解析分支
+    [InlineData("来首泪桥", false)]              // "来首+歌名"是明确点歌，不得劫持为盲推
+    [InlineData("来一首晴天", false)]
+    [InlineData("给我来首伍佰的泪桥", false)]
+    [InlineData("来首周杰伦的歌", false)]
+    [InlineData("再来首稻香", false)]
+    [InlineData("换一首泪桥", false)]
+    [InlineData("来首安静的歌", false)]
+    [InlineData("来首《泪桥》", false)]
+    [InlineData("推荐一首周杰伦的歌", false)]    // 指定歌手/风格/对象的推荐不走无参盲推
+    [InlineData("周杰伦的歌推荐一首", false)]    // 实体前置句式同样不得被盲推劫持
+    [InlineData("泪桥来一首", false)]
+    [InlineData("周杰伦的歌来一首", false)]
+    [InlineData("周杰伦还有别的歌吗", false)]
+    [InlineData("明天去成都旅游有什么推荐", false)]
+    [InlineData("谢谢推荐", false)]
+    [InlineData("这是你推荐的歌吗", false)]
+    [InlineData("我给你推荐一首歌", false)]      // 反向推荐/陈述回顾/存在性询问不触发盲推
+    [InlineData("我有推荐", false)]
+    [InlineData("你推荐的歌", false)]
+    [InlineData("你推荐了", false)]
+    [InlineData("换一首了", false)]
+    [InlineData("还有下一首吗", false)]
+    [InlineData("有下一首吗", false)]
+    [InlineData("推荐点轻音乐", false)]
+    [InlineData("推荐一家餐厅", false)]
+    [InlineData("类似周杰伦的歌", false)]
+    [InlineData("不要推荐", false)]              // 否定句与询问句不触发盲推
+    [InlineData("别换一首", false)]
+    [InlineData("不要放别的歌", false)]
+    [InlineData("为什么推荐", false)]
+    [InlineData("下一首是什么", false)]
+    [InlineData("这两首是同类型吗", false)]
     [InlineData("推荐一首歌", true)]
+    [InlineData("推荐一首歌！？", true)]
     [InlineData("有什么推荐", true)]             // 强意图词单独出现仍视为推荐（既有语义）
+    [InlineData("有什么推荐吗？", true)]
+    [InlineData("推歌", true)]
+    [InlineData("推首歌", true)]
+    [InlineData("再推荐点同类型的歌", true)]
     [InlineData("换一首", true)]
+    [InlineData("换一首～", true)]
+    [InlineData("换一首歌", true)]
     [InlineData("来首", true)]
+    [InlineData("来一首", true)]
+    [InlineData("来首歌", true)]
+    [InlineData("来一首歌", true)]
+    [InlineData("再来一首", true)]
+    [InlineData("来首新歌", true)]
+    [InlineData("来点新歌", true)]
+    [InlineData("有没有新歌", true)]
+    [InlineData("来首别的歌", true)]
+    [InlineData("同类型", true)]
+    [InlineData("来点同类型的", true)]
     [InlineData("来点别的歌", true)]             // 弱意图词 + 歌曲名词 → 推荐
     [InlineData("有没有类似的音乐", true)]
     public void IsFreshRecommendationRequest_DoesNotHijackDailyChat(string text, bool expected)
         => Assert.Equal(expected, ChatViewModel.IsFreshRecommendationRequest(text));
+
+    [Fact]
+    public async Task SendMessage_LaiShouSpecificSong_WhenLlmConfigured_DispatchesToLlmInsteadOfBlindRecommendation()
+    {
+        // 回归：输入"来首泪桥"曾被 IsFreshRecommendationRequest 的裸"来首"正则劫持，
+        // 丢弃"泪桥"直接走盲推播成无关歌曲。修复后已配 LLM 时正常交由大模型理解并点播《泪桥》。
+        var (vm, djMock, audioMock, searchMock) = CreateVm();
+        djMock.SetupGet(x => x.IsLlmConfigured).Returns(true);
+        djMock.Setup(x => x.GenerateChatResponseAsync("来首泪桥", It.IsAny<CancellationToken>()))
+            .ReturnsAsync("好呀，伍佰的《泪桥》这就安排上[happy]<cmd>{\"action\":\"play\",\"query\":\"伍佰 泪桥\"}</cmd>");
+
+        var track = new OnlineTrack { Id = "kugou:leiqiao", Title = "泪桥", Artist = "伍佰 & China Blue" };
+        searchMock.Setup(x => x.SearchAsync("伍佰 泪桥", 5))
+            .ReturnsAsync(new List<OnlineTrack> { track });
+        searchMock.Setup(x => x.GetPlayUrlAsync("kugou:leiqiao"))
+            .ReturnsAsync("http://example.com/leiqiao.mp3");
+
+        vm.InputText = "来首泪桥";
+        await vm.SendMessageCommand.Execute().FirstAsync();
+
+        djMock.Verify(x => x.RecommendNextTrackAsync(It.IsAny<Track?>()), Times.Never);
+        djMock.Verify(x => x.GenerateChatResponseAsync("来首泪桥", It.IsAny<CancellationToken>()), Times.Once);
+        audioMock.Verify(x => x.PlayOneShot(
+            It.Is<Track>(t => t.Title == "泪桥" && t.SourceId == "kugou:leiqiao"),
+            It.IsAny<string?>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task SendMessage_LaiShouSpecificSong_WhenLlmNotConfigured_PlaysRequestedSong()
+    {
+        // 未配 LLM 时，"来首泪桥"走本地点歌快速通道并搜索播放《泪桥》，不再落入泛推荐盲推。
+        var (vm, djMock, audioMock, searchMock) = CreateVm();
+        djMock.SetupGet(x => x.IsLlmConfigured).Returns(false);
+
+        var track = new OnlineTrack { Id = "kugou:leiqiao", Title = "泪桥", Artist = "伍佰 & China Blue" };
+        searchMock.Setup(x => x.SearchAsync("泪桥", 5))
+            .ReturnsAsync(new List<OnlineTrack> { track });
+        searchMock.Setup(x => x.GetPlayUrlAsync("kugou:leiqiao"))
+            .ReturnsAsync("http://example.com/leiqiao.mp3");
+
+        vm.InputText = "来首泪桥";
+        await vm.SendMessageCommand.Execute().FirstAsync();
+
+        djMock.Verify(x => x.RecommendNextTrackAsync(It.IsAny<Track?>()), Times.Never);
+        searchMock.Verify(x => x.SearchAsync("泪桥", 5), Times.Once);
+        audioMock.Verify(x => x.PlayOneShot(
+            It.Is<Track>(t => t.Title == "泪桥" && t.SourceId == "kugou:leiqiao"),
+            It.IsAny<string?>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task SendMessage_WhenLlmConfigured_GenericRecommendationDispatchesToLlmAndMergesSingleBubble()
+    {
+        // 治本验证：已配 LLM 时，“推荐一首歌”不再被前置正则短路抢答，而是先交由大模型生成拟人台词；
+        // 收到 recommend_more 后前置拉取曲目并合并为单气泡单 TTS，播完即切歌。
+        var ttsState = new Subject<bool>();
+        var playlist = new List<Track>();
+        var djMock = new Mock<IDJService>();
+        djMock.SetupGet(x => x.IsLlmConfigured).Returns(true);
+        djMock.SetupGet(x => x.TtsEnabled).Returns(true);
+        djMock.SetupGet(x => x.CurrentEmotion).Returns("neutral");
+        djMock.Setup(x => x.GenerateChatResponseAsync("推荐一首歌", It.IsAny<CancellationToken>()))
+            .ReturnsAsync("好呀，这就给你挑一首适合现在听的～[happy]<cmd>{\"action\":\"recommend_more\"}</cmd>");
+        djMock.Setup(x => x.GenerateSpeechAsync(It.IsAny<string>()))
+            .ReturnsAsync(new byte[] { 1, 2, 3, 4 });
+
+        var recommended = new Track
+        {
+            Id = "netease:qingtian",
+            SourceId = "netease:qingtian",
+            Title = "晴天",
+            Artist = "周杰伦",
+            FilePath = "http://example.com/qingtian.mp3"
+        };
+        var recMock = new Mock<IRecommendationService>();
+        recMock.SetupGet(x => x.RecentlyPlayed).Returns(Array.Empty<Track>());
+        recMock.Setup(x => x.GetNextTrackAsync(It.IsAny<RecommendationRequest>()))
+            .ReturnsAsync(recommended);
+
+        var audioMock = new Mock<IAudioService>();
+        audioMock.Setup(x => x.TtsStateChanged).Returns(ttsState);
+        audioMock.Setup(x => x.TtsError).Returns(new Subject<string>());
+        audioMock.Setup(x => x.StateChanged).Returns(new Subject<PlaybackState>());
+        audioMock.Setup(x => x.Playlist).Returns(() => playlist.AsReadOnly());
+        audioMock.Setup(x => x.PlayTtsAudio(It.IsAny<byte[]>()))
+            .Callback(() => ttsState.OnNext(true));
+
+        using var vm = new ChatViewModel(
+            djMock.Object,
+            audioMock.Object,
+            new Mock<IMusicSearchService>().Object,
+            new Mock<ISttService>().Object,
+            recommendationService: recMock.Object);
+
+        vm.InputText = "推荐一首歌";
+        await vm.SendMessageCommand.Execute().FirstAsync();
+
+        // 大模型被真实调用 1 次，且合并为单助手气泡 + 单次 TTS 合成
+        djMock.Verify(x => x.GenerateChatResponseAsync("推荐一首歌", It.IsAny<CancellationToken>()), Times.Once);
+        djMock.Verify(x => x.GenerateSpeechAsync(It.IsAny<string>()), Times.Once);
+        var assistantMessages = vm.Messages.Where(m => m.Role == MessageRole.Assistant).ToList();
+        Assert.Single(assistantMessages);
+        Assert.Contains("好呀，这就给你挑一首适合现在听的～", assistantMessages[0].Content);
+        Assert.Contains("《晴天》 - 周杰伦", assistantMessages[0].Content);
+        // TTS 尚未结束前不提前切歌，结束后立刻播放推荐曲
+        audioMock.Verify(x => x.PlayOneShot(It.IsAny<Track>(), It.IsAny<string?>()), Times.Never);
+        ttsState.OnNext(false);
+        audioMock.Verify(x => x.PlayOneShot(
+            It.Is<Track>(t => t.Title == "晴天" && t.SourceId == "netease:qingtian"),
+            It.IsAny<string?>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task SendMessage_WhenLlmConfigured_RecommendMoreOmitted_HeuristicallySelfHealsInSingleBubble()
+    {
+        // 大模型答应推歌但漏发 <cmd>：泛推荐自愈补齐 recommend_more，同样单气泡合并曲名并播放。
+        var (vm, djMock, audioMock, _) = CreateVm();
+        djMock.SetupGet(x => x.IsLlmConfigured).Returns(true);
+        djMock.Setup(x => x.GenerateChatResponseAsync("再推荐点同类型的歌", It.IsAny<CancellationToken>()))
+            .ReturnsAsync("好呀，这就再给你挑一首同风格的～[happy]");
+
+        var recommended = new Track
+        {
+            Id = "netease:rec-heal",
+            SourceId = "netease:rec-heal",
+            Title = "稻香",
+            Artist = "周杰伦",
+            FilePath = "http://example.com/daoxiang.mp3"
+        };
+        djMock.Setup(x => x.RecommendNextTrackAsync(It.IsAny<Track?>()))
+            .ReturnsAsync(recommended);
+
+        vm.InputText = "再推荐点同类型的歌";
+        await vm.SendMessageCommand.Execute().FirstAsync();
+
+        var assistantMessages = vm.Messages.Where(m => m.Role == MessageRole.Assistant).ToList();
+        Assert.Single(assistantMessages);
+        Assert.Contains("好呀，这就再给你挑一首同风格的～", assistantMessages[0].Content);
+        Assert.Contains("《稻香》 - 周杰伦", assistantMessages[0].Content);
+        audioMock.Verify(x => x.PlayOneShot(
+            It.Is<Track>(t => t.Title == "稻香" && t.SourceId == "netease:rec-heal"),
+            It.IsAny<string?>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task SendMessage_WhenLlmConfigured_RecommendMoreUnavailable_ShowsSingleHonestMessage()
+    {
+        // 推荐引擎未找到可播新歌：不播 LLM 空头承诺，仅展示一条诚实提示。
+        var (vm, djMock, audioMock, _) = CreateVm();
+        djMock.SetupGet(x => x.IsLlmConfigured).Returns(true);
+        djMock.Setup(x => x.GenerateChatResponseAsync("推荐一首歌", It.IsAny<CancellationToken>()))
+            .ReturnsAsync("好呀，马上给你放一首！[happy]<cmd>{\"action\":\"recommend_more\"}</cmd>");
+        djMock.Setup(x => x.RecommendNextTrackAsync(It.IsAny<Track?>()))
+            .ReturnsAsync((Track?)null);
+
+        vm.InputText = "推荐一首歌";
+        await vm.SendMessageCommand.Execute().FirstAsync();
+
+        var assistantMessages = vm.Messages.Where(m => m.Role == MessageRole.Assistant).ToList();
+        Assert.Single(assistantMessages);
+        Assert.Contains("暂时没找到新的可播放推荐", assistantMessages[0].Content);
+        audioMock.Verify(x => x.PlayOneShot(It.IsAny<Track>(), It.IsAny<string?>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task SendMessage_WhenLlmFails_GenericRecommendationFallsBackToProgramServiceWithoutRehittingDjLlm()
+    {
+        // LLM 故障时，泛推荐走非 LLM 的节目单推荐挽救，且不再二次调用已故障的 DJ LLM 推荐。
+        var playlist = new List<Track>();
+        var djMock = new Mock<IDJService>();
+        djMock.SetupGet(x => x.IsLlmConfigured).Returns(true);
+        djMock.SetupGet(x => x.TtsEnabled).Returns(false);
+        djMock.SetupGet(x => x.CurrentEmotion).Returns("neutral");
+        djMock.Setup(x => x.GenerateChatResponseAsync("推荐一首歌", It.IsAny<CancellationToken>()))
+            .ReturnsAsync("fail");
+        djMock.SetupGet(x => x.LastChatFailure).Returns(new ApiFailureInfo(ApiFailureKind.Network, "网络错误", "detail", "hint"));
+
+        var recommended = new Track
+        {
+            Id = "local:fallback-1",
+            SourceId = "local:fallback-1",
+            Title = "夜曲",
+            Artist = "周杰伦",
+            FilePath = "C:/music/yequ.mp3"
+        };
+        var recMock = new Mock<IRecommendationService>();
+        recMock.SetupGet(x => x.RecentlyPlayed).Returns(Array.Empty<Track>());
+        RecommendationRequest? capturedRequest = null;
+        recMock.Setup(x => x.GetNextTrackAsync(It.IsAny<RecommendationRequest>()))
+            .Callback<RecommendationRequest>(req => capturedRequest = req)
+            .ReturnsAsync(recommended);
+
+        var audioMock = new Mock<IAudioService>();
+        audioMock.Setup(x => x.TtsStateChanged).Returns(new Subject<bool>());
+        audioMock.Setup(x => x.TtsError).Returns(new Subject<string>());
+        audioMock.Setup(x => x.StateChanged).Returns(new Subject<PlaybackState>());
+        audioMock.Setup(x => x.Playlist).Returns(() => playlist.AsReadOnly());
+
+        using var vm = new ChatViewModel(
+            djMock.Object,
+            audioMock.Object,
+            new Mock<IMusicSearchService>().Object,
+            new Mock<ISttService>().Object,
+            recommendationService: recMock.Object);
+
+        vm.InputText = "推荐一首歌";
+        await vm.SendMessageCommand.Execute().FirstAsync();
+
+        Assert.NotNull(capturedRequest);
+        Assert.True(capturedRequest!.SkipLlm);
+        djMock.Verify(x => x.RecommendNextTrackAsync(It.IsAny<Track?>()), Times.Never);
+        audioMock.Verify(x => x.PlayOneShot(
+            It.Is<Track>(t => t.Title == "夜曲" && t.SourceId == "local:fallback-1"),
+            It.IsAny<string?>()), Times.Once);
+    }
+
+    [Theory]
+    [InlineData("想听什么风格的呢？")]
+    [InlineData("那就听听《晴天》吧[calm]")]
+    public async Task SendMessage_WhenLlmConfigured_ClarifyingOrNamedSongReplyWithoutCmd_DoesNotSelfHealRecommendation(string llmReply)
+    {
+        // 台词是反问澄清或已自行点名曲目时不得补发泛推荐：前者模型在等回答，后者会让气泡点名的歌与实际播出不一致。
+        var (vm, djMock, audioMock, _) = CreateVm();
+        djMock.SetupGet(x => x.IsLlmConfigured).Returns(true);
+        djMock.Setup(x => x.GenerateChatResponseAsync("推荐一首歌", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(llmReply);
+
+        vm.InputText = "推荐一首歌";
+        await vm.SendMessageCommand.Execute().FirstAsync();
+
+        djMock.Verify(x => x.RecommendNextTrackAsync(It.IsAny<Track?>()), Times.Never);
+        audioMock.Verify(x => x.PlayOneShot(It.IsAny<Track>(), It.IsAny<string?>()), Times.Never);
+        Assert.Single(vm.Messages, m => m.Role == MessageRole.Assistant);
+    }
+
+    [Fact]
+    public async Task SendMessage_WhenLlmConfigured_SingleCharRecommendedTitleStillAppendsTrackLine()
+    {
+        // 单字歌名（如《好》）撞上台词中的常用字（"好呀，这就给你挑一首！"）时，不得误判为已提及曲名而省略书名号行。
+        var (vm, djMock, _, _) = CreateVm();
+        djMock.SetupGet(x => x.IsLlmConfigured).Returns(true);
+        djMock.Setup(x => x.GenerateChatResponseAsync("推荐一首歌", It.IsAny<CancellationToken>()))
+            .ReturnsAsync("好呀，这就给你挑一首！[happy]<cmd>{\"action\":\"recommend_more\"}</cmd>");
+        djMock.Setup(x => x.RecommendNextTrackAsync(It.IsAny<Track?>()))
+            .ReturnsAsync(new Track
+            {
+                Id = "netease:hao",
+                SourceId = "netease:hao",
+                Title = "好",
+                Artist = "某歌手",
+                FilePath = "http://example.com/hao.mp3"
+            });
+
+        vm.InputText = "推荐一首歌";
+        await vm.SendMessageCommand.Execute().FirstAsync();
+
+        var assistantMessages = vm.Messages.Where(m => m.Role == MessageRole.Assistant).ToList();
+        Assert.Single(assistantMessages);
+        Assert.Contains("《好》 - 某歌手", assistantMessages[0].Content);
+    }
+
+    [Fact]
+    public async Task SendMessage_WhenLlmFailsAndProgramRecommendationUnavailable_SurfacesChatFailure()
+    {
+        // LLM 故障且非 LLM 推荐也无结果时，必须如实暴露 AI 故障通知而非静默吞掉。
+        var (vm, djMock, audioMock, _) = CreateVm();
+        djMock.SetupGet(x => x.IsLlmConfigured).Returns(true);
+        djMock.Setup(x => x.GenerateChatResponseAsync("推荐一首歌", It.IsAny<CancellationToken>()))
+            .ReturnsAsync("fail");
+        djMock.SetupGet(x => x.LastChatFailure).Returns(new ApiFailureInfo(ApiFailureKind.Network, "网络错误", "detail", "hint"));
+
+        vm.InputText = "推荐一首歌";
+        await vm.SendMessageCommand.Execute().FirstAsync();
+
+        djMock.Verify(x => x.RecommendNextTrackAsync(It.IsAny<Track?>()), Times.Never);
+        Assert.True(vm.HasFailure);
+        Assert.Contains(vm.Messages, m => m.Role == MessageRole.Assistant && m.Content.Contains("AI 回复失败"));
+        audioMock.Verify(x => x.PlayOneShot(It.IsAny<Track>(), It.IsAny<string?>()), Times.Never);
+    }
 
     [Fact]
     public async Task SendMessage_WhenLlmConfigured_SongRequestDispatchesToLlmWithoutShortcutHijack()
@@ -1063,18 +1391,21 @@ public class ChatViewModelTests
         Assert.Contains(vm.Messages, m => m.Role == MessageRole.Assistant && m.Content.Contains("神秘信号"));
     }
 
-    [Fact]
-    public async Task SendMessage_GenericMusicRequest_DoesNotSearchLiteralMusicKeyword()
+    [Theory]
+    [InlineData("播放音乐")]
+    [InlineData("放首好听的歌曲")]
+    [InlineData("再听一遍")]
+    public async Task SendMessage_GenericMusicRequest_DoesNotSearchLiteralMusicKeyword(string input)
     {
         var (vm, djMock, audioMock, searchMock) = CreateVm();
         djMock.SetupGet(x => x.IsLlmConfigured).Returns(false);
         djMock.Setup(x => x.GenerateChatResponseAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync("请先在设置中配置 AI 服务");
 
-        vm.InputText = "播放音乐";
+        vm.InputText = input;
         await vm.SendMessageCommand.Execute().FirstAsync();
 
-        // "播放音乐" 属于泛请求，不应把"音乐"当歌名盲搜
+        // 泛音乐请求不应把"音乐/好听的歌曲"当歌名或歌手盲搜
         searchMock.Verify(x => x.SearchAsync(It.IsAny<string>(), It.IsAny<int>()), Times.Never);
         audioMock.Verify(x => x.PlayOneShot(It.IsAny<Track>(), It.IsAny<string?>()), Times.Never);
     }

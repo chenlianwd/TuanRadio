@@ -872,15 +872,15 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
         try
         {
             await DjTtsInterop.StopTtsWithoutBlockingUiAsync(_audioService, _lifetimeCts.Token);
-            if (IsFreshRecommendationRequest(text))
-            {
-                await RecommendFreshTrackAsync();
-                return;
-            }
-
-            // 未配置大模型时：保留本地规则点歌快速通道，确保零 Key 用户基础播放器功能可用
+            // 未配置大模型时：保留本地规则快速通道（泛推荐与点歌），确保零 Key 用户基础播放器功能可用
             if (!_djService.IsLlmConfigured)
             {
+                if (IsFreshRecommendationRequest(text))
+                {
+                    await RecommendFreshTrackAsync();
+                    return;
+                }
+
                 if (TryParseSongRequest(text, out var songQuery, out var requiresConfidentMatch, out var isArtistRequest, out var parsedArtist, out var parsedTitle) &&
                     (!requiresConfidentMatch || await HasConfidentSongMatchAsync(songQuery)))
                 {
@@ -894,11 +894,24 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
                 }
             }
 
-            // 已配置大模型（本地或云端）：全量放行大模型理解自然语言并生成拟人化回复
+            // 已配置大模型（本地或云端）：全量放行大模型理解自然语言并生成拟人化回复，不再前置正则抢答
             var response = await _djService.GenerateChatResponseAsync(text, _lifetimeCts.Token);
             if (_djService.LastChatFailure is { } chatFailure)
             {
-                // 弹性容灾：大模型服务故障（如网络抖动或本地服务离线）时，若具备明确点歌意图，尝试降级本地点歌挽救
+                // 弹性容灾：大模型服务故障（如网络抖动或本地服务离线）时，按本地规则降级挽救；
+                // 泛推荐仅走非 LLM 推荐链路并在拿到可播曲目时接管，避免二次请求故障模型或掩盖真实错误
+                if (IsFreshRecommendationRequest(text))
+                {
+                    var fallbackRecommended = await FetchFreshRecommendationAsync(allowLlm: false);
+                    if (fallbackRecommended != null)
+                    {
+                        Log.Warning("LLM chat failed, falling back to local recommendation: {Track}", fallbackRecommended);
+                        _pendingRecommendedTrack = fallbackRecommended;
+                        await RespondWithCommandAsync(FormatRecommendationDisplayText(fallbackRecommended), "play_recommended", "calm");
+                        return;
+                    }
+                }
+
                 // 与本地快速通道同构：bare title 弱命中必须过 confident 预检，防闲聊被误降级切歌
                 if (TryParseSongRequest(text, out var fallbackQuery, out var fallbackRequiresConfident, out var fallbackIsArtist, out var fbArtist, out var fbTitle) &&
                     (!fallbackRequiresConfident || await HasConfidentSongMatchAsync(fallbackQuery)))
@@ -936,17 +949,45 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
             var parsed = ParseDjResponse(response);
             var command = parsed.Command;
 
-            // 虚假承诺自愈：大模型若在台词中承诺播放但漏带 <cmd> 控制块，从明确点歌意图中自愈补齐指令。
-            // 双门槛防误触：仅认显式动词命中（bare title 弱命中不自愈，防闲聊被强制切歌），
-            // 且台词不得含拒绝语义（LLM 已明确说"找不到/抱歉"时不得推翻其判断强制播放）
-            if (string.IsNullOrWhiteSpace(command) &&
-                TryParseSongRequest(text, out var impliedQuery, out var impliedRequiresConfident, out var impliedIsArtist, out _, out _) &&
-                !impliedRequiresConfident &&
-                !string.IsNullOrWhiteSpace(impliedQuery) &&
-                !LooksLikeRefusal(parsed.DisplayText))
+            // 虚假承诺自愈：大模型若在台词中答应播放/推歌但漏带 <cmd> 控制块，从明确点歌或泛推荐意图中自愈补齐指令。
+            // 双门槛防误触：点歌仅认显式动词命中（bare title 弱命中不自愈），泛推荐仅认全句白名单命中，
+            // 且台词不得含拒绝语义（LLM 已明确说"找不到/无法"时不得推翻其判断强制切歌）
+            if (string.IsNullOrWhiteSpace(command) && !LooksLikeRefusal(parsed.DisplayText))
             {
-                command = impliedIsArtist ? $"play_artist:{impliedQuery}" : $"play:{impliedQuery}";
-                Log.Information("Heuristically patched omitted play command for user request: {Command}", command);
+                if (TryParseSongRequest(text, out var impliedQuery, out var impliedRequiresConfident, out var impliedIsArtist, out _, out _) &&
+                    !impliedRequiresConfident &&
+                    !string.IsNullOrWhiteSpace(impliedQuery))
+                {
+                    command = impliedIsArtist ? $"play_artist:{impliedQuery}" : $"play:{impliedQuery}";
+                    Log.Information("Heuristically patched omitted play command for user request: {Command}", command);
+                }
+                else if (IsFreshRecommendationRequest(text) && !LooksLikeClarificationOrNamedSong(parsed.DisplayText))
+                {
+                    command = "recommend_more";
+                    Log.Information("Heuristically patched omitted recommend_more command for user request");
+                }
+            }
+
+            // 大模型请求推荐时前置解析曲目并合并为单气泡单播报，避免先播台词再追加模板消息与二次 TTS
+            if (command == "recommend_more")
+            {
+                var recommended = await FetchFreshRecommendationAsync();
+                if (recommended == null)
+                {
+                    AddMessage(new ChatMessage
+                    {
+                        Role = MessageRole.Assistant,
+                        Content = AppLanguage.T(
+                            "暂时没找到新的可播放推荐。你可以给我一个风格或歌手关键词，我继续帮你找。",
+                            "No new playable recommendations right now. Give me a genre or artist keyword and I'll keep looking.")
+                    });
+                    return;
+                }
+
+                _pendingRecommendedTrack = recommended;
+                var displayText = FormatLlmRecommendationDisplayText(parsed.DisplayText, recommended);
+                await RespondWithCommandAsync(displayText, "play_recommended", parsed.Emotion);
+                return;
             }
 
             await RespondWithCommandAsync(parsed.DisplayText, command, parsed.Emotion);
@@ -1209,7 +1250,7 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
         }
     }
 
-    private async Task RecommendFreshTrackAsync()
+    private async Task<Track?> FetchFreshRecommendationAsync(bool allowLlm = true)
     {
         var current = _audioService.CurrentTrack ?? _audioService.Playlist.LastOrDefault();
         var recentlyPlayed = GetRecentlyPlayedSnapshot();
@@ -1227,7 +1268,7 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
         Track? recommended = null;
         try
         {
-            recommended = await RequestProgramRecommendationAsync(current, _lifetimeCts.Token);
+            recommended = await RequestProgramRecommendationAsync(current, skipLlm: !allowLlm, _lifetimeCts.Token);
         }
         catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested)
         {
@@ -1238,23 +1279,54 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
             Log.Warning(ex, "Program recommendation failed for chat request, falling back to DJ single-track");
         }
 
-        if (recommended == null)
+        if (recommended == null && allowLlm)
             recommended = await DjTtsInterop.RequestDjRecommendationAsync(_djService, current, _lifetimeCts.Token);
 
+        return recommended;
+    }
+
+    private async Task RecommendFreshTrackAsync()
+    {
+        var recommended = await FetchFreshRecommendationAsync();
         if (recommended == null)
         {
             AddMessage(new ChatMessage
             {
                 Role = MessageRole.Assistant,
-                Content = AppLanguage.T("暂时没找到新的可播放推荐。你可以给我一个风格或歌手关键词，我继续帮你找。", "No new playable recommendations right now. Give me a genre or artist keyword and I'll keep looking.")
+                Content = AppLanguage.T(
+                    "暂时没找到新的可播放推荐。你可以给我一个风格或歌手关键词，我继续帮你找。",
+                    "No new playable recommendations right now. Give me a genre or artist keyword and I'll keep looking.")
             });
             return;
         }
 
         // 插播即瞬态播放（不写主歌单不落盘），经 pending 机制在 TTS 播完后切歌，与 play: 指令行为一致
         _pendingRecommendedTrack = recommended;
-        var displayText = AppLanguage.T($"给你推荐《{recommended.Title}》 - {recommended.DisplayArtist}。", $"Here's a pick for you: \"{recommended.Title}\" - {recommended.DisplayArtist}.");
-        await RespondWithCommandAsync(displayText, "play_recommended", "happy");
+        await RespondWithCommandAsync(FormatRecommendationDisplayText(recommended), "play_recommended", "happy");
+    }
+
+    private static string FormatRecommendationDisplayText(Track recommended)
+        => AppLanguage.T(
+            $"给你推荐《{recommended.Title}》 - {recommended.DisplayArtist}。",
+            $"Here's a pick for you: \"{recommended.Title}\" - {recommended.DisplayArtist}.");
+
+    private static string FormatLlmRecommendationDisplayText(string llmDisplayText, Track recommended)
+    {
+        if (string.IsNullOrWhiteSpace(llmDisplayText))
+            return FormatRecommendationDisplayText(recommended);
+
+        var trimmed = llmDisplayText.Trim();
+        var title = recommended.Title?.Trim();
+        if (!string.IsNullOrWhiteSpace(title) &&
+            ((title.Length >= 2 && trimmed.Contains(title, StringComparison.OrdinalIgnoreCase)) ||
+             trimmed.Contains($"《{title}》", StringComparison.OrdinalIgnoreCase) ||
+             trimmed.Contains($"\"{title}\"", StringComparison.OrdinalIgnoreCase)))
+            return trimmed;
+
+        var trackLine = AppLanguage.T(
+            $"《{recommended.Title}》 - {recommended.DisplayArtist}",
+            $"\"{recommended.Title}\" - {recommended.DisplayArtist}");
+        return $"{trimmed}\n{trackLine}";
     }
 
     private void PlayPendingRecommendedTrack()
@@ -1269,6 +1341,7 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
 
     private Task<Track?> RequestProgramRecommendationAsync(
         Track? current,
+        bool skipLlm,
         CancellationToken cancellationToken)
     {
         if (_recommendationService == null)
@@ -1282,7 +1355,8 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
             Favorites = _audioService.Playlist.Where(t => t.IsFavorite).ToList(),
             Playlist = _audioService.Playlist.ToList(),
             RecentlyPlayed = recentlyPlayed,
-            ExcludedTracks = _audioService.Playlist.Concat(recentlyPlayed).ToList()
+            ExcludedTracks = _audioService.Playlist.Concat(recentlyPlayed).ToList(),
+            SkipLlm = skipLlm
         };
 
         return _recommendationService is RecommendationService recommendationService
@@ -1293,21 +1367,71 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
     private List<Track> GetRecentlyPlayedSnapshot()
         => _recommendationService?.RecentlyPlayed?.ToList() ?? new List<Track>();
 
+    private const string GenericLeadPrefixPattern =
+        @"^(?:(?:请问|请|麻烦|你帮我|你给我|帮我|给我|为我|你能不能|你能|你可以|能不能|可以|能|我想要|我想|我要|想要|想|要|再|就|那就|随便|切|跳到|继续)\s*){0,6}";
+
+    private const string QueryLeadPrefixPattern =
+        @"^(?:(?:请问|请|麻烦|你帮我|你给我|帮我|给我|为我|你能不能|你能|你可以|能不能|可以|能|我想要|我想|我要|想要|想|要|再|还|就|那就|随便|有没有|有什么|有)\s*){0,6}";
+
+    private const string GenericQualifierPattern =
+        @"(?:随便|好听的?|新的?|别的?|其他的?|同类型的?|类似的?|相似的?|没听过的?)?";
+
+    private const string GenericNounPattern = @"(?:歌|歌曲|音乐|曲子)?";
+
+    private const string RequestTrailingParticlePattern = @"(?:吧|啊|呀|哦|呗|嘛|吗|呢|好吗|行吗|可以吗)?$";
+
+    private static readonly Regex FreshSwitchOrPlayRegex = new(
+        $@"{GenericLeadPrefixPattern}(?:来一首|来首|换一首|换首|下一首)\s*{GenericQualifierPattern}\s*{GenericNounPattern}\s*{RequestTrailingParticlePattern}",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex FreshRecommendRegex = new(
+        $@"{QueryLeadPrefixPattern}(?:推荐|推歌|推(?=\s*(?:一?首|几首|点|些|个)))\s*(?:一下|下|一?首|几首|点|些|个|一个|的)?\s*{GenericQualifierPattern}\s*{GenericNounPattern}\s*{RequestTrailingParticlePattern}",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex FreshSameGenreRegex = new(
+        $@"{QueryLeadPrefixPattern}(?:来|听|换|放)?\s*(?:点|些|一?首)?\s*同类型的?\s*{GenericNounPattern}\s*(?:吧|啊|呀|哦|呗|嘛)?$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex FreshWeakRecommendRegex = new(
+        $@"{QueryLeadPrefixPattern}(?:播放|放|听|来|换|点)?\s*(?:一?首|点|些)?\s*(?:(?:类似|相似|没听过|别的|其他|同类型)(?:的|一点的?|点的?|风格的?|曲风的?|样式的?|那种|这种|\s){{0,4}}(?:歌|歌曲|音乐|曲子)|新歌)\s*{RequestTrailingParticlePattern}",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
     internal static bool IsFreshRecommendationRequest(string text)
     {
-        var normalized = NormalizeSongQuery(text);
-        if (string.IsNullOrWhiteSpace(normalized))
+        if (string.IsNullOrWhiteSpace(text))
+            return false;
+
+        // 含书名号（《泪桥》/《下一首》/像《泪桥》一样的歌）或整段引号指向具体曲目，
+        // 不得被泛推荐捷径劫持并丢弃用户给出的曲目信息。
+        var trimmedRaw = text.Trim();
+        if (trimmedRaw.Contains('《') && trimmedRaw.Contains('》'))
+            return false;
+        if (Regex.IsMatch(trimmedRaw, @"^[“""].+[”""]$"))
+            return false;
+
+        var normalized = NormalizeSongQuery(trimmedRaw).TrimEnd('?', '？', '!', '！', '。', '.', '~', '～').Trim();
+        // 泛推荐捷径会丢弃整句原文调用无参 RecommendFreshTrackAsync，因此仅在整句简短且
+        // 前后均不含具体歌名、歌手、风格、非音乐话题或否定词时生效（全句 ^...$ 白名单锚定）。
+        if (string.IsNullOrWhiteSpace(normalized) || normalized.Length > 32)
             return false;
         if (Regex.IsMatch(normalized, @"^(?:请|麻烦|帮我|给我)?\s*(?:播放|放|听|我想听|想听)\s+"))
             return false;
 
-        // 强意图关键词单独出现即视为推荐请求；
-        // 弱意图词（类似/相似/新歌/没听过/别的）在日常对话中极常见（“我们聊点别的”），
-        // 必须后随歌/歌曲/音乐才算数，否则普通聊天会被劫持为换歌。
-        if (Regex.IsMatch(normalized, @"推荐|推歌|换一首|来一首|来首|下一首|同类型", RegexOptions.IgnoreCase))
+        // 1. “来首/来一首/换一首/下一首”：排除前后实体、否定句及“还有下一首吗/换一首了”等陈述或询问句。
+        if (FreshSwitchOrPlayRegex.IsMatch(normalized))
             return true;
 
-        return Regex.IsMatch(normalized, @"(类似|相似|新歌|没听过|别的).{0,12}(歌|歌曲|音乐)", RegexOptions.IgnoreCase);
+        // 2. “推荐/推歌”：排除指定歌手/风格/非音乐对象，以及“我给你推荐一首歌/你推荐的歌/谢谢推荐”等非求推语境。
+        if (FreshRecommendRegex.IsMatch(normalized))
+            return true;
+
+        // 3. 短句式“同类型”（如“同类型”“来点同类型的”），排除“这两首是同类型吗”。
+        if (FreshSameGenreRegex.IsMatch(normalized))
+            return true;
+
+        // 4. 弱意图词（类似/相似/没听过/别的/其他/同类型 + 音乐名词，或受前导约束的“新歌”），
+        //    排除“我们聊点别的”“有类似的软件吗”“类似周杰伦的歌”“周杰伦还有别的歌吗”“不要放别的歌”。
+        return FreshWeakRecommendRegex.IsMatch(normalized);
     }
 
     private static bool TryParseSongRequest(
@@ -1336,7 +1460,7 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
 
         var explicitMatch = Regex.Match(
             normalized,
-            @"^(?:请|麻烦|帮我|给我)?\s*(?:播放|放一下|放下|放|听一下|听下|听|来一首|来首|点一首|点首|我想听|想听)\s*(?:一首|首)?\s*(?<query>.+)$",
+            @"^(?:请|麻烦|帮我|给我)?\s*再?\s*(?:帮我|给我)?\s*(?:播放|放一下|放下|放|听一下|听下|听|来一首|来首|换一首|换首|点一首|点首|我想听|想听)\s*(?:一首|首)?\s*(?<query>.+)$",
             RegexOptions.IgnoreCase);
         if (!explicitMatch.Success)
         {
@@ -1345,7 +1469,7 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
             // 判定否定意图不解析，防从否定词后截取出播放指令
             explicitMatch = Regex.Match(
                 normalized,
-                @"(播放|放一下|放下|放|听一下|听下|听|来一首|来首|点一首|点首|我想听|想听)\s+(?:一首|首)?\s*(?<query>.+)$",
+                @"(播放|放一下|放下|放|听一下|听下|听|来一首|来首|换一首|换首|点一首|点首|我想听|想听)\s+(?:一首|首)?\s*(?<query>.+)$",
                 RegexOptions.IgnoreCase);
             if (explicitMatch.Success && IsNegatedIntent(normalized[..explicitMatch.Index]))
                 return false;
@@ -1570,7 +1694,10 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
 
     private static bool IsGenericMusicRequest(string text)
     {
-        return Regex.IsMatch(text, @"^(歌|歌曲|音乐|一首歌|首歌|点歌)$", RegexOptions.IgnoreCase);
+        return Regex.IsMatch(
+            text,
+            @"^(?:歌|歌曲|音乐|曲子|一首歌|首歌|点歌|新歌|一遍|一次|一会|一会儿|(?:好听|别|其他|同类型|类似|相似|没听过)的?(?:歌|歌曲|音乐|曲子)?)$",
+            RegexOptions.IgnoreCase);
     }
 
     /// <summary>
@@ -1600,6 +1727,17 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
             text,
             @"找不到|搜不到|没有找到|没能找到|没法|无法|暂时不|暂时没|不能播|sorry|cannot|can't|couldn't|unable|not available|no result",
             RegexOptions.IgnoreCase);
+    }
+
+    /// <summary>
+    /// 台词是反问澄清（"想听什么风格？"）或已自行点名曲目（《晴天》）时，不得自愈补发泛推荐：
+    /// 前者是模型在等用户回答，后者会让气泡里点名的歌与实际播出的推荐曲不一致。
+    /// </summary>
+    internal static bool LooksLikeClarificationOrNamedSong(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            return false;
+        return text.IndexOfAny(new[] { '?', '？', '《' }) >= 0;
     }
 
     private static bool IsConfidentMusicMatch(string query, OnlineTrack track)

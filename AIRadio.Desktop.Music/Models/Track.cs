@@ -289,6 +289,8 @@ public class RecommendationRequest
     public IReadOnlyCollection<Track> Playlist { get; init; } = Array.Empty<Track>();
     public IReadOnlyCollection<Track> RecentlyPlayed { get; init; } = Array.Empty<Track>();
     public IReadOnlyCollection<Track> ExcludedTracks { get; init; } = Array.Empty<Track>();
+    /// <summary>为 true 时跳过 LLM 搜索词生成，直接走本地兜底选词（用于上游 LLM 已确认故障的降级链路）。</summary>
+    public bool SkipLlm { get; init; }
 }
 
 public static class RecommendationIntentKeys

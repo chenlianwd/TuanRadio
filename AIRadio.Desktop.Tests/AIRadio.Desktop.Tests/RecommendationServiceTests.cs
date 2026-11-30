@@ -879,6 +879,25 @@ public class RecommendationServiceTests
         Assert.True(currentIdx < recentIdx, "SIM 意图下当前歌手词应打头");
     }
 
+    [Fact]
+    public async Task GetNextTrackAsync_SkipLlmTrue_BypassesLlmAndUsesFallbackQueries()
+    {
+        var llm = new Mock<ILLMService>();
+        var search = new Mock<IMusicSearchService>();
+        SetupSearchWithPlayableTracks(search);
+        var service = new RecommendationService(llm.Object, search.Object);
+
+        var next = await service.GetNextTrackAsync(new RecommendationRequest
+        {
+            UserIntentKey = RecommendationIntentKeys.ContinueStation,
+            CurrentTrack = new Track { Title = "晴天", Artist = "周杰伦" },
+            SkipLlm = true
+        });
+
+        Assert.NotNull(next);
+        llm.Verify(x => x.ChatAsync(It.IsAny<string>(), It.IsAny<List<ChatMessage>>()), Times.Never);
+    }
+
     private static void SetupSearchWithPlayableTracks(Mock<IMusicSearchService> search)
     {
         search.Setup(x => x.SearchAsync(It.IsAny<string>(), 8))
