@@ -528,6 +528,7 @@ public class PlaylistViewModelTests
         Assert.Empty(vm.Tracks);
         Assert.Equal(futureJson, await File.ReadAllTextAsync(playlistFile));
         audioMock.Verify(x => x.LoadTracks(It.IsAny<IEnumerable<Track>>()), Times.Never);
+        audioMock.Verify(x => x.LoadTracks(It.IsAny<IEnumerable<Track>>(), It.IsAny<bool>()), Times.Never);
     }
 
     [Fact]
@@ -567,7 +568,7 @@ public class PlaylistViewModelTests
         Assert.True(vm.Tracks[0].IsFavorite);
         Assert.Single(vm.Favorites);
         audioMock.Verify(x => x.LoadTracks(It.Is<IEnumerable<Track>>(tracks =>
-            tracks.Any(t => t.Id == "netease:ugly" && t.IsFavorite))), Times.Once);
+            tracks.Any(t => t.Id == "netease:ugly" && t.IsFavorite)), false), Times.Once);
 
         var saved = await File.ReadAllTextAsync(playlistFile);
         Assert.Contains("ugly", saved);

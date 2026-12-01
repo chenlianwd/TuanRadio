@@ -1723,13 +1723,14 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             return;
 
         // 开台即播 DJ 推荐新歌：推荐搜索与欢迎语生成/TTS 并行，说完衔接介绍词开播。
-        // LoadTracks 后 CurrentTrack 默认指向歌单第 1 首（未播放态），以它为开台基线（空歌单为 null）：
-        // staleness 守卫按"基线未被用户换掉"判定；预取挂独立 linked CTS，让位/超时时显式取消
+        // LoadTracks(selectFirst: false) 后 CurrentTrack 为 null（未播放待机态），以它为开台基线：
+        // staleness 守卫按"基线未被用户换掉"判定；预取挂独立 linked CTS 且延迟节目单播报副作用，
+        // 避免预取先于欢迎语完成时向 ChatVM 写入开场白而误触发下方的用户交互让位检查
         var isEmptyPlaylist = PlaylistVM.Tracks.Count == 0;
         var initialCharacterId = SelectedCharacter.Id;
         var baseline = isEmptyPlaylist ? null : _audioService.CurrentTrack;
         using var prefetchCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var prefetched = GetRecommendedTrackAsync(baseline, prefetchCts.Token);
+        var prefetched = GetRecommendedTrackAsync(baseline, prefetchCts.Token, deferProgramAnnouncement: true);
 
         var text = await ResolveStationWelcomeTextAsync(cancellationToken);
 
@@ -1871,6 +1872,13 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             {
                 // 预取自身 fault（真实服务几乎不可能）：留痕后照常走轮换阶梯
                 Log.Warning(ex, "Startup recommendation prefetch failed");
+            }
+
+            if (recommended != null && !IsDisposed && !cancellationToken.IsCancellationRequested &&
+                !_audioService.IsPlaying && IsSameTrack(_audioService.CurrentTrack, baselineTrack) &&
+                _recommendationService.CurrentProgram?.Tracks.Any(t => t.IsPlayable) == true)
+            {
+                PublishCurrentProgramIfChanged();
             }
 
             // 开台必开口：stationOpening 标记走"第一首歌"开场并豁免静默节奏
@@ -2179,7 +2187,24 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         };
     }
 
-    private async System.Threading.Tasks.Task<Track?> GetRecommendedTrackAsync(Track? current, CancellationToken cancellationToken)
+    private void PublishCurrentProgramIfChanged()
+    {
+        var prevOpening = CurrentRadioProgram?.DjOpening;
+        UpdateCurrentProgram(_recommendationService.CurrentProgram);
+        // 新节目单的开场白作为 DJ 气泡推荐理由（去重，避免续播每首刷屏）
+        if (CurrentRadioProgram != null && CurrentRadioProgram.DjOpening != prevOpening
+            && !string.IsNullOrWhiteSpace(CurrentRadioProgram.DjOpening))
+        {
+            ChatVM.AddAssistantMessage(CurrentRadioProgram.DjOpening);
+            // 开场白气泡与串场词同病：只在 UI 出现、聊天 LLM 看不见——记进现场记忆
+            _djService.RememberOnAirLine(CurrentRadioProgram.DjOpening);
+        }
+    }
+
+    private async System.Threading.Tasks.Task<Track?> GetRecommendedTrackAsync(
+        Track? current,
+        CancellationToken cancellationToken,
+        bool deferProgramAnnouncement = false)
     {
         AttachRecommendationContext(current);
         var request = CreateRecommendationRequest(current);
@@ -2196,16 +2221,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             if (!IsSameTrack(_audioService.CurrentTrack, current))
                 return null;
 
-            var prevOpening = CurrentRadioProgram?.DjOpening;
-            UpdateCurrentProgram(_recommendationService.CurrentProgram);
-            // 新节目单的开场白作为 DJ 气泡推荐理由（去重，避免续播每首刷屏）
-            if (CurrentRadioProgram != null && CurrentRadioProgram.DjOpening != prevOpening
-                && !string.IsNullOrWhiteSpace(CurrentRadioProgram.DjOpening))
-            {
-                ChatVM.AddAssistantMessage(CurrentRadioProgram.DjOpening);
-                // 开场白气泡与串场词同病：只在 UI 出现、聊天 LLM 看不见——记进现场记忆
-                _djService.RememberOnAirLine(CurrentRadioProgram.DjOpening);
-            }
+            if (!deferProgramAnnouncement)
+                PublishCurrentProgramIfChanged();
             if (recommended != null)
                 return recommended;
         }

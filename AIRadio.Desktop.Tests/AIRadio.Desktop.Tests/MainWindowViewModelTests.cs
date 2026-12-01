@@ -1884,4 +1884,210 @@ public class MainWindowViewModelTests
             RxApp.MainThreadScheduler = originalScheduler;
         }
     }
+
+    [Fact]
+    public async Task StartSessionAsync_PrefetchFinishingBeforeWelcome_DoesNotTriggerYieldAndKeepsMessageOrder()
+    {
+        // 回归锚点：并行推荐预取先于 LLM 开台欢迎语完成时，不得提前写入节目单开场白气泡
+        // （否则 ChatVM.Messages.Count > 0 会误判成用户已交互而吞掉欢迎语与开播，且气泡时序错乱）
+        var originalScheduler = RxApp.MainThreadScheduler;
+        RxApp.MainThreadScheduler = CurrentThreadScheduler.Instance;
+
+        var playlist = new List<Track>();
+        var audio = CreateAudioMock(playlist, () => null);
+        var dj = new Mock<IDJService>();
+        var recommendations = new Mock<IRecommendationService>();
+        SetupStartupSessionMocks(dj, recommendations);
+        dj.SetupGet(x => x.IsLlmConfigured).Returns(true);
+
+        var recommended = new Track
+        {
+            Id = "recommended",
+            SourceId = "test:recommended",
+            Title = "Morning Song",
+            Artist = "AIRadio",
+            FilePath = "http://example.com/morning.mp3"
+        };
+        var program = new RadioProgram
+        {
+            Title = "今日电台",
+            DjOpening = "我先为你排了 5 首可播放歌曲。",
+            Tracks = { new RecommendedTrack { Track = recommended, IsPlayable = true } }
+        };
+        var prefetchFinished = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        recommendations.Setup(x => x.GetNextTrackAsync(It.IsAny<RecommendationRequest>()))
+            .Returns((RecommendationRequest _) =>
+            {
+                recommendations.SetupGet(r => r.CurrentProgram).Returns(program);
+                prefetchFinished.TrySetResult(true);
+                return Task.FromResult<Track?>(recommended);
+            });
+
+        dj.Setup(x => x.GenerateStationWelcomeAsync(It.IsAny<CancellationToken>()))
+            .Returns(async (CancellationToken ct) =>
+            {
+                // 确保欢迎语在推荐预取完成后才返回
+                await prefetchFinished.Task.WaitAsync(TimeSpan.FromSeconds(2), ct);
+                return "早上好啊，我是 Sonnet。";
+            });
+
+        MainWindowViewModel? vm = null;
+        try
+        {
+            vm = CreateStartupSessionViewModel(audio, dj, recommendations);
+
+            await vm.StartSessionAsync();
+
+            var messages = vm.ChatVM.Messages.Select(m => m.Content).ToList();
+            var welcomeIdx = messages.FindIndex(m => m.Contains("早上好啊，我是 Sonnet。"));
+            var openingIdx = messages.FindIndex(m => m.Contains("可播放歌曲") || m.Contains("playable track"));
+            Assert.True(welcomeIdx >= 0, "开台欢迎语不应被并行预取误拦截");
+            Assert.True(openingIdx > welcomeIdx, "节目单开场白应排在开台欢迎语之后");
+            audio.Verify(x => x.PlayOneShot(It.Is<Track>(t => t.SourceId == "test:recommended"), It.IsAny<string?>()), Times.Once);
+        }
+        finally
+        {
+            vm?.Dispose();
+            RxApp.MainThreadScheduler = originalScheduler;
+        }
+    }
+
+    [Fact]
+    public async Task LoadLocalStateAsync_ThenStartSessionAsync_KeepsIdleUntilRecommendationAndDoesNotAnchorPlaylistFirst()
+    {
+        // 回归锚点：启动恢复持久化歌单后保持待机态（不提前显示歌单第 1 首），
+        // 开台推荐也不再固定把歌单第 1 首作为当前歌曲锚点，编排完成后直接播推荐曲
+        var originalScheduler = RxApp.MainThreadScheduler;
+        RxApp.MainThreadScheduler = CurrentThreadScheduler.Instance;
+
+        var playlistFile = CreateTempPlaylistFile();
+        await File.WriteAllTextAsync(playlistFile,
+            """
+            {
+              "Version": 3,
+              "Tracks": [
+                {
+                  "Id": "netease:luoshengmen",
+                  "Title": "罗生门 (Follow)",
+                  "Artist": "梨冻紧",
+                  "Album": "",
+                  "DurationMs": 240000,
+                  "FilePath": "",
+                  "SourceId": "netease:luoshengmen",
+                  "IsOnline": true,
+                  "IsFavorite": false
+                }
+              ],
+              "FavoriteIds": []
+            }
+            """);
+
+        var audio = new AudioService();
+        var dj = new Mock<IDJService>();
+        var recommendations = new Mock<IRecommendationService>();
+        SetupStartupSessionMocks(dj, recommendations);
+        RecommendationRequest? capturedRequest = null;
+        var recommended = new Track
+        {
+            Id = "recommended",
+            SourceId = "test:recommended",
+            Title = "Fresh Opening Track",
+            Artist = "Fresh Artist",
+            FilePath = "http://example.com/fresh.mp3"
+        };
+        recommendations.Setup(x => x.GetNextTrackAsync(It.IsAny<RecommendationRequest>()))
+            .Returns((RecommendationRequest req) =>
+            {
+                capturedRequest = req;
+                return Task.FromResult<Track?>(recommended);
+            });
+
+        MainWindowViewModel? vm = null;
+        try
+        {
+            vm = new MainWindowViewModel(
+                audio,
+                dj.Object,
+                new Mock<ILLMService>().Object,
+                new Mock<ISecureStorage>().Object,
+                new Mock<IMusicSearchService>().Object,
+                new Mock<ISttService>().Object,
+                playlistFile,
+                settingsFile: CreateTempSettingsFile(),
+                recommendationService: recommendations.Object);
+
+            await vm.LoadLocalStateAsync();
+
+            Assert.Single(vm.PlaylistVM.Tracks);
+            Assert.Null(audio.CurrentTrack);
+            Assert.NotEqual("罗生门 (Follow)", vm.PlayerVM.TrackTitle);
+
+            await vm.StartSessionAsync();
+
+            Assert.NotNull(capturedRequest);
+            Assert.Null(capturedRequest!.CurrentTrack);
+            Assert.Equal("test:recommended", audio.CurrentTrack?.SourceId);
+            Assert.Equal("Fresh Opening Track", vm.PlayerVM.TrackTitle);
+        }
+        finally
+        {
+            vm?.Dispose();
+            audio.Dispose();
+            RxApp.MainThreadScheduler = originalScheduler;
+        }
+    }
+
+    [Fact]
+    public async Task StartSessionAsync_FallbackSingleTrackDoesNotPublishEmptyProgramOpening()
+    {
+        var originalScheduler = RxApp.MainThreadScheduler;
+        RxApp.MainThreadScheduler = CurrentThreadScheduler.Instance;
+
+        var playlist = new List<Track>();
+        var audio = CreateAudioMock(playlist, () => null);
+        var dj = new Mock<IDJService>();
+        var recommendations = new Mock<IRecommendationService>();
+        SetupStartupSessionMocks(dj, recommendations);
+
+        var emptyProgram = new RadioProgram
+        {
+            Title = "今日电台",
+            DjOpening = "暂时没找到合适的可播放歌曲。",
+            Tracks = { new RecommendedTrack { Track = new Track { Title = "Unplayable" }, IsPlayable = false } }
+        };
+        recommendations.Setup(x => x.GetNextTrackAsync(It.IsAny<RecommendationRequest>()))
+            .Returns((RecommendationRequest _) =>
+            {
+                recommendations.SetupGet(r => r.CurrentProgram).Returns(emptyProgram);
+                return Task.FromResult<Track?>(null);
+            });
+        var fallbackTrack = new Track
+        {
+            Id = "dj-fallback",
+            SourceId = "test:dj-fallback",
+            Title = "DJ Fallback Song",
+            Artist = "DJ Pick",
+            FilePath = "http://example.com/fallback.mp3"
+        };
+        dj.Setup(x => x.RecommendNextTrackAsync(It.IsAny<Track?>()))
+            .ReturnsAsync(fallbackTrack);
+
+        MainWindowViewModel? vm = null;
+        try
+        {
+            vm = CreateStartupSessionViewModel(audio, dj, recommendations);
+
+            await vm.StartSessionAsync();
+
+            audio.Verify(x => x.PlayOneShot(It.Is<Track>(t => t.SourceId == "test:dj-fallback"), It.IsAny<string?>()), Times.Once);
+            Assert.DoesNotContain(vm.ChatVM.Messages, m =>
+                m.Content.Contains("暂时没找到合适的可播放歌曲") || m.Content.Contains("couldn't find a suitable playable track"));
+            audio.Verify(x => x.PlayRadioSoundFx(RadioFxKind.StationChime), Times.Never);
+        }
+        finally
+        {
+            vm?.Dispose();
+            RxApp.MainThreadScheduler = originalScheduler;
+        }
+    }
 }

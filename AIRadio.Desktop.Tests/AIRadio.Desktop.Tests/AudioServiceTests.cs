@@ -918,4 +918,101 @@ public class AudioServiceTests
             svc.Dispose();
         }
     }
+
+    [Fact]
+    public void LoadTracks_SelectFirstFalse_LeavesCurrentTrackNull_AndPlayStartsFromPlaylist()
+    {
+        var svc = new AudioService();
+        Track? lastNotified = new Track { Title = "sentinel" };
+        using var sub = svc.TrackChanged.Subscribe(t => lastNotified = t);
+        try
+        {
+            var a = new Track { Id = "a", SourceId = "test:a", Title = "First", FilePath = "http://example.com/a.mp3" };
+            var b = new Track { Id = "b", SourceId = "test:b", Title = "Second", FilePath = "http://example.com/b.mp3" };
+
+            svc.LoadTracks(new[] { a, b }, selectFirst: false);
+
+            Assert.Equal(2, svc.Playlist.Count);
+            Assert.Null(svc.CurrentTrack);
+            Assert.Null(lastNotified);
+
+            svc.Play();
+
+            Assert.Same(a, svc.CurrentTrack);
+            Assert.Same(a, lastNotified);
+        }
+        finally
+        {
+            svc.Dispose();
+        }
+    }
+
+    [Fact]
+    public void LoadTracks_SelectFirstFalse_PlayWithShuffle_StartsValidPlaylistTrack()
+    {
+        var svc = new AudioService();
+        try
+        {
+            var tracks = new[]
+            {
+                new Track { Id = "a", SourceId = "test:a", Title = "First", FilePath = "http://example.com/a.mp3" },
+                new Track { Id = "b", SourceId = "test:b", Title = "Second", FilePath = "http://example.com/b.mp3" },
+                new Track { Id = "c", SourceId = "test:c", Title = "Third", FilePath = "http://example.com/c.mp3" }
+            };
+
+            svc.SetShuffle(true);
+            svc.LoadTracks(tracks, selectFirst: false);
+            Assert.Null(svc.CurrentTrack);
+
+            svc.Play();
+
+            Assert.NotNull(svc.CurrentTrack);
+            Assert.Contains(svc.CurrentTrack, tracks);
+        }
+        finally
+        {
+            svc.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task Play_FromIdleState_SupersedesInFlightRadioNextCallback()
+    {
+        var svc = new AudioService();
+        try
+        {
+            var a = new Track { Id = "a", SourceId = "test:a", Title = "First", FilePath = "http://example.com/a.mp3" };
+            var b = new Track { Id = "b", SourceId = "test:b", Title = "Second", FilePath = "http://example.com/b.mp3" };
+            var late = new Track { Id = "late", SourceId = "test:late", Title = "Late", FilePath = "http://example.com/late.mp3" };
+
+            var callbackEntered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var callbackGate = new TaskCompletionSource<Track?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            svc.SetRepeatMode("radio");
+            svc.SetNextCallback(_ =>
+            {
+                callbackEntered.TrySetResult(true);
+                return callbackGate.Task;
+            });
+
+            svc.LoadTracks(new[] { a, b }, selectFirst: false);
+            Assert.Null(svc.CurrentTrack);
+
+            // 待机态先触发 Next（推荐回调在途），随后用户手动点 Play
+            svc.Next();
+            await callbackEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+
+            svc.Play();
+            Assert.Same(a, svc.CurrentTrack);
+
+            // 迟到的推荐回调完成：必须被 Play 递增的播放意图版本拦截，不得切走 a
+            callbackGate.TrySetResult(late);
+            await Task.Delay(150);
+
+            Assert.Same(a, svc.CurrentTrack);
+        }
+        finally
+        {
+            svc.Dispose();
+        }
+    }
 }

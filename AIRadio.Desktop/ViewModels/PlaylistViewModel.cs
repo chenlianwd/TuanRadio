@@ -869,7 +869,8 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
 
             if (Tracks.Count > 0)
             {
-                _audioService.LoadTracks(Tracks);
+                // 启动恢复歌单保持待机态（不把第 1 首预填为当前显示曲），由开台推荐或用户点播决定首播曲
+                _audioService.LoadTracks(Tracks, selectFirst: false);
                 Log.Information("Loaded {Count} tracks from playlist", Tracks.Count);
             }
             loadCompleted = true;

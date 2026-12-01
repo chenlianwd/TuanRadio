@@ -734,6 +734,9 @@ public class AudioService : IAudioService, IDisposable
     }
 
     public void LoadTracks(IEnumerable<Track> tracks)
+        => LoadTracks(tracks, selectFirst: true);
+
+    public void LoadTracks(IEnumerable<Track> tracks, bool selectFirst)
     {
         if (IsDisposed)
             return;
@@ -745,7 +748,7 @@ public class AudioService : IAudioService, IDisposable
             _playlist.Clear();
             _transientContextTracks.Clear();
             _playlist.AddRange(tracks);
-            _currentIndex = _playlist.Count > 0 ? 0 : -1;
+            _currentIndex = selectFirst && _playlist.Count > 0 ? 0 : -1;
             _sequentialShufflePlayed.Clear();
         }
         NotifyTrackChanged();
@@ -900,8 +903,27 @@ public class AudioService : IAudioService, IDisposable
 
         ResetAutomaticSkipGuard();
 
-        if (CurrentTrack == null) return;
         if (_currentState == PlaybackState.Playing) return;
+
+        if (CurrentTrack == null)
+        {
+            lock (_playbackIntentGate)
+            {
+                Track? target;
+                lock (_playlistGate)
+                {
+                    var canonical = _playlist.Where(track => !_transientContextTracks.Contains(track)).ToList();
+                    if (canonical.Count == 0)
+                        return;
+                    target = canonical[_shuffle ? _rng.Next(canonical.Count) : 0];
+                    _sequentialShufflePlayed.Clear();
+                }
+                _playbackIntentVersion++;
+                ClearPlaybackContextCore();
+                PlayTrackInstance(target, isContextTrack: false);
+            }
+            return;
+        }
 
         if (_currentState == PlaybackState.Paused)
         {

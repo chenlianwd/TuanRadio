@@ -33,6 +33,9 @@ public interface IAudioService
     IObservable<float> PlaybackRateChanged => System.Reactive.Linq.Observable.Empty<float>();
 
     void LoadTracks(IEnumerable<Track> tracks);
+    /// <summary>加载主歌单曲目。selectFirst=false 时保持待机态（CurrentTrack=null），避免启动恢复时提前显示歌单第 1 首。</summary>
+    void LoadTracks(IEnumerable<Track> tracks, bool selectFirst)
+        => LoadTracks(tracks);
     void LoadFiles(IEnumerable<string> filePaths);
     void Play();
     void Pause();
