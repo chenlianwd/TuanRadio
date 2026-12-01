@@ -113,7 +113,7 @@
     </UserControl.Styles>
 
     <Border x:Name="DeckRoot" Background="{DynamicResource C_E91B1B2A}" BorderBrush="{DynamicResource C_223D3D4F}" BorderThickness="0,1" Padding="22,8" ClipToBounds="True">
-        <Grid RowDefinitions="Auto,Auto,Auto" ColumnDefinitions="165,*,Auto">
+        <Grid RowDefinitions="Auto,Auto,Auto" ColumnDefinitions="152,*,Auto">
             <StackPanel Grid.Row="0" Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
                 <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center" Height="18">
                     <Border x:Name="MiniMeterBar0" Width="3" Height="11" VerticalAlignment="Bottom"
@@ -163,24 +163,26 @@
                 </StackPanel>
             </StackPanel>
 
-            <StackPanel Grid.Row="0" Grid.Column="1" Orientation="Horizontal" Spacing="8"
+            <StackPanel x:Name="TransportRow" Grid.Row="0" Grid.Column="1" Orientation="Horizontal" Spacing="6"
                         HorizontalAlignment="Center" VerticalAlignment="Center">
-                <Button x:Name="ShuffleButton" Classes="deck-key" Width="34" Height="34" Command="{Binding PlayerVM.ToggleShuffleCommand}"
+                <Button x:Name="ShuffleButton" Classes="deck-key" Width="34" Height="34" Padding="0" Command="{Binding PlayerVM.ToggleShuffleCommand}"
                         ToolTip.Tip="{Binding PlayerVM.ShuffleTip}" AutomationProperties.Name="{Binding PlayerVM.ShuffleTip}">
                     <Grid>
-                        <Path Width="15" Height="15" Stretch="Uniform" Stroke="{DynamicResource C_FFEDEDF5}" StrokeThickness="2" Opacity="0.55"
+                        <Path Width="15" Height="15" Stretch="Uniform" Stroke="{DynamicResource C_FFEDEDF5}" StrokeThickness="2"
+                              StrokeLineCap="Round" StrokeJoin="Round" Opacity="0.55"
                               IsVisible="{Binding PlayerVM.IsShuffled, Converter={StaticResource InverseBoolConverter}}"
-                              Data="M16,3 L21,3 L21,8 M4,20 L21,3 M21,16 L21,21 L16,21 M15,15 L21,21 M4,4 L9,9"/>
+                              Data="M2,19 L5.5,19 C9.5,19 11.5,5 15.5,5 L21,5 M2,5 L5.5,5 C9.5,5 11.5,19 15.5,19 L21,19 M17,1.5 L21,5 L17,8.5 M17,15.5 L21,19 L17,22.5"/>
                         <Path Width="15" Height="15" Stretch="Uniform" Stroke="{DynamicResource C_FF56F5C4}" StrokeThickness="2"
+                              StrokeLineCap="Round" StrokeJoin="Round"
                               IsVisible="{Binding PlayerVM.IsShuffled}"
-                              Data="M16,3 L21,3 L21,8 M4,20 L21,3 M21,16 L21,21 L16,21 M15,15 L21,21 M4,4 L9,9"/>
+                              Data="M2,19 L5.5,19 C9.5,19 11.5,5 15.5,5 L21,5 M2,5 L5.5,5 C9.5,5 11.5,19 15.5,19 L21,19 M17,1.5 L21,5 L17,8.5 M17,15.5 L21,19 L17,22.5"/>
                     </Grid>
                 </Button>
-                <Button Classes="deck-key" Width="34" Height="34" Command="{Binding PlayerVM.PreviousCommand}"
+                <Button Classes="deck-key" Width="34" Height="34" Padding="0" Command="{Binding PlayerVM.PreviousCommand}"
                         ToolTip.Tip="{DynamicResource S_Prev}" AutomationProperties.Name="{DynamicResource S_Prev}">
                     <PathIcon Width="16" Height="16" Data="M6,5 L6,19 M18,6 L9,12 L18,18 Z"/>
                 </Button>
-                <Button Classes="deck-key" Width="38" Height="38" Background="{DynamicResource C_302B2E3C}" Command="{Binding PlayerVM.PlayCommand}"
+                <Button Classes="deck-key" Width="38" Height="38" Padding="0" Background="{DynamicResource C_302B2E3C}" Command="{Binding PlayerVM.PlayCommand}"
                         ToolTip.Tip="{DynamicResource S_PlayPause}" AutomationProperties.Name="{DynamicResource S_PlayPause}">
                     <Grid>
                         <PathIcon Width="15" Height="15" IsVisible="{Binding PlayerVM.IsPlaying, Converter={StaticResource InverseBoolConverter}}"
@@ -189,11 +191,11 @@
                                   Data="M7,5 L10,5 L10,19 L7,19 Z M14,5 L17,5 L17,19 L14,19 Z"/>
                     </Grid>
                 </Button>
-                <Button Classes="deck-key" Width="34" Height="34" Command="{Binding PlayerVM.NextCommand}"
+                <Button Classes="deck-key" Width="34" Height="34" Padding="0" Command="{Binding PlayerVM.NextCommand}"
                         ToolTip.Tip="{DynamicResource S_Next}" AutomationProperties.Name="{DynamicResource S_Next}">
                     <PathIcon Width="16" Height="16" Data="M18,5 L18,19 M6,6 L15,12 L6,18 Z"/>
                 </Button>
-                <Button x:Name="RepeatButton" Classes="deck-key" Width="62" Height="34" Command="{Binding PlayerVM.ToggleRepeatCommand}"
+                <Button x:Name="RepeatButton" Classes="deck-key" Width="58" Height="34" Padding="6,0" Command="{Binding PlayerVM.ToggleRepeatCommand}"
                         ToolTip.Tip="{Binding PlayerVM.RepeatModeTip}" AutomationProperties.Name="{Binding PlayerVM.RepeatModeTip}">
                     <StackPanel Orientation="Horizontal" Spacing="4" Opacity="{Binding PlayerVM.RepeatButtonOpacity}">
                         <Grid>
@@ -211,7 +213,7 @@
                                    IsVisible="{Binding PlayerVM.IsRepeatSingle}"/>
                     </StackPanel>
                 </Button>
-                <Button Classes="deck-key" Width="34" Height="34" Command="{Binding ToggleCurrentFavoriteCommand}"
+                <Button x:Name="FavoriteButton" Classes="deck-key" Width="34" Height="34" Padding="0" Command="{Binding ToggleCurrentFavoriteCommand}"
                         ToolTip.Tip="{DynamicResource S_FavCurrent}" AutomationProperties.Name="{DynamicResource S_FavCurrent}">
                     <Grid>
                         <PathIcon Width="17" Height="17" IsVisible="{Binding IsCurrentFavorite, Converter={StaticResource InverseBoolConverter}}"
@@ -237,7 +239,7 @@
                     <!-- Foreground 与进度条同用 AccentGreen：填充与拇指/百分比同 token，
                          Light 档不再与 Fluent Accent(178A65) 双绿错配（左上徽标是
                          C_FF56F5C4，薄荷绿 Light 档与 AccentGreen 微差、调色板下同值） -->
-                    <Slider x:Name="VolumeSlider" Width="90" MinWidth="0" Minimum="0" Maximum="1" Value="{Binding PlayerVM.Volume}"
+                    <Slider x:Name="VolumeSlider" Width="72" MinWidth="0" Minimum="0" Maximum="1" Value="{Binding PlayerVM.Volume}"
                             Foreground="{DynamicResource AccentGreen}"
                             PointerReleased="OnVolumeSliderReleased"/>
                     <TextBlock x:Name="VolumePercentText" Width="34" Text="{Binding PlayerVM.Volume, StringFormat={}{0:P0}}"
