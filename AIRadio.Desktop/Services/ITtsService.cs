@@ -22,6 +22,13 @@ public interface ITtsService
     Task<byte[]> SynthesizeAsync(string text, string voiceId, string emotion, CancellationToken cancellationToken);
 
     /// <summary>
+    /// 结构化语音合成入口：支持按主播绑定外部 TTS 引擎（OpenAI 兼容 / GPT-SoVITS / Fish Audio）
+    /// 与失败自动回退默认 Edge TTS。默认实现转发到旧签名以保持兼容。
+    /// </summary>
+    Task<byte[]> SynthesizeAsync(TtsSynthesisRequest request, CancellationToken cancellationToken = default)
+        => SynthesizeAsync(request.Text, request.VoiceId, request.Emotion, cancellationToken);
+
+    /// <summary>
     /// 获取可用的语音列表。
     /// </summary>
     Task<IReadOnlyList<VoiceOption>> GetVoicesAsync();

@@ -7,6 +7,7 @@ using Avalonia.Media;
 using Serilog;
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.IO;
 using System.Linq;
 using System.Reactive;
@@ -447,7 +448,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
     [Reactive] public partial bool IsYtdlpCookieNoticeVisible { get; set; }
 
     // Character customization（每实例独立副本，避免静态 Presets 的 PropertyChanged 跨窗口/跨线程泄漏到已释放视图）
-    public List<CharacterProfile> Characters { get; } = CharacterProfile.CreatePresets();
+    public ObservableCollection<CharacterProfile> Characters { get; } = new(CharacterProfile.CreatePresets());
     /// <summary>当前电台生效的 DJ 主播 ID（持久化到 settings.json；设置页下拉 SelectedCharacter 仅在显式保存时提交至此）。</summary>
     [Reactive] public partial string SelectedCharacterId { get; set; } = CharacterProfile.Presets[0].Id;
     [Reactive] public partial CharacterProfile? SelectedCharacter { get; set; }
@@ -558,7 +559,8 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         Action<string>? openExternalUrl = null,
         JamendoProvider? jamendo = null,
         SoundCloudProvider? soundCloud = null,
-        LocalLibraryProvider? localLibrary = null)
+        LocalLibraryProvider? localLibrary = null,
+        ICustomCharacterStore? customCharacterStore = null)
     {
         _llmService = llmService;
         _secureStorage = secureStorage;
@@ -582,6 +584,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         _audio = audioService;
         _appUpdate = appUpdateService ?? new AppUpdateService(http);
         _openExternalUrl = openExternalUrl ?? OpenExternalUrlSafe;
+        InitializeCustomCharacters(customCharacterStore);
         RefreshUpdateTexts();
         SetNeteaseAccountStatus(FormatNeteaseSignedOutStatus);
         SetKugouAccountStatus(FormatKugouSignedOutStatus);
@@ -1064,6 +1067,8 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         if (voiceId != null)
             CharacterVoice = Voices.FirstOrDefault(v => v.Id == voiceId) ?? Voices[0];
 
+        RebuildCustomCharacterLocalizedOptions();
+
         var wasSwapping = _isSwappingLlm;
         _isSwappingLlm = true;
         try
@@ -1254,7 +1259,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
     public void SyncCharacterEditor(CharacterProfile? activeCharacter)
     {
         var targetId = activeCharacter?.Id ?? SelectedCharacterId;
-        var target = Characters.Find(c =>
+        var target = Characters.FirstOrDefault(c =>
             string.Equals(c.Id, targetId, StringComparison.OrdinalIgnoreCase)) ?? Characters[0];
 
         if (!ReferenceEquals(SelectedCharacter, target))
@@ -1265,6 +1270,14 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
 
     private void LoadCharacterOverrides(CharacterProfile character)
     {
+        if (character.IsCustom)
+        {
+            CharacterVoice = Voices.Find(v => v.Id == character.VoiceId) ?? Voices[0];
+            CharacterPersonality = character.PersonalityPrompt;
+            LoadCustomCharacterEditorDraft(character);
+            return;
+        }
+
         if (_overrides.TryGetValue(character.Id, out var ov))
         {
             CharacterVoice = Voices.Find(v => v.Id == ov.VoiceId) ?? Voices.Find(v => v.Id == character.VoiceId) ?? Voices[0];
@@ -1277,6 +1290,8 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
             CharacterVoice = Voices.Find(v => v.Id == character.VoiceId) ?? Voices[0];
             CharacterPersonality = character.PersonalityPrompt;
         }
+
+        LoadCustomCharacterEditorDraft(character);
     }
 
     public async Task LoadAsync(CancellationToken cancellationToken = default)
@@ -1488,9 +1503,16 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                     _loadingYtdlpBrowser = false;
                 }
 
+                LoadCustomCharactersIntoCollection();
+
+                if (root.TryGetProperty("external_tts_fallback_to_edge", out var fallbackEl))
+                    ExternalTtsFallbackToEdge = fallbackEl.GetBoolean();
+                if (_tts is TtsRouterService router)
+                    router.FallbackToEdgeEnabled = ExternalTtsFallbackToEdge;
+
                 SelectedCharacterId = root.TryGetProperty("selected_character_id", out var selectedCharElem) &&
                     selectedCharElem.ValueKind == JsonValueKind.String
-                    ? NormalizeCharacterId(selectedCharElem.GetString())
+                    ? NormalizeCharacterIdForInstance(selectedCharElem.GetString())
                     : CharacterProfile.Presets[0].Id;
 
                 if (root.TryGetProperty("character_overrides", out var ovElem))
@@ -1502,6 +1524,10 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                         _overrides[prop.Name] = (voiceId, CharacterProfile.LocalizeBuiltInPersonality(personality));
                     }
                 }
+            }
+            else
+            {
+                LoadCustomCharactersIntoCollection();
             }
 
             RebuildMusicProviders(savedMusicOrder, disabledMusicProviders);
@@ -1535,7 +1561,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                 _listeningProfile.Enabled = ListenerProfileEnabled;
 
             // Align settings editor selection with persisted active character and apply overrides
-            SelectedCharacter = Characters.Find(c =>
+            SelectedCharacter = Characters.FirstOrDefault(c =>
                 string.Equals(c.Id, SelectedCharacterId, StringComparison.OrdinalIgnoreCase)) ?? Characters[0];
             if (SelectedCharacter != null)
                 LoadCharacterOverrides(SelectedCharacter);
@@ -2755,9 +2781,35 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         {
             language = SelectedLanguage,
             tts = TtsEnabled,
+            fallbackToEdge = ExternalTtsFallbackToEdge,
             overrides = _overrides
                 .OrderBy(kv => kv.Key)
-                .Select(kv => new { id = kv.Key, kv.Value.VoiceId, kv.Value.Personality })
+                .Select(kv => new { id = kv.Key, kv.Value.VoiceId, kv.Value.Personality }),
+            custom = Characters
+                .Where(c => c.IsCustom)
+                .OrderBy(c => c.Id)
+                .Select(c => new
+                {
+                    c.Id,
+                    c.DisplayName,
+                    c.Description,
+                    c.AccentKey,
+                    c.VoiceId,
+                    c.PersonalityPrompt,
+                    pixelate = c.Avatar?.Pixelate ?? false,
+                    idle = c.Avatar?.IdleImageFile ?? "",
+                    speaking = c.Avatar?.SpeakingImageFile ?? "",
+                    blink = c.Avatar?.BlinkImageFile ?? "",
+                    engine = c.TtsConfig?.Engine ?? TtsEngineKinds.Edge,
+                    baseUrl = c.TtsConfig?.BaseUrl ?? "",
+                    model = c.TtsConfig?.Model ?? "",
+                    voice = c.TtsConfig?.Voice ?? "",
+                    refAudio = c.TtsConfig?.RefAudioPath ?? "",
+                    promptText = c.TtsConfig?.PromptText ?? "",
+                    promptLang = c.TtsConfig?.PromptLang ?? "zh",
+                    textLang = c.TtsConfig?.TextLang ?? "auto",
+                    speed = c.TtsConfig?.Speed ?? 1.0
+                })
         });
 
     /// <summary>
@@ -2945,13 +2997,26 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
             return;
 
         ClearVoicePreviewStatus();
+        var isExternalPreview = SelectedCharacter is { IsCustom: true } &&
+            TtsEngineKinds.IsExternal(CharacterTtsEngine) &&
+            _tts is TtsRouterService;
         try
         {
             IsPreviewingVoice = true;
             // 短预算取消透传进 SynthesizeAsync（内部链接令牌），最坏不占 Edge WS 锁长挂
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token);
-            cts.CancelAfter(TimeSpan.FromSeconds(20));
-            var audio = await _tts.SynthesizeAsync(GetVoicePreviewText(voice.Id), voice.Id, "neutral", cts.Token);
+            cts.CancelAfter(TimeSpan.FromSeconds(25));
+            byte[] audio;
+            if (isExternalPreview &&
+                SelectedCharacter is { IsCustom: true } customChar &&
+                _tts is TtsRouterService router)
+            {
+                audio = await router.SynthesizeAsync(BuildDraftPreviewRequest(customChar, voice), cts.Token);
+            }
+            else
+            {
+                audio = await _tts.SynthesizeAsync(GetVoicePreviewText(voice.Id), voice.Id, "neutral", cts.Token);
+            }
             if (audio.Length <= 0)
             {
                 SetVoicePreviewStatus(() => AppLanguage.T(
@@ -2985,6 +3050,16 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
             SetVoicePreviewStatus(() => AppLanguage.T(
                 "试听超时或已取消，请稍后重试。",
                 "Preview timed out or was canceled; try again later."));
+        }
+        catch (InvalidOperationException ex) when (isExternalPreview)
+        {
+            var detail = ex.Message;
+            SetVoicePreviewStatus(() => AppLanguage.T($"试听失败：{detail}", $"Preview failed: {detail}"));
+        }
+        catch (System.Net.Http.HttpRequestException ex) when (isExternalPreview)
+        {
+            var status = ex.StatusCode.HasValue ? $"HTTP {(int)ex.StatusCode.Value}" : ex.Message;
+            SetVoicePreviewStatus(() => AppLanguage.T($"试听失败：{status}", $"Preview failed: {status}"));
         }
         catch (Exception ex)
         {
@@ -3612,10 +3687,13 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
             }
 
             Directory.CreateDirectory(_settingsDir);
-            var selectedCharacterIdToWrite = NormalizeCharacterId(
+            if (committedCharacter is { IsCustom: true })
+                await CommitCustomCharacterDraftAsync(committedCharacter);
+
+            var selectedCharacterIdToWrite = NormalizeCharacterIdForInstance(
                 committedCharacter != null ? committedCharacter.Id : SelectedCharacterId);
             var overridesSnapshot = new Dictionary<string, (string VoiceId, string Personality)>(_overrides);
-            if (committedCharacter != null && committedVoice != null)
+            if (committedCharacter != null && !committedCharacter.IsCustom && committedVoice != null)
                 overridesSnapshot[committedCharacter.Id] = (committedVoice.Id, committedPersonality);
 
             var overridesJson = new Dictionary<string, object>();
@@ -3647,6 +3725,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                 llm_profiles = profilesToWrite,
                 llm_preset_profiles = presetProfilesToWrite,
                 tts_enabled = TtsEnabled,
+                external_tts_fallback_to_edge = ExternalTtsFallbackToEdge,
                 theme_mode = ThemeModes.Normalize(SelectedThemeMode),
                 is_dark_mode = IsDarkMode,
                 enable_starfield = EnableStarfield,
@@ -3725,7 +3804,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
             {
                 selectedCharacterChanged = !string.Equals(SelectedCharacterId, selectedCharacterIdToWrite, StringComparison.OrdinalIgnoreCase);
                 SelectedCharacterId = selectedCharacterIdToWrite;
-                if (committedVoice != null)
+                if (!committedCharacter.IsCustom && committedVoice != null)
                     _overrides[committedCharacter.Id] = (committedVoice.Id, committedPersonality);
             }
 
@@ -3904,6 +3983,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
             fetchCts.Dispose();
         }
         _selectedCharacterSub.Dispose();
+        DisposeCustomCharacters();
         _selectedYtdlpBrowserSub.Dispose();
         _openSubsonicQualitySub.Dispose();
         _musicSourcePolicySub.Dispose();

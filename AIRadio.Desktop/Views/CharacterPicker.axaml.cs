@@ -92,7 +92,8 @@ public partial class CharacterPicker : UserControl
             if (!btn.Classes.Contains("dj-card") || btn.CommandParameter is not CharacterProfile profile)
                 continue;
 
-            var brush = CharacterAccentConverter.GetAccentBrush(profile.Id, isLight);
+            var accentLookup = string.IsNullOrWhiteSpace(profile.AccentKey) ? profile.Id : profile.AccentKey;
+            var brush = CharacterAccentConverter.GetAccentBrush(accentLookup, isLight);
             foreach (var title in btn.GetVisualDescendants().OfType<TextBlock>())
             {
                 if (title.Classes.Contains("dj-card-name"))

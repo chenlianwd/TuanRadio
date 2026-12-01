@@ -100,7 +100,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     public WeatherViewModel WeatherVM { get; }
     public LyricsViewModel LyricsVM { get; }
 
-    public List<CharacterProfile> Characters => SettingsVM.Characters;
+    public System.Collections.ObjectModel.ObservableCollection<CharacterProfile> Characters => SettingsVM.Characters;
 
     public event Action<string, string>? DjVisualCue; // expression, motion
 
@@ -323,6 +323,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
                 SettingsVM.IsJamendoExpanded = false;
                 SettingsVM.IsSoundCloudExpanded = false;
                 SettingsVM.IsYtdlpExpanded = false;
+                SettingsVM.IsMultiFrameAvatarExpanded = false;
             });
 
         // 搜索已独立成浮层：曲库打开时若 TabIndex 仍停在旧搜索页签 2（例如刚执行过 SearchAsync），自动复位到播放列表
@@ -658,7 +659,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         // Re-apply (and switch if changed in Settings) character when settings are saved
         _characterSettingsHandler = () =>
         {
-            var target = Characters.Find(c =>
+            var target = Characters.FirstOrDefault(c =>
                 string.Equals(c.Id, SettingsVM.SelectedCharacterId, StringComparison.OrdinalIgnoreCase))
                 ?? SelectedCharacter;
             SwitchCharacter(target);
@@ -1533,7 +1534,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         }
 
         // Apply per-character overrides from settings if available
-        var ov = SettingsVM.GetOverride(character.Id);
+        var ov = character.IsCustom ? null : SettingsVM.GetOverride(character.Id);
         var voiceId = ov?.VoiceId ?? character.VoiceId;
         var personality = ov?.Personality ?? character.PersonalityPrompt;
 
@@ -1545,7 +1546,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             VoiceId = voiceId,
             TtsEnabled = SettingsVM.TtsEnabled,
             SystemPrompt = personality,
-            Language = SettingsVM.SelectedLanguage
+            Language = SettingsVM.SelectedLanguage,
+            TtsConfig = character.IsCustom ? character.TtsConfig?.Clone() : null
         });
 
         Log.Information("Switched to character: {Name} (voice: {Voice})", character.DisplayName, voiceId);
@@ -1622,7 +1624,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         IsCompactMode = SettingsVM.StartInCompactMode;
         IsLyricsMode = SettingsVM.ShowLyricsInStage;
         // Apply initial character (restore persisted selection, fallback to default Lumen)
-        var restoredCharacter = Characters.Find(c =>
+        var restoredCharacter = Characters.FirstOrDefault(c =>
             string.Equals(c.Id, SettingsVM.SelectedCharacterId, StringComparison.OrdinalIgnoreCase))
             ?? Characters[0];
         SwitchCharacter(restoredCharacter);

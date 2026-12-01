@@ -2,6 +2,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:AIRadio.Desktop.ViewModels"
              xmlns:services="using:AIRadio.Desktop.Services"
+             xmlns:local="using:AIRadio.Desktop.Views"
              xmlns:conv="using:AIRadio.Desktop.Converters"
              x:Class="AIRadio.Desktop.Views.SettingsView"
              x:DataType="vm:SettingsViewModel">
@@ -527,15 +528,232 @@
                     <!-- 页 2：主播与语音 -->
                     <StackPanel x:Name="PageHost" Spacing="16" IsVisible="{Binding TabIndex, Converter={StaticResource TabVisibleConverter}, ConverterParameter=2}">
                         <StackPanel Spacing="8">
-                            <TextBlock Text="{DynamicResource S_CharSettings}" FontWeight="700" Foreground="{DynamicResource C_FFFFFFFF}" FontSize="13"/>
+                            <Grid ColumnDefinitions="*,Auto">
+                                <TextBlock Grid.Column="0" Text="{DynamicResource S_CharSettings}" FontWeight="700"
+                                           Foreground="{DynamicResource C_FFFFFFFF}" FontSize="13" VerticalAlignment="Center"/>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                                    <Button x:Name="CreateCustomCharacterButton"
+                                            Command="{Binding CreateCustomCharacterCommand}"
+                                            Content="{DynamicResource S_CustomCharNew}"
+                                            Padding="10,4" FontSize="11"/>
+                                    <Button x:Name="ImportCharacterCardButton"
+                                            Click="OnImportCharacterCardClick"
+                                            Content="{DynamicResource S_CustomCharImport}"
+                                            Padding="10,4" FontSize="11"/>
+                                    <Button x:Name="ExportCharacterCardButton"
+                                            Click="OnExportCharacterCardClick"
+                                            Content="{DynamicResource S_CustomCharExport}"
+                                            Padding="10,4" FontSize="11"/>
+                                    <Button x:Name="DeleteCustomCharacterButton"
+                                            Command="{Binding DeleteCustomCharacterCommand}"
+                                            IsVisible="{Binding IsEditingCustomCharacter}"
+                                            Content="{DynamicResource S_CustomCharDelete}"
+                                            Padding="10,4" FontSize="11"/>
+                                </StackPanel>
+                            </Grid>
+
+                            <TextBlock x:Name="CharacterCardStatusText"
+                                       Text="{Binding CharacterCardStatus}"
+                                       IsVisible="{Binding HasCharacterCardStatus}"
+                                       Foreground="{DynamicResource C_FFFFC86B}"
+                                       FontSize="11" TextWrapping="Wrap"/>
 
                             <ComboBox SelectedItem="{Binding SelectedCharacter}"
                                       ItemsSource="{Binding Characters}"
                                       DisplayMemberBinding="{Binding DisplayName}"
                                       HorizontalAlignment="Stretch"/>
 
+                            <!-- 自定义主播资料与头像区 -->
+                            <Border x:Name="CustomCharacterEditorCard"
+                                    IsVisible="{Binding IsEditingCustomCharacter}"
+                                    Background="{DynamicResource C_11121620}"
+                                    BorderBrush="{DynamicResource C_333A3D4A}"
+                                    BorderThickness="1" CornerRadius="10" Padding="10" Margin="0,2,0,0">
+                                <StackPanel Spacing="10">
+                                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                                        <Border Grid.Column="0" Width="56" Height="56" CornerRadius="10"
+                                                ClipToBounds="True" VerticalAlignment="Top"
+                                                BorderBrush="{DynamicResource C_333A3D4A}" BorderThickness="1">
+                                            <local:DjPixelAvatarView x:Name="CustomAvatarPreview"
+                                                                     CharacterId="{Binding SelectedCharacter.Id}"
+                                                                     CustomImagePath="{Binding CustomAvatarIdlePath}"
+                                                                     SpeakingImagePath="{Binding CustomAvatarSpeakingPath}"
+                                                                     BlinkImagePath="{Binding CustomAvatarBlinkPath}"
+                                                                     PixelateCustomImage="{Binding CustomAvatarPixelate}"/>
+                                        </Border>
+                                        <StackPanel Grid.Column="1" Spacing="6">
+                                            <StackPanel Spacing="3">
+                                                <TextBlock Text="{DynamicResource S_CustomCharName}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11"/>
+                                                <TextBox x:Name="CustomCharacterNameBox"
+                                                         Text="{Binding CustomCharacterName, Mode=TwoWay}"
+                                                         Watermark="{DynamicResource S_CustomCharNameWatermark}"
+                                                         MaxLength="40" CornerRadius="6"/>
+                                            </StackPanel>
+                                            <StackPanel Spacing="3">
+                                                <TextBlock Text="{DynamicResource S_CustomCharDesc}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11"/>
+                                                <TextBox x:Name="CustomCharacterDescBox"
+                                                         Text="{Binding CustomCharacterDescription, Mode=TwoWay}"
+                                                         Watermark="{DynamicResource S_CustomCharDescWatermark}"
+                                                         MaxLength="120" CornerRadius="6"/>
+                                            </StackPanel>
+                                        </StackPanel>
+                                    </Grid>
+
+                                    <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
+                                        <StackPanel Grid.Column="0" Spacing="3">
+                                            <TextBlock Text="{DynamicResource S_CustomCharAccent}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11"/>
+                                            <ComboBox SelectedValue="{Binding CustomCharacterAccentKey}"
+                                                      ItemsSource="{Binding CharacterAccentOptions}"
+                                                      SelectedValueBinding="{Binding Id}"
+                                                      DisplayMemberBinding="{Binding DisplayName}"
+                                                      HorizontalAlignment="Stretch"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1" Spacing="3">
+                                            <TextBlock Text="{DynamicResource S_CustomAvatarTitle}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11"/>
+                                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                                <Button x:Name="ChooseIdleAvatarButton"
+                                                        Click="OnChooseIdleAvatarClick"
+                                                        Content="{DynamicResource S_CustomAvatarChoose}"
+                                                        Padding="10,5" FontSize="11"/>
+                                                <Button Command="{Binding ClearCustomAvatarCommand}"
+                                                        CommandParameter="idle"
+                                                        IsVisible="{Binding HasCustomAvatarIdle}"
+                                                        Content="{DynamicResource S_CustomAvatarClear}"
+                                                        Padding="8,5" FontSize="11"/>
+                                            </StackPanel>
+                                        </StackPanel>
+                                    </Grid>
+
+                                    <StackPanel Spacing="2">
+                                        <Grid ColumnDefinitions="*,Auto">
+                                            <TextBlock Grid.Column="0" Text="{DynamicResource S_CustomAvatarPixelate}"
+                                                       Foreground="{DynamicResource C_FFB3B3B3}" FontSize="12"
+                                                       VerticalAlignment="Center"/>
+                                            <ToggleSwitch Grid.Column="1" x:Name="CustomAvatarPixelateToggle"
+                                                          IsChecked="{Binding CustomAvatarPixelate, Mode=TwoWay}"
+                                                          OnContent="{DynamicResource S_On}" OffContent="{DynamicResource S_Off}"/>
+                                        </Grid>
+                                        <TextBlock Text="{DynamicResource S_CustomAvatarPixelateHint}"
+                                                   Foreground="{DynamicResource C_FF666666}" FontSize="10" TextWrapping="Wrap"/>
+                                        <TextBlock Text="{Binding CustomAvatarSummary}"
+                                                   Foreground="{DynamicResource C_FF9B9BA8}" FontSize="11" TextWrapping="Wrap"/>
+                                    </StackPanel>
+
+                                    <Expander x:Name="MultiFrameAvatarExpander" HorizontalAlignment="Stretch"
+                                              IsExpanded="{Binding IsMultiFrameAvatarExpanded, Mode=TwoWay}"
+                                              Padding="8,6">
+                                        <Expander.Header>
+                                            <TextBlock Text="{DynamicResource S_CustomAvatarMultiFrame}" FontSize="11"
+                                                       Foreground="{DynamicResource C_FFB3B3B3}"/>
+                                        </Expander.Header>
+                                        <StackPanel Spacing="6" Margin="0,4,0,0">
+                                            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
+                                                <TextBlock Grid.Column="0" Text="{DynamicResource S_CustomAvatarSpeakingFrame}"
+                                                           Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11" VerticalAlignment="Center"/>
+                                                <Button Grid.Column="1" Click="OnChooseSpeakingAvatarClick"
+                                                        Content="{DynamicResource S_CustomAvatarChoose}" Padding="8,4" FontSize="11"/>
+                                                <Button Grid.Column="2" Command="{Binding ClearCustomAvatarCommand}"
+                                                        CommandParameter="speaking" IsVisible="{Binding HasCustomAvatarSpeaking}"
+                                                        Content="{DynamicResource S_CustomAvatarClear}" Padding="8,4" FontSize="11"/>
+                                            </Grid>
+                                            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
+                                                <TextBlock Grid.Column="0" Text="{DynamicResource S_CustomAvatarBlinkFrame}"
+                                                           Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11" VerticalAlignment="Center"/>
+                                                <Button Grid.Column="1" Click="OnChooseBlinkAvatarClick"
+                                                        Content="{DynamicResource S_CustomAvatarChoose}" Padding="8,4" FontSize="11"/>
+                                                <Button Grid.Column="2" Command="{Binding ClearCustomAvatarCommand}"
+                                                        CommandParameter="blink" IsVisible="{Binding HasCustomAvatarBlink}"
+                                                        Content="{DynamicResource S_CustomAvatarClear}" Padding="8,4" FontSize="11"/>
+                                            </Grid>
+                                        </StackPanel>
+                                    </Expander>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- 自定义主播外部 TTS 引擎配置 -->
+                            <StackPanel Spacing="6" IsVisible="{Binding IsEditingCustomCharacter}" Margin="0,2,0,0">
+                                <TextBlock Text="{DynamicResource S_TtsEngineLabel}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11"/>
+                                <ComboBox x:Name="CustomTtsEngineCombo"
+                                          SelectedValue="{Binding CharacterTtsEngine}"
+                                          ItemsSource="{Binding TtsEngineOptions}"
+                                          SelectedValueBinding="{Binding Id}"
+                                          DisplayMemberBinding="{Binding DisplayName}"
+                                          HorizontalAlignment="Stretch"/>
+
+                                <StackPanel Spacing="6" IsVisible="{Binding IsExternalTtsSelected}">
+                                    <StackPanel Spacing="3">
+                                        <TextBlock Text="{DynamicResource S_TtsBaseUrlLabel}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11"/>
+                                        <TextBox Text="{Binding CharacterTtsBaseUrl, Mode=TwoWay}"
+                                                 Watermark="{Binding CharacterTtsBaseUrlWatermark}"
+                                                 CornerRadius="6"/>
+                                    </StackPanel>
+
+                                    <StackPanel Spacing="3" IsVisible="{Binding IsOpenAiTtsSelected}">
+                                        <TextBlock Text="{DynamicResource S_TtsModelLabel}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11"/>
+                                        <TextBox Text="{Binding CharacterTtsModel, Mode=TwoWay}"
+                                                 Watermark="tts-1 / FunAudioLLM/CosyVoice2-0.5B"
+                                                 CornerRadius="6"/>
+                                    </StackPanel>
+
+                                    <StackPanel Spacing="3" IsVisible="{Binding !IsGptSovitsSelected}">
+                                        <TextBlock Text="{DynamicResource S_TtsVoiceOrRefLabel}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11"/>
+                                        <TextBox Text="{Binding CharacterTtsVoice, Mode=TwoWay}"
+                                                 Watermark="{Binding CharacterTtsVoiceWatermark}"
+                                                 CornerRadius="6"/>
+                                    </StackPanel>
+
+                                    <StackPanel Spacing="6" IsVisible="{Binding IsGptSovitsSelected}">
+                                        <StackPanel Spacing="3">
+                                            <TextBlock Text="{DynamicResource S_TtsRefAudioLabel}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11"/>
+                                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                                                <TextBox Grid.Column="0" Text="{Binding CharacterTtsRefAudioPath, Mode=TwoWay}"
+                                                         Watermark="D:\voices\character_ref.wav"
+                                                         CornerRadius="6"/>
+                                                <Button Grid.Column="1" Click="OnBrowseRefAudioClick"
+                                                        Content="{DynamicResource S_TtsBrowseFile}" Padding="10,5" FontSize="11"/>
+                                            </Grid>
+                                        </StackPanel>
+                                        <StackPanel Spacing="3">
+                                            <TextBlock Text="{DynamicResource S_TtsPromptTextLabel}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11"/>
+                                            <TextBox Text="{Binding CharacterTtsPromptText, Mode=TwoWay}"
+                                                     CornerRadius="6"/>
+                                        </StackPanel>
+                                        <Grid ColumnDefinitions="*,*,*" ColumnSpacing="8">
+                                            <StackPanel Grid.Column="0" Spacing="3">
+                                                <TextBlock Text="{DynamicResource S_TtsPromptLangLabel}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11"/>
+                                                <TextBox Text="{Binding CharacterTtsPromptLang, Mode=TwoWay}" Watermark="zh" CornerRadius="6"/>
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="1" Spacing="3">
+                                                <TextBlock Text="{DynamicResource S_TtsTextLangLabel}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11"/>
+                                                <TextBox Text="{Binding CharacterTtsTextLang, Mode=TwoWay}" Watermark="auto" CornerRadius="6"/>
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="2" Spacing="3">
+                                                <TextBlock Text="{DynamicResource S_TtsSpeedLabel}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11"/>
+                                                <TextBox Text="{Binding CharacterTtsSpeedText, Mode=TwoWay}" Watermark="1.0" CornerRadius="6"/>
+                                            </StackPanel>
+                                        </Grid>
+                                    </StackPanel>
+
+                                    <StackPanel Spacing="3" IsVisible="{Binding IsOpenAiTtsSelected}">
+                                        <TextBlock Text="{DynamicResource S_TtsSpeedLabel}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11"/>
+                                        <TextBox Text="{Binding CharacterTtsSpeedText, Mode=TwoWay}" Watermark="1.0" CornerRadius="6"/>
+                                    </StackPanel>
+
+                                    <StackPanel Spacing="3">
+                                        <TextBlock Text="{DynamicResource S_TtsApiKeyLabel}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11"/>
+                                        <TextBox Text="{Binding CharacterTtsApiKey, Mode=TwoWay}"
+                                                 PasswordChar="•" CornerRadius="6"/>
+                                    </StackPanel>
+                                </StackPanel>
+                            </StackPanel>
+
                             <StackPanel Spacing="4" Margin="0,4,0,0">
-                                <TextBlock Text="{DynamicResource S_Voice}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11"/>
+                                <TextBlock Text="{DynamicResource S_TtsEdgeBackupVoice}"
+                                           IsVisible="{Binding IsExternalTtsSelected}"
+                                           Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11"/>
+                                <TextBlock Text="{DynamicResource S_Voice}"
+                                           IsVisible="{Binding !IsExternalTtsSelected}"
+                                           Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11"/>
                                 <Grid ColumnDefinitions="*,Auto">
                                     <ComboBox Grid.Column="0" SelectedItem="{Binding CharacterVoice}"
                                               ItemsSource="{Binding Voices}"
@@ -555,7 +773,7 @@
                             <StackPanel Spacing="4">
                                 <TextBlock Text="{DynamicResource S_Personality}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11"/>
                                 <TextBox Text="{Binding CharacterPersonality, Mode=TwoWay}"
-                                         AcceptsReturn="True" Height="80" CornerRadius="8"
+                                         AcceptsReturn="True" Height="88" CornerRadius="8"
                                          TextWrapping="Wrap"/>
                             </StackPanel>
                         </StackPanel>
@@ -566,6 +784,12 @@
                                 <TextBlock Grid.Column="0" Text="{DynamicResource S_TtsLabel}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="12"
                                            VerticalAlignment="Center"/>
                                 <ToggleSwitch Grid.Column="1" IsChecked="{Binding TtsEnabled, Mode=TwoWay}"
+                                              OnContent="{DynamicResource S_On}" OffContent="{DynamicResource S_Off}"/>
+                            </Grid>
+                            <Grid ColumnDefinitions="*,Auto">
+                                <TextBlock Grid.Column="0" Text="{DynamicResource S_TtsFallbackToEdge}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="12"
+                                           VerticalAlignment="Center"/>
+                                <ToggleSwitch Grid.Column="1" IsChecked="{Binding ExternalTtsFallbackToEdge, Mode=TwoWay}"
                                               OnContent="{DynamicResource S_On}" OffContent="{DynamicResource S_Off}"/>
                             </Grid>
                             <Grid ColumnDefinitions="*,Auto">

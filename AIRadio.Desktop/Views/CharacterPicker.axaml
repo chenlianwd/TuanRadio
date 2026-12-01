@@ -51,44 +51,48 @@
             Width="452" HorizontalAlignment="Left" VerticalAlignment="Top"
             Margin="22,60,0,0" Background="{DynamicResource C_FC0E0E15}"
             BorderBrush="{DynamicResource C_667B7898}" BorderThickness="1" CornerRadius="12" Padding="10">
-        <ItemsControl x:Name="CharacterCardsItemsControl" ItemsSource="{Binding Characters}">
-            <ItemsControl.ItemsPanel>
-                <ItemsPanelTemplate>
-                    <UniformGrid Columns="2"/>
-                </ItemsPanelTemplate>
-            </ItemsControl.ItemsPanel>
-            <ItemsControl.ItemTemplate>
-                <DataTemplate DataType="models:CharacterProfile">
-                    <Button Classes="dj-card"
-                            ToolTip.Tip="{Binding Description}"
-                            AutomationProperties.Name="{Binding DisplayName}"
-                            Command="{Binding $parent[ItemsControl].((vm:MainWindowViewModel)DataContext).SelectCharacterCommand}"
-                            CommandParameter="{Binding}">
-                        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
-                            <Border Grid.Column="0" Width="38" Height="38" CornerRadius="8"
-                                    ClipToBounds="True"
-                                    BorderBrush="{DynamicResource C_333A3D4A}" BorderThickness="1">
-                                <local:DjPixelAvatarView CharacterId="{Binding Id}"/>
-                            </Border>
-                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
-                                <DockPanel LastChildFill="True">
-                                    <Ellipse DockPanel.Dock="Right" Classes="dj-selected-dot"
-                                             Width="7" Height="7" Fill="{DynamicResource AccentGreen}"
-                                             VerticalAlignment="Center" Margin="6,0,0,0"/>
-                                    <TextBlock Classes="dj-card-name"
-                                               Text="{Binding DisplayName}" FontSize="13" FontWeight="700"
-                                               Foreground="{Binding Converter={x:Static conv:CharacterAccentConverter.Instance}}"
+        <ScrollViewer MaxHeight="360"
+                      VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled">
+            <ItemsControl x:Name="CharacterCardsItemsControl" ItemsSource="{Binding Characters}">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <UniformGrid Columns="2"/>
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate DataType="models:CharacterProfile">
+                        <Button Classes="dj-card"
+                                ToolTip.Tip="{Binding Description}"
+                                AutomationProperties.Name="{Binding DisplayName}"
+                                Command="{Binding $parent[ItemsControl].((vm:MainWindowViewModel)DataContext).SelectCharacterCommand}"
+                                CommandParameter="{Binding}">
+                            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                                <Border Grid.Column="0" Width="38" Height="38" CornerRadius="8"
+                                        ClipToBounds="True"
+                                        BorderBrush="{DynamicResource C_333A3D4A}" BorderThickness="1">
+                                    <local:DjPixelAvatarView CharacterId="{Binding Id}"/>
+                                </Border>
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                    <DockPanel LastChildFill="True">
+                                        <Ellipse DockPanel.Dock="Right" Classes="dj-selected-dot"
+                                                 Width="7" Height="7" Fill="{DynamicResource AccentGreen}"
+                                                 VerticalAlignment="Center" Margin="6,0,0,0"/>
+                                        <TextBlock Classes="dj-card-name"
+                                                   Text="{Binding DisplayName}" FontSize="13" FontWeight="700"
+                                                   Foreground="{Binding Converter={x:Static conv:CharacterAccentConverter.Instance}}"
+                                                   TextTrimming="CharacterEllipsis"/>
+                                    </DockPanel>
+                                    <TextBlock Text="{Binding Description}" FontSize="11"
+                                               FontFamily="Microsoft YaHei UI"
+                                               Foreground="{DynamicResource C_FF9B9BA8}"
                                                TextTrimming="CharacterEllipsis"/>
-                                </DockPanel>
-                                <TextBlock Text="{Binding Description}" FontSize="11"
-                                           FontFamily="Microsoft YaHei UI"
-                                           Foreground="{DynamicResource C_FF9B9BA8}"
-                                           TextTrimming="CharacterEllipsis"/>
-                            </StackPanel>
-                        </Grid>
-                    </Button>
-                </DataTemplate>
-            </ItemsControl.ItemTemplate>
-        </ItemsControl>
+                                </StackPanel>
+                            </Grid>
+                        </Button>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </ScrollViewer>
     </Border>
 </UserControl>

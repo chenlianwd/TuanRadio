@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using AIRadio.Desktop.Models;
+using AIRadio.Desktop.Services;
 using Avalonia;
 using Avalonia.Data.Converters;
 using Avalonia.Media;
@@ -73,7 +74,9 @@ public class CharacterAccentConverter : IValueConverter
     }
 
     public static Color GetAccent(CharacterProfile? profile, bool isLight = false)
-        => GetAccentById(profile?.Id, isLight);
+        => profile != null && !string.IsNullOrWhiteSpace(profile.AccentKey)
+            ? GetAccentById(profile.AccentKey, isLight)
+            : GetAccentById(profile?.Id, isLight);
 
     public static Color GetAccentById(string? characterIdOrName, bool isLight = false)
     {
@@ -102,6 +105,7 @@ public class CharacterAccentConverter : IValueConverter
 
         var id = value switch
         {
+            CharacterProfile profile when !string.IsNullOrWhiteSpace(profile.AccentKey) => profile.AccentKey,
             CharacterProfile profile => profile.Id,
             string text => text,
             _ => null
@@ -126,7 +130,10 @@ public class CharacterAccentConverter : IValueConverter
         var preset = CharacterProfile.Presets.FirstOrDefault(p =>
             string.Equals(p.DisplayName, trimmed, StringComparison.OrdinalIgnoreCase) ||
             string.Equals(p.Id, trimmed, StringComparison.OrdinalIgnoreCase));
-        return preset?.Id;
+        if (preset != null)
+            return preset.Id;
+        var customAccent = CustomCharacterVisualRegistry.TryGetAccentKey(trimmed);
+        return customAccent != null && DarkAccents.ContainsKey(customAccent) ? customAccent : null;
     }
 
     public object? ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) => null;

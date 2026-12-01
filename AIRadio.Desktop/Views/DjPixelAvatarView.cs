@@ -1,21 +1,29 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using AIRadio.Desktop.Services;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
 using Avalonia.Media.Immutable;
 using Avalonia.Styling;
+using Avalonia.Threading;
 
 namespace AIRadio.Desktop.Views;
 
 /// <summary>
-/// 复古 16×16 像素风 AI DJ 头像控件（纯 Avalonia DrawingContext 自绘，零位图/WebView 依赖）。
-/// 支持 6 位预设主播差异化像素立绘 + 实时 4 档口型（0..3）+ 6 种情绪眉眼 + 自然眨眼 + 开麦耳机红灯，
+/// 复古 16×16 像素风 AI DJ 头像控件（纯 Avalonia DrawingContext 自绘，零 WebView 依赖）。
+/// 支持 6 位预设主播差异化像素立绘、自定义主播图片（原图写实 / 24×24 复古像素风开关 / 可选多帧张嘴与眨眼）、
+/// 实时 4 档口型（0..3）+ 6 种情绪眉眼 + 自然眨眼 + 开麦耳机红灯，
 /// 并随深浅主题自动切换演播室底板色，渲染热路径复用不可变画刷且按行合并同色像素块。
 /// </summary>
 public sealed class DjPixelAvatarView : Control
 {
     public const int GridSize = 16;
+    public const int CustomPixelGridSize = 24;
+    private const int MaxPixelatedLongEdge = 256;
+    private const int MaxCachedBitmaps = 64;
 
     public static readonly StyledProperty<string?> CharacterIdProperty =
         AvaloniaProperty.Register<DjPixelAvatarView, string?>(nameof(CharacterId), "haru");
@@ -32,6 +40,22 @@ public sealed class DjPixelAvatarView : Control
     public static readonly StyledProperty<bool> IsSpeakingProperty =
         AvaloniaProperty.Register<DjPixelAvatarView, bool>(nameof(IsSpeaking), false);
 
+    /// <summary>可选：直接指定待机头像路径（用于设置页未保存草稿实时预览）。</summary>
+    public static readonly StyledProperty<string?> CustomImagePathProperty =
+        AvaloniaProperty.Register<DjPixelAvatarView, string?>(nameof(CustomImagePath));
+
+    /// <summary>可选：直接指定张嘴帧路径（用于设置页草稿预览）。</summary>
+    public static readonly StyledProperty<string?> SpeakingImagePathProperty =
+        AvaloniaProperty.Register<DjPixelAvatarView, string?>(nameof(SpeakingImagePath));
+
+    /// <summary>可选：直接指定眨眼帧路径（用于设置页草稿预览）。</summary>
+    public static readonly StyledProperty<string?> BlinkImagePathProperty =
+        AvaloniaProperty.Register<DjPixelAvatarView, string?>(nameof(BlinkImagePath));
+
+    /// <summary>可选：直接指定自定义图片是否启用复古像素化（null 时跟随注册表配置）。</summary>
+    public static readonly StyledProperty<bool?> PixelateCustomImageProperty =
+        AvaloniaProperty.Register<DjPixelAvatarView, bool?>(nameof(PixelateCustomImage));
+
     private sealed class PixelCharacterSpec
     {
         public required string[] BaseRows { get; init; }
@@ -41,11 +65,22 @@ public sealed class DjPixelAvatarView : Control
         public bool IsFallbackMic { get; init; }
     }
 
+    private readonly record struct BitmapCacheKey(string Path, long LastWriteTicksUtc, bool Pixelate);
+
     private static readonly IReadOnlyDictionary<string, PixelCharacterSpec> Characters = BuildCharacters();
     private static readonly PixelCharacterSpec FallbackSpec = BuildFallbackSpec();
+    private static readonly object BitmapCacheGate = new();
+    private static readonly Dictionary<BitmapCacheKey, Bitmap?> BitmapCache = new();
+    private static readonly Queue<BitmapCacheKey> BitmapCacheOrder = new();
+    private static readonly ImmutableSolidColorBrush OnAirLedBrush = new(Color.Parse("#FFFF4545"));
+    private static readonly ImmutableSolidColorBrush OnAirLedHaloBrush = new(Color.Parse("#CC14141C"));
+    private static readonly ImmutableSolidColorBrush LevelBarTrackBrush = new(Color.Parse("#9914141C"));
+    private static readonly ImmutableSolidColorBrush LevelBarFillBrush = new(Color.Parse("#FF5CE1A6"));
+    private static readonly ImmutableSolidColorBrush LevelBarPeakBrush = new(Color.Parse("#FFFFC86B"));
 
     // 复用实例渲染缓冲，避免 30fps 口型说话期间每帧重复分配 16×16 矩阵
     private readonly char[,] _renderBuffer = new char[GridSize, GridSize];
+    private bool _subscribedRegistry;
 
     static DjPixelAvatarView()
     {
@@ -54,7 +89,11 @@ public sealed class DjPixelAvatarView : Control
             EmotionProperty,
             MouthOpenLevelProperty,
             IsBlinkingProperty,
-            IsSpeakingProperty);
+            IsSpeakingProperty,
+            CustomImagePathProperty,
+            SpeakingImagePathProperty,
+            BlinkImagePathProperty,
+            PixelateCustomImageProperty);
     }
 
     public DjPixelAvatarView()
@@ -92,7 +131,123 @@ public sealed class DjPixelAvatarView : Control
         set => SetValue(IsSpeakingProperty, value);
     }
 
+    public string? CustomImagePath
+    {
+        get => GetValue(CustomImagePathProperty);
+        set => SetValue(CustomImagePathProperty, value);
+    }
+
+    public string? SpeakingImagePath
+    {
+        get => GetValue(SpeakingImagePathProperty);
+        set => SetValue(SpeakingImagePathProperty, value);
+    }
+
+    public string? BlinkImagePath
+    {
+        get => GetValue(BlinkImagePathProperty);
+        set => SetValue(BlinkImagePathProperty, value);
+    }
+
+    public bool? PixelateCustomImage
+    {
+        get => GetValue(PixelateCustomImageProperty);
+        set => SetValue(PixelateCustomImageProperty, value);
+    }
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        if (!_subscribedRegistry)
+        {
+            CustomCharacterVisualRegistry.Changed += OnCustomVisualRegistryChanged;
+            _subscribedRegistry = true;
+        }
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnDetachedFromVisualTree(e);
+        if (_subscribedRegistry)
+        {
+            CustomCharacterVisualRegistry.Changed -= OnCustomVisualRegistryChanged;
+            _subscribedRegistry = false;
+        }
+    }
+
+    private void OnCustomVisualRegistryChanged()
+    {
+        if (Dispatcher.UIThread.CheckAccess())
+            InvalidateVisual();
+        else
+            Dispatcher.UIThread.Post(InvalidateVisual, DispatcherPriority.Render);
+    }
+
     private void OnThemeVariantChanged(object? sender, EventArgs e) => InvalidateVisual();
+
+    /// <summary>
+    /// 按口型档位与眨眼状态选择自定义多帧头像路径（张嘴帧优先于眨眼帧，缺失则回退待机帧）。
+    /// </summary>
+    internal static string? SelectCustomFramePath(
+        string? idlePath,
+        string? speakingPath,
+        string? blinkPath,
+        int mouthOpenLevel,
+        bool isBlinking)
+    {
+        if (mouthOpenLevel >= 1 && !string.IsNullOrWhiteSpace(speakingPath))
+            return speakingPath;
+        if (isBlinking && !string.IsNullOrWhiteSpace(blinkPath))
+            return blinkPath;
+        return string.IsNullOrWhiteSpace(idlePath) ? null : idlePath;
+    }
+
+    /// <summary>
+    /// 计算居中正方形裁切源区域，防止非 1:1 自定义图片拉伸变形。
+    /// </summary>
+    internal static Rect ComputeCenterSquareSourceRect(double width, double height)
+    {
+        if (width <= 0 || height <= 0)
+            return new Rect(0, 0, 0, 0);
+        var side = Math.Min(width, height);
+        return new Rect((width - side) / 2.0, (height - side) / 2.0, side, side);
+    }
+
+    /// <summary>
+    /// 计算保持原图宽高比的像素化降采样尺寸：将短边缩放到 targetShortEdge（默认 24px），
+    /// 长边等比缩放并封顶，配合居中正方形裁切确保非 1:1 图片像素化后不拉伸变形。
+    /// </summary>
+    internal static PixelSize ComputePixelatedSize(int sourceWidth, int sourceHeight, int targetShortEdge = CustomPixelGridSize)
+    {
+        var w = Math.Max(1, sourceWidth);
+        var h = Math.Max(1, sourceHeight);
+        var shortEdge = Math.Max(1, targetShortEdge);
+
+        if (w == h)
+            return new PixelSize(shortEdge, shortEdge);
+
+        if (w < h)
+        {
+            var scaledHeight = Math.Clamp((int)Math.Round((double)h * shortEdge / w), shortEdge, MaxPixelatedLongEdge);
+            return new PixelSize(shortEdge, scaledHeight);
+        }
+
+        var scaledWidth = Math.Clamp((int)Math.Round((double)w * shortEdge / h), shortEdge, MaxPixelatedLongEdge);
+        return new PixelSize(scaledWidth, shortEdge);
+    }
+
+    internal static void ClearCustomBitmapCache()
+    {
+        lock (BitmapCacheGate)
+        {
+            foreach (var bmp in BitmapCache.Values)
+            {
+                try { bmp?.Dispose(); } catch { }
+            }
+            BitmapCache.Clear();
+            BitmapCacheOrder.Clear();
+        }
+    }
 
     /// <summary>
     /// 统一规范情绪与视觉表情名（兼容 DJService 情绪词与 DjVisualCue 表情词）。
@@ -406,6 +561,9 @@ public sealed class DjPixelAvatarView : Control
         if (Bounds.Width <= 0 || Bounds.Height <= 0)
             return;
 
+        if (TryRenderCustomAvatar(context))
+            return;
+
         var spec = ResolveSpec(CharacterId);
         FillPixelGrid(_renderBuffer, spec, Emotion, MouthOpenLevel, IsBlinking, IsSpeaking);
         var grid = _renderBuffer;
@@ -444,6 +602,145 @@ public sealed class DjPixelAvatarView : Control
                 var pw = offsetX + x * cell - px;
                 context.DrawRectangle(brush, null, new Rect(px, py, pw, ph));
             }
+        }
+    }
+
+    private bool TryRenderCustomAvatar(DrawingContext context)
+    {
+        string? idlePath = CustomImagePath;
+        string? speakingPath = SpeakingImagePath;
+        string? blinkPath = BlinkImagePath;
+        bool pixelate = PixelateCustomImage ?? false;
+
+        if (string.IsNullOrWhiteSpace(idlePath) &&
+            CustomCharacterVisualRegistry.TryGet(CharacterId, out var info))
+        {
+            idlePath = info.IdleImagePath;
+            speakingPath = info.SpeakingImagePath;
+            blinkPath = info.BlinkImagePath;
+            pixelate = PixelateCustomImage ?? info.Pixelate;
+        }
+
+        var selectedPath = SelectCustomFramePath(idlePath, speakingPath, blinkPath, MouthOpenLevel, IsBlinking);
+        if (string.IsNullOrWhiteSpace(selectedPath))
+            return false;
+
+        var bitmap = LoadCachedBitmap(selectedPath, pixelate);
+        if (bitmap == null)
+            return false;
+
+        var destRect = new Rect(0, 0, Bounds.Width, Bounds.Height);
+        var srcRect = ComputeCenterSquareSourceRect(bitmap.Size.Width, bitmap.Size.Height);
+        if (srcRect.Width <= 0 || srcRect.Height <= 0)
+            return false;
+
+        var mode = pixelate ? BitmapInterpolationMode.None : BitmapInterpolationMode.HighQuality;
+        using (context.PushRenderOptions(new RenderOptions { BitmapInterpolationMode = mode }))
+        {
+            context.DrawImage(bitmap, srcRect, destRect);
+        }
+
+        if (IsSpeaking)
+            DrawCustomSpeakingOverlay(context, destRect, MouthOpenLevel);
+
+        return true;
+    }
+
+    private static void DrawCustomSpeakingOverlay(DrawingContext context, Rect destRect, int mouthLevel)
+    {
+        var minSide = Math.Min(destRect.Width, destRect.Height);
+        if (minSide < 14)
+            return;
+
+        // 右上角演播室 ON-AIR 红灯提示点
+        var ledRadius = Math.Clamp(minSide * 0.085, 2.0, 4.0);
+        var margin = Math.Clamp(minSide * 0.14, 3.0, 6.0);
+        var ledCenter = new Point(destRect.Right - margin, destRect.Top + margin);
+        context.DrawEllipse(OnAirLedHaloBrush, null, ledCenter, ledRadius + 1.2, ledRadius + 1.2);
+        context.DrawEllipse(OnAirLedBrush, null, ledCenter, ledRadius, ledRadius);
+
+        // 底部迷你电平律动条：即使单张静态头像也能直观感知说话起伏
+        var level = Math.Clamp(mouthLevel, 0, 3);
+        if (level > 0)
+        {
+            var barHeight = Math.Clamp(minSide * 0.09, 2.0, 3.5);
+            var barWidth = destRect.Width * 0.68;
+            var barX = (destRect.Width - barWidth) / 2.0;
+            var barY = destRect.Bottom - barHeight - Math.Clamp(minSide * 0.07, 2.0, 3.5);
+            context.DrawRectangle(LevelBarTrackBrush, null, new Rect(barX, barY, barWidth, barHeight));
+            var ratio = level switch { 1 => 0.36, 2 => 0.68, _ => 1.0 };
+            var fillWidth = barWidth * ratio;
+            var fillBrush = level >= 3 ? LevelBarPeakBrush : LevelBarFillBrush;
+            context.DrawRectangle(fillBrush, null, new Rect(barX + (barWidth - fillWidth) / 2.0, barY, fillWidth, barHeight));
+        }
+    }
+
+    private static Bitmap? LoadCachedBitmap(string path, bool pixelate)
+    {
+        try
+        {
+            if (!File.Exists(path))
+                return null;
+
+            var ticks = File.GetLastWriteTimeUtc(path).Ticks;
+            var key = new BitmapCacheKey(path, ticks, pixelate);
+
+            lock (BitmapCacheGate)
+            {
+                if (BitmapCache.TryGetValue(key, out var cached))
+                    return cached;
+            }
+
+            var bytes = File.ReadAllBytes(path);
+            Bitmap? decoded;
+            using (var ms = new MemoryStream(bytes, writable: false))
+            {
+                decoded = new Bitmap(ms);
+            }
+
+            Bitmap result = decoded;
+            if (pixelate)
+            {
+                try
+                {
+                    var targetSize = ComputePixelatedSize(decoded.PixelSize.Width, decoded.PixelSize.Height);
+                    var pixelated = decoded.CreateScaledBitmap(
+                        targetSize,
+                        BitmapInterpolationMode.MediumQuality);
+                    decoded.Dispose();
+                    result = pixelated;
+                }
+                catch
+                {
+                    result = decoded;
+                }
+            }
+
+            lock (BitmapCacheGate)
+            {
+                if (BitmapCache.TryGetValue(key, out var raceCached))
+                {
+                    result.Dispose();
+                    return raceCached;
+                }
+
+                BitmapCache[key] = result;
+                BitmapCacheOrder.Enqueue(key);
+                while (BitmapCacheOrder.Count > MaxCachedBitmaps)
+                {
+                    var oldest = BitmapCacheOrder.Dequeue();
+                    if (BitmapCache.Remove(oldest, out var evicted))
+                    {
+                        try { evicted?.Dispose(); } catch { }
+                    }
+                }
+            }
+
+            return result;
+        }
+        catch
+        {
+            return null;
         }
     }
 

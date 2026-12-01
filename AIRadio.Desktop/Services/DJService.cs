@@ -1508,9 +1508,26 @@ Requirements:
         try
         {
             if (_tts == null) return Array.Empty<byte>();
+            var isSleep = _sceneMode == RadioSceneMode.Sleep;
             if (_tts is EdgeTtsService edgeTtsService)
-                edgeTtsService.IsSleepMode = _sceneMode == RadioSceneMode.Sleep;
+                edgeTtsService.IsSleepMode = isSleep;
+            else if (_tts is TtsRouterService routerService)
+                routerService.IsSleepMode = isSleep;
+
             var speechText = StripControlTags(text);
+            if (_tts is TtsRouterService router)
+            {
+                return await router.SynthesizeAsync(new TtsSynthesisRequest
+                {
+                    Text = speechText,
+                    VoiceId = _profile.VoiceId,
+                    Emotion = _currentEmotion,
+                    IsSleepMode = isSleep,
+                    CustomTts = _profile.TtsConfig,
+                    AllowFallbackToEdge = true
+                }, cancellationToken);
+            }
+
             return _tts is EdgeTtsService edgeTts
                 ? await edgeTts.SynthesizeAsync(
                     speechText,

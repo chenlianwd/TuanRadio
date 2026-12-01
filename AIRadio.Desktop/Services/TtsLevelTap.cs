@@ -24,9 +24,13 @@ internal sealed class TtsLevelTap : IWaveProvider
     {
         var read = _source.Read(buffer, offset, count);
         var format = _source.WaveFormat;
-        var peak = format.Encoding == WaveFormatEncoding.Pcm && format.BitsPerSample == 16
-            ? ComputePeak(buffer, offset, read)
-            : 0f;
+        var peak = format.Encoding switch
+        {
+            WaveFormatEncoding.Pcm when format.BitsPerSample == 16 => ComputePeak(buffer, offset, read),
+            WaveFormatEncoding.Pcm when format.BitsPerSample == 24 => Compute24BitPeak(buffer, offset, read),
+            WaveFormatEncoding.IeeeFloat when format.BitsPerSample == 32 => ComputeFloatPeak(buffer, offset, read),
+            _ => 0f
+        };
         _onPeak(peak);
         return read;
     }
@@ -39,6 +43,35 @@ internal sealed class TtsLevelTap : IWaveProvider
         for (var i = 0; i < samples; i++)
         {
             var magnitude = Math.Abs(BitConverter.ToInt16(buffer, offset + i * 2)) / 32768f;
+            if (magnitude > peak) peak = magnitude;
+        }
+        return peak;
+    }
+
+    internal static float Compute24BitPeak(byte[] buffer, int offset, int bytes)
+    {
+        var samples = bytes / 3;
+        float peak = 0;
+        for (var i = 0; i < samples; i++)
+        {
+            var idx = offset + i * 3;
+            int value = buffer[idx] | (buffer[idx + 1] << 8) | ((sbyte)buffer[idx + 2] << 16);
+            var magnitude = Math.Abs(value) / 8388608f;
+            if (magnitude > peak) peak = magnitude;
+        }
+        return peak;
+    }
+
+    internal static float ComputeFloatPeak(byte[] buffer, int offset, int bytes)
+    {
+        var samples = bytes / 4;
+        float peak = 0;
+        for (var i = 0; i < samples; i++)
+        {
+            var sample = BitConverter.ToSingle(buffer, offset + i * 4);
+            if (!float.IsFinite(sample))
+                continue;
+            var magnitude = Math.Min(1f, Math.Abs(sample));
             if (magnitude > peak) peak = magnitude;
         }
         return peak;

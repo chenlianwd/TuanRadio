@@ -408,6 +408,8 @@ public class DJProfile
     public bool TtsEnabled { get; set; } = true;
     public string SystemPrompt { get; set; } = string.Empty;
     public string Language { get; set; } = "zh";
+    /// <summary>可选的主播专属外部 TTS 配置；为空或 Engine=="edge" 时走默认 Edge TTS。</summary>
+    public CharacterTtsConfig? TtsConfig { get; set; }
 }
 
 public class DJScript
@@ -421,13 +423,26 @@ public class DJScript
 
 public class CharacterProfile : INotifyPropertyChanged
 {
+    private string _displayName = "";
     private string _description = "";
     private string _personalityPrompt = "";
+    private string _accentKey = "";
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
     public string Id { get; set; } = "";
-    public string DisplayName { get; set; } = "";
+
+    public string DisplayName
+    {
+        get => _displayName;
+        set
+        {
+            if (string.Equals(_displayName, value, StringComparison.Ordinal))
+                return;
+            _displayName = value;
+            OnPropertyChanged();
+        }
+    }
 
     public string Description
     {
@@ -454,6 +469,31 @@ public class CharacterProfile : INotifyPropertyChanged
             OnPropertyChanged();
         }
     }
+
+    /// <summary>是否为本地自定义主播（内置 6 位预设为 false，不可删除）。</summary>
+    public bool IsCustom { get; set; }
+
+    /// <summary>
+    /// 专属识别色键（复用经 WCAG 预检的 6 档预设色键：haru/hiyori/mao/mark/natori/ren）。
+    /// 空值时对内置主播按 Id 映射，对自定义主播默认 haru。
+    /// </summary>
+    public string AccentKey
+    {
+        get => _accentKey;
+        set
+        {
+            if (string.Equals(_accentKey, value, StringComparison.Ordinal))
+                return;
+            _accentKey = value;
+            OnPropertyChanged();
+        }
+    }
+
+    /// <summary>自定义头像与像素化配置（null 表示使用内置像素立绘或默认麦克风）。</summary>
+    public CharacterAvatarConfig? Avatar { get; set; }
+
+    /// <summary>主播绑定的外部 TTS 引擎配置（null 或 Engine==edge 走默认 Edge TTS）。</summary>
+    public CharacterTtsConfig? TtsConfig { get; set; }
 
     internal string DescriptionZh { get; set; } = "";
     internal string DescriptionEn { get; set; } = "";
@@ -547,6 +587,8 @@ public class CharacterProfile : INotifyPropertyChanged
 
     public void RefreshLocalizedText()
     {
+        if (IsCustom)
+            return;
         Description = AppLanguage.T(DescriptionZh, DescriptionEn);
         PersonalityPrompt = AppLanguage.T(PersonalityPromptZh, PersonalityPromptEn);
     }
@@ -555,14 +597,18 @@ public class CharacterProfile : INotifyPropertyChanged
     {
         Id = Id,
         DisplayName = DisplayName,
-        Description = AppLanguage.T(DescriptionZh, DescriptionEn),
+        Description = IsCustom ? Description : AppLanguage.T(DescriptionZh, DescriptionEn),
         DescriptionZh = DescriptionZh,
         DescriptionEn = DescriptionEn,
         VoiceId = VoiceId,
-        PersonalityPrompt = AppLanguage.T(PersonalityPromptZh, PersonalityPromptEn),
+        PersonalityPrompt = IsCustom ? PersonalityPrompt : AppLanguage.T(PersonalityPromptZh, PersonalityPromptEn),
         PersonalityPromptZh = PersonalityPromptZh,
         PersonalityPromptEn = PersonalityPromptEn,
-        LegacyPersonalityPrompts = LegacyPersonalityPrompts
+        LegacyPersonalityPrompts = LegacyPersonalityPrompts,
+        IsCustom = IsCustom,
+        AccentKey = AccentKey,
+        Avatar = Avatar?.Clone(),
+        TtsConfig = TtsConfig?.Clone()
     };
 
     public static List<CharacterProfile> CreatePresets() => Presets.Select(p => p.Clone()).ToList();

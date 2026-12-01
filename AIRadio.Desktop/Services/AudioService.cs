@@ -39,7 +39,7 @@ public class AudioService : IAudioService, IDisposable
     private readonly LibVLC _libVLC;
     private readonly MediaPlayer _player;
     private WaveOutEvent? _ttsOutput;
-    private MediaFoundationReader? _ttsReader;
+    private WaveStream? _ttsReader;
     private readonly IRadioSoundFxService _soundFxService;
     private readonly Subject<float[]> _spectrumSubject = new();
     private readonly Subject<Track?> _trackChangedSubject = new();
@@ -3045,20 +3045,69 @@ public class AudioService : IAudioService, IDisposable
         }
     }
 
+    internal static string DetectTtsAudioExtension(byte[] audioData)
+    {
+        if (audioData != null && audioData.Length >= 12)
+        {
+            if (audioData[0] == (byte)'R' && audioData[1] == (byte)'I' &&
+                audioData[2] == (byte)'F' && audioData[3] == (byte)'F' &&
+                audioData[8] == (byte)'W' && audioData[9] == (byte)'A' &&
+                audioData[10] == (byte)'V' && audioData[11] == (byte)'E')
+            {
+                return ".wav";
+            }
+
+            if (audioData[0] == (byte)'O' && audioData[1] == (byte)'g' &&
+                audioData[2] == (byte)'g' && audioData[3] == (byte)'S')
+            {
+                return ".ogg";
+            }
+
+            if (audioData[0] == (byte)'f' && audioData[1] == (byte)'L' &&
+                audioData[2] == (byte)'a' && audioData[3] == (byte)'C')
+            {
+                return ".flac";
+            }
+        }
+
+        return ".mp3";
+    }
+
     private string WriteTtsTempFile(byte[] audioData)
     {
-        var path = Path.Combine(Path.GetTempPath(), $"tts_{Guid.NewGuid():N}.mp3");
+        var ext = DetectTtsAudioExtension(audioData);
+        var path = Path.Combine(Path.GetTempPath(), $"tts_{Guid.NewGuid():N}{ext}");
         File.WriteAllBytes(path, audioData);
         return path;
     }
 
+    private static WaveStream CreateTtsReader(string filePath)
+    {
+        if (filePath.EndsWith(".wav", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                var wavReader = new WaveFileReader(filePath);
+                if (wavReader.WaveFormat.Encoding is WaveFormatEncoding.Pcm or WaveFormatEncoding.IeeeFloat)
+                    return wavReader;
+                wavReader.Dispose();
+            }
+            catch
+            {
+                // 压缩格式 WAV 回退给 MediaFoundationReader 解码
+            }
+        }
+
+        return new MediaFoundationReader(filePath);
+    }
+
     private void InitTtsPlayback(string filePath, int sessionId, string tempPath)
     {
-        MediaFoundationReader? reader = null;
+        WaveStream? reader = null;
         WaveOutEvent? output = null;
         try
         {
-            reader = new MediaFoundationReader(filePath);
+            reader = CreateTtsReader(filePath);
             // 播放链内嵌音量探针：徽章辉光跟随真实音量，不依赖系统 loopback（蓝牙 HFP 下频谱采不到数据）
             var tap = new TtsLevelTap(reader, level => TtsLevelChanged?.Invoke(level));
             output = new WaveOutEvent { DesiredLatency = 120 };
@@ -3088,7 +3137,7 @@ public class AudioService : IAudioService, IDisposable
             return;
 
         WaveOutEvent? output;
-        MediaFoundationReader? reader;
+        WaveStream? reader;
         lock (_ttsStateGate)
         {
             // StopTtsInternal detaches the handler and clears the active file.
@@ -3163,7 +3212,7 @@ public class AudioService : IAudioService, IDisposable
     private void StopTtsInternalCore(bool notifyState)
     {
         WaveOutEvent? output;
-        MediaFoundationReader? reader;
+        WaveStream? reader;
         string? ttsFile;
 
         lock (_ttsStateGate)
@@ -3190,7 +3239,7 @@ public class AudioService : IAudioService, IDisposable
 
     private static void DisposeTtsResources(
         WaveOutEvent? output,
-        MediaFoundationReader? reader,
+        WaveStream? reader,
         string? ttsFile)
     {
         try

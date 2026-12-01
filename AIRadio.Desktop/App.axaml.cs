@@ -288,7 +288,9 @@ public partial class App : Application
         services.AddSingleton(http);
         services.AddSingleton<IAudioService, AudioService>();
         services.AddSingleton<ILLMService, LLMService>();
-        services.AddSingleton<ITtsService, EdgeTtsService>();
+        services.AddSingleton<ITtsService>(sp => new TtsRouterService(
+            sp.GetRequiredService<System.Net.Http.HttpClient>(),
+            sp.GetRequiredService<ISecureStorage>()));
         services.AddSingleton<ISecureStorage, WindowsSecureStorage>();
         services.AddSingleton<MusicAccountStore>(sp =>
             new MusicAccountStore(sp.GetRequiredService<ISecureStorage>()));

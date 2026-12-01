@@ -54,4 +54,82 @@ public partial class SettingsView : UserControl
         }
         catch (Exception ex) { Serilog.Log.Warning(ex, "Could not save music source priority"); }
     }
+
+    private async void OnChooseIdleAvatarClick(object? sender, RoutedEventArgs e)
+        => await PickCustomAvatarAsync("idle");
+
+    private async void OnChooseSpeakingAvatarClick(object? sender, RoutedEventArgs e)
+        => await PickCustomAvatarAsync("speaking");
+
+    private async void OnChooseBlinkAvatarClick(object? sender, RoutedEventArgs e)
+        => await PickCustomAvatarAsync("blink");
+
+    private async System.Threading.Tasks.Task PickCustomAvatarAsync(string slot)
+    {
+        try
+        {
+            if (DataContext is not SettingsViewModel vm)
+                return;
+            var topLevel = TopLevel.GetTopLevel(this);
+            if (topLevel == null)
+                return;
+
+            var path = await FilePickerHelper.PickImageFileAsync(topLevel);
+            if (!string.IsNullOrWhiteSpace(path))
+                vm.ApplyCustomAvatarImage(slot, path);
+        }
+        catch (Exception ex) { Serilog.Log.Warning(ex, "Could not pick avatar image"); }
+    }
+
+    private async void OnBrowseRefAudioClick(object? sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (DataContext is not SettingsViewModel vm)
+                return;
+            var topLevel = TopLevel.GetTopLevel(this);
+            if (topLevel == null)
+                return;
+
+            var path = await FilePickerHelper.PickReferenceAudioFileAsync(topLevel);
+            if (!string.IsNullOrWhiteSpace(path))
+                vm.CharacterTtsRefAudioPath = path;
+        }
+        catch (Exception ex) { Serilog.Log.Warning(ex, "Could not pick TTS reference audio"); }
+    }
+
+    private async void OnImportCharacterCardClick(object? sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (DataContext is not SettingsViewModel vm)
+                return;
+            var topLevel = TopLevel.GetTopLevel(this);
+            if (topLevel == null)
+                return;
+
+            var path = await FilePickerHelper.PickCharacterCardToImportAsync(topLevel);
+            if (!string.IsNullOrWhiteSpace(path))
+                vm.ImportCharacterCard(path);
+        }
+        catch (Exception ex) { Serilog.Log.Warning(ex, "Could not import character card"); }
+    }
+
+    private async void OnExportCharacterCardClick(object? sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (DataContext is not SettingsViewModel vm)
+                return;
+            var topLevel = TopLevel.GetTopLevel(this);
+            if (topLevel == null)
+                return;
+
+            var suggested = vm.SelectedCharacter?.DisplayName ?? "custom-dj";
+            var path = await FilePickerHelper.PickCharacterCardExportPathAsync(topLevel, suggested);
+            if (!string.IsNullOrWhiteSpace(path))
+                vm.ExportCharacterCard(path);
+        }
+        catch (Exception ex) { Serilog.Log.Warning(ex, "Could not export character card"); }
+    }
 }
