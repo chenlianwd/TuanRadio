@@ -23,16 +23,18 @@ public partial class MainWindow : Window, IDisposable
 
     private ViewModels.MainWindowViewModel? _activeVm;
     private Border? _avatarBorder;
-    private Grid? _avatarDisc;
+    private DjPixelAvatarView? _avatarPixelView;
     private Action<string, string>? _djVisualCueHandler;
     private Action<float>? _ttsLevelHandler;
     private IDisposable? _speakingSub;
-    private IDisposable? _playingSub;
-    private CancellationTokenSource? _glowCts;
-    private CancellationTokenSource? _spinCts;
+    private IDisposable? _emotionSub;
+    private IDisposable? _characterSub;
+    private IDisposable? _blinkClockSub;
+    private IDisposable? _closeConfirmSub;
+    private CancellationTokenSource? _mouthCts;
+    private CancellationTokenSource? _blinkCts;
     private volatile float _ttsTargetLevel;
-    private double _spinTargetDegreesPerSecond;
-    private float _glowCurrent;
+    private float _mouthSmoothed;
     private IDisposable? _compactModeSub;
     private IDisposable? _compactTopmostSub;
     private WindowBoundsSnapshot? _standardBounds;
@@ -56,7 +58,7 @@ public partial class MainWindow : Window, IDisposable
         InitializeComponent();
         InputFocusRelease.Attach(this);
         _avatarBorder = this.FindControl<Border>("AvatarBorder");
-        _avatarDisc = this.FindControl<Grid>("AvatarDisc");
+        _avatarPixelView = this.FindControl<DjPixelAvatarView>("AvatarPixelView");
         Opened += OnOpenedScheduleTaskbarIconReassert;
         PropertyChanged += OnWindowVisualStateChanged;
 
@@ -72,10 +74,16 @@ public partial class MainWindow : Window, IDisposable
                     _compactTopmostSub = null;
                     _speakingSub?.Dispose();
                     _speakingSub = null;
-                    _playingSub?.Dispose();
-                    _playingSub = null;
-                    StopGlow();
-                    StopSpin(resetAngle: true);
+                    _emotionSub?.Dispose();
+                    _emotionSub = null;
+                    _characterSub?.Dispose();
+                    _characterSub = null;
+                    _blinkClockSub?.Dispose();
+                    _blinkClockSub = null;
+                    _closeConfirmSub?.Dispose();
+                    _closeConfirmSub = null;
+                    StopSpeechMouthLoop();
+                    StopBlink();
                     if (_djVisualCueHandler != null)
                     {
                         _activeVm.ChatVM.DjVisualCue -= _djVisualCueHandler;
@@ -98,12 +106,39 @@ public partial class MainWindow : Window, IDisposable
                 _ttsLevelHandler = OnTtsLevelChanged;
                 vm.ChatVM.TtsLevelChanged += _ttsLevelHandler;
 
-                // 说话中徽章辉光随 TTS 播放链真实音量起伏；黑胶盘按 30°/s（说话）与 15°/s（播歌）无缝双速运转
+                // 说话中像素头像嘴型随 TTS 播放链真实音量实时开合；闲置期自然眨眼
                 _speakingSub = vm.ChatVM.WhenAnyValue(x => x.IsSpeaking)
                     .ObserveOn(RxApp.MainThreadScheduler)
                     .Subscribe(_ => UpdateAvatarVisualLoops());
 
-                _playingSub = vm.PlayerVM.WhenAnyValue(x => x.IsPlaying)
+                // 聊天/串场情绪同步驱动像素头像眉眼与表情
+                _emotionSub = vm.ChatVM.WhenAnyValue(x => x.DjEmotion)
+                    .ObserveOn(RxApp.MainThreadScheduler)
+                    .Subscribe(emotion => ApplyAvatarEmotion(emotion));
+
+                // 切换主播时重置表情与口型，避免上一位主播的残留状态落在新主播脸上
+                _characterSub = vm.WhenAnyValue(x => x.SelectedCharacter)
+                    .Skip(1)
+                    .ObserveOn(RxApp.MainThreadScheduler)
+                    .Subscribe(_ =>
+                    {
+                        StopBlink();
+                        if (_avatarPixelView != null)
+                        {
+                            _avatarPixelView.Emotion = "neutral";
+                            _avatarPixelView.MouthOpenLevel = 0;
+                        }
+                    });
+
+                // 复用 MainWindowViewModel 既有 1Hz 时钟触发自然眨眼（零额外常驻定时器，随 vm.Dispose 自动终止）
+                _blinkClockSub = vm.WhenAnyValue(x => x.Now)
+                    .Skip(1)
+                    .ObserveOn(RxApp.MainThreadScheduler)
+                    .Subscribe(now => MaybeTriggerNaturalBlink(now.Second));
+
+                // 关闭确认窗弹出时暂停像素动效、点击取消后对称恢复正在进行的说话口型
+                _closeConfirmSub = vm.WhenAnyValue(x => x.IsCloseConfirmOpen)
+                    .Skip(1)
                     .ObserveOn(RxApp.MainThreadScheduler)
                     .Subscribe(_ => UpdateAvatarVisualLoops());
 
@@ -221,6 +256,7 @@ public partial class MainWindow : Window, IDisposable
     // internal 供 headless 测试直驱（事件订阅接线由 DataContextChanged 建立，同 ClockStage.RouteStageTap 手法）
     internal async void OnDjVisualCue(string expression, string motion)
     {
+        ApplyAvatarEmotion(expression);
         if (_bouncing) return; // 串场/TTS 分段触发快于动画时长时避免多段 bounce 并发交错闪烁
         if (_avatarBorder is Border border)
         {
@@ -238,6 +274,13 @@ public partial class MainWindow : Window, IDisposable
                 _bouncing = false;
             }
         }
+    }
+
+    private void ApplyAvatarEmotion(string? emotion)
+    {
+        if (_avatarPixelView == null)
+            return;
+        _avatarPixelView.Emotion = DjPixelAvatarView.NormalizeEmotion(emotion);
     }
 
     public bool IsExplicitExit { get; set; }
@@ -286,6 +329,8 @@ public partial class MainWindow : Window, IDisposable
             vm.CloseDialogRemember = !prompted;
             vm.CloseOverlays();
             vm.IsCloseConfirmOpen = true;
+            StopSpeechMouthLoop();
+            StopBlink();
             return;
         }
 
@@ -298,12 +343,18 @@ public partial class MainWindow : Window, IDisposable
         base.OnClosed(e);
     }
 
-    // 播放线程调用：只写目标值，UI 侧由辉光循环轮询消费，不触碰控件
-    internal void OnTtsLevelChanged(float level) => _ttsTargetLevel = level;
+    // 播放线程调用：只写目标值，UI 侧由口型循环轮询消费，不触碰控件；非说话期忽略杂散峰值
+    internal void OnTtsLevelChanged(float level)
+    {
+        if (_activeVm?.ChatVM.IsSpeaking == true)
+            _ttsTargetLevel = Math.Clamp(level, 0f, 1f);
+    }
 
-    /// <summary>视觉活跃门控：窗口可见、未最小化且处于标准模式时才运转黑胶与辉光动效。</summary>
+    /// <summary>视觉活跃门控：窗口可见、未最小化、未弹出关闭确认且处于标准模式时才运转像素头像口型与眨眼动效。</summary>
     internal bool IsAvatarVisualActive
-        => IsVisible && WindowState != WindowState.Minimized && (_activeVm == null || !_activeVm.IsCompactMode);
+        => IsVisible
+           && WindowState != WindowState.Minimized
+           && (_activeVm == null || (!_activeVm.IsCompactMode && !_activeVm.IsCloseConfirmOpen && !_activeVm.IsDisposed));
 
     private void OnWindowVisualStateChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
     {
@@ -314,129 +365,120 @@ public partial class MainWindow : Window, IDisposable
     private void UpdateAvatarVisualLoops()
     {
         var speaking = _activeVm?.ChatVM.IsSpeaking ?? false;
-        var playing = _activeVm?.PlayerVM.IsPlaying ?? false;
         var visualActive = IsAvatarVisualActive;
 
-        // 1. TTS 音量辉光仅在说话且视觉活跃时运行
+        // 1. TTS 音量口型同步仅在说话且视觉活跃时运行
         if (speaking && visualActive)
-            StartGlow();
+            StartSpeechMouthLoop();
         else
-            StopGlow();
+            StopSpeechMouthLoop();
 
-        // 2. 黑胶单一角速度状态机：说话 30°/s、播歌 15°/s、空闲 0°/s；
-        //    从 30°/s 切回 15°/s 时无缝降速不跳零，仅彻底停转（targetSpeed == 0）时回正 Angle = 0；
-        //    隐藏/最小化/简洁模式仅暂停循环不回正，恢复可见后平滑续转。
-        var targetSpeed = speaking ? 30.0 : playing ? 15.0 : 0.0;
-        _spinTargetDegreesPerSecond = targetSpeed;
-
-        if (targetSpeed <= 0)
-        {
-            StopSpin(resetAngle: true);
-        }
-        else if (!visualActive)
-        {
-            StopSpin(resetAngle: false);
-        }
-        else
-        {
-            EnsureSpinRunning();
-        }
+        // 2. 隐藏/最小化/简洁模式立即收起进行中的单次眨眼
+        if (!visualActive)
+            StopBlink();
     }
 
-    private void StartGlow()
+    private void StartSpeechMouthLoop()
     {
-        if (_avatarBorder is not Border badge)
+        if (_avatarPixelView is not DjPixelAvatarView avatar)
             return;
-        if (_glowCts is { IsCancellationRequested: false })
+        if (_mouthCts is { IsCancellationRequested: false })
             return;
-        _glowCts?.Dispose();
-        _glowCts = new CancellationTokenSource();
-        _ = RunGlowAsync(badge, _glowCts.Token);
+        _mouthCts?.Dispose();
+        _mouthCts = new CancellationTokenSource();
+        _mouthSmoothed = 0f;
+        _ = RunSpeechMouthLoopAsync(avatar, _mouthCts.Token);
     }
 
-    private void StopGlow()
+    private void StopSpeechMouthLoop()
     {
-        _glowCts?.Cancel();
-        _glowCts?.Dispose();
-        _glowCts = null;
-        if (_avatarBorder is Border badge)
-            badge.Opacity = 1;
+        _mouthCts?.Cancel();
+        _mouthCts?.Dispose();
+        _mouthCts = null;
+        _ttsTargetLevel = 0f;
+        _mouthSmoothed = 0f;
+        if (_avatarPixelView is DjPixelAvatarView avatar)
+            avatar.MouthOpenLevel = 0;
     }
 
-    // 黑胶唱片旋转（电唱机隐喻）：
-    // 旋转挂在内层 AvatarDisc 的 RotateTransform 上，与外层徽章的辉光（Opacity）、
-    // 弹跳（TranslateTransform）各占各的通道互不干扰；按 _spinTargetDegreesPerSecond 双速平滑运转
-    private void EnsureSpinRunning()
-    {
-        if (_avatarDisc is not Grid disc || disc.RenderTransform is not RotateTransform spin)
-            return;
-        if (_spinCts is { IsCancellationRequested: false })
-            return;
-        _spinCts?.Dispose();
-        _spinCts = new CancellationTokenSource();
-        _ = RunSpinAsync(spin, _spinCts.Token);
-    }
-
-    private void StopSpin(bool resetAngle)
-    {
-        _spinCts?.Cancel();
-        _spinCts?.Dispose();
-        _spinCts = null;
-        // 停转回正：闲置态标签字母若停在任意角度会歪着，观感像缺陷
-        if (resetAngle && _avatarDisc is Grid { RenderTransform: RotateTransform spinAfter })
-            spinAfter.Angle = 0;
-    }
-
-    private async Task RunSpinAsync(RotateTransform spin, CancellationToken token)
+    // 说话期口型同步：目标取播放链实时峰值（γ=0.5 抬高轻声字音的可感对比），30fps
+    // 快速趋近并经四档滞回映射（0 闭 / 1 微张 / 2 半开 / 3 大张），句间停顿自然回落闭嘴
+    private async Task RunSpeechMouthLoopAsync(DjPixelAvatarView avatar, CancellationToken token)
     {
         try
         {
             while (!token.IsCancellationRequested)
             {
-                var speed = _spinTargetDegreesPerSecond;
-                if (speed > 0)
-                    spin.Angle = (spin.Angle + speed * 0.033) % 360;
+                if (!IsAvatarVisualActive || _activeVm?.ChatVM.IsSpeaking != true)
+                {
+                    StopSpeechMouthLoop();
+                    return;
+                }
+                var target = (float)Math.Sqrt(Math.Clamp(_ttsTargetLevel, 0f, 1f));
+                _mouthSmoothed += (target - _mouthSmoothed) * 0.45f;
+                var nextLevel = DjPixelAvatarView.ComputeMouthLevel(_mouthSmoothed, avatar.MouthOpenLevel);
+                if (avatar.MouthOpenLevel != nextLevel)
+                    avatar.MouthOpenLevel = nextLevel;
                 await Task.Delay(33, token);
             }
         }
         catch (OperationCanceledException)
         {
-            // 停止后的角度回正由 StopSpin 负责
+            // 停止说话的闭嘴复位由 StopSpeechMouthLoop 负责
         }
         catch (Exception ex)
         {
-            // 循环任务被丢弃（_ =）：非取消异常不捕获会成为 unobserved task exception
-            Serilog.Log.Debug(ex, "TTS disc spin loop failed");
+            Serilog.Log.Debug(ex, "TTS avatar lip-sync loop failed");
         }
     }
 
-    // 说话期徽章辉光：目标取播放链实时峰值（γ=0.5 抬高弱信号的可感对比），30fps
-    // 线性趋近——有声抬向 1、句间停顿落回 0.55 基线，徽章随 DJ 真实音量呼吸而非常亮
-    private async Task RunGlowAsync(Border badge, CancellationToken token)
+    // 非均匀秒表（间隔 4–6 秒），复用现有 1Hz 时钟秒针触发单次 130ms 自然眨眼，无常驻额外定时器
+    private static bool IsNaturalBlinkSecond(int second) => second is 3 or 8 or 14 or 19 or 24 or 30 or 35 or 41 or 46 or 52 or 57;
+
+    private void MaybeTriggerNaturalBlink(int second)
+    {
+        if (!IsNaturalBlinkSecond(second) || !IsAvatarVisualActive || _avatarPixelView is not DjPixelAvatarView avatar)
+            return;
+        if (_blinkCts is { IsCancellationRequested: false })
+            return;
+        _blinkCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _blinkCts = cts;
+        _ = RunSingleBlinkAsync(avatar, cts);
+    }
+
+    private async Task RunSingleBlinkAsync(DjPixelAvatarView avatar, CancellationTokenSource cts)
     {
         try
         {
-            while (!token.IsCancellationRequested)
-            {
-                var isLowGlowScene = (_activeVm?.IsSleepRadioMode ?? false) || (_activeVm?.IsFocusRadioMode ?? false);
-                var minOpacity = isLowGlowScene ? 0.35f : 0.55f;
-                var maxOpacity = isLowGlowScene ? 0.70f : 1.0f;
-                var target = (float)Math.Sqrt(_ttsTargetLevel);
-                _glowCurrent += (target - _glowCurrent) * 0.35f;
-                badge.Opacity = minOpacity + (maxOpacity - minOpacity) * Math.Clamp(_glowCurrent, 0f, 1f);
-                await Task.Delay(33, token);
-            }
+            avatar.IsBlinking = true;
+            await Task.Delay(130, cts.Token);
         }
         catch (OperationCanceledException)
         {
-            // 停止说话的透明度复位由 StopGlow 负责
         }
         catch (Exception ex)
         {
-            // 循环任务被丢弃（_ =）：非取消异常不捕获会成为 unobserved task exception
-            // 静默杀死辉光，至少留一条日志可查
-            Serilog.Log.Debug(ex, "TTS badge glow loop failed");
+            Serilog.Log.Debug(ex, "DJ avatar blink failed");
         }
+        finally
+        {
+            avatar.IsBlinking = false;
+            if (ReferenceEquals(_blinkCts, cts))
+            {
+                _blinkCts = null;
+                cts.Dispose();
+            }
+        }
+    }
+
+    private void StopBlink()
+    {
+        _blinkCts?.Cancel();
+        _blinkCts?.Dispose();
+        _blinkCts = null;
+        if (_avatarPixelView is DjPixelAvatarView avatar)
+            avatar.IsBlinking = false;
     }
 
     private void OnSleepTimerOptionClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
@@ -465,11 +507,14 @@ public partial class MainWindow : Window, IDisposable
         _compactModeSub?.Dispose();
         _compactTopmostSub?.Dispose();
         _speakingSub?.Dispose();
-        _playingSub?.Dispose();
+        _emotionSub?.Dispose();
+        _characterSub?.Dispose();
+        _blinkClockSub?.Dispose();
+        _closeConfirmSub?.Dispose();
         foreach (var timer in _iconReassertTimers) timer.Stop();
         _iconReassertTimers.Clear();
-        StopGlow();
-        StopSpin(resetAngle: false);
+        StopSpeechMouthLoop();
+        StopBlink();
         if (_activeVm != null)
         {
             if (_djVisualCueHandler != null)

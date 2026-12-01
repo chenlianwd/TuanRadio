@@ -340,6 +340,23 @@ public class ChatMessage : System.ComponentModel.INotifyPropertyChanged
     public DateTime Timestamp { get; set; } = DateTime.Now;
     /// <summary>发言主播实名（Assistant 消息入列时落快照）；空则回退通用标签。</summary>
     public string AuthorName { get; set; } = string.Empty;
+    /// <summary>发言主播稳定 ID（入列时落快照）；空时按 AuthorName 回查预设 ID，供像素头像与专属色渲染。</summary>
+    public string AuthorId { get; set; } = string.Empty;
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string ResolvedAuthorId
+    {
+        get
+        {
+            if (!string.IsNullOrWhiteSpace(AuthorId))
+                return AuthorId;
+            if (string.IsNullOrWhiteSpace(AuthorName))
+                return string.Empty;
+            var preset = CharacterProfile.Presets.FirstOrDefault(p =>
+                string.Equals(p.DisplayName, AuthorName, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(p.Id, AuthorName, StringComparison.OrdinalIgnoreCase));
+            return preset?.Id ?? string.Empty;
+        }
+    }
     public string SenderName => Role switch
     {
         MessageRole.User => AppLanguage.T("我", "Me"),
@@ -383,6 +400,7 @@ public enum PlaybackState
 
 public class DJProfile
 {
+    public string Id { get; set; } = string.Empty;
     public string Name { get; set; } = "小音";
     public string Description { get; set; } = "温暖、敏锐、会接住听众情绪的 AI 电台 DJ。";
     public string DefaultExpression { get; set; } = "idle";
@@ -527,13 +545,32 @@ public class CharacterProfile : INotifyPropertyChanged
         },
     };
 
+    public void RefreshLocalizedText()
+    {
+        Description = AppLanguage.T(DescriptionZh, DescriptionEn);
+        PersonalityPrompt = AppLanguage.T(PersonalityPromptZh, PersonalityPromptEn);
+    }
+
+    public CharacterProfile Clone() => new()
+    {
+        Id = Id,
+        DisplayName = DisplayName,
+        Description = AppLanguage.T(DescriptionZh, DescriptionEn),
+        DescriptionZh = DescriptionZh,
+        DescriptionEn = DescriptionEn,
+        VoiceId = VoiceId,
+        PersonalityPrompt = AppLanguage.T(PersonalityPromptZh, PersonalityPromptEn),
+        PersonalityPromptZh = PersonalityPromptZh,
+        PersonalityPromptEn = PersonalityPromptEn,
+        LegacyPersonalityPrompts = LegacyPersonalityPrompts
+    };
+
+    public static List<CharacterProfile> CreatePresets() => Presets.Select(p => p.Clone()).ToList();
+
     public static void RefreshLocalizedPresets()
     {
         foreach (var profile in Presets)
-        {
-            profile.Description = AppLanguage.T(profile.DescriptionZh, profile.DescriptionEn);
-            profile.PersonalityPrompt = AppLanguage.T(profile.PersonalityPromptZh, profile.PersonalityPromptEn);
-        }
+            profile.RefreshLocalizedText();
     }
 
     public static string LocalizeBuiltInPersonality(string value)

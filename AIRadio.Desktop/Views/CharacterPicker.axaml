@@ -2,33 +2,90 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:AIRadio.Desktop.ViewModels"
              xmlns:models="using:AIRadio.Desktop.Models"
+             xmlns:local="using:AIRadio.Desktop.Views"
              xmlns:conv="using:AIRadio.Desktop.Converters"
              x:Class="AIRadio.Desktop.Views.CharacterPicker"
              x:DataType="vm:MainWindowViewModel">
 
+    <UserControl.Styles>
+        <Style Selector="Button.dj-card">
+            <Setter Property="Background" Value="{DynamicResource C_11121620}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource C_333A3D4A}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="10"/>
+            <Setter Property="Padding" Value="10,8"/>
+            <Setter Property="Margin" Value="4"/>
+            <Setter Property="HorizontalAlignment" Value="Stretch"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        </Style>
+        <Style Selector="Button.dj-card:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource C_24212632}"/>
+        </Style>
+        <Style Selector="Button.dj-card.selected">
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentGreen}"/>
+            <Setter Property="BorderThickness" Value="1.5"/>
+        </Style>
+        <!-- Fluent Button 模板在悬停/按下时会覆写 PART_ContentPresenter 边框，显式锁住选中态 AccentGreen -->
+        <Style Selector="Button.dj-card.selected /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentGreen}"/>
+            <Setter Property="BorderThickness" Value="1.5"/>
+        </Style>
+        <Style Selector="Button.dj-card.selected:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentGreen}"/>
+            <Setter Property="BorderThickness" Value="1.5"/>
+        </Style>
+        <Style Selector="Button.dj-card.selected:pressed /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentGreen}"/>
+            <Setter Property="BorderThickness" Value="1.5"/>
+        </Style>
+        <Style Selector="Ellipse.dj-selected-dot">
+            <Setter Property="IsVisible" Value="False"/>
+        </Style>
+        <Style Selector="Button.dj-card.selected Ellipse.dj-selected-dot">
+            <Setter Property="IsVisible" Value="True"/>
+        </Style>
+    </UserControl.Styles>
+
     <Border IsVisible="{Binding IsCharacterPickerOpen}"
-            Width="410" HorizontalAlignment="Left" VerticalAlignment="Top"
-            Margin="22,58,0,0" Background="{DynamicResource C_FC0E0E15}"
-            BorderBrush="{DynamicResource C_667B7898}" BorderThickness="1" CornerRadius="12" Padding="14">
-        <ItemsControl ItemsSource="{Binding Characters}">
+            Width="452" HorizontalAlignment="Left" VerticalAlignment="Top"
+            Margin="22,60,0,0" Background="{DynamicResource C_FC0E0E15}"
+            BorderBrush="{DynamicResource C_667B7898}" BorderThickness="1" CornerRadius="12" Padding="10">
+        <ItemsControl x:Name="CharacterCardsItemsControl" ItemsSource="{Binding Characters}">
             <ItemsControl.ItemsPanel>
                 <ItemsPanelTemplate>
-                    <WrapPanel/>
+                    <UniformGrid Columns="2"/>
                 </ItemsPanelTemplate>
             </ItemsControl.ItemsPanel>
             <ItemsControl.ItemTemplate>
                 <DataTemplate DataType="models:CharacterProfile">
-                    <Button Margin="0,0,8,8"
+                    <Button Classes="dj-card"
                             ToolTip.Tip="{Binding Description}"
                             AutomationProperties.Name="{Binding DisplayName}"
                             Command="{Binding $parent[ItemsControl].((vm:MainWindowViewModel)DataContext).SelectCharacterCommand}"
                             CommandParameter="{Binding}">
-                        <StackPanel Orientation="Horizontal" Spacing="6">
-                            <!-- 首字母用主播专属识别色（与黑胶唱片头像标签同色，颜色↔主播映射贯穿） -->
-                            <TextBlock Text="{Binding DisplayName[0]}" FontWeight="700"
-                                       Foreground="{Binding Converter={x:Static conv:CharacterAccentConverter.Instance}}"/>
-                            <TextBlock Text="{Binding DisplayName}"/>
-                        </StackPanel>
+                        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                            <Border Grid.Column="0" Width="38" Height="38" CornerRadius="8"
+                                    ClipToBounds="True"
+                                    BorderBrush="{DynamicResource C_333A3D4A}" BorderThickness="1">
+                                <local:DjPixelAvatarView CharacterId="{Binding Id}"/>
+                            </Border>
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                <DockPanel LastChildFill="True">
+                                    <Ellipse DockPanel.Dock="Right" Classes="dj-selected-dot"
+                                             Width="7" Height="7" Fill="{DynamicResource AccentGreen}"
+                                             VerticalAlignment="Center" Margin="6,0,0,0"/>
+                                    <TextBlock Classes="dj-card-name"
+                                               Text="{Binding DisplayName}" FontSize="13" FontWeight="700"
+                                               Foreground="{Binding Converter={x:Static conv:CharacterAccentConverter.Instance}}"
+                                               TextTrimming="CharacterEllipsis"/>
+                                </DockPanel>
+                                <TextBlock Text="{Binding Description}" FontSize="11"
+                                           FontFamily="Microsoft YaHei UI"
+                                           Foreground="{DynamicResource C_FF9B9BA8}"
+                                           TextTrimming="CharacterEllipsis"/>
+                            </StackPanel>
+                        </Grid>
                     </Button>
                 </DataTemplate>
             </ItemsControl.ItemTemplate>

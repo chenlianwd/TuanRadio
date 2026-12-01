@@ -1,6 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:AIRadio.Desktop.ViewModels"
+             xmlns:local="using:AIRadio.Desktop.Views"
              xmlns:conv="using:AIRadio.Desktop.Converters"
              x:Class="AIRadio.Desktop.Views.ChatArea"
              x:DataType="vm:MainWindowViewModel">
@@ -49,13 +50,13 @@
         <Style Selector="Border#ListeningBadge.cancel">
             <Setter Property="BorderBrush" Value="{DynamicResource C_FFFFC86B}"/>
         </Style>
-        <!-- 演播室场记条（AI DJ）与听众点歌纸条（User）语汇区分 -->
+        <!-- 演播室场记条（AI DJ）与听众点歌纸条（User）语汇区分：
+             AI 气泡左侧 2px 竖线改由气泡内侧按发言主播专属色绘制，保留历史消息发言者身份 -->
         <Style Selector="TextBlock.msg-header.user">
             <Setter Property="HorizontalAlignment" Value="Right"/>
         </Style>
         <Style Selector="Border.msg-bubble.assistant">
-            <Setter Property="BorderThickness" Value="2,0,0,0"/>
-            <Setter Property="BorderBrush" Value="{DynamicResource AccentGreen}"/>
+            <Setter Property="BorderThickness" Value="0"/>
         </Style>
         <Style Selector="Border.msg-bubble.user">
             <Setter Property="BorderThickness" Value="1"/>
@@ -75,24 +76,42 @@
                     <ItemsControl ItemsSource="{Binding ChatVM.Messages}">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
-                                <StackPanel Margin="0,8"
-                                            HorizontalAlignment="{Binding Role, Converter={x:Static conv:MessageAlignConverter.Instance}}">
-                                    <TextBlock Text="{Binding HeaderText}" FontSize="10"
-                                               Classes="msg-header"
-                                               Classes.user="{Binding IsUser}"
-                                               FontFamily="Consolas, Microsoft YaHei UI"
-                                               Foreground="{DynamicResource C_FFA783FF}" Margin="0,0,0,4"/>
-                                    <Border Background="{DynamicResource C_EE050507}" CornerRadius="4" Padding="14,10" MaxWidth="380"
-                                            Classes="msg-bubble"
-                                            Classes.assistant="{Binding IsAssistant}"
-                                            Classes.user="{Binding IsUser}">
-                                        <SelectableTextBlock Text="{Binding Content}" TextWrapping="Wrap"
-                                                             FontSize="13" LineHeight="21"
-                                                             FontFamily="Microsoft YaHei UI" Foreground="{DynamicResource C_FFFFFFFF}"
-                                                             SelectionBrush="{DynamicResource C_6656F5C4}"
-                                                             ContextFlyout="{x:Null}"/>
+                                <Grid Margin="0,8" ColumnDefinitions="Auto,*"
+                                      HorizontalAlignment="{Binding Role, Converter={x:Static conv:MessageAlignConverter.Instance}}">
+                                    <!-- AI 主播像素小头像（仅 Assistant 消息显示，锁定发言时主播身份） -->
+                                    <Border Grid.Column="0" IsVisible="{Binding IsAssistant}"
+                                            Width="28" Height="28" CornerRadius="6" ClipToBounds="True"
+                                            VerticalAlignment="Top" Margin="0,16,9,0"
+                                            BorderBrush="{DynamicResource C_333A3D4A}" BorderThickness="1">
+                                        <local:DjPixelAvatarView CharacterId="{Binding ResolvedAuthorId}"/>
                                     </Border>
-                                </StackPanel>
+                                    <StackPanel Grid.Column="1">
+                                        <TextBlock Text="{Binding HeaderText}" FontSize="10"
+                                                   Classes="msg-header"
+                                                   Classes.user="{Binding IsUser}"
+                                                   FontFamily="Consolas, Microsoft YaHei UI"
+                                                   Foreground="{DynamicResource C_FFA783FF}" Margin="0,0,0,4"/>
+                                        <Border Background="{DynamicResource C_EE050507}" CornerRadius="4" MaxWidth="380"
+                                                ClipToBounds="True"
+                                                Classes="msg-bubble"
+                                                Classes.assistant="{Binding IsAssistant}"
+                                                Classes.user="{Binding IsUser}">
+                                            <Grid ColumnDefinitions="Auto,*">
+                                                <!-- 演播室场记左侧 2px 主播专属色竖线 -->
+                                                <Border Grid.Column="0" Width="2" IsVisible="{Binding IsAssistant}"
+                                                        Classes="assistant-accent-bar"
+                                                        Tag="{Binding ResolvedAuthorId}"
+                                                        Background="{Binding ResolvedAuthorId, Converter={x:Static conv:CharacterAccentConverter.Instance}}"/>
+                                                <SelectableTextBlock Grid.Column="1" Text="{Binding Content}" TextWrapping="Wrap"
+                                                                     Margin="14,10"
+                                                                     FontSize="13" LineHeight="21"
+                                                                     FontFamily="Microsoft YaHei UI" Foreground="{DynamicResource C_FFFFFFFF}"
+                                                                     SelectionBrush="{DynamicResource C_6656F5C4}"
+                                                                     ContextFlyout="{x:Null}"/>
+                                            </Grid>
+                                        </Border>
+                                    </StackPanel>
+                                </Grid>
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>

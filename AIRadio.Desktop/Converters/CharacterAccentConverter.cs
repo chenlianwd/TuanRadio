@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using AIRadio.Desktop.Models;
 using Avalonia;
 using Avalonia.Data.Converters;
@@ -72,10 +73,23 @@ public class CharacterAccentConverter : IValueConverter
     }
 
     public static Color GetAccent(CharacterProfile? profile, bool isLight = false)
+        => GetAccentById(profile?.Id, isLight);
+
+    public static Color GetAccentById(string? characterIdOrName, bool isLight = false)
     {
         var table = isLight ? LightAccents : DarkAccents;
-        return profile != null && table.TryGetValue(profile.Id, out var color) ? color
+        var key = ResolveAccentKey(characterIdOrName);
+        return key != null && table.TryGetValue(key, out var color) ? color
             : isLight ? LightFallback : DarkFallback;
+    }
+
+    public static IBrush GetAccentBrush(string? characterIdOrName, bool isLight = false)
+    {
+        var key = ResolveAccentKey(characterIdOrName);
+        var cache = isLight ? LightAccentBrushes : DarkAccentBrushes;
+        return key != null && cache.TryGetValue(key, out var brush)
+            ? brush
+            : isLight ? LightFallbackBrush : DarkFallbackBrush;
     }
 
     public static Color GetInk(bool isLight = false) => isLight ? LightInk : DarkInk;
@@ -85,12 +99,34 @@ public class CharacterAccentConverter : IValueConverter
         var isLight = Application.Current?.ActualThemeVariant == ThemeVariant.Light;
         if (parameter as string == InkParameter)
             return isLight ? LightInkBrush : DarkInkBrush;
-        if (value is not CharacterProfile profile)
-            return isLight ? LightFallbackBrush : DarkFallbackBrush;
+
+        var id = value switch
+        {
+            CharacterProfile profile => profile.Id,
+            string text => text,
+            _ => null
+        };
+        var key = ResolveAccentKey(id);
         var cache = isLight ? LightAccentBrushes : DarkAccentBrushes;
-        return cache.TryGetValue(profile.Id, out var brush)
+        return key != null && cache.TryGetValue(key, out var brush)
             ? brush
             : isLight ? LightFallbackBrush : DarkFallbackBrush;
+    }
+
+    private static string? ResolveAccentKey(string? idOrName)
+    {
+        if (string.IsNullOrWhiteSpace(idOrName))
+            return null;
+        var trimmed = idOrName.Trim();
+        if (DarkAccents.ContainsKey(trimmed))
+            return trimmed;
+        var lower = trimmed.ToLowerInvariant();
+        if (DarkAccents.ContainsKey(lower))
+            return lower;
+        var preset = CharacterProfile.Presets.FirstOrDefault(p =>
+            string.Equals(p.DisplayName, trimmed, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(p.Id, trimmed, StringComparison.OrdinalIgnoreCase));
+        return preset?.Id;
     }
 
     public object? ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) => null;

@@ -62,8 +62,12 @@
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="Padding" Value="0"/>
         </Style>
-        <!-- DJ 说话中（TTS 正在出声，ChatVM.IsSpeaking）：徽章描强调绿圈、主播名点亮；
-             圈的辉光另由 code-behind 随 TTS 播放链真实音量驱动（MainWindow.RunGlowAsync） -->
+        <!-- DJ 说话中（TTS 正在出声，ChatVM.IsSpeaking）：像素头像框描强调绿圈、主播名点亮；
+             头像嘴型同步随 TTS 播放链真实音量实时开合（MainWindow.RunSpeechMouthLoopAsync） -->
+        <Style Selector="Border#AvatarBorder">
+            <Setter Property="BorderThickness" Value="1.5"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource C_333A3D4A}"/>
+        </Style>
         <Style Selector="Border#AvatarBorder.speaking">
             <Setter Property="BorderThickness" Value="1.5"/>
             <Setter Property="BorderBrush" Value="{DynamicResource AccentGreen}"/>
@@ -174,47 +178,31 @@
                         <!-- 点徽章即切换主播（2026-11-03 用户裁决：省去右侧独立按钮，
                              「要切换谁就点谁」语义直觉）；hover 由 Window 按钮 pointerover 样式提供 -->
                         <Button x:Name="AvatarButton" HorizontalAlignment="Left"
-                                Background="Transparent" BorderThickness="0" Padding="6,3" CornerRadius="8"
+                                Background="Transparent" BorderThickness="0" Padding="4,3" CornerRadius="10"
                                 Command="{Binding ToggleCharacterPickerCommand}"
                                 ToolTip.Tip="{DynamicResource S_HostPicker}" AutomationProperties.Name="{DynamicResource S_HostPicker}">
-                            <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
-                                <!-- 黑胶唱片头像（网易云播放页黑胶的 34px 简化）：外缘高光 + 三圈沟纹 +
-                                     中心专属色标签 + 对置反光点；外层 Border 承担说话辉光/描圈/弹跳
-                                     （RenderTransform 被 TranslateTransform 占用），内层 AvatarDisc 挂旋转。
-                                     注意：Avalonia Visual.RenderTransformOrigin 默认即 RelativePoint.Center（50%,50% = 盘心 17,17），
-                                     而 RotateTransform.CenterX/Y 是相对原点的额外偏移，必须保持 0,0（默认）才原地自转 -->
-                                <Border x:Name="AvatarBorder" Width="34" Height="34" CornerRadius="17" Background="{DynamicResource C_FF262632}"
+                            <StackPanel Orientation="Horizontal" Spacing="11" VerticalAlignment="Center">
+                                <!-- 复古 16×16 像素 DJ 头像框（42px 保证五官与四档口型清晰可辨）：
+                                     外层 Border 承担说话绿框高亮与弹跳（TranslateTransform），
+                                     内层 DjPixelAvatarView 随 TTS 实时峰值驱动口型、随情绪切眉眼并自然眨眼 -->
+                                <Border x:Name="AvatarBorder" Width="42" Height="42" CornerRadius="10"
+                                        ClipToBounds="True"
+                                        Background="{DynamicResource C_FF262632}"
                                         Classes.speaking="{Binding ChatVM.IsSpeaking}">
-                                    <Grid x:Name="AvatarDisc" Width="34" Height="34">
-                                        <Grid.RenderTransform>
-                                            <RotateTransform/>
-                                        </Grid.RenderTransform>
-                                        <!-- 外缘高光（黑胶边缘反光） -->
-                                        <Ellipse Width="33" Height="33" Stroke="{DynamicResource C_FFEDEDF5}" StrokeThickness="1"
-                                                 Fill="Transparent" Opacity="0.22"/>
-                                        <!-- 沟纹带：三圈同心细环（径向纹路在 34px 的简化；明暗交替更接近实物） -->
-                                        <Ellipse Width="29" Height="29" Stroke="{DynamicResource C_FFEDEDF5}" StrokeThickness="1"
-                                                 Fill="Transparent" Opacity="0.10"/>
-                                        <Ellipse Width="26" Height="26" Stroke="{DynamicResource C_FFEDEDF5}" StrokeThickness="1"
-                                                 Fill="Transparent" Opacity="0.17"/>
-                                        <Ellipse Width="22" Height="22" Stroke="{DynamicResource C_FFEDEDF5}" StrokeThickness="1"
-                                                 Fill="Transparent" Opacity="0.10"/>
-                                        <Ellipse x:Name="AvatarLabel" Width="16" Height="16"
-                                                 Fill="{Binding SelectedCharacter, Converter={x:Static conv:CharacterAccentConverter.Instance}}"/>
-                                        <!-- 对置双反光点（轨道半径 12）：对称沟纹旋转不可见，靠非对称点让
-                                             慢转肉眼可辨（网易云以专辑封面非对称承担此职），静态时近乎隐形 -->
-                                        <Path Fill="{DynamicResource C_FFEDEDF5}" Opacity="0.4"
-                                              Data="M16.2,4.2 L17.8,4.2 L17.8,5.8 L16.2,5.8 Z M16.2,28.2 L17.8,28.2 L17.8,29.8 L16.2,29.8 Z"/>
-                                        <!-- 墨色随主题：Dark 深墨（亮标签）/ Light 白墨（加深标签），同转换器供给 -->
-                                        <TextBlock x:Name="AvatarLetter" Text="{Binding SelectedCharacter.DisplayName[0]}"
-                                                   FontSize="10" FontWeight="700"
-                                                   Foreground="{Binding SelectedCharacter, Converter={x:Static conv:CharacterAccentConverter.Instance}, ConverterParameter=ink}"
-                                                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                                    </Grid>
+                                    <local:DjPixelAvatarView x:Name="AvatarPixelView"
+                                                             CharacterId="{Binding SelectedCharacter.Id}"
+                                                             IsSpeaking="{Binding ChatVM.IsSpeaking}"/>
                                 </Border>
-                                <TextBlock x:Name="HostNameText" Text="{Binding SelectedCharacter.DisplayName}" FontSize="14" FontWeight="600"
-                                           Foreground="{DynamicResource TitleText}" VerticalAlignment="Center"
-                                           Classes.speaking="{Binding ChatVM.IsSpeaking}"/>
+                                <StackPanel VerticalAlignment="Center" Spacing="1">
+                                    <TextBlock x:Name="HostNameText" Text="{Binding SelectedCharacter.DisplayName}"
+                                               FontSize="14" FontWeight="600"
+                                               Foreground="{DynamicResource TitleText}"
+                                               Classes.speaking="{Binding ChatVM.IsSpeaking}"/>
+                                    <TextBlock x:Name="HostSubtitleText" Text="{Binding SelectedCharacter.Description}"
+                                               FontSize="10"
+                                               Foreground="{DynamicResource C_FF858594}"
+                                               MaxWidth="220" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
                             </StackPanel>
                         </Button>
                         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">

@@ -41,6 +41,19 @@ public partial class ChatArea : UserControl
         ChatScrollViewer.AddHandler(Control.ContextRequestedEvent, OnChatContextRequested, RoutingStrategies.Bubble, handledEventsToo: true);
         FillRoomDots();
         DataContextChanged += OnDataContextChanged;
+        ActualThemeVariantChanged += (_, _) => RefreshAssistantAccentBars();
+    }
+
+    // 运行期切换深/浅主题时重算已物化历史消息的 2px 主播专属色竖线（IValueConverter 不会自动重求值）
+    private void RefreshAssistantAccentBars()
+    {
+        var isLight = ActualThemeVariant == Avalonia.Styling.ThemeVariant.Light;
+        foreach (var bar in ChatScrollViewer.GetVisualDescendants().OfType<Border>())
+        {
+            if (!bar.Classes.Contains("assistant-accent-bar"))
+                continue;
+            bar.Background = Converters.CharacterAccentConverter.GetAccentBrush(bar.Tag as string, isLight);
+        }
     }
 
     internal static IReadOnlyList<ChatMenuEntry> BuildContextMenuEntries(

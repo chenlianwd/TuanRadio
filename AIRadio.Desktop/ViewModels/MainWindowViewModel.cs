@@ -100,11 +100,11 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     public WeatherViewModel WeatherVM { get; }
     public LyricsViewModel LyricsVM { get; }
 
-    public List<CharacterProfile> Characters { get; } = CharacterProfile.Presets;
+    public List<CharacterProfile> Characters => SettingsVM.Characters;
 
     public event Action<string, string>? DjVisualCue; // expression, motion
 
-    private bool IsDisposed => Volatile.Read(ref _disposed) != 0;
+    internal bool IsDisposed => Volatile.Read(ref _disposed) != 0;
 
     [Reactive] public partial bool IsSettingsOpen { get; set; }
     [Reactive] public partial bool IsLibraryOpen { get; set; }
@@ -266,8 +266,6 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         _podcastTranscriptionService = podcastTranscriptionService;
         _listeningProfile = listeningProfile;
 
-        SelectedCharacter = Characters[0];
-
         PlayerVM = new PlayerViewModel(_audioService);
         var kugouPlaylistService = accountStore != null && httpClient != null
             ? new KugouPlaylistService(httpClient, accountStore)
@@ -294,6 +292,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             listeningProfile, musicSearchService, openSubsonic, audius, recommendationService: _recommendationService,
             weatherService: weatherService, ttsService: ttsService, audioService: _audioService,
             appUpdateService: appUpdateService, jamendo: jamendo, soundCloud: soundCloud, localLibrary: localLibrary);
+        SelectedCharacter = Characters[0];
         SpectrumVM = new SpectrumViewModel(_audioService);
         WeatherVM = new WeatherViewModel(
             weatherService ?? new WeatherService(httpClient ?? new System.Net.Http.HttpClient()));
@@ -1540,6 +1539,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
 
         _djService.Initialize(new DJProfile
         {
+            Id = character.Id,
             Name = character.DisplayName,
             Description = character.Description,
             VoiceId = voiceId,

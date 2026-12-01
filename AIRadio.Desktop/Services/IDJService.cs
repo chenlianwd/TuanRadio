@@ -50,6 +50,8 @@ public interface IDJService
     bool IsLlmConfigured { get; }
     /// <summary>当前 DJ 实名（人设 DisplayName，随 Initialize 更新），供聊天署名等展示。</summary>
     string DjName { get; }
+    /// <summary>当前 DJ 稳定 ID（人设 Id，随 Initialize 更新；默认空字符串以兼容既有 mock）。</summary>
+    string DjId => string.Empty;
     /// <summary>最近一次聊天生成的失败信息（成功即清空）。与 TTS 失败分字段存放：
     /// 后台串场 TTS 与用户聊天并发时，共享单字段会互相覆盖导致聊天侧误报/漏报。</summary>
     ApiFailureInfo? LastChatFailure { get; }

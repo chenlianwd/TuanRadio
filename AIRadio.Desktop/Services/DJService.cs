@@ -62,6 +62,7 @@ public class DJService : IDJService
     public bool TtsEnabled => _profile.TtsEnabled;
     public bool IsLlmConfigured => !(_llm is LLMService llmService && !llmService.IsConfigured());
     public string DjName => _profile.Name;
+    public string DjId => _profile.Id;
     public ApiFailureInfo? LastChatFailure { get; private set; }
     public ApiFailureInfo? LastTtsFailure { get; private set; }
 

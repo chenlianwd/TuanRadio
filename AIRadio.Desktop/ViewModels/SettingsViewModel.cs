@@ -446,8 +446,8 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
     [Reactive] public partial string YtdlpCookieNotice { get; set; } = string.Empty;
     [Reactive] public partial bool IsYtdlpCookieNoticeVisible { get; set; }
 
-    // Character customization
-    public List<CharacterProfile> Characters { get; } = CharacterProfile.Presets;
+    // Character customization（每实例独立副本，避免静态 Presets 的 PropertyChanged 跨窗口/跨线程泄漏到已释放视图）
+    public List<CharacterProfile> Characters { get; } = CharacterProfile.CreatePresets();
     /// <summary>当前电台生效的 DJ 主播 ID（持久化到 settings.json；设置页下拉 SelectedCharacter 仅在显式保存时提交至此）。</summary>
     [Reactive] public partial string SelectedCharacterId { get; set; } = CharacterProfile.Presets[0].Id;
     [Reactive] public partial CharacterProfile? SelectedCharacter { get; set; }
@@ -740,6 +740,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
 
         // 初始填充选项列表（依赖当前语言），必须在默认选中赋值之前完成
         CharacterProfile.RefreshLocalizedPresets();
+        RefreshOwnCharactersLocalization();
         RebuildLocalizedOptionLists();
 
         // 默认选中必须在订阅之前完成，否则构造即触发一次无意义（且有副作用）的自动保存
@@ -859,6 +860,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
             // 展示卡的「更新于」与四态提示是 VM 拼串，随语言重建
             RefreshProfileCard();
             CharacterProfile.RefreshLocalizedPresets();
+            RefreshOwnCharactersLocalization();
             RelocalizeCharacterPersonality();
             if (_statusMessageFactory != null)
                 StatusMessage = _statusMessageFactory();
@@ -4750,6 +4752,12 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         "ask" => "ask",
         _ => "tray"
     };
+
+    private void RefreshOwnCharactersLocalization()
+    {
+        foreach (var profile in Characters)
+            profile.RefreshLocalizedText();
+    }
 
     internal static string NormalizeCharacterId(string? id)
     {
