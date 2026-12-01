@@ -317,6 +317,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             .Where(open => open)
             .Subscribe(_ =>
             {
+                SettingsVM.SyncCharacterEditor(SelectedCharacter);
                 SettingsVM.RefreshProfileCard();
                 SettingsVM.IsOpenSubsonicExpanded = false;
                 SettingsVM.IsAudiusExpanded = false;
@@ -655,8 +656,14 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             _ = AnnounceCharacterGreetingAsync(_lifetimeCts.Token);
         });
 
-        // Re-apply character when settings are saved
-        _characterSettingsHandler = () => SwitchCharacter(SelectedCharacter);
+        // Re-apply (and switch if changed in Settings) character when settings are saved
+        _characterSettingsHandler = () =>
+        {
+            var target = Characters.Find(c =>
+                string.Equals(c.Id, SettingsVM.SelectedCharacterId, StringComparison.OrdinalIgnoreCase))
+                ?? SelectedCharacter;
+            SwitchCharacter(target);
+        };
         SettingsVM.CharacterSettingsChanged += _characterSettingsHandler;
         _languageTtsSub = SettingsVM.WhenAnyValue(x => x.SelectedLanguage, x => x.TtsEnabled)
             .Skip(1)

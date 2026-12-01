@@ -448,7 +448,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
 
     // Character customization
     public List<CharacterProfile> Characters { get; } = CharacterProfile.Presets;
-    /// <summary>当前电台选中的 DJ 主播 ID（持久化到 settings.json，与设置页编辑目标 SelectedCharacter 分离）。</summary>
+    /// <summary>当前电台生效的 DJ 主播 ID（持久化到 settings.json；设置页下拉 SelectedCharacter 仅在显式保存时提交至此）。</summary>
     [Reactive] public partial string SelectedCharacterId { get; set; } = CharacterProfile.Presets[0].Id;
     [Reactive] public partial CharacterProfile? SelectedCharacter { get; set; }
     [Reactive] public partial VoiceOption? CharacterVoice { get; set; }
@@ -1246,6 +1246,19 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
     {
         _kugouAccountStatusFactory = messageFactory;
         KugouAccountStatus = messageFactory();
+    }
+
+    /// <summary>打开设置时将主播编辑表单对齐到当前生效主播，丢弃上次关闭前未保存的切换或草稿。</summary>
+    public void SyncCharacterEditor(CharacterProfile? activeCharacter)
+    {
+        var targetId = activeCharacter?.Id ?? SelectedCharacterId;
+        var target = Characters.Find(c =>
+            string.Equals(c.Id, targetId, StringComparison.OrdinalIgnoreCase)) ?? Characters[0];
+
+        if (!ReferenceEquals(SelectedCharacter, target))
+            SelectedCharacter = target;
+        else
+            LoadCharacterOverrides(target);
     }
 
     private void LoadCharacterOverrides(CharacterProfile character)
@@ -3489,14 +3502,14 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
             if (persistLlmFields)
             {
                 NormalizeLlmInputs();
-
-                // 仅显式保存时提交设置页主播音色/人设表单草稿：
-                // 轻量 UI 状态保存（主题/简洁模式/切主播等）不得偷偷落盘未提交草稿或触发 CharacterSettingsChanged
-                if (SelectedCharacter != null && CharacterVoice != null)
-                {
-                    _overrides[SelectedCharacter.Id] = (CharacterVoice.Id, CharacterPersonality);
-                }
             }
+
+            // 仅显式保存时捕获设置页选中的主播及音色/人设表单草稿；
+            // 实际提交延迟到 Key 预检和写盘均成功后，避免保存失败污染内存状态。
+            // 轻量 UI 状态保存（主题/简洁模式/切主播等）不得偷偷落盘未提交草稿或触发 CharacterSettingsChanged。
+            var committedCharacter = persistLlmFields ? SelectedCharacter : null;
+            var committedVoice = persistLlmFields ? CharacterVoice : null;
+            var committedPersonality = persistLlmFields ? CharacterPersonality : string.Empty;
 
             string providerToWrite, baseUrlToWrite, modelToWrite, activePresetToWrite;
             Dictionary<string, object>? profilesToWrite;
@@ -3597,18 +3610,17 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
             }
 
             Directory.CreateDirectory(_settingsDir);
+            var selectedCharacterIdToWrite = NormalizeCharacterId(
+                committedCharacter != null ? committedCharacter.Id : SelectedCharacterId);
+            var overridesSnapshot = new Dictionary<string, (string VoiceId, string Personality)>(_overrides);
+            if (committedCharacter != null && committedVoice != null)
+                overridesSnapshot[committedCharacter.Id] = (committedVoice.Id, committedPersonality);
+
             var overridesJson = new Dictionary<string, object>();
-            foreach (var kv in _overrides)
+            foreach (var kv in overridesSnapshot)
             {
                 overridesJson[kv.Key] = new { voice_id = kv.Value.VoiceId, personality = kv.Value.Personality };
             }
-
-            // 角色相关设置（语言/TTS/覆盖项）未变化时不触发 CharacterSettingsChanged：
-            // 该事件会让 MainWindowViewModel 重新 Initialize DJ 并清空聊天历史，
-            // 主题/简洁模式这类无关保存不应带来这个副作用
-            var characterSignature = BuildCharacterSignature();
-            var characterSettingsChanged = characterSignature != _lastCharacterSignature;
-            _lastCharacterSignature = characterSignature;
 
             if (int.TryParse(WebRemotePortText?.Trim(), out var parsedPort) && parsedPort >= 1024 && parsedPort <= 65535)
                 WebRemotePort = parsedPort;
@@ -3663,7 +3675,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                 music_provider_order = MusicProviders.Select(item => item.Id).ToArray(),
                 music_provider_disabled = MusicProviders.Where(item => !item.Enabled)
                     .Select(item => item.Id).ToArray(),
-                selected_character_id = NormalizeCharacterId(SelectedCharacterId),
+                selected_character_id = selectedCharacterIdToWrite,
                 character_overrides = overridesJson
             };
             // Settings stored as plaintext JSON in %APPDATA%; API key is in Windows Credential Manager.
@@ -3705,6 +3717,22 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
 
             if (Volatile.Read(ref _disposed) != 0)
                 return;
+
+            var selectedCharacterChanged = false;
+            if (committedCharacter != null)
+            {
+                selectedCharacterChanged = !string.Equals(SelectedCharacterId, selectedCharacterIdToWrite, StringComparison.OrdinalIgnoreCase);
+                SelectedCharacterId = selectedCharacterIdToWrite;
+                if (committedVoice != null)
+                    _overrides[committedCharacter.Id] = (committedVoice.Id, committedPersonality);
+            }
+
+            // 角色相关设置（显式切换主播/语言/TTS/覆盖项）未变化时不触发 CharacterSettingsChanged：
+            // 该事件会让 MainWindowViewModel 重新 Initialize DJ 并清空聊天历史，
+            // 主题/简洁模式/顶栏切主播的轻量持久化不应带来这个副作用
+            var characterSignature = BuildCharacterSignature();
+            var characterSettingsChanged = selectedCharacterChanged || characterSignature != _lastCharacterSignature;
+            _lastCharacterSignature = characterSignature;
 
             if (characterSettingsChanged)
                 CharacterSettingsChanged?.Invoke();

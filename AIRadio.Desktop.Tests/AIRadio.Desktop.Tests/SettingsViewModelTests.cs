@@ -2724,4 +2724,62 @@ public class SettingsViewModelTests
             DeleteTempSettingsFiles(settingsFile);
         }
     }
+
+    [Fact]
+    public async Task SaveCommand_CommitsSelectedCharacterAndFiresChangeEventEvenWhenSwitchingBack()
+    {
+        var settingsFile = CreateTempSettingsFile();
+        try
+        {
+            using var vm = new SettingsViewModel(_mockLlm.Object, _mockStorage.Object, settingsFile);
+            await vm.LoadAsync();
+            Assert.Equal("haru", vm.SelectedCharacterId);
+
+            var changeCount = 0;
+            vm.CharacterSettingsChanged += () => changeCount++;
+
+            // 1. 仅在设置页切换下拉并触发轻量 UI 保存，不应提交新主播或触发事件
+            var vega = vm.Characters.Single(c => c.Id == "ren");
+            vm.SelectedCharacter = vega;
+            vm.RequestUiStateSave();
+            await vm.WaitForPendingUiSaveAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal("haru", vm.SelectedCharacterId);
+            Assert.Equal(0, changeCount);
+
+            // 2. 显式保存：提交新主播、写入 selected_character_id 并触发 CharacterSettingsChanged
+            await vm.SaveCommand.Execute().FirstAsync();
+            Assert.Equal("ren", vm.SelectedCharacterId);
+            Assert.Equal(1, changeCount);
+
+            using (var doc = System.Text.Json.JsonDocument.Parse(await File.ReadAllTextAsync(settingsFile)))
+            {
+                Assert.Equal("ren", doc.RootElement.GetProperty("selected_character_id").GetString());
+            }
+
+            // 3. 切回默认主播并保存，再切回 Vega（此时二者均已有完全一致的覆盖项）仍须触发切换事件
+            var lumen = vm.Characters.Single(c => c.Id == "haru");
+            vm.SelectedCharacter = lumen;
+            await vm.SaveCommand.Execute().FirstAsync();
+            Assert.Equal("haru", vm.SelectedCharacterId);
+            Assert.Equal(2, changeCount);
+
+            vm.SelectedCharacter = vega;
+            await vm.SaveCommand.Execute().FirstAsync();
+            Assert.Equal("ren", vm.SelectedCharacterId);
+            Assert.Equal(3, changeCount);
+
+            // 4. Key 校验拦截失败时，不得提前污染 SelectedCharacterId 与覆盖项
+            vm.SelectedCharacter = lumen;
+            vm.CharacterPersonality = "should not commit on rejected save";
+            vm.ApiKey = "中文非法key";
+            await vm.SaveCommand.Execute().FirstAsync();
+            Assert.Equal("ren", vm.SelectedCharacterId);
+            Assert.Equal(3, changeCount);
+            Assert.NotEqual("should not commit on rejected save", vm.GetOverride("haru")?.Personality);
+        }
+        finally
+        {
+            DeleteTempSettingsFiles(settingsFile);
+        }
+    }
 }

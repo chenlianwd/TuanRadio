@@ -2090,4 +2090,111 @@ public class MainWindowViewModelTests
             RxApp.MainThreadScheduler = originalScheduler;
         }
     }
+
+    [Fact]
+    public async Task SettingsSave_SwitchesActiveCharacterOnPlayerPage_AndReopenDiscardsUncommittedSelection()
+    {
+        var originalScheduler = RxApp.MainThreadScheduler;
+        RxApp.MainThreadScheduler = CurrentThreadScheduler.Instance;
+
+        var dir = Path.Combine(Path.GetTempPath(), $"airadio_settings_char_switch_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        var playlistFile = Path.Combine(dir, "playlist.json");
+        var settingsFile = Path.Combine(dir, "settings.json");
+
+        try
+        {
+            var playlist = new List<Track>();
+            var audio = CreateAudioMock(playlist, () => playlist.FirstOrDefault());
+            var dj1 = new Mock<IDJService>();
+            DJProfile? initializedProfile1 = null;
+            dj1.Setup(x => x.Initialize(It.IsAny<DJProfile>())).Callback<DJProfile>(p => initializedProfile1 = p);
+            dj1.Setup(x => x.GenerateSpeechAsync(It.IsAny<string>())).ReturnsAsync((byte[]?)null);
+
+            using (var vm1 = new MainWindowViewModel(
+                audio.Object,
+                dj1.Object,
+                new Mock<ILLMService>().Object,
+                new Mock<ISecureStorage>().Object,
+                new Mock<IMusicSearchService>().Object,
+                new Mock<ISttService>().Object,
+                playlistFile,
+                settingsFile))
+            {
+                await vm1.LoadLocalStateAsync();
+                Assert.Equal("haru", vm1.SelectedCharacter.Id);
+
+                // 1. 打开设置切换下拉但不保存并关闭：播放页主播不变；再次打开设置时表单对齐回当前生效主播
+                vm1.IsSettingsOpen = true;
+                var noir = vm1.Characters.Single(c => c.Id == "mao");
+                vm1.SettingsVM.SelectedCharacter = noir;
+                vm1.SettingsVM.CharacterPersonality = "unsaved draft";
+                Assert.Equal("haru", vm1.SelectedCharacter.Id);
+
+                vm1.IsSettingsOpen = false;
+                vm1.IsSettingsOpen = true;
+                Assert.Equal("haru", vm1.SettingsVM.SelectedCharacter?.Id);
+                Assert.NotEqual("unsaved draft", vm1.SettingsVM.CharacterPersonality);
+
+                // 1b. 停留在当前生效主播仅修改人设草稿且不保存：关闭再重开应回滚草稿
+                var savedHaruPersonality = vm1.SettingsVM.CharacterPersonality;
+                vm1.SettingsVM.CharacterPersonality = "unsaved same-host draft";
+                vm1.IsSettingsOpen = false;
+                vm1.IsSettingsOpen = true;
+                Assert.Equal("haru", vm1.SettingsVM.SelectedCharacter?.Id);
+                Assert.Equal(savedHaruPersonality, vm1.SettingsVM.CharacterPersonality);
+
+                // 2. 在设置页切换到 Vega 并点击保存：播放页当前主播、DJ 画像与持久化配置同步生效
+                var vega = vm1.Characters.Single(c => c.Id == "ren");
+                vm1.SettingsVM.SelectedCharacter = vega;
+                vm1.SettingsVM.CharacterPersonality = "custom vega persona";
+                await vm1.SettingsVM.SaveCommand.Execute().FirstAsync();
+
+                Assert.Equal("ren", vm1.SelectedCharacter.Id);
+                Assert.Equal(vega.DisplayName, vm1.SelectedCharacter.DisplayName);
+                Assert.Equal("ren", vm1.SettingsVM.SelectedCharacterId);
+                Assert.Equal(vega.DisplayName, initializedProfile1?.Name);
+                Assert.Equal("custom vega persona", initializedProfile1?.SystemPrompt);
+
+                // 3. 在设置页切回原主播并保存，再切回 Vega（双方覆盖项已存在）仍能双向同步
+                var lumen = vm1.Characters.Single(c => c.Id == "haru");
+                vm1.SettingsVM.SelectedCharacter = lumen;
+                await vm1.SettingsVM.SaveCommand.Execute().FirstAsync();
+                Assert.Equal("haru", vm1.SelectedCharacter.Id);
+                Assert.Equal(lumen.DisplayName, initializedProfile1?.Name);
+
+                vm1.SettingsVM.SelectedCharacter = vega;
+                await vm1.SettingsVM.SaveCommand.Execute().FirstAsync();
+                Assert.Equal("ren", vm1.SelectedCharacter.Id);
+                Assert.Equal(vega.DisplayName, initializedProfile1?.Name);
+            }
+
+            // 4. 模拟重启：加载同一份 settings.json 后保持设置页保存的主播 Vega
+            var dj2 = new Mock<IDJService>();
+            DJProfile? initializedProfile2 = null;
+            dj2.Setup(x => x.Initialize(It.IsAny<DJProfile>())).Callback<DJProfile>(p => initializedProfile2 = p);
+
+            using (var vm2 = new MainWindowViewModel(
+                audio.Object,
+                dj2.Object,
+                new Mock<ILLMService>().Object,
+                new Mock<ISecureStorage>().Object,
+                new Mock<IMusicSearchService>().Object,
+                new Mock<ISttService>().Object,
+                playlistFile,
+                settingsFile))
+            {
+                await vm2.LoadLocalStateAsync();
+                Assert.Equal("ren", vm2.SelectedCharacter.Id);
+                Assert.Equal("Vega", vm2.SelectedCharacter.DisplayName);
+                Assert.Equal("Vega", initializedProfile2?.Name);
+                Assert.Equal("custom vega persona", initializedProfile2?.SystemPrompt);
+            }
+        }
+        finally
+        {
+            RxApp.MainThreadScheduler = originalScheduler;
+            try { if (Directory.Exists(dir)) Directory.Delete(dir, true); } catch { }
+        }
+    }
 }
