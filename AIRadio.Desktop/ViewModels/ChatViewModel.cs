@@ -58,6 +58,10 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
     // StartListening 会被其 IsRecognizing 早退否决，监听循环就此中断
     private bool _restartConversationListening;
     private const int MaxChatMessages = 200;
+    private const string PlaySetCommandPrefix = "play_set:";
+    private const int DefaultCuratedSetSize = 5;
+    private const int MinCuratedSetSize = 2;
+    private const int MaxCuratedSetSize = 10;
     private readonly CancellationTokenSource _lifetimeCts = new();
     private int _disposed;
     [Reactive] public partial bool HasFailure { get; set; }
@@ -881,12 +885,19 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
         try
         {
             await DjTtsInterop.StopTtsWithoutBlockingUiAsync(_audioService, _lifetimeCts.Token);
-            // 未配置大模型时：保留本地规则快速通道（泛推荐与点歌），确保零 Key 用户基础播放器功能可用
+            // 未配置大模型时：保留本地规则快速通道（泛推荐、编排多首与点歌），确保零 Key 用户基础播放器功能可用
             if (!_djService.IsLlmConfigured)
             {
                 if (IsFreshRecommendationRequest(text))
                 {
                     await RecommendFreshTrackAsync();
+                    return;
+                }
+
+                if (TryParseSetRequest(text, out var localSet, out var localSetIsArtist))
+                {
+                    var displayText = FormatLocalSetRequestDisplayText(localSet, localSetIsArtist);
+                    await RespondWithCommandAsync(displayText, EncodePlaySetCommand(localSet), "happy");
                     return;
                 }
 
@@ -919,6 +930,14 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
                         await RespondWithCommandAsync(FormatRecommendationDisplayText(fallbackRecommended), "play_recommended", "calm");
                         return;
                     }
+                }
+
+                if (TryParseSetRequest(text, out var fallbackSet, out var fallbackSetIsArtist))
+                {
+                    Log.Warning("LLM chat failed, falling back to local set request: {Query}", fallbackSet.Query);
+                    var fallbackText = FormatLocalSetRequestDisplayText(fallbackSet, fallbackSetIsArtist);
+                    await RespondWithCommandAsync(fallbackText, EncodePlaySetCommand(fallbackSet), "calm");
+                    return;
                 }
 
                 // 与本地快速通道同构：bare title 弱命中必须过 confident 预检，防闲聊被误降级切歌
@@ -958,22 +977,36 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
             var parsed = ParseDjResponse(response);
             var command = parsed.Command;
 
-            // 虚假承诺自愈：大模型若在台词中答应播放/推歌但漏带 <cmd> 控制块，从明确点歌或泛推荐意图中自愈补齐指令。
-            // 双门槛防误触：点歌仅认显式动词命中（bare title 弱命中不自愈），泛推荐仅认全句白名单命中，
-            // 且台词不得含拒绝语义（LLM 已明确说"找不到/无法"时不得推翻其判断强制切歌）
-            if (string.IsNullOrWhiteSpace(command) && !LooksLikeRefusal(parsed.DisplayText))
+            // 虚假承诺自愈：大模型若在台词中答应播放/编排/推歌但漏带 <cmd> 控制块，或对明确“编排一组”诉求只发了单曲 play，
+            // 从明确意图自愈补齐/升级为 play_set。双门槛防误触：点歌仅认显式动词命中（bare title 弱命中不自愈），
+            // 泛推荐仅认全句白名单命中，且台词不得含拒绝语义（LLM 已明确说"找不到/无法"时不得推翻其判断强制切歌）
+            if (!LooksLikeRefusal(parsed.DisplayText))
             {
-                if (TryParseSongRequest(text, out var impliedQuery, out var impliedRequiresConfident, out var impliedIsArtist, out _, out _) &&
-                    !impliedRequiresConfident &&
-                    !string.IsNullOrWhiteSpace(impliedQuery))
+                if (string.IsNullOrWhiteSpace(command))
                 {
-                    command = impliedIsArtist ? $"play_artist:{impliedQuery}" : $"play:{impliedQuery}";
-                    Log.Information("Heuristically patched omitted play command for user request: {Command}", command);
+                    if (TryParseSetRequest(text, out var impliedSet, out _))
+                    {
+                        command = EncodePlaySetCommand(impliedSet);
+                        Log.Information("Heuristically patched omitted play_set command for user request: {Query}", impliedSet.Query);
+                    }
+                    else if (TryParseSongRequest(text, out var impliedQuery, out var impliedRequiresConfident, out var impliedIsArtist, out _, out _) &&
+                        !impliedRequiresConfident &&
+                        !string.IsNullOrWhiteSpace(impliedQuery))
+                    {
+                        command = impliedIsArtist ? $"play_artist:{impliedQuery}" : $"play:{impliedQuery}";
+                        Log.Information("Heuristically patched omitted play command for user request: {Command}", command);
+                    }
+                    else if (IsFreshRecommendationRequest(text) && !LooksLikeClarificationOrNamedSong(parsed.DisplayText))
+                    {
+                        command = "recommend_more";
+                        Log.Information("Heuristically patched omitted recommend_more command for user request");
+                    }
                 }
-                else if (IsFreshRecommendationRequest(text) && !LooksLikeClarificationOrNamedSong(parsed.DisplayText))
+                else if (TryExtractSinglePlayQuery(command, out var singlePlayQuery) &&
+                         TryParseSetRequest(text, out var requestedSet, out _))
                 {
-                    command = "recommend_more";
-                    Log.Information("Heuristically patched omitted recommend_more command for user request");
+                    command = EncodePlaySetCommand(UpgradeSinglePlayToSet(singlePlayQuery, requestedSet));
+                    Log.Information("Upgraded single play command to play_set for multi-track request: {Query}", requestedSet.Query);
                 }
             }
 
@@ -1170,24 +1203,41 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
         string? command = null;
 
         // 系统提示词要求"恰好一个控制块"，但模型偶发违规输出多块：全部移除防后续块
-        // 原样泄漏进气泡（首块解析为命令）。控制体按 <cmd>…</cmd> 标记切取而非
-        // 正则花括号配对（首块内界以标记为准；值内含 "</cmd>" 字面量的极端形态由
-        // PromptHygiene 元数据消毒前置斩断）。MatchEvaluator 由 Regex.Replace 同步
-        // 按序调用，first 标记可靠
-        var firstBlock = true;
+        // 原样泄漏进气泡。默认首块生效；唯一例外是模型连续输出多条单曲 play 块想表达
+        // “编排一组”时（全部块均为 play:），合并为一条 play_set 保留队列语义。
+        // 控制体按 <cmd>…</cmd> 标记切取而非正则花括号配对（值内含 "</cmd>" 字面量的
+        // 极端形态由 PromptHygiene 元数据消毒前置斩断）。MatchEvaluator 由 Regex.Replace
+        // 同步按序调用，顺序可靠。
+        var parsedCommands = new List<string?>();
         displayText = Regex.Replace(
             displayText,
             @"<cmd>([\s\S]*?)</cmd>",
             match =>
             {
-                if (firstBlock)
-                {
-                    command = ParseJsonCommand(match.Groups[1].Value.Trim());
-                    firstBlock = false;
-                }
+                parsedCommands.Add(ParseJsonCommand(match.Groups[1].Value.Trim()));
                 return string.Empty;
             },
             RegexOptions.IgnoreCase);
+        if (parsedCommands.Count > 0)
+        {
+            if (parsedCommands.Count >= 2 &&
+                parsedCommands.All(c => c != null && c.StartsWith("play:", StringComparison.Ordinal)))
+            {
+                var mergedQueries = parsedCommands
+                    .Select(c => c!["play:".Length..].Trim())
+                    .Where(q => !string.IsNullOrWhiteSpace(q))
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Take(MaxCuratedSetSize)
+                    .ToList();
+                command = mergedQueries.Count >= 2
+                    ? EncodePlaySetCommand(new CuratedSetCommand(null, null, mergedQueries, mergedQueries.Count))
+                    : parsedCommands[0];
+            }
+            else
+            {
+                command = parsedCommands[0];
+            }
+        }
         // 旧文本尾标格式（【play:…】/【next】等）已按计划移除：协议只认 JSON 控制块，
         // 系统提示词自始只教学 JSON 格式，遗留解析分支不再保留
 
@@ -1210,6 +1260,7 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
             return action switch
             {
                 "play" when TryGetTrimmedString(root, "query", out var query) => $"play:{query}",
+                "play_set" => ParsePlaySetJsonCommand(root),
                 "next" => "next",
                 "pause" => "pause",
                 "resume" => "resume",
@@ -1227,6 +1278,156 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
             // TryGetProperty 只在 ValueKind==Object 时返回 bool，畸形结构（如根为数组）走这里
             return null;
         }
+    }
+
+    private static string? ParsePlaySetJsonCommand(JsonElement root)
+    {
+        TryGetTrimmedString(root, "title", out var title);
+        var hasQuery = TryGetTrimmedString(root, "query", out var query)
+            || TryGetTrimmedString(root, "artist", out query)
+            || TryGetTrimmedString(root, "theme", out query);
+
+        var queries = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var arrayProp in new[] { "queries", "tracks", "songs" })
+        {
+            if (!root.TryGetProperty(arrayProp, out var arr) || arr.ValueKind != JsonValueKind.Array)
+                continue;
+
+            foreach (var item in arr.EnumerateArray())
+            {
+                string? entry = null;
+                if (item.ValueKind == JsonValueKind.String)
+                {
+                    entry = item.GetString()?.Trim();
+                }
+                else if (item.ValueKind == JsonValueKind.Object)
+                {
+                    var hasItemQuery = TryGetTrimmedString(item, "query", out var itemQuery);
+                    if (hasItemQuery)
+                    {
+                        entry = itemQuery;
+                    }
+                    else
+                    {
+                        TryGetTrimmedString(item, "artist", out var itemArtist);
+                        TryGetTrimmedString(item, "title", out var itemTitle);
+                        if (!string.IsNullOrWhiteSpace(itemArtist) && !string.IsNullOrWhiteSpace(itemTitle))
+                            entry = $"{itemArtist} {itemTitle}";
+                        else if (!string.IsNullOrWhiteSpace(itemTitle))
+                            entry = itemTitle;
+                    }
+                }
+
+                if (!string.IsNullOrWhiteSpace(entry) && seen.Add(entry))
+                {
+                    queries.Add(entry);
+                    if (queries.Count >= MaxCuratedSetSize)
+                        break;
+                }
+            }
+
+            if (queries.Count > 0)
+                break;
+        }
+
+        if (queries.Count == 0 && !hasQuery)
+            return null;
+
+        var defaultCount = queries.Count >= MinCuratedSetSize
+            ? Math.Clamp(queries.Count, MinCuratedSetSize, MaxCuratedSetSize)
+            : DefaultCuratedSetSize;
+        var count = defaultCount;
+        if (root.TryGetProperty("count", out var countEl) &&
+            countEl.ValueKind == JsonValueKind.Number &&
+            countEl.TryGetInt32(out var parsedCount))
+        {
+            count = Math.Clamp(parsedCount, MinCuratedSetSize, MaxCuratedSetSize);
+        }
+
+        return EncodePlaySetCommand(new CuratedSetCommand(
+            string.IsNullOrWhiteSpace(title) ? null : title,
+            hasQuery ? query : null,
+            queries,
+            count));
+    }
+
+    internal static string EncodePlaySetCommand(CuratedSetCommand setCommand)
+        => PlaySetCommandPrefix + JsonSerializer.Serialize(setCommand);
+
+    internal static bool TryParsePlaySetCommand(string? command, out CuratedSetCommand setCommand)
+    {
+        setCommand = default!;
+        if (string.IsNullOrWhiteSpace(command) ||
+            !command.StartsWith(PlaySetCommandPrefix, StringComparison.Ordinal))
+            return false;
+
+        try
+        {
+            var payload = command[PlaySetCommandPrefix.Length..];
+            var parsed = JsonSerializer.Deserialize<CuratedSetCommand>(payload);
+            if (parsed == null)
+                return false;
+
+            var queries = (parsed.Queries ?? Array.Empty<string>())
+                .Where(q => !string.IsNullOrWhiteSpace(q))
+                .Select(q => q.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Take(MaxCuratedSetSize)
+                .ToList();
+            var query = string.IsNullOrWhiteSpace(parsed.Query) ? null : parsed.Query.Trim();
+            if (queries.Count == 0 && query == null)
+                return false;
+
+            var title = string.IsNullOrWhiteSpace(parsed.Title) ? null : parsed.Title.Trim();
+            var count = Math.Clamp(
+                parsed.Count > 0 ? parsed.Count : (queries.Count >= MinCuratedSetSize ? queries.Count : DefaultCuratedSetSize),
+                MinCuratedSetSize,
+                MaxCuratedSetSize);
+            setCommand = new CuratedSetCommand(title, query, queries, count);
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static bool TryExtractSinglePlayQuery(string command, out string query)
+    {
+        if (command.StartsWith("play_artist:", StringComparison.OrdinalIgnoreCase))
+        {
+            query = command["play_artist:".Length..].Trim();
+            return !string.IsNullOrWhiteSpace(query);
+        }
+
+        if (command.StartsWith("play:", StringComparison.OrdinalIgnoreCase))
+        {
+            query = command["play:".Length..].Trim();
+            return !string.IsNullOrWhiteSpace(query);
+        }
+
+        query = string.Empty;
+        return false;
+    }
+
+    private static CuratedSetCommand UpgradeSinglePlayToSet(string singlePlayQuery, CuratedSetCommand requestedSet)
+    {
+        var queries = new List<string>();
+        var normalizedSingle = NormalizeForMusicCompare(singlePlayQuery);
+        var normalizedSetQuery = NormalizeForMusicCompare(requestedSet.Query);
+        // 若模型给出了具体首曲（例如 "坂井泉水 負けないで"），保留为第 1 首，再用主题词补齐整组
+        if (!string.IsNullOrWhiteSpace(normalizedSingle) &&
+            !string.Equals(normalizedSingle, normalizedSetQuery, StringComparison.OrdinalIgnoreCase))
+        {
+            queries.Add(singlePlayQuery.Trim());
+        }
+
+        return new CuratedSetCommand(
+            requestedSet.Title,
+            requestedSet.Query ?? singlePlayQuery.Trim(),
+            queries,
+            requestedSet.Count);
     }
 
     private static bool TryGetTrimmedString(JsonElement root, string property, out string value)
@@ -1441,6 +1642,170 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
         // 4. 弱意图词（类似/相似/没听过/别的/其他/同类型 + 音乐名词，或受前导约束的“新歌”），
         //    排除“我们聊点别的”“有类似的软件吗”“类似周杰伦的歌”“周杰伦还有别的歌吗”“不要放别的歌”。
         return FreshWeakRecommendRegex.IsMatch(normalized);
+    }
+
+    // 强音乐量词（几首/N首/歌单/专场等）：本身即明确指向多曲点播
+    private static readonly Regex StrongSetQuantifierRequestRegex = new(
+        @"(?:编排|排|安排|整理|挑选|挑|选|来|放|播放|播|听|点|连播|连放)\s*(?:一下|下)?\s*(?<quant>几首|几支|多首|(?:一个|个|一份|张|套|场)?(?:歌单|专场|合集|串烧)|(?<num>[2-9]\d*|1\d+|[两二三四五六七八九十])首)\s*(?:的)?\s*(?<subject>.+)$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    // 弱量词（一组/一批/一些等）：仅在 subject 含音乐名词或曲风词时生效，防误劫持"安排一些学习计划/挑一组配色"类闲聊
+    private static readonly Regex WeakSetQuantifierRequestRegex = new(
+        @"(?:编排|排|安排|整理|挑选|挑|选|来|放|播放|播|听|点|连播|连放)\s*(?:一下|下)?\s*(?:一组|一串|一批|一轮|一些)\s*(?:的)?\s*(?<subject>.+)$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex StrongSetVerbRequestRegex = new(
+        @"(?:连播|连放)\s*(?:一下|下)?\s*(?<subject>.+)$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex WeakCurateVerbRequestRegex = new(
+        @"编排\s*(?:一下|下)?\s*(?<subject>.+)$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex SetSuffixRequestRegex = new(
+        @"(?:编排|排|安排|整理|来|放|播放|播|听|点)\s*(?:一下|下|一个|个|一份|一场|场|一张|张)?\s*(?<subject>.+?)\s*(?:的)?\s*(?:专场|合集|串烧|歌单)\s*(?:吧|啊|呀|哦|呗|嘛|呢|好吗|行吗|可以吗)?$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex EnglishSetRequestRegex = new(
+        @"\b(?:(?:queue|curate|play)\s+a\s+(?:set|playlist|mix|queue|marathon)\s+(?:of|by|for)|(?:make|create)\s+a\s+(?:playlist|mix)\s+(?:of|by|for)|(?:queue|curate|make|create|play)\s+(?<num>[2-9]\d*|1\d+|some|several|a\s+few)\s+(?:songs?|tracks?)\s+(?:by|from|of))\s+(?<subject>.+)$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex SetMusicCueRegex = new(
+        @"歌|歌曲|音乐|曲子|曲目|金曲|代表作|老歌|新歌|纯音乐|轻音乐|歌单|专场|合集|串烧|爵士|摇滚|民谣|古典|流行|说唱|电音|国风|古风|蓝调|灵魂乐|bgm|ost|lo-?fi|city\s*pop|r&b|k-?pop|j-?pop|acg|jazz|rock|folk|classical|pop|rap|hip-?hop|electronic|blues|soul|funk|indie",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex SetTrailingParticleRegex = new(
+        @"(?:吧|啊|呀|哦|呗|嘛|呢|好吗|行吗|可以吗|please)+$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex SetArtistQualifierRegex = new(
+        @"^(?<artist>.+?)\s*的\s*(?:经典)?(?:老)?(?:歌|歌曲|音乐|曲子|代表作|金曲)$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    internal static bool TryParseSetRequest(
+        string text,
+        out CuratedSetCommand setCommand,
+        out bool isArtistRequest)
+    {
+        setCommand = default!;
+        isArtistRequest = false;
+        var normalized = NormalizeSongQuery(text);
+        if (string.IsNullOrWhiteSpace(normalized))
+            return false;
+
+        // 含问号的多为询问句（"坂井泉水有几首歌？"），不误判为编排指令
+        if (normalized.Contains('?') || normalized.Contains('？'))
+            return false;
+
+        var requiresMusicCue = false;
+        var isEnglish = false;
+        Match match = StrongSetQuantifierRequestRegex.Match(normalized);
+        if (!match.Success)
+            match = SetSuffixRequestRegex.Match(normalized);
+        if (!match.Success)
+            match = StrongSetVerbRequestRegex.Match(normalized);
+        if (!match.Success)
+        {
+            match = WeakSetQuantifierRequestRegex.Match(normalized);
+            requiresMusicCue = match.Success;
+        }
+        if (!match.Success)
+        {
+            match = WeakCurateVerbRequestRegex.Match(normalized);
+            requiresMusicCue = match.Success;
+        }
+        if (!match.Success)
+        {
+            match = EnglishSetRequestRegex.Match(normalized);
+            isEnglish = match.Success;
+        }
+
+        if (!match.Success)
+            return false;
+
+        var lead = normalized[..match.Index];
+        if (IsNegatedIntent(lead) ||
+            (isEnglish && Regex.IsMatch(lead, @"\b(?:don't|do\s+not|never|stop|no)\s*$", RegexOptions.IgnoreCase)))
+            return false;
+
+        var rawSubject = match.Groups["subject"].Value.Trim();
+        rawSubject = SetTrailingParticleRegex.Replace(rawSubject, string.Empty).Trim();
+        rawSubject = NormalizeSongQuery(rawSubject);
+        if (requiresMusicCue && !SetMusicCueRegex.IsMatch(rawSubject))
+            return false;
+
+        rawSubject = Regex.Replace(rawSubject, @"\s*(?:的)?(?:专场|合集|串烧|歌单)$", string.Empty).Trim();
+        if (isEnglish)
+            rawSubject = Regex.Replace(rawSubject, @"\s+(?:songs?|tracks?|music)$", string.Empty, RegexOptions.IgnoreCase).Trim();
+
+        if (string.IsNullOrWhiteSpace(rawSubject) || rawSubject.Length > 40)
+            return false;
+
+        var artistMatch = SetArtistQualifierRegex.Match(rawSubject);
+        var subject = rawSubject;
+        if (artistMatch.Success)
+        {
+            var artist = NormalizeSongQuery(artistMatch.Groups["artist"].Value);
+            if (!string.IsNullOrWhiteSpace(artist))
+            {
+                subject = artist;
+                isArtistRequest = true;
+            }
+        }
+        else if (isEnglish && Regex.IsMatch(match.Value, @"\b(?:by|from)\s+", RegexOptions.IgnoreCase))
+        {
+            isArtistRequest = true;
+        }
+
+        if (string.IsNullOrWhiteSpace(subject) ||
+            IsGenericMusicRequest(subject) ||
+            Regex.IsMatch(subject, @"^(?:什么|哪些|哪个|哪首|谁|随便|几首|一组)"))
+            return false;
+
+        var count = ParseRequestedSetCount(match.Groups["num"].Value);
+        setCommand = new CuratedSetCommand(
+            Title: subject,
+            Query: subject,
+            Queries: Array.Empty<string>(),
+            Count: count);
+        return true;
+    }
+
+    private static int ParseRequestedSetCount(string? token)
+    {
+        if (string.IsNullOrWhiteSpace(token))
+            return DefaultCuratedSetSize;
+
+        var trimmed = token.Trim();
+        if (int.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out var numeric))
+            return Math.Clamp(numeric, MinCuratedSetSize, MaxCuratedSetSize);
+
+        return trimmed switch
+        {
+            "两" or "二" => 2,
+            "三" => 3,
+            "四" => 4,
+            "五" => 5,
+            "六" => 6,
+            "七" => 7,
+            "八" => 8,
+            "九" => 9,
+            "十" => 10,
+            _ => DefaultCuratedSetSize
+        };
+    }
+
+    private static string FormatLocalSetRequestDisplayText(CuratedSetCommand setCommand, bool isArtistRequest)
+    {
+        var label = CleanDisplayPunctuation(setCommand.Title ?? setCommand.Query);
+        if (isArtistRequest)
+            return AppLanguage.T(
+                $"好，我来给你编排一组{label}的歌（{setCommand.Count} 首）。",
+                $"OK, queuing a {setCommand.Count}-song set by {label}.");
+
+        return AppLanguage.T(
+            $"好，我来给你编排一组「{label}」（{setCommand.Count} 首）。",
+            $"OK, queuing a {setCommand.Count}-track set for \"{label}\".");
     }
 
     private static bool TryParseSongRequest(
@@ -1814,7 +2179,11 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
     {
         try
         {
-            if (command.StartsWith("play_artist:", StringComparison.OrdinalIgnoreCase))
+            if (TryParsePlaySetCommand(command, out var setCommand))
+            {
+                await PlaySetAsync(setCommand);
+            }
+            else if (command.StartsWith("play_artist:", StringComparison.OrdinalIgnoreCase))
             {
                 var query = command["play_artist:".Length..].Trim();
                 await PlaySongAsync(query, preferArtistMatch: true);
@@ -1948,6 +2317,300 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
         }
     }
 
+    private async Task PlaySetAsync(CuratedSetCommand setCommand)
+    {
+        if (_isPlayingSong) return;
+        _isPlayingSong = true;
+        try
+        {
+            var targetCount = Math.Clamp(setCommand.Count, MinCuratedSetSize, MaxCuratedSetSize);
+            var candidateCap = Math.Min(targetCount + 3, MaxCuratedSetSize + 3);
+            var candidates = new List<OnlineTrack>();
+            var firstTrackBackups = new List<OnlineTrack>();
+
+            // 1. 先按 LLM 给出的具体曲目清单逐条搜索（高命中率、能精准选出歌手代表作）
+            foreach (var rawItemQuery in setCommand.Queries)
+            {
+                if (candidates.Count >= targetCount)
+                    break;
+
+                var itemQuery = NormalizeMusicSearchQuery(rawItemQuery, out var itemIsArtist);
+                if (string.IsNullOrWhiteSpace(itemQuery))
+                    continue;
+
+                try
+                {
+                    var results = await SearchMusicAsync(itemQuery, 3, _lifetimeCts.Token);
+                    if (results.Count == 0)
+                        continue;
+
+                    var clean = results
+                        .Where(r => !CandidateRanker.IsUnwantedVersion(r, itemQuery))
+                        .ToList();
+                    var pool = clean.Count > 0 ? clean : results;
+                    var best = SelectBestDistinctTrack(itemQuery, pool, itemIsArtist, candidates);
+                    if (best == null)
+                        continue;
+
+                    var isFirst = candidates.Count == 0;
+                    candidates.Add(best);
+                    if (isFirst)
+                    {
+                        firstTrackBackups.AddRange(pool
+                            .Where(r => !string.Equals(r.Id, best.Id, StringComparison.OrdinalIgnoreCase))
+                            .Where(r => IsConfidentMusicMatch(itemQuery, r))
+                            .Take(2));
+                    }
+                }
+                catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    Log.Warning(ex, "DJ set item search failed for query: {Query}", itemQuery);
+                }
+            }
+
+            // 2. 仅在候选仍不足目标首数时，才用主题/歌手兜底词回填（避免显式曲目已满编时多打一次冗余搜索）
+            if (candidates.Count < targetCount && !string.IsNullOrWhiteSpace(setCommand.Query))
+            {
+                var fallbackQuery = NormalizeMusicSearchQuery(setCommand.Query, out var isArtistFallback);
+                if (!string.IsNullOrWhiteSpace(fallbackQuery))
+                {
+                    try
+                    {
+                        var fetchLimit = Math.Clamp(targetCount * 3, 10, 20);
+                        var results = await SearchMusicAsync(fallbackQuery, fetchLimit, _lifetimeCts.Token);
+                        var clean = results
+                            .Where(r => !CandidateRanker.IsUnwantedVersion(r, fallbackQuery))
+                            .ToList();
+                        var ordered = OrderSetCandidates(fallbackQuery, clean.Count > 0 ? clean : results, isArtistFallback);
+                        foreach (var item in ordered)
+                        {
+                            if (candidates.Count >= candidateCap)
+                                break;
+                            if (IsDuplicateSetCandidate(item, candidates))
+                                continue;
+                            candidates.Add(item);
+                        }
+                    }
+                    catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Warning(ex, "DJ set fallback search failed for query: {Query}", fallbackQuery);
+                    }
+                }
+            }
+
+            if (candidates.Count == 0)
+            {
+                AddMessage(new ChatMessage
+                {
+                    Role = MessageRole.Assistant,
+                    Content = AppLanguage.T("没找到这组相关的歌曲，换个歌手或风格试试？", "Couldn't find tracks for that set; try another artist or mood?")
+                });
+                return;
+            }
+
+            // 3. 首曲前置解析确认可播（防 VIP 灰阶导致开播即失败）；其余曲目置空 FilePath
+            //    交由 AudioService 在推进时懒解析新鲜链接（兼顾起播速度与长队列链接时效）
+            const int MaxFirstTrackAttempts = 5;
+            var firstResolveOrder = new List<OnlineTrack>();
+            var queuedResolveIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            void AddResolveCandidate(OnlineTrack track)
+            {
+                if (queuedResolveIds.Add(track.Id))
+                    firstResolveOrder.Add(track);
+            }
+            AddResolveCandidate(candidates[0]);
+            foreach (var backup in firstTrackBackups)
+                AddResolveCandidate(backup);
+            foreach (var rest in candidates.Skip(1))
+                AddResolveCandidate(rest);
+
+            Track? firstPlayable = null;
+            OnlineTrack? firstResolvedSource = null;
+            var failedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var attempts = 0;
+            foreach (var candidate in firstResolveOrder)
+            {
+                if (attempts >= MaxFirstTrackAttempts)
+                    break;
+                attempts++;
+                Log.Debug("DJ set resolving opening track: {Track} ({Id})...", candidate.Title, candidate.Id);
+                var resolved = await ResolvePlayableTrackAsync(candidate, _lifetimeCts.Token);
+                if (resolved != null)
+                {
+                    firstPlayable = resolved;
+                    firstResolvedSource = candidate;
+                    break;
+                }
+                failedIds.Add(candidate.Id);
+                Log.Warning("DJ set track {Track} ({Id}) was not playable, trying next candidate...", candidate.Title, candidate.Id);
+            }
+
+            if (firstPlayable == null)
+            {
+                AddMessage(new ChatMessage
+                {
+                    Role = MessageRole.Assistant,
+                    Content = AppLanguage.T("这组歌暂时无法播放，换个歌手或风格试试？", "Couldn't play any tracks from that set right now; try another artist or mood?")
+                });
+                return;
+            }
+
+            var queueTracks = new List<Track> { firstPlayable };
+            var includedOnline = new List<OnlineTrack>();
+            if (firstResolvedSource != null)
+                includedOnline.Add(firstResolvedSource);
+
+            foreach (var candidate in candidates)
+            {
+                if (queueTracks.Count >= targetCount)
+                    break;
+                if (failedIds.Contains(candidate.Id))
+                    continue;
+                if (IsDuplicateSetCandidate(candidate, includedOnline))
+                    continue;
+
+                includedOnline.Add(candidate);
+                queueTracks.Add(candidate.ToTrack(string.Empty));
+            }
+
+            var contextName = CleanDisplayPunctuation(setCommand.Title ?? setCommand.Query);
+            if (string.IsNullOrWhiteSpace(contextName))
+                contextName = AppLanguage.T("AI 编排歌单", "AI Curated Set");
+
+            if (queueTracks.Count == 1)
+            {
+                _audioService.PlayOneShot(queueTracks[0], contextName);
+                Log.Information("DJ curated set fell back to single track: {Track}", queueTracks[0]);
+                return;
+            }
+
+            // 多曲编排 = 会话级播放上下文（瞬态，不写主歌单不落盘）：顺序播完本组后
+            // 自动按当前模式回落（电台模式自然回归 DJ 推荐，列表循环在本组内循环）
+            _audioService.StartPlaybackContext(queueTracks, startIndex: 0, shuffle: false, contextName: contextName);
+            AddMessage(new ChatMessage
+            {
+                Role = MessageRole.System,
+                Content = FormatCuratedSetQueueNotice(contextName, queueTracks)
+            });
+            Log.Information("DJ curated set started: {Name} ({Count} tracks)", contextName, queueTracks.Count);
+        }
+        catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested)
+        {
+            Log.Debug("DJ play_set request cancelled during shutdown");
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "PlaySetAsync failed for query: {Query}", setCommand.Query ?? setCommand.Title);
+        }
+        finally
+        {
+            _isPlayingSong = false;
+        }
+    }
+
+    private static OnlineTrack? SelectBestDistinctTrack(
+        string query,
+        IReadOnlyList<OnlineTrack> results,
+        bool preferArtistMatch,
+        IReadOnlyList<OnlineTrack> existing)
+    {
+        var distinct = results
+            .Where(r => !IsDuplicateSetCandidate(r, existing))
+            .ToList();
+        if (distinct.Count == 0)
+            return null;
+        return SelectBestTrack(query, distinct, preferArtistMatch);
+    }
+
+    private static List<OnlineTrack> OrderSetCandidates(
+        string query,
+        IReadOnlyList<OnlineTrack> results,
+        bool preferArtistMatch)
+    {
+        if (results.Count <= 1)
+            return results.ToList();
+
+        var normalizedQuery = NormalizeForMusicCompare(query);
+        if (normalizedQuery.Length < 2)
+            return results.ToList();
+
+        // 优先排歌手名命中的条目，但不硬过滤别名歌手（如搜"坂井泉水"命中 Artist="ZARD"）
+        var artistMatched = new List<OnlineTrack>();
+        var others = new List<OnlineTrack>();
+        foreach (var track in results)
+        {
+            var artist = NormalizeForMusicCompare(track.Artist);
+            var isMatch = artist.Length > 0 &&
+                (artist.Equals(normalizedQuery, StringComparison.OrdinalIgnoreCase) ||
+                 artist.Contains(normalizedQuery, StringComparison.OrdinalIgnoreCase) ||
+                 normalizedQuery.Contains(artist, StringComparison.OrdinalIgnoreCase));
+            if (isMatch || (preferArtistMatch && NormalizeForMusicCompare(track.Title).Contains(normalizedQuery, StringComparison.OrdinalIgnoreCase)))
+                artistMatched.Add(track);
+            else
+                others.Add(track);
+        }
+
+        artistMatched.AddRange(others);
+        return artistMatched;
+    }
+
+    private static bool IsDuplicateSetCandidate(
+        OnlineTrack candidate,
+        IReadOnlyList<OnlineTrack> existing)
+    {
+        var candTitle = NormalizeForMusicCompare(StripVersionSuffixForDedupe(candidate.Title));
+        var candArtist = NormalizeForMusicCompare(candidate.Artist);
+        foreach (var item in existing)
+        {
+            if (string.Equals(item.Id, candidate.Id, StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            var itemTitle = NormalizeForMusicCompare(StripVersionSuffixForDedupe(item.Title));
+            if (candTitle.Length == 0 || itemTitle.Length == 0 ||
+                !string.Equals(candTitle, itemTitle, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            var itemArtist = NormalizeForMusicCompare(item.Artist);
+            if (string.Equals(candArtist, itemArtist, StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            // 专题/歌手编排内避免同一首歌的 Live/Remaster/不同别名版重复入列
+            if (candTitle.Length >= 2)
+                return true;
+        }
+        return false;
+    }
+
+    private static string StripVersionSuffixForDedupe(string? title)
+    {
+        if (string.IsNullOrWhiteSpace(title))
+            return string.Empty;
+        var stripped = Regex.Replace(title, @"\s*[\(\[（【][^)\]）】]{1,40}[\)\]）】]\s*$", string.Empty);
+        stripped = Regex.Replace(stripped, @"\s*[-—–]\s*(?:live|remaster(?:ed)?|acoustic|ver\.?|version|版本).*$", string.Empty, RegexOptions.IgnoreCase);
+        return stripped.Trim();
+    }
+
+    private static string FormatCuratedSetQueueNotice(string contextName, IReadOnlyList<Track> tracks)
+    {
+        var header = AppLanguage.T(
+            $"已编排「{contextName}」播放队列（{tracks.Count} 首）：",
+            $"Queued \"{contextName}\" ({tracks.Count} tracks):");
+        var lines = tracks.Select((t, i) =>
+        {
+            var artist = string.IsNullOrWhiteSpace(t.Artist) ? string.Empty : $" - {t.Artist}";
+            return $"{i + 1}. {t.Title}{artist}";
+        });
+        return header + Environment.NewLine + string.Join(Environment.NewLine, lines);
+    }
+
     private static OnlineTrack SelectBestTrack(
         string query,
         IReadOnlyList<OnlineTrack> results,
@@ -2068,3 +2731,9 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
 }
 
 public sealed record DjResponse(string DisplayText, string? Command, string Emotion);
+
+internal sealed record CuratedSetCommand(
+    string? Title,
+    string? Query,
+    IReadOnlyList<string> Queries,
+    int Count);

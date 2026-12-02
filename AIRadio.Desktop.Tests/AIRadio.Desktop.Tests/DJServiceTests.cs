@@ -1708,6 +1708,32 @@ public class DJServiceTests
             system.Content);
     }
 
+    [Theory]
+    [InlineData("zh", "自定义测试人设")]
+    [InlineData("en", "Custom persona")]
+    [InlineData("zh", "")]
+    [InlineData("en", "")]
+    public async Task GenerateChatResponseAsync_SystemPromptIncludesPlaySetRuleAndHonestyGuard(string language, string customPrompt)
+    {
+        var mock = new Mock<ILLMService>();
+        var captured = SetupHistoryCapture(mock);
+        var dj = new DJService(mock.Object);
+        dj.Initialize(new DJProfile { Name = "Lumen", SystemPrompt = customPrompt, Language = language });
+
+        await dj.GenerateChatResponseAsync("帮我编排几首坂井泉水的歌");
+
+        var system = captured[^1][0];
+        Assert.Equal(MessageRole.System, system.Role);
+        var playSetIdx = system.Content.IndexOf("\"action\":\"play_set\"", StringComparison.Ordinal);
+        var honestyIdx = system.Content.IndexOf("Never claim you queued multiple songs", StringComparison.Ordinal);
+        var langRule = language == "zh" ? "必须只用中文回复。" : "Always respond in English only.";
+        var langIdx = system.Content.LastIndexOf(langRule, StringComparison.Ordinal);
+        Assert.True(playSetIdx >= 0);
+        Assert.True(honestyIdx > playSetIdx);
+        // 语言强约束必须位于英文 commandRules 之后，避免小模型语言漂移
+        Assert.True(langIdx > honestyIdx);
+    }
+
     [Fact]
     public void BuildFallbackIntroduction_OpeningTrack_IncludesStationBanterTimeAndWeather()
     {

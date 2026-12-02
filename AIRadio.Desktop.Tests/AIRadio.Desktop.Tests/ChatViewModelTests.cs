@@ -1436,6 +1436,278 @@ public class ChatViewModelTests
         searchMock.Verify(x => x.SearchAsync("一首歌", It.IsAny<int>()), Times.Never);
     }
 
+    [Theory]
+    [InlineData("对编排几首 坂井泉水的歌啊", "坂井泉水", 5, true)]
+    [InlineData("帮我编排一组坂井泉水的歌", "坂井泉水", 5, true)]
+    [InlineData("编排坂井泉水的歌", "坂井泉水", 5, true)]
+    [InlineData("连播坂井泉水", "坂井泉水", 5, false)]
+    [InlineData("给我排5首周杰伦的歌", "周杰伦", 5, true)]
+    [InlineData("排12首周杰伦的歌", "周杰伦", 10, true)]
+    [InlineData("来三首毛不易的歌", "毛不易", 3, true)]
+    [InlineData("来个坂井泉水专场", "坂井泉水", 5, false)]
+    [InlineData("放一组深夜爵士", "深夜爵士", 5, false)]
+    [InlineData("queue 4 songs by ZARD", "ZARD", 4, true)]
+    [InlineData("queue 15 songs by ZARD", "ZARD", 10, true)]
+    public void TryParseSetRequest_MatchesMultiTrackCuratePhrasings(
+        string input,
+        string expectedQuery,
+        int expectedCount,
+        bool expectedArtist)
+    {
+        var ok = ChatViewModel.TryParseSetRequest(input, out var setCmd, out var isArtist);
+
+        Assert.True(ok);
+        Assert.Equal(expectedQuery, setCmd.Query);
+        Assert.Equal(expectedCount, setCmd.Count);
+        Assert.Equal(expectedArtist, isArtist);
+    }
+
+    [Theory]
+    [InlineData("播放李荣浩的歌")]
+    [InlineData("播放周杰伦的晴天")]
+    [InlineData("放点轻松的")]
+    [InlineData("帮我推荐几首歌")]
+    [InlineData("编排几首歌")]
+    [InlineData("不要编排坂井泉水的歌")]
+    [InlineData("坂井泉水有几首歌？")]
+    [InlineData("排几首什么歌")]
+    [InlineData("帮我安排一些学习计划")]
+    [InlineData("帮我编排一下今天的行程")]
+    [InlineData("帮我挑一组好看的配色")]
+    [InlineData("给我来一组笑话")]
+    [InlineData("给我整理一批工作资料")]
+    [InlineData("make a set of slides")]
+    public void TryParseSetRequest_DoesNotHijackSingleSongGenericOrNegatedRequests(string input)
+    {
+        var ok = ChatViewModel.TryParseSetRequest(input, out _, out _);
+        Assert.False(ok);
+    }
+
+    [Fact]
+    public async Task SendMessage_LlmPlaySetWithExplicitQueries_StartsPlaybackContextAndPostsQueueNotice()
+    {
+        var (vm, djMock, audioMock, searchMock) = CreateVm();
+        djMock.SetupGet(x => x.IsLlmConfigured).Returns(true);
+        djMock.Setup(x => x.GenerateChatResponseAsync("帮我编排一组坂井泉水的歌", It.IsAny<CancellationToken>()))
+            .ReturnsAsync("""
+                好嘞，我这就给你排一组坂井泉水的经典歌！[happy]
+                <cmd>{"action":"play_set","title":"坂井泉水专场","query":"坂井泉水","queries":["ZARD 負けないで","ZARD 揺れる想い","ZARD マイ フレンド"],"count":3}</cmd>
+                """);
+
+        var t1 = new OnlineTrack { Id = "kugou:z1", Title = "負けないで", Artist = "ZARD" };
+        var t2 = new OnlineTrack { Id = "kugou:z2", Title = "揺れる想い", Artist = "ZARD" };
+        var t3 = new OnlineTrack { Id = "kugou:z3", Title = "マイ フレンド", Artist = "ZARD" };
+        searchMock.Setup(x => x.SearchAsync("ZARD 負けないで", It.IsAny<int>())).ReturnsAsync(new List<OnlineTrack> { t1 });
+        searchMock.Setup(x => x.SearchAsync("ZARD 揺れる想い", It.IsAny<int>())).ReturnsAsync(new List<OnlineTrack> { t2 });
+        searchMock.Setup(x => x.SearchAsync("ZARD マイ フレンド", It.IsAny<int>())).ReturnsAsync(new List<OnlineTrack> { t3 });
+        searchMock.Setup(x => x.GetPlayUrlAsync("kugou:z1")).ReturnsAsync("http://example.com/z1.mp3");
+
+        List<Track>? startedTracks = null;
+        string? startedContextName = null;
+        audioMock.Setup(x => x.StartPlaybackContext(It.IsAny<IEnumerable<Track>>(), 0, false, It.IsAny<string?>()))
+            .Callback<IEnumerable<Track>, int, bool, string?>((tracks, _, _, name) =>
+            {
+                startedTracks = tracks.ToList();
+                startedContextName = name;
+            });
+
+        vm.InputText = "帮我编排一组坂井泉水的歌";
+        await vm.SendMessageCommand.Execute().FirstAsync();
+
+        Assert.NotNull(startedTracks);
+        Assert.Equal(3, startedTracks!.Count);
+        Assert.Equal("坂井泉水专场", startedContextName);
+        Assert.Equal(new[] { "負けないで", "揺れる想い", "マイ フレンド" }, startedTracks.Select(t => t.Title).ToArray());
+        // 首曲前置解析直播，其余曲目空 FilePath 由 AudioService 推进时懒解析新鲜链接
+        Assert.Equal("http://example.com/z1.mp3", startedTracks[0].FilePath);
+        Assert.Equal(string.Empty, startedTracks[1].FilePath);
+        Assert.Equal(string.Empty, startedTracks[2].FilePath);
+        // 显式 queries 已满足目标首数时不得多打一次兜底词搜索
+        searchMock.Verify(x => x.SearchAsync("坂井泉水", It.IsAny<int>()), Times.Never);
+        audioMock.Verify(x => x.PlayOneShot(It.IsAny<Track>(), It.IsAny<string?>()), Times.Never);
+        audioMock.Verify(x => x.AddTracks(It.IsAny<IEnumerable<Track>>()), Times.Never);
+        Assert.Contains(vm.Messages, m => m.Role == MessageRole.System &&
+            m.Content.Contains("負けないで") && m.Content.Contains("揺れる想い") && m.Content.Contains("マイ フレンド"));
+    }
+
+    [Fact]
+    public async Task SendMessage_UserRequestsSet_WhenLlmEmitsSinglePlay_UpgradesToPlaySetAndDeduplicates()
+    {
+        // 复现用户实测场景：明确要求"对编排几首 坂井泉水的歌啊"，即使模型仍只吐单曲 play 指令，
+        // 客户端自动升级为 play_set：保留模型首曲并按主题补齐整组，跳过伴奏与重复 Live 版本
+        var (vm, djMock, audioMock, searchMock) = CreateVm();
+        djMock.SetupGet(x => x.IsLlmConfigured).Returns(true);
+        djMock.Setup(x => x.GenerateChatResponseAsync("对编排几首 坂井泉水的歌啊", It.IsAny<CancellationToken>()))
+            .ReturnsAsync("好嘞，我这就给你排一组坂井泉水的歌！[happy]<cmd>{\"action\":\"play\",\"query\":\"坂井泉水 負けないで\"}</cmd>");
+
+        var z1 = new OnlineTrack { Id = "kugou:z1", Title = "負けないで", Artist = "ZARD" };
+        var z1Live = new OnlineTrack { Id = "kugou:z1-live", Title = "負けないで (Live)", Artist = "ZARD" };
+        var z2Inst = new OnlineTrack { Id = "kugou:z2-inst", Title = "揺れる想い (伴奏)", Artist = "ZARD" };
+        var z2 = new OnlineTrack { Id = "kugou:z2", Title = "揺れる想い", Artist = "ZARD" };
+        var z3 = new OnlineTrack { Id = "kugou:z3", Title = "運命のルーレット廻して", Artist = "ZARD" };
+        var z4 = new OnlineTrack { Id = "kugou:z4", Title = "マイ フレンド", Artist = "ZARD" };
+        var z5 = new OnlineTrack { Id = "kugou:z5", Title = "心を開いて", Artist = "ZARD" };
+
+        searchMock.Setup(x => x.SearchAsync("坂井泉水 負けないで", It.IsAny<int>()))
+            .ReturnsAsync(new List<OnlineTrack> { z1 });
+        searchMock.Setup(x => x.SearchAsync("坂井泉水", It.IsAny<int>()))
+            .ReturnsAsync(new List<OnlineTrack> { z1, z1Live, z2Inst, z2, z3, z4, z5 });
+        searchMock.Setup(x => x.GetPlayUrlAsync("kugou:z1")).ReturnsAsync("http://example.com/z1.mp3");
+
+        List<Track>? startedTracks = null;
+        audioMock.Setup(x => x.StartPlaybackContext(It.IsAny<IEnumerable<Track>>(), 0, false, It.IsAny<string?>()))
+            .Callback<IEnumerable<Track>, int, bool, string?>((tracks, _, _, _) => startedTracks = tracks.ToList());
+
+        vm.InputText = "对编排几首 坂井泉水的歌啊";
+        await vm.SendMessageCommand.Execute().FirstAsync();
+
+        Assert.NotNull(startedTracks);
+        Assert.Equal(5, startedTracks!.Count);
+        Assert.Equal(
+            new[] { "負けないで", "揺れる想い", "運命のルーレット廻して", "マイ フレンド", "心を開いて" },
+            startedTracks.Select(t => t.Title).ToArray());
+        audioMock.Verify(x => x.PlayOneShot(It.IsAny<Track>(), It.IsAny<string?>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task SendMessage_UserRequestsSet_WhenLlmOmitsCommand_HeuristicallyPatchesPlaySet()
+    {
+        var (vm, djMock, audioMock, searchMock) = CreateVm();
+        djMock.SetupGet(x => x.IsLlmConfigured).Returns(true);
+        djMock.Setup(x => x.GenerateChatResponseAsync("帮我编排几首坂井泉水的歌", It.IsAny<CancellationToken>()))
+            .ReturnsAsync("好嘞，这就给你排一组坂井泉水的歌！[happy]");
+
+        searchMock.Setup(x => x.SearchAsync("坂井泉水", It.IsAny<int>()))
+            .ReturnsAsync(new List<OnlineTrack>
+            {
+                new() { Id = "kugou:z1", Title = "負けないで", Artist = "ZARD" },
+                new() { Id = "kugou:z2", Title = "揺れる想い", Artist = "ZARD" },
+                new() { Id = "kugou:z3", Title = "マイ フレンド", Artist = "ZARD" }
+            });
+        searchMock.Setup(x => x.GetPlayUrlAsync("kugou:z1")).ReturnsAsync("http://example.com/z1.mp3");
+
+        List<Track>? startedTracks = null;
+        audioMock.Setup(x => x.StartPlaybackContext(It.IsAny<IEnumerable<Track>>(), 0, false, It.IsAny<string?>()))
+            .Callback<IEnumerable<Track>, int, bool, string?>((tracks, _, _, _) => startedTracks = tracks.ToList());
+
+        vm.InputText = "帮我编排几首坂井泉水的歌";
+        await vm.SendMessageCommand.Execute().FirstAsync();
+
+        Assert.NotNull(startedTracks);
+        Assert.Equal(3, startedTracks!.Count);
+        audioMock.Verify(x => x.PlayOneShot(It.IsAny<Track>(), It.IsAny<string?>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task SendMessage_PlaySet_WhenOpeningTrackUnplayable_CascadesToNextAndExcludesFailed()
+    {
+        var (vm, djMock, audioMock, searchMock) = CreateVm();
+        djMock.SetupGet(x => x.IsLlmConfigured).Returns(true);
+        djMock.Setup(x => x.GenerateChatResponseAsync("排3首ZARD的歌", It.IsAny<CancellationToken>()))
+            .ReturnsAsync("安排好了！[happy]<cmd>{\"action\":\"play_set\",\"query\":\"ZARD\",\"count\":3}</cmd>");
+
+        searchMock.Setup(x => x.SearchAsync("ZARD", It.IsAny<int>()))
+            .ReturnsAsync(new List<OnlineTrack>
+            {
+                new() { Id = "kugou:vip", Title = "VIP曲", Artist = "ZARD" },
+                new() { Id = "kugou:ok1", Title = "負けないで", Artist = "ZARD" },
+                new() { Id = "kugou:ok2", Title = "揺れる想い", Artist = "ZARD" },
+                new() { Id = "kugou:ok3", Title = "心を開いて", Artist = "ZARD" }
+            });
+        searchMock.Setup(x => x.GetPlayUrlAsync("kugou:vip")).ReturnsAsync((string?)null);
+        searchMock.Setup(x => x.GetPlayUrlAsync("kugou:ok1")).ReturnsAsync("http://example.com/ok1.mp3");
+
+        List<Track>? startedTracks = null;
+        audioMock.Setup(x => x.StartPlaybackContext(It.IsAny<IEnumerable<Track>>(), 0, false, It.IsAny<string?>()))
+            .Callback<IEnumerable<Track>, int, bool, string?>((tracks, _, _, _) => startedTracks = tracks.ToList());
+
+        vm.InputText = "排3首ZARD的歌";
+        await vm.SendMessageCommand.Execute().FirstAsync();
+
+        Assert.NotNull(startedTracks);
+        Assert.Equal(new[] { "負けないで", "揺れる想い", "心を開いて" }, startedTracks!.Select(t => t.Title).ToArray());
+        Assert.DoesNotContain(startedTracks, t => t.SourceId == "kugou:vip");
+        Assert.Equal("http://example.com/ok1.mp3", startedTracks[0].FilePath);
+    }
+
+    [Fact]
+    public async Task SendMessage_UserRequestsSet_WhenLlmNotConfigured_QueuesSetLocally()
+    {
+        var (vm, djMock, audioMock, searchMock) = CreateVm();
+        djMock.SetupGet(x => x.IsLlmConfigured).Returns(false);
+        searchMock.Setup(x => x.SearchAsync("周杰伦", It.IsAny<int>()))
+            .ReturnsAsync(new List<OnlineTrack>
+            {
+                new() { Id = "netease:j1", Title = "晴天", Artist = "周杰伦" },
+                new() { Id = "netease:j2", Title = "稻香", Artist = "周杰伦" },
+                new() { Id = "netease:j3", Title = "七里香", Artist = "周杰伦" }
+            });
+        searchMock.Setup(x => x.GetPlayUrlAsync("netease:j1")).ReturnsAsync("http://example.com/j1.mp3");
+
+        List<Track>? startedTracks = null;
+        audioMock.Setup(x => x.StartPlaybackContext(It.IsAny<IEnumerable<Track>>(), 0, false, It.IsAny<string?>()))
+            .Callback<IEnumerable<Track>, int, bool, string?>((tracks, _, _, _) => startedTracks = tracks.ToList());
+
+        vm.InputText = "排3首周杰伦的歌";
+        await vm.SendMessageCommand.Execute().FirstAsync();
+
+        djMock.Verify(x => x.GenerateChatResponseAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+        Assert.NotNull(startedTracks);
+        Assert.Equal(3, startedTracks!.Count);
+        Assert.Equal(new[] { "晴天", "稻香", "七里香" }, startedTracks.Select(t => t.Title).ToArray());
+    }
+
+    [Fact]
+    public async Task SendMessage_UserRequestsSet_WhenLlmRefuses_DoesNotForcePlaySet()
+    {
+        var (vm, djMock, audioMock, searchMock) = CreateVm();
+        djMock.SetupGet(x => x.IsLlmConfigured).Returns(true);
+        djMock.Setup(x => x.GenerateChatResponseAsync("帮我编排几首坂井泉水的歌", It.IsAny<CancellationToken>()))
+            .ReturnsAsync("抱歉，暂时找不到坂井泉水的歌。[sad]");
+
+        vm.InputText = "帮我编排几首坂井泉水的歌";
+        await vm.SendMessageCommand.Execute().FirstAsync();
+
+        searchMock.Verify(x => x.SearchAsync(It.IsAny<string>(), It.IsAny<int>()), Times.Never);
+        audioMock.Verify(x => x.StartPlaybackContext(It.IsAny<IEnumerable<Track>>(), It.IsAny<int>(), It.IsAny<bool>(), It.IsAny<string?>()), Times.Never);
+        audioMock.Verify(x => x.PlayOneShot(It.IsAny<Track>(), It.IsAny<string?>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task SendMessage_PlaySet_WhenBackupOverlapsLaterCandidate_DoesNotResolveSameIdTwice()
+    {
+        var (vm, djMock, audioMock, searchMock) = CreateVm();
+        djMock.SetupGet(x => x.IsLlmConfigured).Returns(true);
+        djMock.Setup(x => x.GenerateChatResponseAsync("排一组ZARD的歌", It.IsAny<CancellationToken>()))
+            .ReturnsAsync("""
+                安排好了！[happy]
+                <cmd>{"action":"play_set","queries":["ZARD","ZARD 揺れる想い","ZARD 心を開いて"],"count":3}</cmd>
+                """);
+
+        var vip1 = new OnlineTrack { Id = "kugou:vip1", Title = "負けないで", Artist = "ZARD" };
+        var vip2 = new OnlineTrack { Id = "kugou:vip2", Title = "揺れる想い", Artist = "ZARD" };
+        var ok3 = new OnlineTrack { Id = "kugou:ok3", Title = "心を開いて", Artist = "ZARD" };
+
+        // 首条搜索返回 vip1 + vip2（vip2 同时进入 firstTrackBackups），第二条搜索也选中 vip2
+        searchMock.Setup(x => x.SearchAsync("ZARD", It.IsAny<int>()))
+            .ReturnsAsync(new List<OnlineTrack> { vip1, vip2 });
+        searchMock.Setup(x => x.SearchAsync("ZARD 揺れる想い", It.IsAny<int>()))
+            .ReturnsAsync(new List<OnlineTrack> { vip2 });
+        searchMock.Setup(x => x.SearchAsync("ZARD 心を開いて", It.IsAny<int>()))
+            .ReturnsAsync(new List<OnlineTrack> { ok3 });
+
+        searchMock.Setup(x => x.GetPlayUrlAsync("kugou:vip1")).ReturnsAsync((string?)null);
+        searchMock.Setup(x => x.GetPlayUrlAsync("kugou:vip2")).ReturnsAsync((string?)null);
+        searchMock.Setup(x => x.GetPlayUrlAsync("kugou:ok3")).ReturnsAsync("http://example.com/ok3.mp3");
+
+        vm.InputText = "排一组ZARD的歌";
+        await vm.SendMessageCommand.Execute().FirstAsync();
+
+        // vip2 虽然同时在备份列表与 candidates[1]，解析阶段不得重复请求两次
+        searchMock.Verify(x => x.GetPlayUrlAsync("kugou:vip2"), Times.Once);
+        audioMock.Verify(x => x.PlayOneShot(It.Is<Track>(t => t.SourceId == "kugou:ok3"), It.IsAny<string?>()), Times.Once);
+    }
+
     private static (ChatViewModel vm, Mock<IDJService> djMock, Mock<IAudioService> audioMock, Mock<ISttService> sttMock, Subject<SttProgress> progress)
         CreateVoiceVm()
     {

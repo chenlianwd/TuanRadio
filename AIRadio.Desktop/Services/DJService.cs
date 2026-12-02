@@ -121,13 +121,16 @@ At the END of every response, append exactly ONE emotion tag in square brackets 
 [happy] [sad] [calm] [neutral] [angry] [surprised]
 
 Command rules:
-Append ONE JSON control block after the emotion tag ONLY when the listener explicitly asks to change playback (play a song or artist, skip, pause, resume, want a recommendation, or set the mood):
+Append ONE JSON control block after the emotion tag ONLY when the listener explicitly asks to change playback (play a song or artist, curate/queue a set of songs, skip, pause, resume, want a recommendation, or set the mood):
 <cmd>{"action":"play","query":"artist song"}</cmd>
+<cmd>{"action":"play_set","title":"set title","query":"artist or theme","queries":["artist song 1","artist song 2","artist song 3","artist song 4","artist song 5"],"count":5}</cmd>
 <cmd>{"action":"next"}</cmd>
 <cmd>{"action":"pause"}</cmd>
 <cmd>{"action":"resume"}</cmd>
 <cmd>{"action":"recommend_more"}</cmd>
 <cmd>{"action":"change_mood","mood":"calmer"}</cmd>
+Use "play" for a single song request. Use "play_set" whenever the listener asks to curate, queue, or play multiple songs, a set, or an artist marathon: provide 3-8 specific "artist song" entries in "queries" when you know matching tracks, and include "query" as the artist/theme fallback plus "count".
+Never claim you queued multiple songs unless you actually emit "play_set".
 The spoken text must not mention the control block.
 For questions, small talk, or anything else, reply conversationally WITHOUT any control block.
 When just chatting, answer what the listener actually asked, keep it short and natural (1-3 sentences), and don't steer the topic back to music or push songs unless they ask for music.
@@ -147,7 +150,7 @@ Response rules:
 2. Speak naturally like a real radio DJ, matching the actual time of day.
 3. End with one emotion tag: [happy] [sad] [calm] [neutral] [angry] [surprised].
 4. Use a JSON control block ONLY when the listener explicitly asks to change playback; for questions and small talk, reply with no control block.
-5. When just chatting, answer what they asked in 1-3 natural sentences; don't steer the topic back to music or push songs unless they ask.";
+5. When just chatting, answer what they asked in 1-3 natural sentences; don't steer the topic back to music or push songs unless they ask." + commandRules + "\nAlways respond in English only.";
         }
         else
         {
@@ -161,7 +164,7 @@ Response rules:
 2. 像真实电台 DJ 一样自然说话，契合当前时段，可以有铺垫、画面感和情绪。
 3. 末尾附加一个情绪标签：[happy] [sad] [calm] [neutral] [angry] [surprised]。
 4. 只有听众明确要求改变播放时，才在情绪标签后追加 JSON 控制块；问答与闲聊只聊天，不附控制块。
-5. 闲聊问答直接回应对方问的事，简短自然（一到三句），不要总把话题带回音乐；对方没要歌就不推歌。";
+5. 闲聊问答直接回应对方问的事，简短自然（一到三句），不要总把话题带回音乐；对方没要歌就不推歌。" + commandRules + "\n必须只用中文回复。";
         }
 
         lock (_chatHistory)
