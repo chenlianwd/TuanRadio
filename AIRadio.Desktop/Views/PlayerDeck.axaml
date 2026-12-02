@@ -8,25 +8,20 @@
         <conv:InverseBoolConverter x:Key="InverseBoolConverter"/>
     </UserControl.Resources>
 
-    <!-- 进度条同位显影：静止态收敛为发丝线——滑条整体降不透明度 0.8（经 4 主题×2 变体
-         与 deck 底色合成对比度预检，图形 3:1 门槛最低 3.41 Amber/Light——Light 档 deck
-         不透明直算、Dark 档按 0xE9 合成到窗口底；0.75 已贴 3.36，调低前须复算）、
-         两侧时间文本隐去；悬停播放区或滑条获焦时 150ms 淡入完整形态。纯样式层
-         变换、布局零位移，轨道在静止态照常可点按拖动（Opacity 不影响命中）。
-         音量滑条同款语汇：静止态发丝线，悬停右上音量区（VolumeArea）或获焦
-         显影；音量数值由旁边百分比文本常显兜底。
-         拇指为常显竖条调谐针+轨道补线（2026-10-29 圆点突兀改竖条；2026-11-02 用户
-         反馈静止态发丝线中段像"缺口"且太大）：Fluent Slider 轨道是「已播|拇指|未播」
-         三段拼的，拇指占位 20px 下没有轨道——前版静止态隐藏拇指后断口裸露。治法=
-         拇指模板内加与轨道同高（SliderTrackThemeHeight）的补线填平断口，调谐针随之
-         常显（复古收音机刻度指针语义，显影不再控制针的显隐）；补线颜色经
-         TemplateBinding 走 Thumb.Foreground，由下方 pointerover/pressed 样式接管为
-         轨道色系（TrackFill 系），与两侧未播段逐交互态同步（转发通道详见样式内注释）。
-         命中区仍由 20×20 透明根保障（Fluent 命中区=Thumb 控件尺寸、由 Slider 模板的
-         SliderHorizontalThumbWidth/Height 决定）；竖条 4×14 与左上三连竖条徽标同构，
-         AccentGreen 与填充同 token（Light 档同 0F6B57，无双色错配）。 -->
+    <!-- 播放进度条（底部边缝光带 / Edge Scrubber）：
+         彻底移除底部独立控件行，将进度条寄生在控制舱最底沿（替代原底边框线），
+         为下方聊天区释放 22px 高度：
+         - 静止态：通栏 1px 底轨融入原边框色 C_223D3D4F、2px 已播段为 0.55 柔和
+           强调色微光，隐藏竖条指针与时间文字，无左右留白割裂。
+         - 激活态（悬停底边 14px 透明热区 / 拖动中 / 键盘获焦，由代码后置统一驱动
+           DeckRoot.scrubber-active）：光带 150ms 平滑增厚至 4px 并提亮至 1.0，
+           精致竖条调谐针（3×10）与左右时间戳在 Row 1 左右空白槽上方同步淡入，
+           零布局位移、零按钮遮挡。
+         音量滑条保留原有样式与局部化显影契约：仅作用于 Slider#VolumeSlider，
+         静止态收敛为发丝线 + 常显 4×14 竖条调谐针与无缝轨道补线，悬停 VolumeArea
+         或获焦显影。 -->
     <UserControl.Styles>
-        <Style Selector="Slider /template/ Thumb">
+        <Style Selector="Slider#VolumeSlider /template/ Thumb">
             <Setter Property="Foreground" Value="{DynamicResource SliderTrackFill}"/>
             <Setter Property="Template">
                 <ControlTemplate>
@@ -43,48 +38,15 @@
                 </ControlTemplate>
             </Setter>
         </Style>
-        <!-- 补线随交互态与两侧未播段同步换色（Fluent 按同名状态切 TrackFill 系资源）；
-             须声明在基础拇指样式之后（同优先级后声明者胜出）。disabled 无场景不设。
-             颜色转发走 Thumb.Foreground 而非 Thumb.Background——后者被 Slider 模板内
-             显式 {DynamicResource SliderThumbBackground}（Fluent 出厂 accent 蓝
-             #FF0078D7，生产环境经 AccentPalettes 同步为当前主题强调色）占用且该
-             模板内特性赋值压不过 UserControl 样式 Setter（2026-11-02 实测）；Foreground
-             无模板占用者，样式压过 Slider.Foreground 的继承值。 -->
-        <Style Selector="Slider:pointerover /template/ Thumb">
+        <!-- 音量滑条补线随交互态与两侧未播段同步换色（通道必须走 Thumb.Foreground，
+             因 Thumb.Background 被 Fluent Slider 模板内 DynamicResource 占用） -->
+        <Style Selector="Slider#VolumeSlider:pointerover /template/ Thumb">
             <Setter Property="Foreground" Value="{DynamicResource SliderTrackFillPointerOver}"/>
         </Style>
-        <Style Selector="Slider:pressed /template/ Thumb">
+        <Style Selector="Slider#VolumeSlider:pressed /template/ Thumb">
             <Setter Property="Foreground" Value="{DynamicResource SliderTrackFillPressed}"/>
         </Style>
-        <Style Selector="Slider#ProgressSlider">
-            <Setter Property="Opacity" Value="0.8"/>
-            <Setter Property="Transitions">
-                <Transitions>
-                    <DoubleTransition Property="Opacity" Duration="0:0:0.15"/>
-                </Transitions>
-            </Setter>
-        </Style>
-        <Style Selector="TextBlock.progressTimeText">
-            <Setter Property="Opacity" Value="0"/>
-            <Setter Property="Transitions">
-                <Transitions>
-                    <DoubleTransition Property="Opacity" Duration="0:0:0.15"/>
-                </Transitions>
-            </Setter>
-        </Style>
-        <!-- 显影态声明在静止态之后（同优先级后声明者胜出）；调谐针常显不参与显隐，
-             仅滑条与时间文本淡入 -->
-        <Style Selector="Border#DeckRoot:pointerover Slider#ProgressSlider">
-            <Setter Property="Opacity" Value="1"/>
-        </Style>
-        <Style Selector="Border#DeckRoot:pointerover TextBlock.progressTimeText">
-            <Setter Property="Opacity" Value="1"/>
-        </Style>
-        <!-- 键盘焦点同样显影滑条（时间文本为滑条兄弟节点，:focus 不上溯，不跟焦显示） -->
-        <Style Selector="Slider#ProgressSlider:focus">
-            <Setter Property="Opacity" Value="1"/>
-        </Style>
-        <!-- 音量滑条静止态：同款发丝线收敛（显影态声明在静止态之后，同优先级后声明者胜出） -->
+        <!-- 音量滑条静止态：发丝线收敛（显影态声明在静止态之后，同优先级后声明者胜出） -->
         <Style Selector="Slider#VolumeSlider">
             <Setter Property="Opacity" Value="0.8"/>
             <Setter Property="Transitions">
@@ -94,11 +56,50 @@
             </Setter>
         </Style>
         <!-- 悬停右上音量区才显影（局部化触发，不随整 deck 点亮）；拖动中指针捕获丢
-             :pointerover，靠滑条获焦兜底显影（同进度条机制） -->
+             :pointerover，靠滑条获焦兜底显影 -->
         <Style Selector="StackPanel#VolumeArea:pointerover Slider#VolumeSlider">
             <Setter Property="Opacity" Value="1"/>
         </Style>
         <Style Selector="Slider#VolumeSlider:focus">
+            <Setter Property="Opacity" Value="1"/>
+        </Style>
+
+        <!-- 底部边缝光带（ProgressSlider）：静态样式仅管尺寸/光标，Template 写在控件本地属性上
+             以稳压 FluentTheme 的 Slider:horizontal ControlTheme 模板 -->
+        <Style Selector="Slider#ProgressSlider">
+            <Setter Property="MinHeight" Value="14"/>
+            <Setter Property="Height" Value="14"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="ClipToBounds" Value="False"/>
+        </Style>
+        <!-- 直播流或无总时长时不得以手型光标谎报可拖拽 -->
+        <Style Selector="Border#DeckRoot.scrubber-live Slider#ProgressSlider">
+            <Setter Property="Cursor" Value="Arrow"/>
+        </Style>
+
+        <!-- 边缝光带激活态（底边热区悬停 / 拖拽 / 键盘获焦）：增厚、提亮、显影指针与时间 -->
+        <Style Selector="Border#DeckRoot.scrubber-active Slider#ProgressSlider /template/ Border#PART_RestTrack">
+            <Setter Property="Height" Value="4"/>
+            <Setter Property="Background" Value="{DynamicResource SliderTrackFill}"/>
+            <Setter Property="Opacity" Value="0.65"/>
+        </Style>
+        <Style Selector="Border#DeckRoot.scrubber-active Slider#ProgressSlider /template/ Border#PART_FillTrack">
+            <Setter Property="Height" Value="4"/>
+            <Setter Property="Opacity" Value="1"/>
+        </Style>
+        <Style Selector="Border#DeckRoot.scrubber-active:not(.scrubber-live) Slider#ProgressSlider /template/ Thumb#PART_Thumb">
+            <Setter Property="Opacity" Value="1"/>
+        </Style>
+        <Style Selector="TextBlock.progressTimeText">
+            <Setter Property="Opacity" Value="0"/>
+            <Setter Property="Transitions">
+                <Transitions>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.15"/>
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Border#DeckRoot.scrubber-active TextBlock.progressTimeText">
             <Setter Property="Opacity" Value="1"/>
         </Style>
         <Style Selector="Button.podcast-speed-btn.active">
@@ -112,8 +113,9 @@
         </Style>
     </UserControl.Styles>
 
-    <Border x:Name="DeckRoot" Background="{DynamicResource C_E91B1B2A}" BorderBrush="{DynamicResource C_223D3D4F}" BorderThickness="0,1" Padding="22,8" ClipToBounds="True">
-        <Grid RowDefinitions="Auto,Auto,Auto" ColumnDefinitions="152,*,Auto">
+    <Border x:Name="DeckRoot" Background="{DynamicResource C_E91B1B2A}" BorderBrush="{DynamicResource C_223D3D4F}" BorderThickness="0,1,0,0" ClipToBounds="True">
+        <Grid>
+        <Grid Margin="22,8,22,14" RowDefinitions="Auto,Auto" ColumnDefinitions="152,*,Auto">
             <StackPanel Grid.Row="0" Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
                 <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center" Height="18">
                     <Border x:Name="MiniMeterBar0" Width="3" Height="11" VerticalAlignment="Bottom"
@@ -249,7 +251,7 @@
             </StackPanel>
 
             <StackPanel x:Name="FeedbackRow" Grid.Row="1" Grid.Column="1" Orientation="Horizontal" Spacing="6"
-                        HorizontalAlignment="Center" Margin="0,6,0,0"
+                        HorizontalAlignment="Center" Margin="0,4,0,0"
                         IsVisible="{Binding PlayerVM.IsPodcast, Converter={StaticResource InverseBoolConverter}}">
                 <Button Classes="deck-key" Width="42" Height="24" Padding="0" Content="NOPE"
                         FontSize="9" Command="{Binding DislikeCurrentTrackCommand}"
@@ -270,7 +272,7 @@
 
             <!-- 播客专属控制条：与歌曲反馈行共享 Row 1 同位互斥（高度严锁 24px，零行高漂移） -->
             <StackPanel x:Name="PodcastControlRow" Grid.Row="1" Grid.Column="1" Orientation="Horizontal" Spacing="8"
-                        HorizontalAlignment="Center" Margin="0,6,0,0"
+                        HorizontalAlignment="Center" Margin="0,4,0,0"
                         IsVisible="{Binding PlayerVM.IsPodcast}">
                 <Button x:Name="PodcastRewindButton" Classes="deck-key" Width="46" Height="24" Padding="0" Content="-15s"
                         FontSize="10" FontFamily="Consolas"
@@ -291,25 +293,145 @@
                         ToolTip.Tip="{DynamicResource S_PodcastSkipForward}"
                         AutomationProperties.Name="{DynamicResource S_PodcastSkipForward}"/>
             </StackPanel>
+        </Grid>
 
-            <!-- Fluent Slider 模板是 15/thumb20/15 像素行（自然高 50；行 0 即被音量滑条
-                 以此撑到 50）。进度行若只靠 Height 压制，模板像素行不缩放、拇指顶锚下坠
-                 9px 贴底；行内覆写清零预留边距使模板自然高收敛到拇指 20px，与时间文本对齐。
-                 作用域在本 Grid 子树，行 0 音量滑条不受影响 -->
-            <Grid Grid.Row="2" Grid.ColumnSpan="3" ColumnDefinitions="42,*,42" Height="20" Margin="0,4,0,0">
-                <Grid.Resources>
-                    <GridLength x:Key="SliderPreContentMargin">0</GridLength>
-                    <GridLength x:Key="SliderPostContentMargin">0</GridLength>
-                    <x:Double x:Key="SliderHorizontalHeight">20</x:Double>
-                </Grid.Resources>
-                <TextBlock Grid.Column="0" Classes="progressTimeText" Text="{Binding PlayerVM.PositionText}" FontSize="11"
-                           FontFamily="Consolas" Foreground="{DynamicResource C_FF9A9AA6}" VerticalAlignment="Center"/>
-                <Slider x:Name="ProgressSlider" Grid.Column="1" Minimum="0" Maximum="{Binding PlayerVM.TotalSeconds}"
-                        Foreground="{DynamicResource AccentGreen}"
-                        Value="{Binding PlayerVM.CurrentSeconds}"/>
-                <TextBlock Grid.Column="2" Classes="progressTimeText" Text="{Binding PlayerVM.DurationText}" FontSize="11"
-                           FontFamily="Consolas" Foreground="{DynamicResource C_FF9A9AA6}" HorizontalAlignment="Right"/>
-            </Grid>
+        <!-- 左右时间读数：落在 Row 1 左右空白槽上方，不占行高、不遮挡任何控件，
+             仅在边缝光带激活态（悬停底边热区 / 拖拽 / 获焦）淡入 -->
+        <Grid x:Name="ProgressTimeOverlay"
+              VerticalAlignment="Bottom"
+              Margin="22,0,22,10"
+              IsHitTestVisible="False"
+              ColumnDefinitions="Auto,*,Auto">
+            <TextBlock x:Name="PositionTimeText" Grid.Column="0" Classes="progressTimeText"
+                       Text="{Binding PlayerVM.PositionText}" FontSize="10"
+                       FontFamily="Consolas" Foreground="{DynamicResource C_FF9A9AA6}"/>
+            <TextBlock x:Name="DurationTimeText" Grid.Column="2" Classes="progressTimeText"
+                       Text="{Binding PlayerVM.DurationText}" FontSize="10"
+                       FontFamily="Consolas" Foreground="{DynamicResource C_FF9A9AA6}"
+                       HorizontalAlignment="Right"/>
+        </Grid>
+
+        <!-- 底部通栏边缝光带热区（Edge Scrubber）：高 14px 透明命中带，紧贴控制舱最底沿 -->
+        <Grid x:Name="ProgressScrubberHost"
+              VerticalAlignment="Bottom"
+              Height="14"
+              Background="Transparent">
+            <Slider x:Name="ProgressSlider"
+                    Minimum="0"
+                    Maximum="{Binding PlayerVM.TotalSeconds}"
+                    SmallChange="5"
+                    LargeChange="15"
+                    Foreground="{DynamicResource AccentGreen}"
+                    Value="{Binding PlayerVM.CurrentSeconds}">
+                <Slider.Template>
+                    <ControlTemplate>
+                        <Grid x:Name="PART_ScrubberRoot" Background="Transparent" ClipToBounds="False">
+                            <!-- 全宽底层连续轨道：静止态 1px 严丝合缝对齐原底边框，Light/Dark 均不增粗 -->
+                            <Border x:Name="PART_RestTrack"
+                                    Height="1"
+                                    VerticalAlignment="Bottom"
+                                    Background="{DynamicResource C_223D3D4F}"
+                                    Opacity="1">
+                                <Border.Transitions>
+                                    <Transitions>
+                                        <DoubleTransition Property="Height" Duration="0:0:0.15"/>
+                                        <DoubleTransition Property="Opacity" Duration="0:0:0.15"/>
+                                    </Transitions>
+                                </Border.Transitions>
+                            </Border>
+                            <!-- 纯视觉定位 Track（IsHitTestVisible=False）：消除 RepeatButton 定时连发与
+                                 子控件抢捕获，指针点按/拖拽由 ProgressSlider 统一接管并持有捕获；
+                                 Thumb 宽 4px 完整包住 3px 调谐针，两端 Value=0/Max 绝不裁边 -->
+                            <Track x:Name="PART_Track"
+                                   Minimum="{TemplateBinding Minimum}"
+                                   Maximum="{TemplateBinding Maximum}"
+                                   Value="{TemplateBinding Value, Mode=TwoWay}"
+                                   Orientation="Horizontal"
+                                   IsDirectionReversed="{TemplateBinding IsDirectionReversed}"
+                                   VerticalAlignment="Stretch"
+                                   IsHitTestVisible="False"
+                                   ClipToBounds="False">
+                                <Track.DecreaseButton>
+                                    <Button x:Name="PART_DecreaseButton"
+                                            Background="Transparent"
+                                            BorderThickness="0"
+                                            Padding="0"
+                                            HorizontalAlignment="Stretch"
+                                            VerticalAlignment="Stretch"
+                                            Focusable="False"
+                                            IsHitTestVisible="False">
+                                        <Button.Template>
+                                            <ControlTemplate>
+                                                <Border Background="Transparent">
+                                                    <ContentPresenter Content="{TemplateBinding Content}"/>
+                                                </Border>
+                                            </ControlTemplate>
+                                        </Button.Template>
+                                        <Border x:Name="PART_FillTrack"
+                                                Height="2"
+                                                VerticalAlignment="Bottom"
+                                                Background="{TemplateBinding Foreground}"
+                                                Opacity="0.55">
+                                            <Border.Transitions>
+                                                <Transitions>
+                                                    <DoubleTransition Property="Height" Duration="0:0:0.15"/>
+                                                    <DoubleTransition Property="Opacity" Duration="0:0:0.15"/>
+                                                </Transitions>
+                                            </Border.Transitions>
+                                        </Border>
+                                    </Button>
+                                </Track.DecreaseButton>
+                                <Track.IncreaseButton>
+                                    <Button x:Name="PART_IncreaseButton"
+                                            Background="Transparent"
+                                            BorderThickness="0"
+                                            Padding="0"
+                                            HorizontalAlignment="Stretch"
+                                            VerticalAlignment="Stretch"
+                                            Focusable="False"
+                                            IsHitTestVisible="False">
+                                        <Button.Template>
+                                            <ControlTemplate>
+                                                <Border Background="Transparent"/>
+                                            </ControlTemplate>
+                                        </Button.Template>
+                                    </Button>
+                                </Track.IncreaseButton>
+                                <Track.Thumb>
+                                    <Thumb x:Name="PART_Thumb"
+                                           Width="4"
+                                           Height="14"
+                                           VerticalAlignment="Bottom"
+                                           Margin="0"
+                                           Padding="0"
+                                           Opacity="0"
+                                           IsHitTestVisible="False"
+                                           ClipToBounds="False">
+                                        <Thumb.Transitions>
+                                            <Transitions>
+                                                <DoubleTransition Property="Opacity" Duration="0:0:0.15"/>
+                                            </Transitions>
+                                        </Thumb.Transitions>
+                                        <Thumb.Template>
+                                            <ControlTemplate>
+                                                <Border Width="4" Height="14" Background="Transparent">
+                                                    <Border x:Name="PART_ScrubberNeedle"
+                                                            Width="3" Height="10" CornerRadius="1.5"
+                                                            VerticalAlignment="Bottom"
+                                                            HorizontalAlignment="Center"
+                                                            Margin="0,0,0,1"
+                                                            Background="{DynamicResource AccentGreen}"/>
+                                                </Border>
+                                            </ControlTemplate>
+                                        </Thumb.Template>
+                                    </Thumb>
+                                </Track.Thumb>
+                            </Track>
+                        </Grid>
+                    </ControlTemplate>
+                </Slider.Template>
+            </Slider>
+        </Grid>
         </Grid>
     </Border>
 </UserControl>

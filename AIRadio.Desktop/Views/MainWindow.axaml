@@ -170,7 +170,7 @@
                 CornerRadius="18"
                 ClipToBounds="True">
             <Grid>
-            <Grid RowDefinitions="64,168,124,*,66,28">
+            <Grid RowDefinitions="64,168,102,*,66,28">
                 <!-- Brand header（底边双线微浮雕接缝） -->
                 <Border x:Name="BrandHeader" Grid.Row="0" Background="{DynamicResource SurfaceHeader}"
                         BorderBrush="{DynamicResource C_223D3D4F}" BorderThickness="0,0,0,1" Padding="22,0">

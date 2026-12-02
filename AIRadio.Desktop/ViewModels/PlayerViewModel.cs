@@ -129,6 +129,7 @@ public partial class PlayerViewModel : ViewModelBase, IDisposable
             .ObserveOn(RxApp.MainThreadScheduler)
             .Subscribe(track =>
             {
+                _isDragging = false;
                 _lastMediaInfo = null;
                 _liveStreamNowPlaying = null;
                 IsLiveStream = track?.IsLiveStream ?? false;
@@ -263,7 +264,9 @@ public partial class PlayerViewModel : ViewModelBase, IDisposable
     public void SeekTo(double seconds)
     {
         if (IsLiveStream) return;
-        _audioService.Seek(TimeSpan.FromSeconds(seconds));
+        var clamped = Math.Clamp(seconds, 0, Math.Max(0, TotalSeconds > 0 ? TotalSeconds : seconds));
+        PositionText = FormatTime(TimeSpan.FromSeconds(clamped));
+        _audioService.Seek(TimeSpan.FromSeconds(clamped));
     }
 
     public void StartSeek()
@@ -272,9 +275,23 @@ public partial class PlayerViewModel : ViewModelBase, IDisposable
         _isDragging = true;
     }
 
+    /// <summary>取消进行中的拖拽态但不触发 Seek（用于切歌或控件隐藏时的安全收尾）。</summary>
+    public void CancelSeek()
+    {
+        _isDragging = false;
+    }
+
+    /// <summary>拖拽进度条期间实时刷新左侧时间读数，避免松手前时间戳停滞。</summary>
+    public void UpdateSeekPreview(double seconds)
+    {
+        if (IsLiveStream || !_isDragging) return;
+        var clamped = Math.Clamp(seconds, 0, Math.Max(0, TotalSeconds));
+        PositionText = FormatTime(TimeSpan.FromSeconds(clamped));
+    }
+
     public void EndSeek(double seconds)
     {
-        if (IsLiveStream) return;
+        if (IsLiveStream || !_isDragging) return;
         _isDragging = false;
         _audioService.Seek(TimeSpan.FromSeconds(seconds));
     }

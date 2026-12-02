@@ -15,8 +15,15 @@ public partial class PlayerDeck : UserControl
 {
     private MainWindowViewModel? _boundVm;
     private IDisposable? _playingSub;
+    private IDisposable? _scrubberModeSub;
+    private IDisposable? _trackChangeSub;
+    private IDisposable? _compactModeSub;
     private readonly double[] _meterLevels = [1.0, 1.0, 1.0];
     private bool _meterAtBaseline = true;
+    private bool _isScrubberHovered;
+    private bool _isScrubberFocused;
+    private bool _isScrubberDragging;
+    private IPointer? _capturedScrubberPointer;
 
     public PlayerDeck()
     {
@@ -24,22 +31,60 @@ public partial class PlayerDeck : UserControl
 
         DataContextChanged += (_, _) => AttachViewModel(DataContext as MainWindowViewModel);
         AttachedToVisualTree += (_, _) => AttachViewModel(DataContext as MainWindowViewModel);
-        DetachedFromVisualTree += (_, _) => AttachViewModel(null);
+        DetachedFromVisualTree += (_, _) =>
+        {
+            ResetScrubberInteractionState(cancelSeek: true);
+            AttachViewModel(null);
+        };
+        PropertyChanged += (_, e) =>
+        {
+            // 切入简洁模式等隐藏宿主时复位悬停/拖拽态，避免切回后残留展开态
+            if (e.Property == IsVisibleProperty && !IsVisible)
+                ResetScrubberInteractionState(cancelSeek: true);
+        };
 
-        // Slider 模板内的 Thumb/RepeatButton 会把 Pointer 事件标记为 handled，
-        // XAML 属性挂接在拖动 thumb 时收不到事件，必须以 handledEventsToo 订阅
+        // 边缝光带热区交互状态（悬停 / 获焦 / 拖拽）统一通过 DeckRoot.scrubber-active 样式类驱动
+        ProgressScrubberHost.PointerEntered += (_, _) =>
+        {
+            _isScrubberHovered = true;
+            UpdateScrubberVisualState();
+        };
+        ProgressScrubberHost.PointerExited += (_, _) =>
+        {
+            _isScrubberHovered = false;
+            UpdateScrubberVisualState();
+        };
+        ProgressSlider.GotFocus += (_, _) =>
+        {
+            _isScrubberFocused = true;
+            UpdateScrubberVisualState();
+        };
+        ProgressSlider.LostFocus += (_, _) =>
+        {
+            _isScrubberFocused = false;
+            UpdateScrubberVisualState();
+        };
+        ProgressSlider.ValueChanged += OnProgressSliderValueChanged;
+        ProgressSlider.KeyUp += OnProgressSliderKeyUp;
+
+        // 隧道期由 ProgressSlider 统一接管点按直达、拖拽与指针捕获，避免与 Slider 内部
+        // Track 拖拽双重写入；捕获持有者恒为 ProgressSlider 自身，Direct 路由的
+        // PointerCaptureLostEvent 100% 送达
         ProgressSlider.AddHandler(
             InputElement.PointerPressedEvent,
             OnProgressSliderPressed,
-            RoutingStrategies.Bubble,
+            RoutingStrategies.Tunnel,
+            handledEventsToo: true);
+        ProgressSlider.AddHandler(
+            InputElement.PointerMovedEvent,
+            OnProgressSliderMoved,
+            RoutingStrategies.Tunnel,
             handledEventsToo: true);
         ProgressSlider.AddHandler(
             InputElement.PointerReleasedEvent,
             OnProgressSliderReleased,
-            RoutingStrategies.Bubble,
+            RoutingStrategies.Tunnel,
             handledEventsToo: true);
-        // 系统打断拖拽（窗口被激活事件抢占、触摸取消等）时 PointerReleased 不会送达，
-        // 捕获丢失兜底结束拖拽，防 _isDragging 悬置把进度条 thumb 冻结在断点
         ProgressSlider.AddHandler(
             InputElement.PointerCaptureLostEvent,
             OnProgressSliderCaptureLost);
@@ -51,6 +96,12 @@ public partial class PlayerDeck : UserControl
             return;
         _playingSub?.Dispose();
         _playingSub = null;
+        _scrubberModeSub?.Dispose();
+        _scrubberModeSub = null;
+        _trackChangeSub?.Dispose();
+        _trackChangeSub = null;
+        _compactModeSub?.Dispose();
+        _compactModeSub = null;
         if (_boundVm != null)
             _boundVm.SpectrumVM.SpectrumReceived -= OnSpectrumReceived;
         _boundVm = vm;
@@ -65,7 +116,72 @@ public partial class PlayerDeck : UserControl
                     if (!playing)
                         ResetMeterToBaseline();
                 });
+            // 直播流或无总时长时隐藏调谐针、切换箭头光标并禁用拖拽
+            _scrubberModeSub = _boundVm.PlayerVM
+                .WhenAnyValue(x => x.IsLiveStream, x => x.TotalSeconds)
+                .ObserveOn(RxApp.MainThreadScheduler)
+                .Subscribe(state =>
+                {
+                    var (isLive, totalSeconds) = state;
+                    DeckRoot.Classes.Set("scrubber-live", isLive || totalSeconds <= 0);
+                });
+            // 拖拽中途发生切歌时立即取消当前拖拽态，避免松手把旧曲进度误 Seek 到新曲
+            _trackChangeSub = _boundVm.PlayerVM.AudioService.TrackChanged
+                ?.ObserveOn(RxApp.MainThreadScheduler)
+                .Subscribe(_ => CancelActiveScrubberDrag(notifyVm: false));
+            // 祖先 ShellCard 绑定 !IsCompactMode（PlayerDeck 自身 IsVisible 不变），
+            // 切入简洁模式时主动复位悬停/获焦/拖拽态，避免切回标准模式后残留展开态
+            _compactModeSub = _boundVm.WhenAnyValue(x => x.IsCompactMode)
+                .ObserveOn(RxApp.MainThreadScheduler)
+                .Subscribe(compact =>
+                {
+                    if (compact)
+                        ResetScrubberInteractionState(cancelSeek: true);
+                });
         }
+        else
+        {
+            DeckRoot.Classes.Set("scrubber-live", true);
+        }
+    }
+
+    private void UpdateScrubberVisualState()
+    {
+        DeckRoot.Classes.Set("scrubber-active",
+            _isScrubberHovered || _isScrubberFocused || _isScrubberDragging);
+    }
+
+    private void CancelActiveScrubberDrag(bool notifyVm)
+    {
+        if (!_isScrubberDragging)
+            return;
+        _isScrubberDragging = false;
+        ReleaseScrubberCapture();
+        UpdateScrubberVisualState();
+        if (notifyVm && DataContext is MainWindowViewModel vm)
+            vm.PlayerVM.CancelSeek();
+    }
+
+    private void ResetScrubberInteractionState(bool cancelSeek)
+    {
+        _isScrubberHovered = false;
+        _isScrubberFocused = false;
+        if (_isScrubberDragging)
+        {
+            _isScrubberDragging = false;
+            ReleaseScrubberCapture();
+            if (cancelSeek && DataContext is MainWindowViewModel vm)
+                vm.PlayerVM.CancelSeek();
+        }
+        UpdateScrubberVisualState();
+    }
+
+    private void ReleaseScrubberCapture()
+    {
+        var pointer = _capturedScrubberPointer;
+        _capturedScrubberPointer = null;
+        if (pointer != null && ReferenceEquals(pointer.Captured, ProgressSlider))
+            pointer.Capture(null);
     }
 
     private void ResetMeterToBaseline()
@@ -142,21 +258,88 @@ public partial class PlayerDeck : UserControl
             s2.ScaleY = Math.Clamp(_meterLevels[2], 0.35, 1.85);
     }
 
+    private void OnProgressSliderValueChanged(object? sender, RangeBaseValueChangedEventArgs e)
+    {
+        if (_isScrubberDragging && DataContext is MainWindowViewModel vm)
+            vm.PlayerVM.UpdateSeekPreview(e.NewValue);
+    }
+
+    private void OnProgressSliderKeyUp(object? sender, KeyEventArgs e)
+    {
+        if (_isScrubberDragging)
+            return;
+        if (e.Key is not (Key.Left or Key.Right or Key.Up or Key.Down
+            or Key.PageUp or Key.PageDown or Key.Home or Key.End))
+            return;
+        if (DataContext is MainWindowViewModel vm && !vm.PlayerVM.IsLiveStream && vm.PlayerVM.TotalSeconds > 0)
+            vm.PlayerVM.SeekTo(ProgressSlider.Value);
+    }
+
     private void OnProgressSliderPressed(object? sender, PointerPressedEventArgs e)
     {
+        if (!e.GetCurrentPoint(ProgressSlider).Properties.IsLeftButtonPressed)
+            return;
+        if (DataContext is not MainWindowViewModel vm)
+            return;
+        // 直播流或无总时长时禁止进入拖拽态，并拦截 Slider 原生点按防止无意义改值
+        if (vm.PlayerVM.IsLiveStream || vm.PlayerVM.TotalSeconds <= 0)
+        {
+            e.Handled = true;
+            return;
+        }
+        _isScrubberDragging = true;
+        _capturedScrubberPointer = e.Pointer;
+        e.Pointer.Capture(ProgressSlider);
+        UpdateScrubberVisualState();
+        vm.PlayerVM.StartSeek();
+        UpdateSliderValueFromPointer(e.GetPosition(ProgressSlider).X, vm);
+        vm.PlayerVM.UpdateSeekPreview(ProgressSlider.Value);
+        e.Handled = true;
+    }
+
+    private void OnProgressSliderMoved(object? sender, PointerEventArgs e)
+    {
+        if (!_isScrubberDragging)
+            return;
         if (DataContext is MainWindowViewModel vm)
-            vm.PlayerVM.StartSeek();
+            UpdateSliderValueFromPointer(e.GetPosition(ProgressSlider).X, vm);
+        e.Handled = true;
+    }
+
+    private void UpdateSliderValueFromPointer(double pointerX, MainWindowViewModel vm)
+    {
+        if (vm.PlayerVM.IsLiveStream)
+            return;
+        var width = ProgressSlider.Bounds.Width;
+        var span = ProgressSlider.Maximum - ProgressSlider.Minimum;
+        if (width <= 0 || span <= 0)
+            return;
+        var ratio = Math.Clamp(pointerX / width, 0.0, 1.0);
+        ProgressSlider.Value = ProgressSlider.Minimum + ratio * span;
     }
 
     private void OnProgressSliderReleased(object? sender, PointerReleasedEventArgs e)
     {
-        if (DataContext is MainWindowViewModel vm)
-            vm.PlayerVM.EndSeek(ProgressSlider.Value);
+        if (!_isScrubberDragging)
+            return;
+        FinishScrubberDrag();
+        e.Handled = true;
     }
 
     private void OnProgressSliderCaptureLost(object? sender, PointerCaptureLostEventArgs e)
     {
-        // 正常松开时捕获也会丢失并走到这里：EndSeek 幂等（重复 Seek 同值无害）
+        // 正常松开时已清除 _isScrubberDragging；仅在系统打断拖拽丢失捕获时兜底提交并复位
+        if (!_isScrubberDragging)
+            return;
+        _capturedScrubberPointer = null;
+        FinishScrubberDrag();
+    }
+
+    private void FinishScrubberDrag()
+    {
+        _isScrubberDragging = false;
+        ReleaseScrubberCapture();
+        UpdateScrubberVisualState();
         if (DataContext is MainWindowViewModel vm)
             vm.PlayerVM.EndSeek(ProgressSlider.Value);
     }

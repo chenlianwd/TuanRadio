@@ -56,7 +56,6 @@ public class PlayerDeckVolumeSliderRevealTests
         public Slider VolumeSlider = null!;
         public Thumb VolumeThumb = null!;
         public Slider ProgressSlider = null!;
-        public Thumb ProgressThumb = null!;
         public TextBlock VolumePercentText = null!;
         public Button LibraryButton = null!;
         public TextBlock VolLabel = null!;
@@ -89,8 +88,6 @@ public class PlayerDeckVolumeSliderRevealTests
                     ?? throw new InvalidOperationException("volume thumb not found");
                 f.ProgressSlider = f.Deck.FindControl<Slider>("ProgressSlider")
                     ?? throw new InvalidOperationException("ProgressSlider not found");
-                f.ProgressThumb = f.ProgressSlider.GetVisualDescendants().OfType<Thumb>().FirstOrDefault()
-                    ?? throw new InvalidOperationException("progress thumb not found");
                 f.VolumePercentText = f.Deck.FindControl<TextBlock>("VolumePercentText")
                     ?? throw new InvalidOperationException("VolumePercentText not found");
                 f.LibraryButton = f.Deck.FindControl<Button>("LibraryButton")
@@ -163,7 +160,7 @@ public class PlayerDeckVolumeSliderRevealTests
     }
 
     [AvaloniaFact]
-    public async Task BothSliders_UseNeedleThumb_FullHitAreaKept()
+    public async Task VolumeSlider_UsesNeedleThumb_AndProgressSharesAccentColor()
     {
         using var f = Fixture.Build();
         await Settle();
@@ -171,38 +168,36 @@ public class PlayerDeckVolumeSliderRevealTests
         var progressFill = Assert.IsAssignableFrom<ISolidColorBrush>(f.ProgressSlider.Foreground);
         var volumeFill = Assert.IsAssignableFrom<ISolidColorBrush>(f.VolumeSlider.Foreground);
         // 填充统一到 AccentGreen token：调色板切换时两滑条填充/拇指/音量百分比永远同色，
-        // Light 档不再与 Fluent Accent(#178A65) 双绿错配（左上徽标是 C_FF56F5C4，薄荷绿 Light 微差）
+        // Light 档不再与 Fluent Accent(#178A65) 双绿错配
         Assert.Equal(progressFill.Color, volumeFill.Color);
 
-        foreach (var (slider, thumb) in new[] { (f.ProgressSlider, f.ProgressThumb), (f.VolumeSlider, f.VolumeThumb) })
-        {
-            // Fluent 命中区度量不因换模板缩水：Thumb 控件仍是 20×20 像素行
-            Assert.True(thumb.Bounds.Width is >= 19.5 and <= 20.5,
-                $"{thumb.Bounds.Width} expected Fluent 20px hit target (template shrank it?)");
-            Assert.True(thumb.Bounds.Height is >= 19.5 and <= 20.5,
-                $"{thumb.Bounds.Height} expected Fluent 20px hit target (template shrank it?)");
+        var (slider, thumb) = (f.VolumeSlider, f.VolumeThumb);
+        // Fluent 命中区度量不因换模板缩水：Thumb 控件仍是 20×20 像素行
+        Assert.True(thumb.Bounds.Width is >= 19.5 and <= 20.5,
+            $"{thumb.Bounds.Width} expected Fluent 20px hit target (template shrank it?)");
+        Assert.True(thumb.Bounds.Height is >= 19.5 and <= 20.5,
+            $"{thumb.Bounds.Height} expected Fluent 20px hit target (template shrank it?)");
 
-            // 模板根透明铺满（非空背景才可命中，同频谱命中层结论）+ 补线填断口 + 居中竖条
-            var borders = thumb.GetVisualDescendants().OfType<Border>().ToList();
-            Assert.Equal(3, borders.Count);
-            var (root, patch, bar) = (borders[0], borders[1], borders[2]);
-            Assert.NotNull(root.Background);
-            Assert.True(root.Bounds.Width >= 19.5 && root.Bounds.Height >= 19.5,
-                $"root {root.Bounds.Width}x{root.Bounds.Height} must fill the thumb");
-            Assert.Equal(4, bar.Width);
-            Assert.Equal(14, bar.Height);
-            Assert.Equal(new CornerRadius(2), bar.CornerRadius);
-            Assert.True(Math.Abs(bar.Bounds.Center.X - root.Bounds.Center.X) < 0.5,
-                "needle bar not centered");
-            var barBrush = Assert.IsAssignableFrom<ISolidColorBrush>(bar.Background);
-            Assert.Equal(progressFill.Color, barBrush.Color);
+        // 模板根透明铺满（非空背景才可命中）+ 补线填断口 + 居中竖条
+        var borders = thumb.GetVisualDescendants().OfType<Border>().ToList();
+        Assert.Equal(3, borders.Count);
+        var (root, patch, bar) = (borders[0], borders[1], borders[2]);
+        Assert.NotNull(root.Background);
+        Assert.True(root.Bounds.Width >= 19.5 && root.Bounds.Height >= 19.5,
+            $"root {root.Bounds.Width}x{root.Bounds.Height} must fill the thumb");
+        Assert.Equal(4, bar.Width);
+        Assert.Equal(14, bar.Height);
+        Assert.Equal(new CornerRadius(2), bar.CornerRadius);
+        Assert.True(Math.Abs(bar.Bounds.Center.X - root.Bounds.Center.X) < 0.5,
+            "needle bar not centered");
+        var barBrush = Assert.IsAssignableFrom<ISolidColorBrush>(bar.Background);
+        Assert.Equal(volumeFill.Color, barBrush.Color);
 
-            // 常显调谐针：静止态拇指不隐藏（复古收音机刻度指针语义）
-            Assert.True(thumb.Opacity > 0.95,
-                $"thumb hidden at rest: {thumb.Opacity} (needle must stay visible)");
-            // 补线与未播段无缝（静止基础态）
-            AssertPatchSeamless(slider.Name ?? "slider", slider, thumb);
-        }
+        // 常显调谐针：静止态音量拇指不隐藏（复古收音机刻度指针语义）
+        Assert.True(thumb.Opacity > 0.95,
+            $"thumb hidden at rest: {thumb.Opacity} (needle must stay visible)");
+        // 补线与未播段无缝（静止基础态）
+        AssertPatchSeamless(slider.Name ?? "slider", slider, thumb);
     }
 
     [AvaloniaFact]
@@ -227,15 +222,16 @@ public class PlayerDeckVolumeSliderRevealTests
         using var f = Fixture.Build();
         await Settle();
 
-        // 悬停 deck 底部进度行（发丝线区域）：进度条随 DeckRoot:pointerover 显影，
-        // 但音量滑条保持发丝线——显影触发是 VolumeArea 局部化的，不随整 deck 点亮；
-        // 调谐针常显后显影主体=滑条不透明度，局部化负向由滑条+补线未跟亮双锚
+        // 悬停 deck 底边进度热区：进度边缝光带显影，但音量滑条保持发丝线——
+        // 显影触发是 VolumeArea 局部化的，不随底边热区或整 deck 点亮
+        var deckRoot = f.Deck.FindControl<Border>("DeckRoot")
+            ?? throw new InvalidOperationException("DeckRoot not found");
         var deckPoint = f.Deck.TranslatePoint(
-            new Point(f.Deck.Bounds.Width / 2, f.Deck.Bounds.Height - 12), f.Window)!.Value;
+            new Point(f.Deck.Bounds.Width / 2, f.Deck.Bounds.Height - 6), f.Window)!.Value;
         f.Window.MouseMove(deckPoint);
         Dispatcher.UIThread.RunJobs();
         await Settle();
-        Assert.True(f.ProgressThumb.Opacity > 0.95, "progress not revealed on deck hover");
+        Assert.True(deckRoot.Classes.Contains("scrubber-active"), "progress edge scrubber not revealed on edge hover");
         Assert.True(f.VolumeSlider.Opacity is > 0.05 and < 0.95,
             $"volume slider revealed by deck hover: {f.VolumeSlider.Opacity} " +
             "(slider reveal trigger no longer localized to VolumeArea?)");

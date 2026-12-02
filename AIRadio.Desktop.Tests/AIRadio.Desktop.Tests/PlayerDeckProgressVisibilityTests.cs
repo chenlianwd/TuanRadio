@@ -44,10 +44,8 @@ public class PlayerDeckProgressVisibilityTests
                 ?? throw new InvalidOperationException("ProgressSlider not found");
             Assert.True(slider.Bounds.Width > 0, "progress slider not laid out");
 
-            // 进度行 = 滑条所在行 Grid（含左端当前位置/右端总时长文本），整行底缘
-            // 换算到 PlayerDeck 坐标系后必须在行高分配内——超出即被裁剪不可见。
-            // 裁剪者是 deck 根 Border（ClipToBounds，内容 Border 铺满 UserControl），
-            // 行与 deck 之间无其他裁剪容器，故与 deck 边界比较即与裁剪边界比较
+            // 边缝光带热区（ProgressScrubberHost）贴在控制舱最底沿，通栏铺满、完整落在
+            // PlayerDeck 行高分配内且不与上方反馈行重叠。
             var row = Assert.IsType<Grid>(slider.Parent);
             var rowTop = row.TranslatePoint(new Avalonia.Point(0, 0), deck);
             var rowBottom = row.TranslatePoint(
@@ -57,10 +55,18 @@ public class PlayerDeckProgressVisibilityTests
             Assert.True(rowBottom.Value.Y <= deck.Bounds.Height + 0.5,
                 $"progress row bottom {rowBottom.Value.Y:F1} exceeds deck allocation " +
                 $"{deck.Bounds.Height:F1} (row clipped, progress bar invisible)");
+            Assert.True(slider.Bounds.Width >= deck.Bounds.Width - 1.0,
+                $"edge scrubber width {slider.Bounds.Width:F1} expected full-bleed deck width {deck.Bounds.Width:F1}");
 
-            // 拇指渲染位置锚定：Fluent Slider 模板是 15/thumb20/15 像素行（自然高 50），
-            // 受限高度下像素行不缩放、拇指顶锚下坠出行带（实测 9px 贴底错位）。
-            // 拇指必须完整落在进度行带内——防模板行为变化或行内资源覆写丢失
+            var feedbackRow = deck.FindControl<StackPanel>("FeedbackRow")
+                ?? throw new InvalidOperationException("FeedbackRow not found");
+            var feedbackBottom = feedbackRow.TranslatePoint(
+                new Avalonia.Point(0, feedbackRow.Bounds.Height), deck);
+            Assert.NotNull(feedbackBottom);
+            Assert.True(rowTop.Value.Y >= feedbackBottom.Value.Y - 0.5,
+                $"edge scrubber top {rowTop.Value.Y:F1} overlaps FeedbackRow bottom {feedbackBottom.Value.Y:F1}");
+
+            // 边缝光带 Thumb 必须完整落在 14px 热区带内，防 Fluent 默认 20px 模板压过或错位
             var thumb = slider.GetVisualDescendants()
                 .OfType<Avalonia.Controls.Primitives.Thumb>().FirstOrDefault()
                 ?? throw new InvalidOperationException("slider thumb not found");
