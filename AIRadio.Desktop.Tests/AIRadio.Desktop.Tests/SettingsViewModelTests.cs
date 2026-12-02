@@ -1361,14 +1361,19 @@ public class SettingsViewModelTests
             await reloaded.LoadAsync();
 
             Assert.Equal("wave", reloaded.SelectedSpectrumStyle);
-            Assert.Equal(5, reloaded.SpectrumStyles.Count);
+            Assert.Equal(7, reloaded.SpectrumStyles.Count);
             Assert.Contains(reloaded.SpectrumStyles, s => s.Id == "vfd");
+            Assert.Contains(reloaded.SpectrumStyles, s => s.Id == "vu");
+            Assert.Contains(reloaded.SpectrumStyles, s => s.Id == "crt");
 
-            reloaded.SelectedSpectrumStyle = "vfd";
-            await reloaded.SaveCommand.Execute();
-            var reloadedVfd = new SettingsViewModel(_mockLlm.Object, _mockStorage.Object, settingsFile);
-            await reloadedVfd.LoadAsync();
-            Assert.Equal("vfd", reloadedVfd.SelectedSpectrumStyle);
+            foreach (var styleId in new[] { "vfd", "vu", "crt" })
+            {
+                reloaded.SelectedSpectrumStyle = styleId;
+                await reloaded.SaveCommand.Execute();
+                var reloadedStyle = new SettingsViewModel(_mockLlm.Object, _mockStorage.Object, settingsFile);
+                await reloadedStyle.LoadAsync();
+                Assert.Equal(styleId, reloadedStyle.SelectedSpectrumStyle);
+            }
         }
         finally
         {

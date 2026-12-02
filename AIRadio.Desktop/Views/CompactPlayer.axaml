@@ -196,7 +196,7 @@
                         </Border>
                     </Popup>
                 </Panel>
-                <!-- 迷你频谱：复用主舞台 SpectrumRenderer（四种样式同一绘制器），
+                <!-- 迷你频谱：复用主舞台 SpectrumRenderer（全部 7 种样式同一绘制器），
                      StyleName 绑 SpectrumVM.SelectedStyle 与主界面实时同步；点击循环样式
                      （同主舞台频谱列手势）。透明命中层：纯自绘 Renderer 无可命中背景
                      （同 SpectrumView 2026-10-16 修复）；code-behind 订阅

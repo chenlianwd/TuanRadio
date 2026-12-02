@@ -1684,7 +1684,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         SettingsVM.RequestUiStateSave();
     }
 
-    /// <summary>舞台频谱点击：循环频谱样式（柱状→镜像→波形→粒子），与设置页下拉同源，走 UI 状态保存链路持久化。</summary>
+    /// <summary>舞台频谱点击：循环全部频谱样式（与设置页下拉同源），走 UI 状态保存链路持久化。</summary>
     private void CycleSpectrumStyle()
     {
         var styles = SettingsVM.SpectrumStyles;
