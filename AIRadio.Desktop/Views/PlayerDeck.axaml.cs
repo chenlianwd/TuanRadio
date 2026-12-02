@@ -24,6 +24,10 @@ public partial class PlayerDeck : UserControl
     private bool _isScrubberFocused;
     private bool _isScrubberDragging;
     private IPointer? _capturedScrubberPointer;
+    private bool _isVolumeHovered;
+    private bool _isVolumeFocused;
+    private bool _isVolumeDragging;
+    private IPointer? _capturedVolumePointer;
 
     public PlayerDeck()
     {
@@ -34,13 +38,17 @@ public partial class PlayerDeck : UserControl
         DetachedFromVisualTree += (_, _) =>
         {
             ResetScrubberInteractionState(cancelSeek: true);
+            ResetVolumeInteractionState();
             AttachViewModel(null);
         };
         PropertyChanged += (_, e) =>
         {
             // 切入简洁模式等隐藏宿主时复位悬停/拖拽态，避免切回后残留展开态
             if (e.Property == IsVisibleProperty && !IsVisible)
+            {
                 ResetScrubberInteractionState(cancelSeek: true);
+                ResetVolumeInteractionState();
+            }
         };
 
         // 边缝光带热区交互状态（悬停 / 获焦 / 拖拽）统一通过 DeckRoot.scrubber-active 样式类驱动
@@ -88,6 +96,46 @@ public partial class PlayerDeck : UserControl
         ProgressSlider.AddHandler(
             InputElement.PointerCaptureLostEvent,
             OnProgressSliderCaptureLost);
+
+        // 音量区局部化显影（悬停 VolumeArea / 获焦 / 拖拽）由 VolumeArea.volume-active 驱动
+        VolumeArea.PointerEntered += (_, _) =>
+        {
+            _isVolumeHovered = true;
+            UpdateVolumeVisualState();
+        };
+        VolumeArea.PointerExited += (_, _) =>
+        {
+            _isVolumeHovered = false;
+            UpdateVolumeVisualState();
+        };
+        VolumeSlider.GotFocus += (_, _) =>
+        {
+            _isVolumeFocused = true;
+            UpdateVolumeVisualState();
+        };
+        VolumeSlider.LostFocus += (_, _) =>
+        {
+            _isVolumeFocused = false;
+            UpdateVolumeVisualState();
+        };
+        VolumeSlider.AddHandler(
+            InputElement.PointerPressedEvent,
+            OnVolumeSliderPressed,
+            RoutingStrategies.Tunnel,
+            handledEventsToo: true);
+        VolumeSlider.AddHandler(
+            InputElement.PointerMovedEvent,
+            OnVolumeSliderMoved,
+            RoutingStrategies.Tunnel,
+            handledEventsToo: true);
+        VolumeSlider.AddHandler(
+            InputElement.PointerReleasedEvent,
+            OnVolumeSliderReleased,
+            RoutingStrategies.Tunnel,
+            handledEventsToo: true);
+        VolumeSlider.AddHandler(
+            InputElement.PointerCaptureLostEvent,
+            OnVolumeSliderCaptureLost);
     }
 
     private void AttachViewModel(MainWindowViewModel? vm)
@@ -136,7 +184,10 @@ public partial class PlayerDeck : UserControl
                 .Subscribe(compact =>
                 {
                     if (compact)
+                    {
                         ResetScrubberInteractionState(cancelSeek: true);
+                        ResetVolumeInteractionState();
+                    }
                 });
         }
         else
@@ -344,9 +395,83 @@ public partial class PlayerDeck : UserControl
             vm.PlayerVM.EndSeek(ProgressSlider.Value);
     }
 
+    private void UpdateVolumeVisualState()
+    {
+        VolumeArea.Classes.Set("volume-active",
+            _isVolumeHovered || _isVolumeFocused || _isVolumeDragging);
+    }
+
+    private void ResetVolumeInteractionState()
+    {
+        _isVolumeHovered = false;
+        _isVolumeFocused = false;
+        if (_isVolumeDragging)
+        {
+            _isVolumeDragging = false;
+            ReleaseVolumeCapture();
+        }
+        UpdateVolumeVisualState();
+    }
+
+    private void ReleaseVolumeCapture()
+    {
+        var pointer = _capturedVolumePointer;
+        _capturedVolumePointer = null;
+        if (pointer != null && ReferenceEquals(pointer.Captured, VolumeSlider))
+            pointer.Capture(null);
+    }
+
+    private void OnVolumeSliderPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(VolumeSlider).Properties.IsLeftButtonPressed)
+            return;
+        _isVolumeDragging = true;
+        _capturedVolumePointer = e.Pointer;
+        e.Pointer.Capture(VolumeSlider);
+        UpdateVolumeVisualState();
+        UpdateVolumeSliderFromPointer(e.GetPosition(VolumeSlider).X);
+        e.Handled = true;
+    }
+
+    private void OnVolumeSliderMoved(object? sender, PointerEventArgs e)
+    {
+        if (!_isVolumeDragging)
+            return;
+        UpdateVolumeSliderFromPointer(e.GetPosition(VolumeSlider).X);
+        e.Handled = true;
+    }
+
+    private void UpdateVolumeSliderFromPointer(double pointerX)
+    {
+        var width = VolumeSlider.Bounds.Width;
+        var span = VolumeSlider.Maximum - VolumeSlider.Minimum;
+        if (width <= 0 || span <= 0)
+            return;
+        var ratio = Math.Clamp(pointerX / width, 0.0, 1.0);
+        // VolumeSlider.Value 已双向绑定 PlayerVM.Volume，直接写 Value 即可同步服务与百分比文本
+        VolumeSlider.Value = VolumeSlider.Minimum + ratio * span;
+    }
+
     private void OnVolumeSliderReleased(object? sender, PointerReleasedEventArgs e)
     {
-        if (sender is Slider slider && DataContext is MainWindowViewModel vm)
-            vm.PlayerVM.Volume = (float)slider.Value;
+        if (!_isVolumeDragging)
+            return;
+        FinishVolumeDrag();
+        e.Handled = true;
+    }
+
+    private void OnVolumeSliderCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+    {
+        if (!_isVolumeDragging)
+            return;
+        _capturedVolumePointer = null;
+        FinishVolumeDrag();
+    }
+
+    private void FinishVolumeDrag()
+    {
+        _isVolumeDragging = false;
+        ReleaseVolumeCapture();
+        UpdateVolumeVisualState();
     }
 }

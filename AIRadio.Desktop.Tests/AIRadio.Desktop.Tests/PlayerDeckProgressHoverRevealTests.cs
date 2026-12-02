@@ -174,6 +174,18 @@ public class PlayerDeckProgressHoverRevealTests
         Assert.All(f.TimeTexts, t => Assert.True(t.Opacity > 0.95,
             $"time text not revealed: {t.Opacity}"));
 
+        // 几何对称锚定：激活态 10px 调谐针与 4px 横条轨道必须严格垂直居中对齐
+        var needle = f.Thumb.GetVisualDescendants().OfType<Border>()
+            .FirstOrDefault(b => b.Name == "PART_ScrubberNeedle")
+            ?? throw new InvalidOperationException("PART_ScrubberNeedle not found");
+        var needleCenterY = needle.TranslatePoint(new Point(0, needle.Bounds.Height / 2), f.Slider)!.Value.Y;
+        var restCenterY = f.RestTrack.TranslatePoint(new Point(0, f.RestTrack.Bounds.Height / 2), f.Slider)!.Value.Y;
+        var fillCenterY = f.FillTrack.TranslatePoint(new Point(0, f.FillTrack.Bounds.Height / 2), f.Slider)!.Value.Y;
+        Assert.True(Math.Abs(needleCenterY - restCenterY) < 0.5,
+            $"needle center Y {needleCenterY:F2} != rest track center Y {restCenterY:F2}");
+        Assert.True(Math.Abs(needleCenterY - fillCenterY) < 0.5,
+            $"needle center Y {needleCenterY:F2} != fill track center Y {fillCenterY:F2}");
+
         // 指针离开 → 回落 1px 底轨 / 2px 安静光带，隐藏调谐针与时间
         f.Window.MouseMove(new Point(40, 40));
         Dispatcher.UIThread.RunJobs();

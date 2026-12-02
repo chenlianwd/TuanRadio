@@ -8,59 +8,35 @@
         <conv:InverseBoolConverter x:Key="InverseBoolConverter"/>
     </UserControl.Resources>
 
-    <!-- 播放进度条（底部边缝光带 / Edge Scrubber）：
-         彻底移除底部独立控件行，将进度条寄生在控制舱最底沿（替代原底边框线），
-         为下方聊天区释放 22px 高度：
-         - 静止态：通栏 1px 底轨融入原边框色 C_223D3D4F、2px 已播段为 0.55 柔和
-           强调色微光，隐藏竖条指针与时间文字，无左右留白割裂。
-         - 激活态（悬停底边 14px 透明热区 / 拖动中 / 键盘获焦，由代码后置统一驱动
-           DeckRoot.scrubber-active）：光带 150ms 平滑增厚至 4px 并提亮至 1.0，
-           精致竖条调谐针（3×10）与左右时间戳在 Row 1 左右空白槽上方同步淡入，
-           零布局位移、零按钮遮挡。
-         音量滑条保留原有样式与局部化显影契约：仅作用于 Slider#VolumeSlider，
-         静止态收敛为发丝线 + 常显 4×14 竖条调谐针与无缝轨道补线，悬停 VolumeArea
-         或获焦显影。 -->
+    <!-- 播放进度条（底部边缝光带 / Edge Scrubber）与右上音量滑条（同款极简微光语汇）：
+         - 进度条寄生在控制舱最底沿（替代原底边框线），为下方聊天区释放 22px 高度：
+           静止态为 1px 底轨融入原边框色 + 2px 柔和强调色已播微光，隐藏竖条指针与时间；
+           悬停底边 14px 热区 / 拖拽 / 获焦时，150ms 平滑上浮增厚至 4px，淡入 3×10
+           居中对称调谐针与左右时间戳。
+         - 音量滑条采用同款轻量无断口模板与动效：
+           静止态收敛为垂直居中的 2px 细光带并隐藏竖条指针（由右侧百分比文本常显兜底）；
+           悬停 VolumeArea（局部化触发，资料库按钮在簇外）/ 拖拽 / 获焦时，150ms 平滑
+           增厚至 4px 并对称淡入同款 3×10 调谐针，支持点击直达与无缝拖拽。 -->
     <UserControl.Styles>
-        <Style Selector="Slider#VolumeSlider /template/ Thumb">
-            <Setter Property="Foreground" Value="{DynamicResource SliderTrackFill}"/>
-            <Setter Property="Template">
-                <ControlTemplate>
-                    <Border Background="Transparent">
-                        <Grid>
-                            <Border Height="{DynamicResource SliderTrackThemeHeight}"
-                                    Background="{TemplateBinding Foreground}"
-                                    VerticalAlignment="Center"/>
-                            <Border Width="4" Height="14" CornerRadius="2"
-                                    Background="{DynamicResource AccentGreen}"
-                                    HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                        </Grid>
-                    </Border>
-                </ControlTemplate>
-            </Setter>
-        </Style>
-        <!-- 音量滑条补线随交互态与两侧未播段同步换色（通道必须走 Thumb.Foreground，
-             因 Thumb.Background 被 Fluent Slider 模板内 DynamicResource 占用） -->
-        <Style Selector="Slider#VolumeSlider:pointerover /template/ Thumb">
-            <Setter Property="Foreground" Value="{DynamicResource SliderTrackFillPointerOver}"/>
-        </Style>
-        <Style Selector="Slider#VolumeSlider:pressed /template/ Thumb">
-            <Setter Property="Foreground" Value="{DynamicResource SliderTrackFillPressed}"/>
-        </Style>
-        <!-- 音量滑条静止态：发丝线收敛（显影态声明在静止态之后，同优先级后声明者胜出） -->
+        <!-- 音量滑条：静态样式仅管尺寸/光标，Template 写在控件本地属性上以稳压 FluentTheme -->
         <Style Selector="Slider#VolumeSlider">
-            <Setter Property="Opacity" Value="0.8"/>
-            <Setter Property="Transitions">
-                <Transitions>
-                    <DoubleTransition Property="Opacity" Duration="0:0:0.15"/>
-                </Transitions>
-            </Setter>
+            <Setter Property="MinHeight" Value="20"/>
+            <Setter Property="Height" Value="20"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="ClipToBounds" Value="False"/>
         </Style>
-        <!-- 悬停右上音量区才显影（局部化触发，不随整 deck 点亮）；拖动中指针捕获丢
-             :pointerover，靠滑条获焦兜底显影 -->
-        <Style Selector="StackPanel#VolumeArea:pointerover Slider#VolumeSlider">
+        <!-- 音量滑条激活态（悬停 VolumeArea / 拖拽 / 键盘获焦，由代码后置驱动 VolumeArea.volume-active）：
+             轨道垂直居中增厚至 4px 并提亮，同款 3×10 调谐针上下对称淡入 -->
+        <Style Selector="StackPanel#VolumeArea.volume-active Slider#VolumeSlider /template/ Border#PART_VolumeRestTrack">
+            <Setter Property="Height" Value="4"/>
+            <Setter Property="Opacity" Value="0.7"/>
+        </Style>
+        <Style Selector="StackPanel#VolumeArea.volume-active Slider#VolumeSlider /template/ Border#PART_VolumeFillTrack">
+            <Setter Property="Height" Value="4"/>
             <Setter Property="Opacity" Value="1"/>
         </Style>
-        <Style Selector="Slider#VolumeSlider:focus">
+        <Style Selector="StackPanel#VolumeArea.volume-active Slider#VolumeSlider /template/ Thumb#PART_VolumeThumb">
             <Setter Property="Opacity" Value="1"/>
         </Style>
 
@@ -78,14 +54,17 @@
             <Setter Property="Cursor" Value="Arrow"/>
         </Style>
 
-        <!-- 边缝光带激活态（底边热区悬停 / 拖拽 / 键盘获焦）：增厚、提亮、显影指针与时间 -->
+        <!-- 边缝光带激活态（底边热区悬停 / 拖拽 / 键盘获焦）：轨道微微上浮并增厚至 4px（距底 4..8px，
+             中轴 6px），与 10px 调谐针（距底 1..11px，中轴 6px）严格上下居中对齐 -->
         <Style Selector="Border#DeckRoot.scrubber-active Slider#ProgressSlider /template/ Border#PART_RestTrack">
             <Setter Property="Height" Value="4"/>
+            <Setter Property="Margin" Value="0,0,0,4"/>
             <Setter Property="Background" Value="{DynamicResource SliderTrackFill}"/>
             <Setter Property="Opacity" Value="0.65"/>
         </Style>
         <Style Selector="Border#DeckRoot.scrubber-active Slider#ProgressSlider /template/ Border#PART_FillTrack">
             <Setter Property="Height" Value="4"/>
+            <Setter Property="Margin" Value="0,0,0,4"/>
             <Setter Property="Opacity" Value="1"/>
         </Style>
         <Style Selector="Border#DeckRoot.scrubber-active:not(.scrubber-live) Slider#ProgressSlider /template/ Thumb#PART_Thumb">
@@ -233,17 +212,125 @@
                     <Path Width="15" Height="15" Stretch="Uniform" Stroke="{DynamicResource C_FFEDEDF5}" StrokeThickness="2" Data="M4,6 L20,6 M4,12 L20,12 M4,18 L20,18"/>
                 </Button>
                 <!-- 音量区（VolumeArea）只含 VOL/滑条/百分比——资料库按钮在显影触发簇外
-                     （悬停开资料库不该点亮音量条）；透明底让文本与间隙也可命中（悬停划过
-                     不回落闪烁，同频谱命中层手法） -->
-                <StackPanel x:Name="VolumeArea" Orientation="Horizontal" Spacing="6" Background="Transparent">
+                     （悬停开资料库不该点亮音量条）；透明底让文本与间隙也可命中防回落闪烁 -->
+                <StackPanel x:Name="VolumeArea" Orientation="Horizontal" Spacing="6" Height="28" Background="Transparent">
                     <TextBlock Text="VOL" FontSize="10" FontFamily="Consolas"
                                Foreground="{DynamicResource C_FF8A8A96}" VerticalAlignment="Center"/>
-                    <!-- Foreground 与进度条同用 AccentGreen：填充与拇指/百分比同 token，
-                         Light 档不再与 Fluent Accent(178A65) 双绿错配（左上徽标是
-                         C_FF56F5C4，薄荷绿 Light 档与 AccentGreen 微差、调色板下同值） -->
-                    <Slider x:Name="VolumeSlider" Width="72" MinWidth="0" Minimum="0" Maximum="1" Value="{Binding PlayerVM.Volume}"
+                    <!-- 与底部进度条同款微光滑条模板：垂直居中 2px→4px、同款 3×10 调谐针、点击直达 -->
+                    <Slider x:Name="VolumeSlider" Width="72" MinWidth="0" Minimum="0" Maximum="1"
+                            SmallChange="0.05" LargeChange="0.1"
+                            Value="{Binding PlayerVM.Volume}"
                             Foreground="{DynamicResource AccentGreen}"
-                            PointerReleased="OnVolumeSliderReleased"/>
+                            VerticalAlignment="Center">
+                        <Slider.Template>
+                            <ControlTemplate>
+                                <Grid x:Name="PART_VolumeRoot" Background="Transparent" ClipToBounds="False">
+                                    <Border x:Name="PART_VolumeRestTrack"
+                                            Height="2"
+                                            CornerRadius="2"
+                                            VerticalAlignment="Center"
+                                            Background="{DynamicResource SliderTrackFill}"
+                                            Opacity="0.35">
+                                        <Border.Transitions>
+                                            <Transitions>
+                                                <DoubleTransition Property="Height" Duration="0:0:0.15"/>
+                                                <DoubleTransition Property="Opacity" Duration="0:0:0.15"/>
+                                            </Transitions>
+                                        </Border.Transitions>
+                                    </Border>
+                                    <Track x:Name="PART_Track"
+                                           Minimum="{TemplateBinding Minimum}"
+                                           Maximum="{TemplateBinding Maximum}"
+                                           Value="{TemplateBinding Value, Mode=TwoWay}"
+                                           Orientation="Horizontal"
+                                           IsDirectionReversed="{TemplateBinding IsDirectionReversed}"
+                                           VerticalAlignment="Stretch"
+                                           IsHitTestVisible="False"
+                                           ClipToBounds="False">
+                                        <Track.DecreaseButton>
+                                            <Button x:Name="PART_DecreaseButton"
+                                                    Background="Transparent"
+                                                    BorderThickness="0"
+                                                    Padding="0"
+                                                    HorizontalAlignment="Stretch"
+                                                    VerticalAlignment="Stretch"
+                                                    Focusable="False"
+                                                    IsHitTestVisible="False">
+                                                <Button.Template>
+                                                    <ControlTemplate>
+                                                        <Border Background="Transparent">
+                                                            <ContentPresenter Content="{TemplateBinding Content}"/>
+                                                        </Border>
+                                                    </ControlTemplate>
+                                                </Button.Template>
+                                                <Border x:Name="PART_VolumeFillTrack"
+                                                        Height="2"
+                                                        CornerRadius="2"
+                                                        VerticalAlignment="Center"
+                                                        Background="{TemplateBinding Foreground}"
+                                                        Opacity="0.6">
+                                                    <Border.Transitions>
+                                                        <Transitions>
+                                                            <DoubleTransition Property="Height" Duration="0:0:0.15"/>
+                                                            <DoubleTransition Property="Opacity" Duration="0:0:0.15"/>
+                                                        </Transitions>
+                                                    </Border.Transitions>
+                                                </Border>
+                                            </Button>
+                                        </Track.DecreaseButton>
+                                        <Track.IncreaseButton>
+                                            <Button x:Name="PART_IncreaseButton"
+                                                    Background="Transparent"
+                                                    BorderThickness="0"
+                                                    Padding="0"
+                                                    HorizontalAlignment="Stretch"
+                                                    VerticalAlignment="Stretch"
+                                                    Focusable="False"
+                                                    IsHitTestVisible="False">
+                                                <Button.Template>
+                                                    <ControlTemplate>
+                                                        <Border Background="Transparent"/>
+                                                    </ControlTemplate>
+                                                </Button.Template>
+                                            </Button>
+                                        </Track.IncreaseButton>
+                                        <Track.Thumb>
+                                            <!-- 布局宽 0 + 负边距骑跨：0% 全灰、100% 满格零灰尾，
+                                                 左右各有 6px Spacing 留白不会裁切调谐针 -->
+                                            <Thumb x:Name="PART_VolumeThumb"
+                                                   Width="0"
+                                                   MinWidth="0"
+                                                   Height="20"
+                                                   VerticalAlignment="Center"
+                                                   Margin="0"
+                                                   Padding="0"
+                                                   Opacity="0"
+                                                   IsHitTestVisible="False"
+                                                   ClipToBounds="False">
+                                                <Thumb.Transitions>
+                                                    <Transitions>
+                                                        <DoubleTransition Property="Opacity" Duration="0:0:0.15"/>
+                                                    </Transitions>
+                                                </Thumb.Transitions>
+                                                <Thumb.Template>
+                                                    <ControlTemplate>
+                                                        <Border Width="3" Height="20" Margin="-1.5,0"
+                                                                Background="Transparent" ClipToBounds="False">
+                                                            <Border x:Name="PART_VolumeNeedle"
+                                                                    Width="3" Height="10" CornerRadius="1.5"
+                                                                    VerticalAlignment="Center"
+                                                                    HorizontalAlignment="Center"
+                                                                    Background="{DynamicResource AccentGreen}"/>
+                                                        </Border>
+                                                    </ControlTemplate>
+                                                </Thumb.Template>
+                                            </Thumb>
+                                        </Track.Thumb>
+                                    </Track>
+                                </Grid>
+                            </ControlTemplate>
+                        </Slider.Template>
+                    </Slider>
                     <TextBlock x:Name="VolumePercentText" Width="34" Text="{Binding PlayerVM.Volume, StringFormat={}{0:P0}}"
                                FontSize="10" FontFamily="Consolas" TextAlignment="Right"
                                Foreground="{DynamicResource AccentGreen}" VerticalAlignment="Center"/>
@@ -299,7 +386,7 @@
              仅在边缝光带激活态（悬停底边热区 / 拖拽 / 获焦）淡入 -->
         <Grid x:Name="ProgressTimeOverlay"
               VerticalAlignment="Bottom"
-              Margin="22,0,22,10"
+              Margin="22,0,22,13"
               IsHitTestVisible="False"
               ColumnDefinitions="Auto,*,Auto">
             <TextBlock x:Name="PositionTimeText" Grid.Column="0" Classes="progressTimeText"
@@ -326,22 +413,24 @@
                 <Slider.Template>
                     <ControlTemplate>
                         <Grid x:Name="PART_ScrubberRoot" Background="Transparent" ClipToBounds="False">
-                            <!-- 全宽底层连续轨道：静止态 1px 严丝合缝对齐原底边框，Light/Dark 均不增粗 -->
+                            <!-- 全宽底层连续轨道：静止态 1px 贴底对齐原边框；激活态平滑上浮 4px 并增厚至 4px -->
                             <Border x:Name="PART_RestTrack"
                                     Height="1"
+                                    Margin="0"
                                     VerticalAlignment="Bottom"
                                     Background="{DynamicResource C_223D3D4F}"
                                     Opacity="1">
                                 <Border.Transitions>
                                     <Transitions>
                                         <DoubleTransition Property="Height" Duration="0:0:0.15"/>
+                                        <ThicknessTransition Property="Margin" Duration="0:0:0.15"/>
                                         <DoubleTransition Property="Opacity" Duration="0:0:0.15"/>
                                     </Transitions>
                                 </Border.Transitions>
                             </Border>
                             <!-- 纯视觉定位 Track（IsHitTestVisible=False）：消除 RepeatButton 定时连发与
                                  子控件抢捕获，指针点按/拖拽由 ProgressSlider 统一接管并持有捕获；
-                                 Thumb 宽 4px 完整包住 3px 调谐针，两端 Value=0/Max 绝不裁边 -->
+                                 Thumb 与 3px 调谐针等宽，两端不裁边且与已播段无缝贴合 -->
                             <Track x:Name="PART_Track"
                                    Minimum="{TemplateBinding Minimum}"
                                    Maximum="{TemplateBinding Maximum}"
@@ -369,12 +458,14 @@
                                         </Button.Template>
                                         <Border x:Name="PART_FillTrack"
                                                 Height="2"
+                                                Margin="0"
                                                 VerticalAlignment="Bottom"
                                                 Background="{TemplateBinding Foreground}"
                                                 Opacity="0.55">
                                             <Border.Transitions>
                                                 <Transitions>
                                                     <DoubleTransition Property="Height" Duration="0:0:0.15"/>
+                                                    <ThicknessTransition Property="Margin" Duration="0:0:0.15"/>
                                                     <DoubleTransition Property="Opacity" Duration="0:0:0.15"/>
                                                 </Transitions>
                                             </Border.Transitions>
@@ -399,7 +490,7 @@
                                 </Track.IncreaseButton>
                                 <Track.Thumb>
                                     <Thumb x:Name="PART_Thumb"
-                                           Width="4"
+                                           Width="3"
                                            Height="14"
                                            VerticalAlignment="Bottom"
                                            Margin="0"
@@ -414,7 +505,7 @@
                                         </Thumb.Transitions>
                                         <Thumb.Template>
                                             <ControlTemplate>
-                                                <Border Width="4" Height="14" Background="Transparent">
+                                                <Border Width="3" Height="14" Background="Transparent">
                                                     <Border x:Name="PART_ScrubberNeedle"
                                                             Width="3" Height="10" CornerRadius="1.5"
                                                             VerticalAlignment="Bottom"

@@ -9,6 +9,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
+using Avalonia.Input;
 using Avalonia.Markup.Xaml;
 using Avalonia.Media;
 using Avalonia.Styling;
@@ -20,31 +21,12 @@ using Xunit;
 
 namespace AIRadio.Desktop.Tests;
 
-// 竖条调谐针拇指 + 音量滑条同位显影锚定（2026-10-29 用户反馈 Fluent 默认 20×20
-// 实心圆点在发丝线轨道上突兀；2026-11-02 用户反馈静止态发丝线中段像"缺口"且
-// 太大——Fluent Slider 轨道是「已播|拇指|未播」三段拼的，拇指占位 20px 下没有
-// 轨道，隐藏拇指即裸露断口）：两滑条拇指整替模板为「20×20 透明根（保命中区，
-// Fluent 命中区=Thumb 控件尺寸，由 Slider 模板像素行决定）+ 轨道补线（填平拇指
-// 占位断口，高度绑 SliderTrackThemeHeight、颜色经 TemplateBinding 走
-// Thumb.Foreground，由 UserControl 样式接管为 TrackFill 系并随 pointerover/
-// pressed 与两侧未播段同步——通道必须走 Foreground：Thumb.Background 被 Slider
-// 模板内显式 {DynamicResource SliderThumbBackground}（Fluent 出厂 accent 蓝，测
-// 试夹具下即蓝）占用，且该模板内特性赋值压不过 UserControl 样式 Setter（2026-
-// 11-02 实测，勿按"样式更近必压过"复活 Background 通道）；Foreground 全状态零
-// 占用者，样式恒压过继承值）+ 居中 4×14 圆角竖条（AccentGreen，与
-// 滑条填充同 token；左上三连徽标是 C_FF56F5C4，Dark 与三个调色板下与
-// AccentGreen 同值、薄荷绿 Light 档微差）」，调谐针常显（复古收音机刻度指针
-// 语义，不再参与显隐）；音量滑条静止态收敛发丝线，悬停音量区（VolumeArea:
-// pointerover，仅 VOL/滑条/百分比、资料库按钮在簇外；面板透明底使文本与间隙
-// 也可命中防回落闪烁）或滑条获焦（拖动指针捕获期 :pointerover 丢失的兜底）
-// 显影，音量数值由百分比文本常显兜底。
-// 双向变异锚定：删 VolumeArea 显影样式 → hover 用例红；删/改静止态样式 → rest
-// 用例红；显影触发回退成 DeckRoot（整 deck 点亮）→ 局部化用例红；拇指模板样式
-// 丢失（Fluent 圆点复辟）→ 形态用例红；去补线（断口复辟）/补线颜色跟随丢失
-// （Fluent 拇指白系压过）→ 无缝用例红；触发簇扩到资料库按钮 → 按钮负向用例红；
-// 面板透明底丢失 → 文本悬停保持用例红。FluentTheme 必须先于 MainWindow 构造挂载
-// （同 PlayerDeckProgressHoverRevealTests）；Colors.axaml 挂 window.Resources 并
-// 锁 Dark 变体供 AccentGreen 解析（同 CompactPlayerVolumeButtonTests）。
+// 右上音量滑条（与底部边缝光带同款极简微光语汇）回归锚定：
+// - 静止态：垂直居中 2px 细光带（左段柔和强调色微光、右段淡底槽），隐藏 3×10 调谐针，
+//   右侧百分比文本常显兜底；
+// - 激活态（仅悬停 VolumeArea / 拖拽 / 键盘获焦，资料库按钮与整 deck 在触发簇外）：
+//   150ms 平滑增厚至 4px 并提亮，同款 3×10 竖条调谐针与横条严格垂直居中对齐；
+// - 点击轨道任意位置直达目标音量、按住停顿不漂移、拖拽纵偏不中途收起、切简洁模式安全复位。
 public class PlayerDeckVolumeSliderRevealTests
 {
     private sealed class Fixture : IDisposable
@@ -53,15 +35,20 @@ public class PlayerDeckVolumeSliderRevealTests
         public Window Window = null!;
         public FluentTheme Theme = null!;
         public PlayerDeck Deck = null!;
+        public Border DeckRoot = null!;
+        public StackPanel VolumeArea = null!;
         public Slider VolumeSlider = null!;
+        public Border VolumeRestTrack = null!;
+        public Border VolumeFillTrack = null!;
         public Thumb VolumeThumb = null!;
+        public Border VolumeNeedle = null!;
         public Slider ProgressSlider = null!;
         public TextBlock VolumePercentText = null!;
         public Button LibraryButton = null!;
         public TextBlock VolLabel = null!;
         private IScheduler? _originalScheduler;
 
-        public static Fixture Build()
+        public static Fixture Build(float initialVolume = 0.8f)
         {
             var f = new Fixture
             {
@@ -73,26 +60,46 @@ public class PlayerDeckVolumeSliderRevealTests
             Avalonia.Application.Current!.Styles.Add(f.Theme);
             try
             {
-                f.Window = new MainWindow { DataContext = f.Vm, Width = 943, Height = 893,
-                    RequestedThemeVariant = ThemeVariant.Dark };
+                f.Vm.PlayerVM.Volume = initialVolume;
+                f.Window = new MainWindow
+                {
+                    DataContext = f.Vm,
+                    Width = 943,
+                    Height = 893,
+                    RequestedThemeVariant = ThemeVariant.Dark
+                };
                 f.Window.Resources.MergedDictionaries.Add((ResourceDictionary)AvaloniaXamlLoader.Load(
                     new Uri("avares://AIRadio/Themes/Colors.axaml")));
                 f.Window.Show();
-                // headless 下布局要泵一次 dispatcher 才执行（不泵时 Bounds 为 0）
                 Dispatcher.UIThread.RunJobs();
+
                 f.Deck = f.Window.FindDescendantOfType<PlayerDeck>()
                     ?? throw new InvalidOperationException("PlayerDeck not found");
+                f.DeckRoot = f.Deck.FindControl<Border>("DeckRoot")
+                    ?? throw new InvalidOperationException("DeckRoot not found");
+                f.VolumeArea = f.Deck.FindControl<StackPanel>("VolumeArea")
+                    ?? throw new InvalidOperationException("VolumeArea not found");
                 f.VolumeSlider = f.Deck.FindControl<Slider>("VolumeSlider")
                     ?? throw new InvalidOperationException("VolumeSlider not found");
-                f.VolumeThumb = f.VolumeSlider.GetVisualDescendants().OfType<Thumb>().FirstOrDefault()
-                    ?? throw new InvalidOperationException("volume thumb not found");
+                f.VolumeRestTrack = f.VolumeSlider.GetVisualDescendants().OfType<Border>()
+                    .FirstOrDefault(b => b.Name == "PART_VolumeRestTrack")
+                    ?? throw new InvalidOperationException("PART_VolumeRestTrack not found");
+                f.VolumeFillTrack = f.VolumeSlider.GetVisualDescendants().OfType<Border>()
+                    .FirstOrDefault(b => b.Name == "PART_VolumeFillTrack")
+                    ?? throw new InvalidOperationException("PART_VolumeFillTrack not found");
+                f.VolumeThumb = f.VolumeSlider.GetVisualDescendants().OfType<Thumb>()
+                    .FirstOrDefault(t => t.Name == "PART_VolumeThumb")
+                    ?? throw new InvalidOperationException("PART_VolumeThumb not found");
+                f.VolumeNeedle = f.VolumeThumb.GetVisualDescendants().OfType<Border>()
+                    .FirstOrDefault(b => b.Name == "PART_VolumeNeedle")
+                    ?? throw new InvalidOperationException("PART_VolumeNeedle not found");
                 f.ProgressSlider = f.Deck.FindControl<Slider>("ProgressSlider")
                     ?? throw new InvalidOperationException("ProgressSlider not found");
                 f.VolumePercentText = f.Deck.FindControl<TextBlock>("VolumePercentText")
                     ?? throw new InvalidOperationException("VolumePercentText not found");
                 f.LibraryButton = f.Deck.FindControl<Button>("LibraryButton")
                     ?? throw new InvalidOperationException("LibraryButton not found");
-                f.VolLabel = (f.VolumeSlider.Parent as StackPanel)?.Children
+                f.VolLabel = f.VolumeArea.Children
                     .OfType<TextBlock>().FirstOrDefault(t => t.Text == "VOL")
                     ?? throw new InvalidOperationException("VOL label not found in VolumeArea");
                 return f;
@@ -113,91 +120,47 @@ public class PlayerDeckVolumeSliderRevealTests
         }
     }
 
-    // 过渡收敛等待：显/隐双向各 150ms 过渡，等 300ms 覆盖启动期首次应用与显隐切换
     private static async Task Settle()
     {
         await Task.Delay(300);
         Dispatcher.UIThread.RunJobs();
     }
 
-    // 拇指模板声明序 Border：[0]=透明根、[1]=轨道补线、[2]=调谐针（供两测试文件共用）
-    internal static Border GetThumbPatch(Thumb thumb) =>
-        thumb.GetVisualDescendants().OfType<Border>().ToList() is { Count: 3 } borders
-            ? borders[1]
-            : throw new InvalidOperationException(
-                $"thumb template expected 3 borders (root/patch/needle), got " +
-                $"{thumb.GetVisualDescendants().OfType<Border>().Count()} (patch removed?)");
-
-    // 未播段（IncreaseButton）模板内的 TrackBackground：补线无缝断言的对照物
-    internal static Border GetRestTrack(Slider slider) =>
-        slider.GetVisualDescendants().OfType<RepeatButton>()
-            .FirstOrDefault(r => r.Name == "PART_IncreaseButton") is { } inc
-        ? inc.GetVisualDescendants().OfType<Border>()
-            .FirstOrDefault(b => b.Name == "TrackBackground")
-            ?? throw new InvalidOperationException("TrackBackground not found in IncreaseButton")
-        : throw new InvalidOperationException("PART_IncreaseButton not found");
-
-    // 补线与两侧未播段「无缝」：同高、同色、垂直中心对齐、横向铺满拇指占位——
-    // 去补线（断口复辟）或补线颜色跟随丢失（Fluent 拇指白系压过 UserControl 样式）均红
-    internal static void AssertPatchSeamless(string sliderName, Slider slider, Thumb thumb)
-    {
-        var patch = GetThumbPatch(thumb);
-        var rest = GetRestTrack(slider);
-
-        Assert.True(patch.Bounds.Width >= thumb.Bounds.Width - 0.5,
-            $"{sliderName}: patch width {patch.Bounds.Width:F1} must span the thumb " +
-            $"{thumb.Bounds.Width:F1} (gap not bridged?)");
-        Assert.True(Math.Abs(patch.Bounds.Height - rest.Bounds.Height) < 0.5,
-            $"{sliderName}: patch height {patch.Bounds.Height:F1} != track {rest.Bounds.Height:F1}");
-        Assert.True(Math.Abs(patch.Bounds.Center.Y - rest.Bounds.Center.Y) < 0.5,
-            $"{sliderName}: patch center Y {patch.Bounds.Center.Y:F1} misaligned with track " +
-            $"{rest.Bounds.Center.Y:F1} (double-line seam)");
-
-        var patchColor = (Assert.IsAssignableFrom<ISolidColorBrush>(patch.Background)).Color;
-        var restColor = (Assert.IsAssignableFrom<ISolidColorBrush>(rest.Background)).Color;
-        Assert.True(patchColor == restColor,
-            $"{sliderName}: patch {patchColor} != rest {restColor} (patch not following track fill?)");
-    }
-
     [AvaloniaFact]
-    public async Task VolumeSlider_UsesNeedleThumb_AndProgressSharesAccentColor()
+    public async Task VolumeSlider_SharesAccentColorAndSymmetricNeedle_WithProgressScrubber()
     {
         using var f = Fixture.Build();
         await Settle();
 
         var progressFill = Assert.IsAssignableFrom<ISolidColorBrush>(f.ProgressSlider.Foreground);
         var volumeFill = Assert.IsAssignableFrom<ISolidColorBrush>(f.VolumeSlider.Foreground);
-        // 填充统一到 AccentGreen token：调色板切换时两滑条填充/拇指/音量百分比永远同色，
-        // Light 档不再与 Fluent Accent(#178A65) 双绿错配
+        var needleBrush = Assert.IsAssignableFrom<ISolidColorBrush>(f.VolumeNeedle.Background);
+        // 两滑条填充与调谐针统一绑定 AccentGreen，色板切换零错配
         Assert.Equal(progressFill.Color, volumeFill.Color);
+        Assert.Equal(volumeFill.Color, needleBrush.Color);
 
-        var (slider, thumb) = (f.VolumeSlider, f.VolumeThumb);
-        // Fluent 命中区度量不因换模板缩水：Thumb 控件仍是 20×20 像素行
-        Assert.True(thumb.Bounds.Width is >= 19.5 and <= 20.5,
-            $"{thumb.Bounds.Width} expected Fluent 20px hit target (template shrank it?)");
-        Assert.True(thumb.Bounds.Height is >= 19.5 and <= 20.5,
-            $"{thumb.Bounds.Height} expected Fluent 20px hit target (template shrank it?)");
+        // 与底边进度条同款 3×10 圆角 1.5 调谐针
+        Assert.Equal(3, f.VolumeNeedle.Width);
+        Assert.Equal(10, f.VolumeNeedle.Height);
+        Assert.Equal(new CornerRadius(1.5), f.VolumeNeedle.CornerRadius);
 
-        // 模板根透明铺满（非空背景才可命中）+ 补线填断口 + 居中竖条
-        var borders = thumb.GetVisualDescendants().OfType<Border>().ToList();
-        Assert.Equal(3, borders.Count);
-        var (root, patch, bar) = (borders[0], borders[1], borders[2]);
-        Assert.NotNull(root.Background);
-        Assert.True(root.Bounds.Width >= 19.5 && root.Bounds.Height >= 19.5,
-            $"root {root.Bounds.Width}x{root.Bounds.Height} must fill the thumb");
-        Assert.Equal(4, bar.Width);
-        Assert.Equal(14, bar.Height);
-        Assert.Equal(new CornerRadius(2), bar.CornerRadius);
-        Assert.True(Math.Abs(bar.Bounds.Center.X - root.Bounds.Center.X) < 0.5,
-            "needle bar not centered");
-        var barBrush = Assert.IsAssignableFrom<ISolidColorBrush>(bar.Background);
-        Assert.Equal(volumeFill.Color, barBrush.Color);
+        // 悬停显影后验证调谐针与 4px 轨道严格垂直居中对齐
+        var volumePoint = f.VolumeSlider.TranslatePoint(
+            new Point(f.VolumeSlider.Bounds.Width / 2, f.VolumeSlider.Bounds.Height / 2), f.Window)!.Value;
+        f.Window.MouseMove(volumePoint);
+        Dispatcher.UIThread.RunJobs();
+        await Settle();
 
-        // 常显调谐针：静止态音量拇指不隐藏（复古收音机刻度指针语义）
-        Assert.True(thumb.Opacity > 0.95,
-            $"thumb hidden at rest: {thumb.Opacity} (needle must stay visible)");
-        // 补线与未播段无缝（静止基础态）
-        AssertPatchSeamless(slider.Name ?? "slider", slider, thumb);
+        var needleCenterY = f.VolumeNeedle.TranslatePoint(
+            new Point(0, f.VolumeNeedle.Bounds.Height / 2), f.VolumeSlider)!.Value.Y;
+        var restCenterY = f.VolumeRestTrack.TranslatePoint(
+            new Point(0, f.VolumeRestTrack.Bounds.Height / 2), f.VolumeSlider)!.Value.Y;
+        var fillCenterY = f.VolumeFillTrack.TranslatePoint(
+            new Point(0, f.VolumeFillTrack.Bounds.Height / 2), f.VolumeSlider)!.Value.Y;
+        Assert.True(Math.Abs(needleCenterY - restCenterY) < 0.5,
+            $"volume needle center Y {needleCenterY:F2} != rest track center Y {restCenterY:F2}");
+        Assert.True(Math.Abs(needleCenterY - fillCenterY) < 0.5,
+            $"volume needle center Y {needleCenterY:F2} != fill track center Y {fillCenterY:F2}");
     }
 
     [AvaloniaFact]
@@ -206,12 +169,14 @@ public class PlayerDeckVolumeSliderRevealTests
         using var f = Fixture.Build();
         await Settle();
 
-        // 静止态：滑条降不透明度（发丝线感）、调谐针常显（补线已无缝，见形态用例）；
-        // 音量数值文本常显兜底不跟显影
-        Assert.True(f.VolumeSlider.Opacity is > 0.05 and < 0.95,
-            $"rest opacity {f.VolumeSlider.Opacity} expected dimmed hairline (style removed?)");
-        Assert.True(f.VolumeThumb.Opacity > 0.95,
-            $"volume thumb hidden at rest: {f.VolumeThumb.Opacity} (needle must stay visible)");
+        // 静止态：2px 极细光带、柔和半透明已填充段、隐藏调谐针、百分比常显兜底
+        Assert.DoesNotContain("volume-active", f.VolumeArea.Classes);
+        Assert.Equal(2.0, f.VolumeRestTrack.Height, precision: 1);
+        Assert.Equal(2.0, f.VolumeFillTrack.Height, precision: 1);
+        Assert.True(f.VolumeFillTrack.Opacity is > 0.4 and < 0.8,
+            $"rest volume fill opacity {f.VolumeFillTrack.Opacity} expected subtle glow");
+        Assert.True(f.VolumeThumb.Opacity < 0.05,
+            $"volume needle visible at rest: {f.VolumeThumb.Opacity}");
         Assert.True(f.VolumePercentText.Opacity > 0.95,
             $"percent text must stay visible: {f.VolumePercentText.Opacity}");
     }
@@ -222,64 +187,54 @@ public class PlayerDeckVolumeSliderRevealTests
         using var f = Fixture.Build();
         await Settle();
 
-        // 悬停 deck 底边进度热区：进度边缝光带显影，但音量滑条保持发丝线——
-        // 显影触发是 VolumeArea 局部化的，不随底边热区或整 deck 点亮
-        var deckRoot = f.Deck.FindControl<Border>("DeckRoot")
-            ?? throw new InvalidOperationException("DeckRoot not found");
+        // 悬停底边进度热区：进度边缝光带激活，音量条保持安静（局部化触发不串扰）
         var deckPoint = f.Deck.TranslatePoint(
             new Point(f.Deck.Bounds.Width / 2, f.Deck.Bounds.Height - 6), f.Window)!.Value;
         f.Window.MouseMove(deckPoint);
         Dispatcher.UIThread.RunJobs();
         await Settle();
-        Assert.True(deckRoot.Classes.Contains("scrubber-active"), "progress edge scrubber not revealed on edge hover");
-        Assert.True(f.VolumeSlider.Opacity is > 0.05 and < 0.95,
-            $"volume slider revealed by deck hover: {f.VolumeSlider.Opacity} " +
-            "(slider reveal trigger no longer localized to VolumeArea?)");
-        AssertPatchSeamless("volume", f.VolumeSlider, f.VolumeThumb);
+        Assert.Contains("scrubber-active", f.DeckRoot.Classes);
+        Assert.DoesNotContain("volume-active", f.VolumeArea.Classes);
+        Assert.True(f.VolumeThumb.Opacity < 0.05, "volume needle revealed by edge scrubber hover");
 
-        // 悬停资料库按钮（与音量区同簇但显影触发簇外）→ 音量滑条仍保持发丝线
+        // 悬停资料库按钮（位于 VolumeArea 触发簇外）→ 音量条仍保持安静
         var libraryPoint = f.LibraryButton.TranslatePoint(
             new Point(f.LibraryButton.Bounds.Width / 2, f.LibraryButton.Bounds.Height / 2), f.Window)!.Value;
         f.Window.MouseMove(libraryPoint);
         Dispatcher.UIThread.RunJobs();
         await Settle();
-        Assert.True(f.VolumeSlider.Opacity is > 0.05 and < 0.95,
-            $"volume slider revealed by library button hover: {f.VolumeSlider.Opacity} " +
-            "(VolumeArea cluster swallowed the library button?)");
-        AssertPatchSeamless("volume", f.VolumeSlider, f.VolumeThumb);
+        Assert.DoesNotContain("volume-active", f.VolumeArea.Classes);
+        Assert.True(f.VolumeThumb.Opacity < 0.05, "volume needle revealed by library button hover");
 
-        // 悬停音量滑条本体（VolumeArea 内）→ 显影完整形态；补线随滑条 :pointerover
-        // 与两侧未播段同步换 PointerOver 色（状态拇指样式无 Name 限定，若被收窄成
-        // ProgressSlider 专用，进度侧用例照绿而音量侧脱节——此处锚定音量侧）
+        // 悬停音量滑条本体（VolumeArea 内）→ 增厚至 4px、提亮并淡入调谐针
         var volumePoint = f.VolumeSlider.TranslatePoint(
             new Point(f.VolumeSlider.Bounds.Width / 2, f.VolumeSlider.Bounds.Height / 2), f.Window)!.Value;
         f.Window.MouseMove(volumePoint);
         Dispatcher.UIThread.RunJobs();
         await Settle();
-        Assert.True(f.VolumeSlider.Opacity > 0.95, $"volume not revealed: {f.VolumeSlider.Opacity}");
-        // 调谐针常显后恒真保底（防"恢复静止隐藏但不恢复显影"的半截变异，同 focus 用例）
-        Assert.True(f.VolumeThumb.Opacity > 0.95, $"volume thumb not revealed: {f.VolumeThumb.Opacity}");
-        AssertPatchSeamless("volume-hover", f.VolumeSlider, f.VolumeThumb);
+        Assert.Contains("volume-active", f.VolumeArea.Classes);
+        Assert.Equal(4.0, f.VolumeRestTrack.Height, precision: 1);
+        Assert.Equal(4.0, f.VolumeFillTrack.Height, precision: 1);
+        Assert.True(f.VolumeFillTrack.Opacity > 0.95, $"volume fill not brightened: {f.VolumeFillTrack.Opacity}");
+        Assert.True(f.VolumeThumb.Opacity > 0.95, $"volume needle not revealed: {f.VolumeThumb.Opacity}");
 
-        // 悬停划到 VOL 文本（无背景不自身命中，靠 VolumeArea 透明底接住）→ 保持显影
+        // 悬停划到 VOL 文本（靠 VolumeArea 透明底接住）→ 保持显影不闪烁
         var volPoint = f.VolLabel.TranslatePoint(
             new Point(f.VolLabel.Bounds.Width / 2, f.VolLabel.Bounds.Height / 2), f.Window)!.Value;
         f.Window.MouseMove(volPoint);
         Dispatcher.UIThread.RunJobs();
         await Settle();
-        Assert.True(f.VolumeSlider.Opacity > 0.95,
-            $"volume retreated over VOL label: {f.VolumeSlider.Opacity} " +
-            "(VolumeArea transparent hit layer missing?)");
+        Assert.Contains("volume-active", f.VolumeArea.Classes);
+        Assert.True(f.VolumeThumb.Opacity > 0.95, "volume retreated over VOL label");
 
-        // 指针离开（落在标题栏上方空白）→ 回落发丝线（调谐针常显不回落）
+        // 指针离开 → 回落 2px 安静细线并隐藏调谐针
         f.Window.MouseMove(new Point(40, 40));
         Dispatcher.UIThread.RunJobs();
         await Settle();
-        Assert.True(f.VolumeSlider.Opacity is > 0.05 and < 0.95,
-            $"opacity after pointer leaves: {f.VolumeSlider.Opacity} expected back to hairline");
-        Assert.True(f.VolumeThumb.Opacity > 0.95,
-            $"volume thumb hidden after pointer leaves: {f.VolumeThumb.Opacity} " +
-            "(needle must stay visible)");
+        Assert.DoesNotContain("volume-active", f.VolumeArea.Classes);
+        Assert.Equal(2.0, f.VolumeRestTrack.Height, precision: 1);
+        Assert.Equal(2.0, f.VolumeFillTrack.Height, precision: 1);
+        Assert.True(f.VolumeThumb.Opacity < 0.05, $"volume needle stayed visible after leave: {f.VolumeThumb.Opacity}");
     }
 
     [AvaloniaFact]
@@ -292,8 +247,79 @@ public class PlayerDeckVolumeSliderRevealTests
         Dispatcher.UIThread.RunJobs();
         await Settle();
 
-        // 键盘可达 + 拖动兜底：滑条获焦即显影（拖动中指针捕获丢 :pointerover，靠焦点维持）
-        Assert.True(f.VolumeSlider.Opacity > 0.95, $"volume not revealed on focus: {f.VolumeSlider.Opacity}");
-        Assert.True(f.VolumeThumb.Opacity > 0.95, $"volume thumb not revealed on focus: {f.VolumeThumb.Opacity}");
+        Assert.Contains("volume-active", f.VolumeArea.Classes);
+        Assert.Equal(4.0, f.VolumeFillTrack.Height, precision: 1);
+        Assert.True(f.VolumeFillTrack.Opacity > 0.95, $"volume fill not revealed on focus: {f.VolumeFillTrack.Opacity}");
+        Assert.True(f.VolumeThumb.Opacity > 0.95, $"volume needle not revealed on focus: {f.VolumeThumb.Opacity}");
+    }
+
+    [AvaloniaFact]
+    public async Task Volume_ClickHoldAndDrag_UpdatesVolumeDirectlyWithoutDrift()
+    {
+        using var f = Fixture.Build(initialVolume: 0.8f);
+        await Settle();
+
+        // 点按 25% 位置并停顿 400ms：音量直达 ~0.25 且不因定时连发漂移
+        var quarterPoint = f.VolumeSlider.TranslatePoint(
+            new Point(f.VolumeSlider.Bounds.Width * 0.25, f.VolumeSlider.Bounds.Height / 2), f.Window)!.Value;
+        f.Window.MouseMove(quarterPoint);
+        f.Window.MouseDown(quarterPoint, MouseButton.Left);
+        Dispatcher.UIThread.RunJobs();
+
+        var pressedVol = f.Vm.PlayerVM.Volume;
+        Assert.InRange(pressedVol, 0.20f, 0.30f);
+
+        await Task.Delay(400);
+        Dispatcher.UIThread.RunJobs();
+        Assert.Equal(pressedVol, f.Vm.PlayerVM.Volume, precision: 3);
+
+        // 纵向偏离音量区拖至 60%：保持激活并实时更新音量
+        var dragPoint = f.VolumeSlider.TranslatePoint(
+            new Point(f.VolumeSlider.Bounds.Width * 0.60, 26), f.Window)!.Value;
+        f.Window.MouseMove(dragPoint);
+        Dispatcher.UIThread.RunJobs();
+
+        Assert.Contains("volume-active", f.VolumeArea.Classes);
+        Assert.InRange(f.Vm.PlayerVM.Volume, 0.55f, 0.65f);
+
+        f.Window.MouseUp(dragPoint, MouseButton.Left);
+        Dispatcher.UIThread.RunJobs();
+        Assert.InRange(f.Vm.PlayerVM.Volume, 0.55f, 0.65f);
+    }
+
+    [AvaloniaFact]
+    public async Task Volume_EnteringCompactMode_ResetsActiveAndCancelsDrag()
+    {
+        using var f = Fixture.Build(initialVolume: 0.8f);
+        await Settle();
+
+        var midPoint = f.VolumeSlider.TranslatePoint(
+            new Point(f.VolumeSlider.Bounds.Width * 0.5, f.VolumeSlider.Bounds.Height / 2), f.Window)!.Value;
+        f.Window.MouseMove(midPoint);
+        f.Window.MouseDown(midPoint, MouseButton.Left);
+        Dispatcher.UIThread.RunJobs();
+        Assert.Contains("volume-active", f.VolumeArea.Classes);
+
+        f.Vm.IsCompactMode = true;
+        Dispatcher.UIThread.RunJobs();
+
+        Assert.DoesNotContain("volume-active", f.VolumeArea.Classes);
+    }
+
+    [AvaloniaFact]
+    public async Task Volume_AtZeroAndFull_FillsTrackEdgeToEdgeWithNoTrailingGap()
+    {
+        using var f = Fixture.Build(initialVolume: 1.0f);
+        await Settle();
+
+        // 100% 满音量静止态：已填充亮条必须铺满全宽（无 3px 灰尾巴）
+        Assert.True(f.VolumeFillTrack.Bounds.Width >= f.VolumeRestTrack.Bounds.Width - 0.5,
+            $"100% volume fill width {f.VolumeFillTrack.Bounds.Width:F1} < rest track {f.VolumeRestTrack.Bounds.Width:F1}");
+
+        // 0% 静音态：已填充亮条宽度归零，零亮色残留
+        f.Vm.PlayerVM.Volume = 0.0f;
+        Dispatcher.UIThread.RunJobs();
+        Assert.True(f.VolumeFillTrack.Bounds.Width <= 0.5,
+            $"0% volume fill width {f.VolumeFillTrack.Bounds.Width:F1} expected 0");
     }
 }
