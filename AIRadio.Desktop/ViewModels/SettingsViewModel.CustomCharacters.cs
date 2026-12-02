@@ -22,10 +22,31 @@ public partial class SettingsViewModel
     private IDisposable? _ttsFallbackSub;
     private IDisposable? _ttsApiKeySub;
     private IDisposable? _avatarPixelateSub;
+    private Avalonia.Threading.DispatcherTimer? _avatarPreviewTimer;
+    private IDisposable? _avatarPreviewTabSub;
     private Func<string>? _characterCardStatusFactory;
+    private Func<string>? _avatarPromptCopyStatusFactory;
     private bool _isLoadingCustomDraft;
     private bool _customTtsApiKeyDirty;
     private int _customApiKeyLoadEpoch;
+    private int _avatarPreviewEpoch;
+    private int _avatarPreviewStepIndex;
+
+    private const int AvatarPreviewFirstBlinkStepIndex = 4;
+
+    private static readonly (int MouthLevel, bool IsBlinking, bool IsSpeaking)[] AvatarPreviewSequence =
+    [
+        (2, false, true),
+        (0, false, true),
+        (3, false, true),
+        (0, false, false),
+        (0, true, false),
+        (0, false, false),
+        (0, true, false),
+        (0, false, false),
+        (1, false, true),
+        (0, false, false),
+    ];
 
     [Reactive] public partial bool IsEditingCustomCharacter { get; set; }
     [Reactive] public partial string CustomCharacterName { get; set; } = string.Empty;
@@ -40,6 +61,16 @@ public partial class SettingsViewModel
     [Reactive] public partial bool HasCustomAvatarBlink { get; set; }
     [Reactive] public partial bool IsMultiFrameAvatarExpanded { get; set; }
     [Reactive] public partial string CustomAvatarSummary { get; set; } = string.Empty;
+    [Reactive] public partial bool CanPreviewAvatarAnimation { get; set; } = true;
+    [Reactive] public partial bool IsPreviewingAvatarAnimation { get; set; }
+    [Reactive] public partial int PreviewAvatarMouthLevel { get; set; }
+    [Reactive] public partial bool PreviewAvatarIsBlinking { get; set; }
+    [Reactive] public partial bool PreviewAvatarIsSpeaking { get; set; }
+    [Reactive] public partial string AvatarPreviewButtonText { get; set; } = string.Empty;
+    [Reactive] public partial string AvatarPreviewStateLabel { get; set; } = string.Empty;
+    [Reactive] public partial string AvatarPreviewTooltip { get; set; } = string.Empty;
+    [Reactive] public partial string AvatarPromptCopyStatus { get; set; } = string.Empty;
+    [Reactive] public partial bool HasAvatarPromptCopyStatus { get; set; }
 
     [Reactive] public partial List<VoiceOption> CharacterAccentOptions { get; set; } = new();
     [Reactive] public partial List<VoiceOption> TtsEngineOptions { get; set; } = new();
@@ -70,6 +101,7 @@ public partial class SettingsViewModel
     public ReactiveCommand<Unit, Unit> CreateCustomCharacterCommand { get; private set; } = null!;
     public ReactiveCommand<Unit, Unit> DeleteCustomCharacterCommand { get; private set; } = null!;
     public ReactiveCommand<string, Unit> ClearCustomAvatarCommand { get; private set; } = null!;
+    public ReactiveCommand<Unit, Unit> ToggleAvatarPreviewCommand { get; private set; } = null!;
 
     private void InitializeCustomCharacters(ICustomCharacterStore? customCharacterStore)
     {
@@ -92,6 +124,12 @@ public partial class SettingsViewModel
             DeleteCustomCharacterAsync,
             this.WhenAnyValue(x => x.IsEditingCustomCharacter));
         ClearCustomAvatarCommand = ReactiveCommand.Create<string>(ClearCustomAvatarSlot);
+        ToggleAvatarPreviewCommand = ReactiveCommand.Create(
+            ToggleAvatarPreview,
+            this.WhenAnyValue(
+                x => x.CanPreviewAvatarAnimation,
+                x => x.IsPreviewingAvatarAnimation,
+                (canPreview, isPreviewing) => canPreview || isPreviewing));
 
         _ttsEngineSub = this.WhenAnyValue(x => x.CharacterTtsEngine)
             .Subscribe(UpdateTtsEngineVisibility);
@@ -114,6 +152,10 @@ public partial class SettingsViewModel
         _avatarPixelateSub = this.WhenAnyValue(x => x.CustomAvatarPixelate)
             .Skip(1)
             .Subscribe(_ => RefreshCustomAvatarSummary());
+
+        _avatarPreviewTabSub = this.WhenAnyValue(x => x.TabIndex)
+            .Where(tab => tab != 2)
+            .Subscribe(_ => StopAvatarPreview());
 
         RebuildCustomCharacterLocalizedOptions();
     }
@@ -145,7 +187,10 @@ public partial class SettingsViewModel
 
         if (_characterCardStatusFactory != null)
             CharacterCardStatus = _characterCardStatusFactory();
+        if (_avatarPromptCopyStatusFactory != null)
+            AvatarPromptCopyStatus = _avatarPromptCopyStatusFactory();
         RefreshCustomAvatarSummary();
+        UpdateAvatarPreviewLabels();
     }
 
     private void UpdateTtsEngineVisibility(string? rawEngine)
@@ -198,6 +243,8 @@ public partial class SettingsViewModel
 
     private void LoadCustomCharacterEditorDraft(CharacterProfile character)
     {
+        StopAvatarPreview();
+        ClearAvatarPromptCopyStatus();
         _isLoadingCustomDraft = true;
         _customTtsApiKeyDirty = false;
         var loadEpoch = ++_customApiKeyLoadEpoch;
@@ -216,7 +263,9 @@ public partial class SettingsViewModel
                 HasCustomAvatarIdle = false;
                 HasCustomAvatarSpeaking = false;
                 HasCustomAvatarBlink = false;
+                CanPreviewAvatarAnimation = false;
                 CustomAvatarSummary = string.Empty;
+                UpdateAvatarPreviewLabels();
                 CharacterTtsEngine = TtsEngineKinds.Edge;
                 CharacterTtsBaseUrl = string.Empty;
                 CharacterTtsModel = string.Empty;
@@ -309,6 +358,11 @@ public partial class SettingsViewModel
         HasCustomAvatarIdle = !string.IsNullOrWhiteSpace(CustomAvatarIdlePath);
         HasCustomAvatarSpeaking = !string.IsNullOrWhiteSpace(CustomAvatarSpeakingPath);
         HasCustomAvatarBlink = !string.IsNullOrWhiteSpace(CustomAvatarBlinkPath);
+        CanPreviewAvatarAnimation = !HasCustomAvatarIdle || HasCustomAvatarSpeaking || HasCustomAvatarBlink;
+        if (!CanPreviewAvatarAnimation && IsPreviewingAvatarAnimation)
+            StopAvatarPreview();
+        else
+            UpdateAvatarPreviewLabels();
         RefreshCustomAvatarSummary();
     }
 
@@ -483,6 +537,156 @@ public partial class SettingsViewModel
         PersistCustomCharacters();
         RefreshCustomAvatarPreviewPaths(target);
         SetCharacterCardStatus(() => AppLanguage.T("已清除头像图片。", "Avatar image cleared."));
+    }
+
+    public static string GetAvatarFrameGenerationPrompt(string slot)
+    {
+        var isBlink = string.Equals(slot?.Trim(), "blink", StringComparison.OrdinalIgnoreCase);
+        if (isBlink)
+        {
+            return AppLanguage.T(
+                "请基于我上传的原图生成一张“眨眼闭眼帧”头像差分图。严格要求：完全保持原图的构图、画面比例、头身位置、发型、嘴巴表情、光影、画风和背景像素不变，绝不移动头部或改变视角；仅将角色的双眼改为自然轻闭的眨眼状态，输出与原图完全对齐的 1:1 图片。",
+                "Edit the uploaded portrait to create a \"blinking (eyes closed)\" animation frame. Strict requirements: keep the exact composition, framing, head pose, hair, mouth expression, lighting, art style, and background pixel-aligned with the original image without shifting or cropping; only change the eyes to a natural gently closed blink. Output a 1:1 image strictly aligned with the input.");
+        }
+
+        return AppLanguage.T(
+            "请基于我上传的原图生成一张“说话张嘴帧”头像差分图。严格要求：完全保持原图的构图、画面比例、头身位置、发型、眼睛状态、光影、画风和背景像素不变，绝不移动头部或改变视角；仅将角色的嘴巴改为自然微张正在说话的样子，输出与原图完全对齐的 1:1 图片。",
+            "Edit the uploaded portrait to create a \"speaking (mouth open)\" animation frame. Strict requirements: keep the exact composition, framing, head pose, hair, eyes, lighting, art style, and background pixel-aligned with the original image without shifting or cropping; only change the mouth to a natural slightly open talking expression. Output a 1:1 image strictly aligned with the input.");
+    }
+
+    public void NotifyAvatarPromptCopied(string slot)
+    {
+        var isBlink = string.Equals(slot?.Trim(), "blink", StringComparison.OrdinalIgnoreCase);
+        SetAvatarPromptCopyStatus(isBlink
+            ? () => AppLanguage.T(
+                "已复制眨眼帧提示词，配合原图发给 AI 改图工具即可生成。",
+                "Copied blink frame prompt. Attach your idle image in an AI image editor to generate it.")
+            : () => AppLanguage.T(
+                "已复制张嘴帧提示词，配合原图发给 AI 改图工具即可生成。",
+                "Copied speaking frame prompt. Attach your idle image in an AI image editor to generate it."));
+    }
+
+    public void ClearAvatarPromptCopyStatus() => SetAvatarPromptCopyStatus(null);
+
+    private void SetAvatarPromptCopyStatus(Func<string>? factory)
+    {
+        _avatarPromptCopyStatusFactory = factory;
+        AvatarPromptCopyStatus = factory == null ? string.Empty : factory();
+        HasAvatarPromptCopyStatus = !string.IsNullOrEmpty(AvatarPromptCopyStatus);
+    }
+
+    public void ToggleAvatarPreview()
+    {
+        if (IsPreviewingAvatarAnimation)
+            StopAvatarPreview();
+        else
+            StartAvatarPreview();
+    }
+
+    public void StartAvatarPreview()
+    {
+        if (Volatile.Read(ref _disposed) != 0 || !IsEditingCustomCharacter || !CanPreviewAvatarAnimation)
+            return;
+
+        StopAvatarPreviewTimer();
+        var epoch = unchecked(++_avatarPreviewEpoch);
+        _avatarPreviewStepIndex = HasCustomAvatarIdle && !HasCustomAvatarSpeaking && HasCustomAvatarBlink
+            ? AvatarPreviewFirstBlinkStepIndex
+            : 0;
+        IsPreviewingAvatarAnimation = true;
+        ApplyAvatarPreviewStep(_avatarPreviewStepIndex);
+
+        // 仅在 Avalonia UI 环境启动 DispatcherTimer：天然运行于 UI 线程且避免无界面单元测试下的后台线程竞态
+        if (Avalonia.Application.Current != null)
+        {
+            var timer = new Avalonia.Threading.DispatcherTimer
+            {
+                Interval = TimeSpan.FromMilliseconds(220)
+            };
+            timer.Tick += (_, _) =>
+            {
+                if (_avatarPreviewEpoch != epoch)
+                    return;
+                AdvanceAvatarPreviewStep();
+            };
+            _avatarPreviewTimer = timer;
+            timer.Start();
+        }
+    }
+
+    public void StopAvatarPreview()
+    {
+        unchecked { _avatarPreviewEpoch++; }
+        StopAvatarPreviewTimer();
+        _avatarPreviewStepIndex = 0;
+        IsPreviewingAvatarAnimation = false;
+        PreviewAvatarMouthLevel = 0;
+        PreviewAvatarIsBlinking = false;
+        PreviewAvatarIsSpeaking = false;
+        UpdateAvatarPreviewLabels();
+    }
+
+    private void StopAvatarPreviewTimer()
+    {
+        if (_avatarPreviewTimer != null)
+        {
+            _avatarPreviewTimer.Stop();
+            _avatarPreviewTimer = null;
+        }
+    }
+
+    internal void AdvanceAvatarPreviewStep()
+    {
+        if (!IsPreviewingAvatarAnimation || Volatile.Read(ref _disposed) != 0)
+            return;
+
+        _avatarPreviewStepIndex = (_avatarPreviewStepIndex + 1) % AvatarPreviewSequence.Length;
+        ApplyAvatarPreviewStep(_avatarPreviewStepIndex);
+    }
+
+    private void ApplyAvatarPreviewStep(int index)
+    {
+        var (mouth, blink, speaking) = AvatarPreviewSequence[index % AvatarPreviewSequence.Length];
+        PreviewAvatarMouthLevel = mouth;
+        PreviewAvatarIsBlinking = blink;
+        PreviewAvatarIsSpeaking = speaking;
+        UpdateAvatarPreviewLabels();
+    }
+
+    private void UpdateAvatarPreviewLabels()
+    {
+        AvatarPreviewButtonText = IsPreviewingAvatarAnimation
+            ? AppLanguage.T("停止", "Stop")
+            : AppLanguage.T("试看", "Test");
+
+        AvatarPreviewTooltip = CanPreviewAvatarAnimation
+            ? AppLanguage.T(
+                "轮播待机、张嘴与眨眼帧，检查对齐与切帧效果",
+                "Cycle idle, speaking, and blink frames to check alignment")
+            : AppLanguage.T(
+                "请先在下方上传张嘴帧或眨眼帧，即可在此试看切帧效果",
+                "Upload a speaking or blink frame below to preview frame switching");
+
+        if (!IsPreviewingAvatarAnimation)
+        {
+            AvatarPreviewStateLabel = string.Empty;
+            return;
+        }
+
+        if (HasCustomAvatarIdle)
+        {
+            if (PreviewAvatarMouthLevel >= 1 && HasCustomAvatarSpeaking)
+                AvatarPreviewStateLabel = AppLanguage.T("张嘴", "Talk");
+            else if (PreviewAvatarIsBlinking && HasCustomAvatarBlink)
+                AvatarPreviewStateLabel = AppLanguage.T("眨眼", "Blink");
+            else
+                AvatarPreviewStateLabel = AppLanguage.T("待机", "Idle");
+            return;
+        }
+
+        AvatarPreviewStateLabel = PreviewAvatarMouthLevel >= 1
+            ? AppLanguage.T("张嘴", "Talk")
+            : AppLanguage.T("待机", "Idle");
     }
 
     public bool ImportCharacterCard(string archiveFilePath)
@@ -698,6 +902,9 @@ public partial class SettingsViewModel
 
     private void DisposeCustomCharacters()
     {
+        StopAvatarPreview();
+        _avatarPreviewTabSub?.Dispose();
+        _avatarPreviewTabSub = null;
         _ttsEngineSub?.Dispose();
         _ttsEngineSub = null;
         _ttsFallbackSub?.Dispose();

@@ -72,11 +72,6 @@ public sealed class DjPixelAvatarView : Control
     private static readonly object BitmapCacheGate = new();
     private static readonly Dictionary<BitmapCacheKey, Bitmap?> BitmapCache = new();
     private static readonly Queue<BitmapCacheKey> BitmapCacheOrder = new();
-    private static readonly ImmutableSolidColorBrush OnAirLedBrush = new(Color.Parse("#FFFF4545"));
-    private static readonly ImmutableSolidColorBrush OnAirLedHaloBrush = new(Color.Parse("#CC14141C"));
-    private static readonly ImmutableSolidColorBrush LevelBarTrackBrush = new(Color.Parse("#9914141C"));
-    private static readonly ImmutableSolidColorBrush LevelBarFillBrush = new(Color.Parse("#FF5CE1A6"));
-    private static readonly ImmutableSolidColorBrush LevelBarPeakBrush = new(Color.Parse("#FFFFC86B"));
 
     // 复用实例渲染缓冲，避免 30fps 口型说话期间每帧重复分配 16×16 矩阵
     private readonly char[,] _renderBuffer = new char[GridSize, GridSize];
@@ -640,39 +635,7 @@ public sealed class DjPixelAvatarView : Control
             context.DrawImage(bitmap, srcRect, destRect);
         }
 
-        if (IsSpeaking)
-            DrawCustomSpeakingOverlay(context, destRect, MouthOpenLevel);
-
         return true;
-    }
-
-    private static void DrawCustomSpeakingOverlay(DrawingContext context, Rect destRect, int mouthLevel)
-    {
-        var minSide = Math.Min(destRect.Width, destRect.Height);
-        if (minSide < 14)
-            return;
-
-        // 右上角演播室 ON-AIR 红灯提示点
-        var ledRadius = Math.Clamp(minSide * 0.085, 2.0, 4.0);
-        var margin = Math.Clamp(minSide * 0.14, 3.0, 6.0);
-        var ledCenter = new Point(destRect.Right - margin, destRect.Top + margin);
-        context.DrawEllipse(OnAirLedHaloBrush, null, ledCenter, ledRadius + 1.2, ledRadius + 1.2);
-        context.DrawEllipse(OnAirLedBrush, null, ledCenter, ledRadius, ledRadius);
-
-        // 底部迷你电平律动条：即使单张静态头像也能直观感知说话起伏
-        var level = Math.Clamp(mouthLevel, 0, 3);
-        if (level > 0)
-        {
-            var barHeight = Math.Clamp(minSide * 0.09, 2.0, 3.5);
-            var barWidth = destRect.Width * 0.68;
-            var barX = (destRect.Width - barWidth) / 2.0;
-            var barY = destRect.Bottom - barHeight - Math.Clamp(minSide * 0.07, 2.0, 3.5);
-            context.DrawRectangle(LevelBarTrackBrush, null, new Rect(barX, barY, barWidth, barHeight));
-            var ratio = level switch { 1 => 0.36, 2 => 0.68, _ => 1.0 };
-            var fillWidth = barWidth * ratio;
-            var fillBrush = level >= 3 ? LevelBarPeakBrush : LevelBarFillBrush;
-            context.DrawRectangle(fillBrush, null, new Rect(barX + (barWidth - fillWidth) / 2.0, barY, fillWidth, barHeight));
-        }
     }
 
     private static Bitmap? LoadCachedBitmap(string path, bool pixelate)

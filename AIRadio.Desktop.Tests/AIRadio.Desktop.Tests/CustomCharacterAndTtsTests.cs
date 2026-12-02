@@ -701,10 +701,30 @@ public class CustomCharacterAndTtsTests
             Assert.True(customCard.IsVisible);
             Assert.NotNull(settingsView.FindControl<ToggleSwitch>("CustomAvatarPixelateToggle"));
             Assert.NotNull(settingsView.FindControl<ComboBox>("CustomTtsEngineCombo"));
+            Assert.NotNull(settingsView.FindControl<Button>("AvatarPreviewToggleButton"));
+            Assert.NotNull(settingsView.FindControl<TextBlock>("AvatarPreviewStateText"));
+            Assert.NotNull(settingsView.FindControl<Button>("CopySpeakingPromptButton"));
+            Assert.NotNull(settingsView.FindControl<Button>("CopyBlinkPromptButton"));
+            Assert.NotNull(settingsView.FindControl<TextBlock>("AvatarPromptCopyStatusText"));
 
-            // 多帧 Expander 展开后重新打开设置弹层应自动收起
+            var avatarPreview = settingsView.FindControl<DjPixelAvatarView>("CustomAvatarPreview")!;
+            vm.SettingsVM.ToggleAvatarPreview();
+            vm.SettingsVM.NotifyAvatarPromptCopied("speaking");
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(vm.SettingsVM.IsPreviewingAvatarAnimation);
+            Assert.True(vm.SettingsVM.HasAvatarPromptCopyStatus);
+            Assert.True(avatarPreview.MouthOpenLevel >= 1);
+            Assert.True(avatarPreview.IsSpeaking);
+
+            // 多帧 Expander 展开、头像预览开启后关闭/重开设置弹层应自动收起、停止试看并清空内联复制提示
             vm.SettingsVM.IsMultiFrameAvatarExpanded = true;
             vm.IsSettingsOpen = false;
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(vm.SettingsVM.IsPreviewingAvatarAnimation);
+            Assert.False(vm.SettingsVM.HasAvatarPromptCopyStatus);
+            Assert.Equal(0, avatarPreview.MouthOpenLevel);
+            Assert.False(avatarPreview.IsBlinking);
+
             vm.IsSettingsOpen = true;
             Dispatcher.UIThread.RunJobs();
             Assert.False(vm.SettingsVM.IsMultiFrameAvatarExpanded);
@@ -716,6 +736,152 @@ public class CustomCharacterAndTtsTests
             vm.Dispose();
             CustomCharacterVisualRegistry.Clear();
             RxApp.MainThreadScheduler = originalScheduler;
+        }
+    }
+
+    [Fact]
+    public void AvatarFramePrompts_BilingualAndCopyNotificationUpdatesOnLanguageSwitch()
+    {
+        var dir = CreateTempDir();
+        try
+        {
+            AppLanguage.Apply("zh");
+            var zhSpeaking = SettingsViewModel.GetAvatarFrameGenerationPrompt("speaking");
+            var zhBlink = SettingsViewModel.GetAvatarFrameGenerationPrompt("blink");
+            Assert.Contains("张嘴", zhSpeaking);
+            Assert.Contains("眨眼", zhBlink);
+            Assert.NotEqual(zhSpeaking, zhBlink);
+
+            AppLanguage.Apply("en");
+            var enSpeaking = SettingsViewModel.GetAvatarFrameGenerationPrompt("speaking");
+            var enBlink = SettingsViewModel.GetAvatarFrameGenerationPrompt("blink");
+            Assert.Contains("mouth", enSpeaking, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("blink", enBlink, StringComparison.OrdinalIgnoreCase);
+            Assert.NotEqual(enSpeaking, enBlink);
+
+            var settingsFile = Path.Combine(dir, "settings.json");
+            var storage = new InMemorySecureStorage();
+            using var http = new HttpClient(new StubHttpHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK))));
+            using var vm = new SettingsViewModel(new LLMService(http), storage, settingsFile, httpClient: http);
+
+            var cardStatusBefore = vm.CharacterCardStatus;
+            vm.NotifyAvatarPromptCopied("blink");
+            Assert.True(vm.HasAvatarPromptCopyStatus);
+            Assert.Contains("blink", vm.AvatarPromptCopyStatus, StringComparison.OrdinalIgnoreCase);
+            // 内联复制提示不覆盖顶部角色卡状态
+            Assert.Equal(cardStatusBefore, vm.CharacterCardStatus);
+
+            AppLanguage.Apply("zh");
+            Assert.Contains("眨眼帧", vm.AvatarPromptCopyStatus);
+
+            vm.ClearAvatarPromptCopyStatus();
+            Assert.False(vm.HasAvatarPromptCopyStatus);
+            Assert.Equal(string.Empty, vm.AvatarPromptCopyStatus);
+        }
+        finally
+        {
+            AppLanguage.Apply("zh");
+            CustomCharacterVisualRegistry.Clear();
+            TryDeleteDir(dir);
+        }
+    }
+
+    [Fact]
+    public async Task SettingsViewModel_AvatarPreview_RespectsConfiguredFramesAndAutoStops()
+    {
+        var dir = CreateTempDir();
+        try
+        {
+            AppLanguage.Apply("zh");
+            var settingsFile = Path.Combine(dir, "settings.json");
+            var storage = new InMemorySecureStorage();
+            using var http = new HttpClient(new StubHttpHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK))));
+            using var vm = new SettingsViewModel(new LLMService(http), storage, settingsFile, httpClient: http);
+            await vm.LoadAsync();
+            vm.TabIndex = 2;
+            vm.CreateCustomCharacter();
+
+            // 1. 未传图片（默认复古麦克风）：支持试看且仅报 张嘴/待机
+            Assert.True(vm.CanPreviewAvatarAnimation);
+            Assert.False(vm.IsPreviewingAvatarAnimation);
+            Assert.Equal("试看", vm.AvatarPreviewButtonText);
+
+            vm.ToggleAvatarPreview();
+            Assert.True(vm.IsPreviewingAvatarAnimation);
+            Assert.Equal("停止", vm.AvatarPreviewButtonText);
+            Assert.Equal("张嘴", vm.AvatarPreviewStateLabel);
+
+            // 2. 仅上传待机图（无张嘴/眨眼帧）：不可试看并自动停止正在运行的试看
+            var idleImg = Path.Combine(dir, "idle.png");
+            var blinkImg = Path.Combine(dir, "blink.png");
+            var speakImg = Path.Combine(dir, "speak.png");
+            File.WriteAllBytes(idleImg, MinimalValidPng);
+            File.WriteAllBytes(blinkImg, MinimalValidPng);
+            File.WriteAllBytes(speakImg, MinimalValidPng);
+
+            Assert.True(vm.ApplyCustomAvatarImage("idle", idleImg));
+            Assert.False(vm.CanPreviewAvatarAnimation);
+            Assert.False(vm.IsPreviewingAvatarAnimation);
+            Assert.Contains("上传张嘴帧或眨眼帧", vm.AvatarPreviewTooltip);
+            vm.StartAvatarPreview();
+            Assert.False(vm.IsPreviewingAvatarAnimation);
+
+            // 3. 仅配眨眼帧（无张嘴帧）：点击试看即刻起播眨眼帧，且全程不误标 张嘴
+            Assert.True(vm.ApplyCustomAvatarImage("blink", blinkImg));
+            Assert.True(vm.CanPreviewAvatarAnimation);
+            vm.ToggleAvatarPreview();
+            Assert.True(vm.IsPreviewingAvatarAnimation);
+            Assert.True(vm.PreviewAvatarIsBlinking);
+            Assert.Equal("眨眼", vm.AvatarPreviewStateLabel);
+            for (var i = 0; i < 10; i++)
+            {
+                vm.AdvanceAvatarPreviewStep();
+                Assert.NotEqual("张嘴", vm.AvatarPreviewStateLabel);
+            }
+
+            // 清除眨眼帧后仅剩单张待机图，自动停止试看
+            vm.ClearCustomAvatarSlot("blink");
+            Assert.False(vm.CanPreviewAvatarAnimation);
+            Assert.False(vm.IsPreviewingAvatarAnimation);
+
+            // 4. 配齐张嘴+眨眼帧：轮播覆盖 张嘴 / 眨眼 / 待机 三态
+            Assert.True(vm.ApplyCustomAvatarImage("speaking", speakImg));
+            Assert.True(vm.ApplyCustomAvatarImage("blink", blinkImg));
+            vm.ToggleAvatarPreview();
+            var sawTalk = vm.AvatarPreviewStateLabel == "张嘴";
+            var sawBlink = vm.AvatarPreviewStateLabel == "眨眼";
+            var sawIdle = vm.AvatarPreviewStateLabel == "待机";
+            for (var i = 0; i < 12; i++)
+            {
+                vm.AdvanceAvatarPreviewStep();
+                sawTalk |= vm.AvatarPreviewStateLabel == "张嘴";
+                sawBlink |= vm.AvatarPreviewStateLabel == "眨眼";
+                sawIdle |= vm.AvatarPreviewStateLabel == "待机";
+            }
+            Assert.True(sawTalk && sawBlink && sawIdle);
+
+            // 切出主播页签应自动停止并复位
+            vm.TabIndex = 0;
+            Assert.False(vm.IsPreviewingAvatarAnimation);
+            Assert.Equal(0, vm.PreviewAvatarMouthLevel);
+            Assert.False(vm.PreviewAvatarIsBlinking);
+            Assert.False(vm.PreviewAvatarIsSpeaking);
+            Assert.Equal("试看", vm.AvatarPreviewButtonText);
+
+            // 切回主播页签重新开始后，切换编辑角色也应自动停止
+            vm.TabIndex = 2;
+            vm.ToggleAvatarPreview();
+            Assert.True(vm.IsPreviewingAvatarAnimation);
+            vm.SelectedCharacter = vm.Characters[0];
+            Assert.False(vm.IsPreviewingAvatarAnimation);
+            Assert.Equal(0, vm.PreviewAvatarMouthLevel);
+            Assert.False(vm.PreviewAvatarIsBlinking);
+        }
+        finally
+        {
+            AppLanguage.Apply("zh");
+            CustomCharacterVisualRegistry.Clear();
+            TryDeleteDir(dir);
         }
     }
 

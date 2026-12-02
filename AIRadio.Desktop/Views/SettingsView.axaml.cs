@@ -64,6 +64,29 @@ public partial class SettingsView : UserControl
     private async void OnChooseBlinkAvatarClick(object? sender, RoutedEventArgs e)
         => await PickCustomAvatarAsync("blink");
 
+    private async void OnCopySpeakingPromptClick(object? sender, RoutedEventArgs e)
+        => await CopyAvatarFramePromptAsync("speaking");
+
+    private async void OnCopyBlinkPromptClick(object? sender, RoutedEventArgs e)
+        => await CopyAvatarFramePromptAsync("blink");
+
+    private async System.Threading.Tasks.Task CopyAvatarFramePromptAsync(string slot)
+    {
+        try
+        {
+            if (DataContext is not SettingsViewModel vm)
+                return;
+            var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
+            if (clipboard == null)
+                return;
+
+            var prompt = SettingsViewModel.GetAvatarFrameGenerationPrompt(slot);
+            await clipboard.SetTextAsync(prompt);
+            vm.NotifyAvatarPromptCopied(slot);
+        }
+        catch (Exception ex) { Serilog.Log.Warning(ex, "Could not copy avatar prompt to clipboard"); }
+    }
+
     private async System.Threading.Tasks.Task PickCustomAvatarAsync(string slot)
     {
         try

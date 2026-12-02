@@ -313,9 +313,15 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         // 而不走切页命令（那条路径上也挂了刷新，双保险不冲突）。
         // 可选音源配置区块（私有曲库/Audius/YouTube）同点重置折叠：默认态永远是折叠
         _settingsOpenSub = this.WhenAnyValue(x => x.IsSettingsOpen)
-            .Where(open => open)
-            .Subscribe(_ =>
+            .Subscribe(open =>
             {
+                if (!open)
+                {
+                    SettingsVM.StopAvatarPreview();
+                    SettingsVM.ClearAvatarPromptCopyStatus();
+                    return;
+                }
+
                 SettingsVM.SyncCharacterEditor(SelectedCharacter);
                 SettingsVM.RefreshProfileCard();
                 SettingsVM.IsOpenSubsonicExpanded = false;

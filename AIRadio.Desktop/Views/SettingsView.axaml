@@ -571,16 +571,35 @@
                                     BorderThickness="1" CornerRadius="10" Padding="10" Margin="0,2,0,0">
                                 <StackPanel Spacing="10">
                                     <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
-                                        <Border Grid.Column="0" Width="56" Height="56" CornerRadius="10"
-                                                ClipToBounds="True" VerticalAlignment="Top"
-                                                BorderBrush="{DynamicResource C_333A3D4A}" BorderThickness="1">
-                                            <local:DjPixelAvatarView x:Name="CustomAvatarPreview"
-                                                                     CharacterId="{Binding SelectedCharacter.Id}"
-                                                                     CustomImagePath="{Binding CustomAvatarIdlePath}"
-                                                                     SpeakingImagePath="{Binding CustomAvatarSpeakingPath}"
-                                                                     BlinkImagePath="{Binding CustomAvatarBlinkPath}"
-                                                                     PixelateCustomImage="{Binding CustomAvatarPixelate}"/>
-                                        </Border>
+                                        <StackPanel Grid.Column="0" Width="56" Spacing="6" VerticalAlignment="Top">
+                                            <Border Width="56" Height="56" CornerRadius="10"
+                                                    ClipToBounds="True"
+                                                    BorderBrush="{DynamicResource C_333A3D4A}" BorderThickness="1">
+                                                <local:DjPixelAvatarView x:Name="CustomAvatarPreview"
+                                                                         CharacterId="{Binding SelectedCharacter.Id}"
+                                                                         CustomImagePath="{Binding CustomAvatarIdlePath}"
+                                                                         SpeakingImagePath="{Binding CustomAvatarSpeakingPath}"
+                                                                         BlinkImagePath="{Binding CustomAvatarBlinkPath}"
+                                                                         PixelateCustomImage="{Binding CustomAvatarPixelate}"
+                                                                         MouthOpenLevel="{Binding PreviewAvatarMouthLevel}"
+                                                                         IsBlinking="{Binding PreviewAvatarIsBlinking}"
+                                                                         IsSpeaking="{Binding PreviewAvatarIsSpeaking}"/>
+                                            </Border>
+                                            <Button x:Name="AvatarPreviewToggleButton"
+                                                    Command="{Binding ToggleAvatarPreviewCommand}"
+                                                    Content="{Binding AvatarPreviewButtonText}"
+                                                    ToolTip.Tip="{Binding AvatarPreviewTooltip}"
+                                                    ToolTip.ShowOnDisabled="True"
+                                                    HorizontalAlignment="Stretch"
+                                                    HorizontalContentAlignment="Center"
+                                                    Padding="2,3" FontSize="10"/>
+                                            <TextBlock x:Name="AvatarPreviewStateText"
+                                                       Text="{Binding AvatarPreviewStateLabel}"
+                                                       IsVisible="{Binding IsPreviewingAvatarAnimation}"
+                                                       Foreground="{DynamicResource AccentGreen}"
+                                                       FontSize="10"
+                                                       HorizontalAlignment="Center"/>
+                                        </StackPanel>
                                         <StackPanel Grid.Column="1" Spacing="6">
                                             <StackPanel Spacing="3">
                                                 <TextBlock Text="{DynamicResource S_CustomCharName}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11"/>
@@ -665,6 +684,27 @@
                                                         CommandParameter="blink" IsVisible="{Binding HasCustomAvatarBlink}"
                                                         Content="{DynamicResource S_CustomAvatarClear}" Padding="8,4" FontSize="11"/>
                                             </Grid>
+                                            <Border Height="1" Background="{DynamicResource C_333A3D4A}" Margin="0,2"/>
+                                            <StackPanel Spacing="5">
+                                                <TextBlock Text="{DynamicResource S_CustomAvatarPromptHint}"
+                                                           Foreground="{DynamicResource C_FF9B9BA8}" FontSize="10"
+                                                           TextWrapping="Wrap"/>
+                                                <WrapPanel Orientation="Horizontal">
+                                                    <Button x:Name="CopySpeakingPromptButton"
+                                                            Click="OnCopySpeakingPromptClick"
+                                                            Content="{DynamicResource S_CustomAvatarCopySpeakingPrompt}"
+                                                            Padding="8,4" FontSize="11" Margin="0,0,6,4"/>
+                                                    <Button x:Name="CopyBlinkPromptButton"
+                                                            Click="OnCopyBlinkPromptClick"
+                                                            Content="{DynamicResource S_CustomAvatarCopyBlinkPrompt}"
+                                                            Padding="8,4" FontSize="11" Margin="0,0,6,4"/>
+                                                </WrapPanel>
+                                                <TextBlock x:Name="AvatarPromptCopyStatusText"
+                                                           Text="{Binding AvatarPromptCopyStatus}"
+                                                           IsVisible="{Binding HasAvatarPromptCopyStatus}"
+                                                           Foreground="{DynamicResource AccentGreen}" FontSize="10"
+                                                           TextWrapping="Wrap"/>
+                                            </StackPanel>
                                         </StackPanel>
                                     </Expander>
                                 </StackPanel>
