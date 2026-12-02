@@ -58,7 +58,7 @@ dotnet run --project AIRadio.Desktop/AIRadio.Desktop.csproj
 # Or build the slim core variant without Node.js / experimental streaming proxies:
 dotnet build AIRadio.Desktop/AIRadio.Desktop.csproj -p:TuanRadioEnableNodeProviders=false -v:minimal
 
-# 3. Run the automated test suite (1,580+ xUnit & Avalonia headless tests)
+# 3. Run the automated test suite (1,750+ xUnit & Avalonia headless tests)
 dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests/AIRadio.Desktop.Tests.csproj -v:minimal -p:UseSharedCompilation=false
 ```
 
@@ -88,8 +88,8 @@ dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests/AIRadio.Desktop.Tests.cs
 
 ## Key Features
 
-- 🎙️ **Conversational AI DJ & Offline Voice Requests**: Chat naturally or hold the mic button for offline Whisper speech recognition (with LLM homophone correction). Enjoy automatic track transitions and on-demand `STORY` song trivia voiced via free **Edge TTS** with customizable DJ personas and voices.
-- 📻 **Retro Radio Aesthetics & Scene Modes**: Procedurally synthesized FM static and station chimes (zero bundled audio bloat), 1024-point WASAPI hardware loopback FFT spectrum (5 clickable styles: Bar / Mirror / Wave / Particle / **Retro VFD** with peak-hold decay), **Focus Mode** (instrumental-friendly, uninterrupted playback), and **Sleep Timer + Bedtime Mode** (gentle fade-out, calmer curation, softer DJ whisper cadence).
+- 🎙️ **Conversational AI DJ, Custom Hosts & Multi-Track Queueing**: Chat naturally to request single songs or curate multi-track queues, or hold the mic button for offline Whisper speech recognition (with LLM homophone correction). Enjoy time-aware opening greetings, automatic transitions, and `STORY` trivia powered by built-in pixel-art DJs or **custom AI hosts** (static/multi-frame animated avatars, free **Edge TTS** or OpenAI-compatible / GPT-SoVITS / Fish Audio TTS engines, and shareable character card import/export).
+- 📻 **Retro Radio Aesthetics & Scene Modes**: Procedurally synthesized FM static and station chimes (zero bundled audio bloat), 1024-point WASAPI hardware loopback FFT spectrum (**7 clickable styles**: Classic Bars / Mirrored Pulse / Neon Wave / Star Particles / **Retro VFD** / **Analog VU** / **CRT Scope**), hairline edge-glow progress & volume rails, **Focus Mode** (instrumental-friendly, uninterrupted playback), and **Sleep Timer + Bedtime Mode** (gentle fade-out, calmer curation, softer DJ whisper cadence).
 - 🌍 **Global Internet Radio & Custom Streams**: Built-in global open radio directory with 8 curated offline fallback genres, custom stream URL entry with ICY metadata probing (supports LAN streams), and batch M3U / M3U8 / PLS playlist import.
 - 🎧 **Podcast RSS / OPML & AI 1-Minute Digests**: Subscribe to RSS/Atom feeds, import/export OPML, persist episode resume positions, and control playback with dedicated **0.75x–2.0x speed** and **-15s / +30s** skip buttons. Tap **AI Digest** for a 1-minute spoken briefing from Shownotes—automatically falling back to built-in Whisper transcription when Shownotes are missing.
 - 📱 **Zero-Dependency LAN Web Remote**: Embedded HTTP/WebSocket server with QR code pairing and constant-time token auth. Control playback, volume, seeking, podcast speed, Focus/Sleep modes, live synced lyrics, AI DJ chat, and browse playlists/radio/podcasts right from your phone on the same Wi-Fi.
@@ -105,18 +105,18 @@ dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests/AIRadio.Desktop.Tests.cs
 
 ### Main Window Regions
 
-- **Brand Header**: Vinyl DJ badge (dual-speed spin during playback/hosting with live Edge TTS volume halo; click to switch DJ personas), action cluster (multi-source search overlay, Focus Mode, Sleep Timer, LAN Web Remote QR pairing, Settings), and one-click Compact Mode toggle.
-- **Clock Stage & Lyrics**: Recessed glass stage featuring a pulsing-colon retro digital clock (subtle dark-mode VFD glow) and line-by-line synced lyrics toggled with a single click, flanked by 1024-point real-time WASAPI loopback spectrums (click to cycle 5 styles including Retro VFD) and an Open-Meteo ambient weather indicator.
-- **Player Deck**: Live 3-bar mini level meter, track metadata and true audio quality badge, tactile transport controls and heart favorite, library/radio/podcast drawer button, retro tuning-needle volume slider, instant feedback row (`NOPE` / `SIM` / `CALM` / `FIRE` / `STORY`; automatically switches to podcast speed & `-15s / +30s` controls during podcast episodes), and seamless hairline progress rail.
-- **Chat & Status Bar**: Studio logbook DJ subtitles and song-request note bubbles with hold-to-talk offline Whisper voice requests, paired with the `TUANRADIO FM` callsign and unified broadcast indicator (`ON AIR` / `CURATING` / `SEARCHING` / `SPEAKING` / `ERROR`, switching to studio red when the DJ speaks or the mic is live).
+- **Brand Header**: Animated retro pixel-art (or custom multi-frame) DJ avatar with voice-driven lip-sync and expressions (click to open the host roster card grid), action cluster (multi-source search overlay, Focus Mode, Sleep Timer, LAN Web Remote QR pairing, Settings), and one-click Compact Mode toggle.
+- **Clock Stage & Lyrics**: Recessed glass stage featuring a pulsing-colon retro digital clock (subtle dark-mode VFD glow) and line-by-line synced lyrics toggled with a single click, flanked by 1024-point real-time WASAPI loopback spectrums (click to cycle 7 styles including Retro VFD, Analog VU, and CRT Scope) and an Open-Meteo ambient weather indicator.
+- **Player Deck**: Live 3-bar mini level meter, track metadata and true audio quality badge, tactile transport controls (including Shuffle and 4-state Repeat `DJ/ALL/ONE/OFF`) and heart favorite, library/radio/podcast drawer button, hover-reveal hairline glow volume slider, instant feedback row (`NOPE` / `SIM` / `CALM` / `FIRE` / `STORY`; automatically switches to podcast speed & `-15s / +30s` controls during podcast episodes), and bottom edge hairline glow progress rail.
+- **Chat & Status Bar**: Studio logbook DJ subtitles (tagged with each speaking host's avatar & accent) and song-request note bubbles with multi-track queue curation and hold-to-talk offline Whisper voice requests, paired with the `TUANRADIO FM` callsign and unified broadcast indicator (`ON AIR` / `CURATING` / `SEARCHING` / `SPEAKING` / `ERROR`, switching to studio red when the DJ speaks or the mic is live).
 
 ### Settings Navigation (5 Sections)
 
 | Section | What You Can Configure |
 | :--- | :--- |
-| **AI Service** | One-click presets (DeepSeek, Zhipu GLM, Kimi, Qwen, SiliconFlow, OpenAI, Anthropic, Gemini, local Ollama), protocol format, DPAPI-encrypted API Key, Base URL, model picker, and one-click connection test with diagnostics |
+| **AI Service** | Multi-endpoint preset catalog (DeepSeek, Zhipu GLM, Kimi, Qwen, SiliconFlow, OpenAI, Anthropic, Gemini, local Ollama) with provider & billing-tier endpoint switching, per-domain DPAPI-encrypted credentials, recommended & remote-fetched model picker, and one-click connection diagnostics |
 | **Music Sources** | NetEase / KuGou QR login & yt-dlp browser cookies (full builds), OpenSubsonic / Audius / Jamendo / SoundCloud credentials, local library folders, per-source enable/priority ordering, global source policy, and per-source health/entitlement/risk/version diagnostics |
-| **Host & Voice** | Built-in DJ persona selection, Edge TTS voice tuning, custom system prompt, voice broadcast toggle, procedural FM static/chimes toggle, and music ducking vs. pause-on-speak mixing |
+| **Host & Voice** | Built-in & custom AI host creation/editing, static or multi-frame avatar preview & prompt copy, Edge TTS or OpenAI-compatible / GPT-SoVITS / Fish Audio external TTS engines, character card import/export, voice broadcast & procedural FM static/chimes toggles, and music ducking vs. pause-on-speak mixing |
 | **Appearance & General** | English / Chinese UI & AI reply language, weather city search or IP auto-location, System / Light / Dark themes × 4 WCAG-checked palettes, starfield & spectrum style, Compact Mode pinning/lyrics, close-to-tray behavior, LAN Web Remote settings, and Velopack in-app updates |
 | **Listening Profile** | Local-only taste learning toggle, LLM taste digest & listener impression, language mix and time-of-day preferences, favorite/avoided artists, Dislike blacklist management, and one-click profile reset |
 
@@ -142,7 +142,7 @@ AIRadio.Desktop.Music/      Standalone music domain library (one-way reference f
   Services/Music/           Contracts, Broker (orchestration, policy, cache),
                             Providers (Local, OpenSubsonic, Audius, Jamendo, SoundCloud, Radio, Podcast),
                             Adapters, and Playback security (MediaUriPolicy & redirect guard)
-AIRadio.Desktop.Tests/      xUnit & Avalonia headless test suite (1,580+ tests)
+AIRadio.Desktop.Tests/      xUnit & Avalonia headless test suite (1,750+ tests)
 tools/                      Release pipeline (publish.ps1), branding scripts, screenshot utilities
 ```
 
