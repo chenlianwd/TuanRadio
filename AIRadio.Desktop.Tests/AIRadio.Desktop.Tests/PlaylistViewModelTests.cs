@@ -921,7 +921,7 @@ public class PlaylistViewModelTests
             var riskControl = PlaylistViewModel.FormatSourceStatus(
                 new Services.SourceSearchStatus("酷狗音乐", "failed", 0, "raw", FailureKind: MusicSourceFailureKind.RiskControl));
             Assert.Contains("滑块验证", riskControl);
-            Assert.Contains("10 分钟", riskControl);
+            Assert.Contains("自动弹出验证页", riskControl);
 
             var apiBroken = PlaylistViewModel.FormatSourceStatus(
                 new Services.SourceSearchStatus("咪咕音乐", "failed", 0, "raw", FailureKind: MusicSourceFailureKind.ApiBroken));

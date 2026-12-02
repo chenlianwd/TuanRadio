@@ -182,7 +182,7 @@ internal sealed class ThumbnailToolbarService : IDisposable
             dwMask = ThbIcon | ThbTooltip,
             iId = ButtonIdFavorite,
             hIcon = isFavorite ? icons[4] : icons[5], // 已收藏实心，未收藏空心
-            szTip = AppLanguage.T("收藏（同时记入长期口味）", "Favorite (feeds your taste profile)"),
+            szTip = AppLanguage.T("收藏", "Favorite"),
         },
     };
 

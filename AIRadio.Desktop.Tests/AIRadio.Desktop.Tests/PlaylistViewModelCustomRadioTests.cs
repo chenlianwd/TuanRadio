@@ -226,4 +226,54 @@ public sealed class PlaylistViewModelCustomRadioTests : IDisposable
             RxApp.MainThreadScheduler = originalScheduler;
         }
     }
+
+    [Fact]
+    public async Task LoadImportPlaylistFileAsync_OmitsSkippedDetailWhenZeroSkipped()
+    {
+        var originalScheduler = RxApp.MainThreadScheduler;
+        RxApp.MainThreadScheduler = CurrentThreadScheduler.Instance;
+        try
+        {
+            var (vm, storage, _, _) = CreateVm();
+            using (vm)
+            using (storage)
+            {
+                var cleanFile = Path.Combine(_tempDir, "clean.m3u");
+                await File.WriteAllTextAsync(cleanFile, """
+                    #EXTM3U
+                    #EXTINF:-1,Station One
+                    http://192.168.1.10:8000/one.mp3
+                    #EXTINF:-1,Station Two
+                    http://192.168.1.10:8000/two.mp3
+                    """);
+
+                await vm.LoadImportPlaylistFileAsync(cleanFile);
+
+                Assert.Equal(2, vm.ImportPreviewStations.Count);
+                Assert.Equal(
+                    AppLanguage.T("已识别 2 个有效电台", "Found 2 valid station(s)"),
+                    vm.ImportSummaryText);
+
+                var mixedFile = Path.Combine(_tempDir, "mixed.m3u");
+                await File.WriteAllTextAsync(mixedFile, """
+                    #EXTM3U
+                    #EXTINF:-1,Valid One
+                    http://192.168.1.10:8000/one.mp3
+                    #EXTINF:-1,Invalid Scheme
+                    ftp://192.168.1.10:8000/bad.mp3
+                    """);
+
+                await vm.LoadImportPlaylistFileAsync(mixedFile);
+
+                Assert.Single(vm.ImportPreviewStations);
+                Assert.Equal(
+                    AppLanguage.T("已识别 1 个有效电台（跳过 1 个无效/重复项）", "Found 1 valid station(s) (skipped 1)"),
+                    vm.ImportSummaryText);
+            }
+        }
+        finally
+        {
+            RxApp.MainThreadScheduler = originalScheduler;
+        }
+    }
 }

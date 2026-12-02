@@ -152,7 +152,7 @@ public class ThumbnailToolbarServiceTests
         Assert.Equal(icons[5], buttons[3].hIcon);
         // tooltip 与服务层同源现算（语言由 AppLanguage 全局态决定，测试跟随不预设）
         Assert.Equal(AppLanguage.T("上一首", "Previous"), buttons[0].szTip);
-        Assert.Equal(AppLanguage.T("收藏（同时记入长期口味）", "Favorite (feeds your taste profile)"),
+        Assert.Equal(AppLanguage.T("收藏", "Favorite"),
             buttons[3].szTip);
 
         var paused = ThumbnailToolbarService.BuildButtons(isPlaying: false, isFavorite: true, icons);

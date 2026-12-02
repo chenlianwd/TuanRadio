@@ -958,13 +958,13 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
 
     private static string FormatNeteaseSignedOutStatus()
         => AppLanguage.T(
-            "未登录（可听免费曲库 · 黑胶 VIP 扫码解锁付费曲）",
-            "Not signed in (free catalog works; Vinyl VIP unlocks paid tracks)");
+            "未登录 · 仅免费曲库",
+            "Not signed in · free catalog");
 
     private static string FormatKugouSignedOutStatus()
         => AppLanguage.T(
-            "未登录（未生效 · 扫码解锁曲库与歌单）",
-            "Not signed in (inactive; scan QR to enable catalog & playlists)");
+            "未登录 · 未生效",
+            "Not signed in · inactive");
 
     public async Task ApplyMusicProviderOptionsAsync()
     {
@@ -1739,7 +1739,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                     await _jamendo.LoadAsync(cancellationToken);
                     SetJamendoStatus(_jamendo.HasClientId
                         ? () => AppLanguage.T("Client ID 已安全保存", "Client ID saved securely")
-                        : () => AppLanguage.T("未配置（需填写 Client ID 后启用）", "Not configured (enter a Client ID to enable)"));
+                        : () => AppLanguage.T("未配置", "Not configured"));
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -1755,7 +1755,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                     await _soundCloud.LoadAsync(cancellationToken);
                     SetSoundCloudStatus(_soundCloud.HasCredentials
                         ? () => AppLanguage.T("凭据已安全保存", "Credentials saved securely")
-                        : () => AppLanguage.T("未配置（需填写 Client ID 与 Client Secret 后启用）", "Not configured (enter Client ID and Client Secret to enable)"));
+                        : () => AppLanguage.T("未配置", "Not configured"));
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -1938,7 +1938,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         {
             _jamendo.ClearClientId();
             JamendoClientIdInput = string.Empty;
-            SetJamendoStatus(() => AppLanguage.T("未配置（需填写 Client ID 后启用）", "Not configured (enter a Client ID to enable)"));
+            SetJamendoStatus(() => AppLanguage.T("未配置", "Not configured"));
         }
         catch (Exception ex)
         {
@@ -1988,9 +1988,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
             _soundCloud.ClearCredentials();
             SoundCloudClientIdInput = string.Empty;
             SoundCloudClientSecretInput = string.Empty;
-            SetSoundCloudStatus(() => AppLanguage.T(
-                "未配置（需填写 Client ID 与 Client Secret 后启用）",
-                "Not configured (enter Client ID and Client Secret to enable)"));
+            SetSoundCloudStatus(() => AppLanguage.T("未配置", "Not configured"));
         }
         catch (Exception ex)
         {
@@ -3332,17 +3330,14 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
 
         if (snapshot.VipType > 0)
         {
-            var diagnostic = snapshot.VipEndpointAvailable
-                ? AppLanguage.T("会员接口可用", "membership endpoint available")
-                : AppLanguage.T("会员详情暂不可用", "membership details unavailable");
             return AppLanguage.T(
-                $"已登录：{account}（会员类型 {snapshot.VipType}，{diagnostic}；播放权益以实际检测为准）",
-                $"Signed in: {account} (membership type {snapshot.VipType}, {diagnostic}; playback rights are verified per track)");
+                $"已登录：{account}（会员类型 {snapshot.VipType}）",
+                $"Signed in: {account} (VIP type {snapshot.VipType})");
         }
 
         return AppLanguage.T(
-            $"已登录：{account}（未识别到付费会员；免费听活动以实际播放为准）",
-            $"Signed in: {account} (no paid membership detected; promotional access is verified per track)");
+            $"已登录：{account}（免费账号）",
+            $"Signed in: {account} (Free tier)");
     }
 
     private async Task LogoutNeteaseAsync()

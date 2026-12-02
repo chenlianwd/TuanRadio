@@ -377,8 +377,8 @@ public partial class SettingsViewModel
         if (!HasCustomAvatarIdle)
         {
             CustomAvatarSummary = AppLanguage.T(
-                "未上传头像（使用默认复古麦克风图标）",
-                "No custom image (uses default retro microphone icon)");
+                "使用默认头像",
+                "Default avatar");
             return;
         }
 
@@ -755,8 +755,8 @@ public partial class SettingsViewModel
 
             _cardArchiveService.ExportCard(snapshot, destinationFilePath);
             SetCharacterCardStatus(() => AppLanguage.T(
-                $"已导出角色卡「{snapshot.DisplayName}」（已自动剥离 API Key 与本机路径）。",
-                $"Exported card \"{snapshot.DisplayName}\" (API keys and local paths stripped)."));
+                $"已导出角色卡「{snapshot.DisplayName}」。",
+                $"Exported character card \"{snapshot.DisplayName}\"."));
             return true;
         }
         catch (Exception ex)

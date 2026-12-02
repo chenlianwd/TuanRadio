@@ -56,7 +56,7 @@ public sealed class RadioStreamProbeService : IRadioStreamProbeService, IDisposa
         if (!allowed)
         {
             return new StreamProbeResult(false, null, null, null, null, false,
-                AppLanguage.T("该地址被安全策略拒绝（禁止本机回环或受限地址）", "Address blocked by security policy"));
+                AppLanguage.T("该地址被安全策略拒绝", "Address blocked by security policy"));
         }
 
         var fallbackCodec = InferCodecFromUrl(uri);
@@ -100,7 +100,7 @@ public sealed class RadioStreamProbeService : IRadioStreamProbeService, IDisposa
                         {
                             Log.Warning("Stream probe redirect blocked for {Url}", SensitiveDataSanitizer.SanitizeUrlForLog(nextUri));
                             return new StreamProbeResult(false, null, fallbackCodec, null, null, false,
-                                AppLanguage.T("重定向目标被安全策略拒绝（禁止本机回环或受限地址）", "Redirect target blocked by security policy"));
+                                AppLanguage.T("重定向目标被安全策略拒绝", "Redirect target blocked by security policy"));
                         }
 
                         currentUri = nextUri;
@@ -162,7 +162,7 @@ public sealed class RadioStreamProbeService : IRadioStreamProbeService, IDisposa
         {
             Log.Debug(ex, "Stream probe failed for {Url}", SensitiveDataSanitizer.SanitizeUrlForLog(streamUrl));
             return new StreamProbeResult(false, null, fallbackCodec, null, null, false,
-                AppLanguage.T("无法探测元数据（可能为非标 ICY 协议或网络受限），仍可保存", "Could not probe metadata; you can still save manually"));
+                AppLanguage.T("无法探测元数据，仍可手动保存", "Could not probe metadata; you can still save manually"));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

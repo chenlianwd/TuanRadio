@@ -1782,8 +1782,8 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
                 $"{name}登录态或本地服务异常，请到设置检查音源账号后重试",
                 $"{name} sign-in or local service issue; check the music account in Settings and retry"),
             MusicSourceFailureKind.RiskControl => AppLanguage.T(
-                $"{name}触发风控验证，请到设置点击「滑块验证」；播放时会尝试自动弹出验证页（约 10 分钟内不重复弹）",
-                $"{name} triggered a captcha check; use \"Captcha verify\" in Settings. Playback will try to open the verification page automatically (at most once every ~10 minutes)"),
+                $"{name}触发风控验证，请到设置点击「滑块验证」；播放时会尝试自动弹出验证页",
+                $"{name} triggered a captcha check; use \"Captcha verify\" in Settings. Playback will try to open the verification page automatically"),
             MusicSourceFailureKind.ApiBroken => AppLanguage.T(
                 $"{name}接口暂时不可用，已跳过",
                 $"{name} is temporarily unavailable; skipped"),
@@ -2356,7 +2356,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
         if (!await MediaUriPolicy.ValidateCustomRadioAsync(uri, _lifetimeCts.Token))
         {
             ProbeIsWarning = true;
-            ProbeStatusText = AppLanguage.T("该地址被安全策略拒绝（禁止本机回环或受限地址）", "Address blocked by security policy");
+            ProbeStatusText = AppLanguage.T("该地址被安全策略拒绝", "Address blocked by security policy");
             return;
         }
 
@@ -2508,15 +2508,23 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
         }
         else if (result.WasTruncated)
         {
-            ImportSummaryText = AppLanguage.T(
-                $"已识别 {result.Stations.Count} 个电台（超限已截断，跳过 {result.SkippedCount} 个无效项）",
-                $"Found {result.Stations.Count} station(s) (truncated at limit, skipped {result.SkippedCount})");
+            ImportSummaryText = result.SkippedCount > 0
+                ? AppLanguage.T(
+                    $"已识别 {result.Stations.Count} 个电台（超限已截断，跳过 {result.SkippedCount} 个无效项）",
+                    $"Found {result.Stations.Count} station(s) (truncated at limit, skipped {result.SkippedCount})")
+                : AppLanguage.T(
+                    $"已识别 {result.Stations.Count} 个电台（超限已截断）",
+                    $"Found {result.Stations.Count} station(s) (truncated at limit)");
         }
         else
         {
-            ImportSummaryText = AppLanguage.T(
-                $"已识别 {result.Stations.Count} 个有效电台（跳过 {result.SkippedCount} 个无效/重复项）",
-                $"Found {result.Stations.Count} valid station(s) (skipped {result.SkippedCount})");
+            ImportSummaryText = result.SkippedCount > 0
+                ? AppLanguage.T(
+                    $"已识别 {result.Stations.Count} 个有效电台（跳过 {result.SkippedCount} 个无效/重复项）",
+                    $"Found {result.Stations.Count} valid station(s) (skipped {result.SkippedCount})")
+                : AppLanguage.T(
+                    $"已识别 {result.Stations.Count} 个有效电台",
+                    $"Found {result.Stations.Count} valid station(s)");
         }
     }
 

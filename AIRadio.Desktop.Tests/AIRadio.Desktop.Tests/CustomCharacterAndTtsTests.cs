@@ -885,6 +885,40 @@ public class CustomCharacterAndTtsTests
         }
     }
 
+    [Fact]
+    public void SettingsViewModel_ExportCharacterCard_AndDefaultAvatarSummary_AreConciseAndBilingual()
+    {
+        var dir = CreateTempDir();
+        try
+        {
+            AppLanguage.Apply("zh");
+            var settingsFile = Path.Combine(dir, "settings.json");
+            var storage = new InMemorySecureStorage();
+            using var http = new HttpClient(new StubHttpHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK))));
+            using var vm = new SettingsViewModel(new LLMService(http), storage, settingsFile, httpClient: http);
+
+            vm.CreateCustomCharacter();
+            vm.CustomCharacterName = "马里奥";
+
+            Assert.Equal("使用默认头像", vm.CustomAvatarSummary);
+
+            var cardPath = Path.Combine(dir, "mario.trdj");
+            Assert.True(vm.ExportCharacterCard(cardPath));
+            Assert.True(File.Exists(cardPath));
+            Assert.Equal("已导出角色卡「马里奥」。", vm.CharacterCardStatus);
+
+            AppLanguage.Apply("en");
+            Assert.Equal("Default avatar", vm.CustomAvatarSummary);
+            Assert.Equal("Exported character card \"马里奥\".", vm.CharacterCardStatus);
+        }
+        finally
+        {
+            AppLanguage.Apply("zh");
+            CustomCharacterVisualRegistry.Clear();
+            TryDeleteDir(dir);
+        }
+    }
+
     private sealed class StubHttpHandler : HttpMessageHandler
     {
         private readonly Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> _handler;
