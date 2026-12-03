@@ -4,167 +4,167 @@
 
 # TuanRadio
 
-**A retro radio experience powered by AI DJs.**
+**A retro radio experience powered by AI DJs.**  
+*由 AI DJ 驱动的复古桌面电台体验。*
 
 [![Release](https://img.shields.io/github/v/release/chenlianwd/TuanRadio?style=flat-square&color=56F5C4)](https://github.com/chenlianwd/TuanRadio/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D6?style=flat-square)](https://github.com/chenlianwd/TuanRadio/releases)
 [![.NET](https://img.shields.io/badge/.NET-10-512BD4?style=flat-square)](https://dotnet.microsoft.com/)
 [![License](https://img.shields.io/badge/license-GPL--3.0--only-blue?style=flat-square)](LICENSE)
 
-**English** | [简体中文](README.zh-CN.md)
+**简体中文** | [English](README.en.md)
 
 </div>
 
 ---
 
-TuanRadio is a Windows desktop AI radio player built with **.NET 10** and **Avalonia**. It pairs a tactile retro radio aesthetic with conversational AI DJs, free Edge TTS voice hosting, offline Whisper voice requests, real-time WASAPI hardware loopback spectrum visuals, multi-source self-healing playback, global internet radio, podcasts with AI 1-minute digests, and a zero-dependency LAN Web Remote.
+TuanRadio 是一个基于 **.NET 10** 与 **Avalonia** 构建的 Windows 桌面 AI 电台播放器：复古电台界面、AI DJ 对话与串场、Edge TTS 零成本播报、离线 Whisper 语音点歌、多音源搜索自愈、全球网络电台与播客订阅（含 OPML 迁移与 AI 一分钟速读）、局域网 Web 手机遥控器、节目单智能推荐、长期收听画像、逐行同步歌词、真实硬件回环频谱以及无感知应用内自动更新。
 
 <div align="center">
-  <img src="docs/screenshots/en/demo.gif" alt="TuanRadio live demo — retro clock stage, real-time spectrum, synced lyrics, and AI DJ chat" width="520" />
+  <img src="docs/screenshots/zh/demo.gif" alt="TuanRadio 运行效果演示：复古时钟舞台、实时频谱、逐行歌词与 AI DJ 点歌对话" width="520" />
   <br />
-  <sub><em>Live demo: pixel-art DJ lip-sync & studio red ON AIR lamp, live spectrum switching (Bars / Analog VU / CRT Scope / Retro VFD), hover-revealed edge progress rail, and Clock ↔ Synced Lyrics mode.</em></sub>
+  <sub><em>实机效果演示：像素风主播口型联动与演播室红灯、频谱实时切换（经典柱状 / 模拟 VU 表 / CRT 示波器 / 复古荧光 VFD）、底边微光进度条悬停交互与时钟 ↔ 逐行同步歌词无缝切换。</em></sub>
 </div>
 
 ---
 
-## Quick Start
+## 快速开始
 
-### Option 1: Install & Listen in 1 Minute (Recommended for Users)
+### 方式一：普通用户 1 分钟开箱（推荐）
 
-No build tools or API keys required to start listening right away (local library, Audius, global internet radio, and podcasts work out of the box):
+无需本地编译，也**无需先配置 AI Key** 即可立即听歌（本地曲库、Audius 开放曲库、全球网络电台与精选播客开箱即用）：
 
-1. Download the latest release from **[GitHub Releases](https://github.com/chenlianwd/TuanRadio/releases)**:
-   - **Installer (Recommended):** `TuanRadio-win-Setup.exe` — no admin rights needed, self-contained .NET runtime, desktop shortcut, and one-click in-app delta auto-updates via Velopack.
-   - **Portable ZIP:** `TuanRadio-v*-win-x64.zip` — unzip anywhere and launch `AIRadio.exe`.
-2. Launch TuanRadio and press play — or open **Settings → AI Service** to connect any OpenAI-compatible, Anthropic-compatible, or local Ollama LLM to unlock AI DJ hosting, voice requests, and smart curation.
+1. 前往 **[GitHub Releases](https://github.com/chenlianwd/TuanRadio/releases)** 下载最新版本：
+   - **一键安装版（推荐）**：下载 `TuanRadio-win-Setup.exe` 双击安装（无需管理员权限、自带 .NET 运行时、自动创建桌面快捷方式，支持在「设置 → 外观与通用 → 版本与更新」中一键静默差分升级）。
+   - **绿色免安装版**：下载 `TuanRadio-v*-win-x64.zip`，解压到任意目录，直接运行 `AIRadio.exe`。
+2. 打开即可收听；如需体验 AI DJ 串场、歌曲故事与智能点歌，进入 **「设置 → AI 服务」** 一键选择 DeepSeek / 智谱 GLM / Kimi / 通义千问 / 硅基流动 / 本地 Ollama 等预置并填入 API Key 即可。
 
-> **Windows Notes**
-> - **Minimum OS:** Windows 10 2004 (Build 19041) or later, x64.
-> - **SmartScreen:** Releases are currently unsigned. On first launch, click **More info → Run anyway** if prompted.
-> - **On-Demand Downloads:** Hold-to-talk voice requests download the offline Whisper model (`ggml-base.bin`, ~140 MB) on first use (can also be placed manually at `%LOCALAPPDATA%\AIRadio\models\ggml-base.bin`). Official release packages bundle a SHA256-verified Node.js runtime (`runtime/node/node.exe`).
+> **运行环境与系统说明**
+> - **最低系统要求**：Windows 10 2004（内部版本 19041）及以上，x64。
+> - **SmartScreen 提示**：应用未购买商用数字签名，首次运行如遇「Windows 已保护你的电脑」，点击「更多信息」→「仍要运行」。
+> - **按需下载说明**：「按住说话」语音识别首次使用时自动下载离线 Whisper 模型（约 140MB，可手动放置 `ggml-base.bin` 至 `%LOCALAPPDATA%\AIRadio\models\ggml-base.bin`）；官方发布包已内置经 SHA256 校验的 Node.js 运行时（`runtime/node/node.exe`），网易/酷狗代理开箱即用。
 
-### Option 2: Run from Source in 3 Minutes (For Developers)
+### 方式二：开发者 3 分钟源码运行
 
-**Prerequisites:** Windows 10/11 (x64) and [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0). *(Node.js is optional—use the slim core flag below to build without Node.)*
+**前置要求**：Windows 10/11 (x64)、[.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)。（Node.js **非必需**，可用下方纯净核心命令完全跳过 Node 代理构建。）
 
 ```bash
-# 1. Clone the repository
+# 1. 克隆仓库
 git clone https://github.com/chenlianwd/TuanRadio.git
 cd TuanRadio
 
-# 2. Build & run (Full build — auto-detects Node.js if installed)
+# 2. 完整构建并运行（自动探测本机 Node.js）
 dotnet run --project AIRadio.Desktop/AIRadio.Desktop.csproj
 
-# Or build the slim core variant without Node.js / experimental streaming proxies:
+# 或构建不含 Node / 实验性流媒体代理的轻量纯净核心版本：
 dotnet build AIRadio.Desktop/AIRadio.Desktop.csproj -p:TuanRadioEnableNodeProviders=false -v:minimal
 
-# 3. Run the automated test suite (1,750+ xUnit & Avalonia headless tests)
+# 3. 运行自动化测试套件（1750+ xUnit 与 Avalonia Headless 测试）
 dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests/AIRadio.Desktop.Tests.csproj -v:minimal -p:UseSharedCompilation=false
 ```
 
-> **Tip:** In Git Bash, always use `-p:` instead of `/p:` for MSBuild properties. You can also specify a custom Node directory via `-p:TuanRadioNodeDir=<path>`.
+> **提示**：Git Bash 下 MSBuild 属性请统一使用 `-p:` 形式（`/p:` 会被 MSYS 转换）；非标准 Node 安装路径可通过 `-p:TuanRadioNodeDir=<目录>` 指定。VSCode 中按 `F5` 可自动构建并启动。
 
 ---
 
-## Screenshots
+## 产品截图
 
-| Clock Stage (Default) | Synced Lyrics Mode |
+| 主界面：时钟舞台（默认） | 主界面：逐行同步歌词模式 |
 | :---: | :---: |
-| ![Clock Stage](docs/screenshots/en/main-stage.png) | ![Lyrics Mode](docs/screenshots/en/main-lyrics.png) |
+| ![时钟舞台](docs/screenshots/zh/main-stage.png) | ![歌词模式](docs/screenshots/zh/main-lyrics.png) |
 
-*Left: Retro pixel-art DJ avatar + pulsing-colon digital clock + real-time 1024-point WASAPI loopback spectrum + ambient weather + edge-glow progress & volume rails + conversational AI DJ chat with host avatars. Right: Click the center stage to toggle between the clock and line-by-line synced lyrics while keeping live dual-side spectrums active.*
+*左：复古像素风 DJ 主播头像（播报时随真实音量驱动口型开合并点亮边框）+ 中央大字号复古时钟 + 两侧真实硬件回环频谱 + 右下角实时天气 + 底边微光进度/音量轨 + 带发言主播头像的 AI DJ 对话；右：点击中栏无缝在时钟与逐行同步歌词间切换（自动记忆偏好），两侧动态频谱常驻。*
 
-| Settings: AI Service & Presets | Settings: Music Sources & Governance |
+| 设置：AI 服务与快捷预置 | 设置：音乐音源与治理 |
 | :---: | :---: |
-| ![Settings AI](docs/screenshots/en/settings-top.png) | ![Settings Sources](docs/screenshots/en/settings-bottom.png) |
+| ![设置：AI 服务](docs/screenshots/zh/settings-top.png) | ![设置：音源与曲库](docs/screenshots/zh/settings-bottom.png) |
 
 <div align="center">
-  <img src="docs/screenshots/en/compact-mode.png" alt="Compact Mode" />
+  <img src="docs/screenshots/zh/compact-mode.png" alt="简洁播放模式" />
   <br />
-  <sub><em>Compact Mode: one-click collapse to a 2-row mini player with live single-line lyrics, synced mini spectrum, lossless badge, and optional always-on-top pinning.</em></sub>
+  <sub><em>简洁播放模式（Compact Mode）：标题栏一键收缩为两行紧凑卡，实时滚动单行动态歌词（无词时退回曲目信息），迷你频谱与无损徽标实时同步，支持窗口置顶。</em></sub>
 </div>
 
 ---
 
-## Key Features
+## 功能亮点
 
-- 🎙️ **Conversational AI DJ, Custom Hosts & Multi-Track Queueing**: Chat naturally to request single songs or curate multi-track queues, or hold the mic button for offline Whisper speech recognition (with LLM homophone correction). Enjoy time-aware opening greetings, automatic transitions, and `STORY` trivia powered by built-in pixel-art DJs or **custom AI hosts** (static/multi-frame animated avatars, free **Edge TTS** or OpenAI-compatible / GPT-SoVITS / Fish Audio TTS engines, and shareable character card import/export).
-- 📻 **Retro Radio Aesthetics & Scene Modes**: Procedurally synthesized FM static and station chimes (zero bundled audio bloat), 1024-point WASAPI hardware loopback FFT spectrum (**7 clickable styles**: Classic Bars / Mirrored Pulse / Neon Wave / Star Particles / **Retro VFD** / **Analog VU** / **CRT Scope**), hairline edge-glow progress & volume rails, **Focus Mode** (instrumental-friendly, uninterrupted playback), and **Sleep Timer + Bedtime Mode** (gentle fade-out, calmer curation, softer DJ whisper cadence).
-- 🌍 **Global Internet Radio & Custom Streams**: Built-in global open radio directory with 8 curated offline fallback genres, custom stream URL entry with ICY metadata probing (supports LAN streams), and batch M3U / M3U8 / PLS playlist import.
-- 🎧 **Podcast RSS / OPML & AI 1-Minute Digests**: Subscribe to RSS/Atom feeds, import/export OPML, persist episode resume positions, and control playback with dedicated **0.75x–2.0x speed** and **-15s / +30s** skip buttons. Tap **AI Digest** for a 1-minute spoken briefing from Shownotes—automatically falling back to built-in Whisper transcription when Shownotes are missing.
-- 📱 **Zero-Dependency LAN Web Remote**: Embedded HTTP/WebSocket server with QR code pairing and constant-time token auth. Control playback, volume, seeking, podcast speed, Focus/Sleep modes, live synced lyrics, AI DJ chat, and browse playlists/radio/podcasts right from your phone on the same Wi-Fi.
-- 🧠 **Local Long-Term Taste Profile**: Privacy-first local listening profile (30-day half-life artist affinity, language mix, time-of-day preferences, dislike blacklist, and LLM taste digest) injected into both Radio Mode curation and AI DJ conversations while actively preventing filter bubbles.
-- 🔀 **Self-Healing Multi-Source Broker**: Works out of the box with Local Library, OpenSubsonic/Navidrome, and Audius; supports Jamendo CC and SoundCloud (OAuth credentials stored securely), plus NetEase, KuGou, and YouTube in full builds. Includes 3-track lookahead preflighting and automatic cross-source recovery on expired URLs or preview clips.
-- 💎 **Transparent True Audio Quality**: Displays live quality badges (`Standard` / `HQ` / `Lossless` / `Preview`) with real codec, bitrate, sample rate, and channels decoded directly from LibVLC in tooltips.
-- 🎨 **WCAG-Verified Themes & Palettes**: System / Light / Dark modes paired with 4 accent palettes (Mint / Warm Amber / Vapor Purple / Ice Blue), automatically verified against WCAG 2.1 contrast gates.
-- 🖥️ **Deep Windows Integration**: Velopack in-app delta auto-updates, hardware media key support, Windows SMTC lockscreen/overlay metadata, and system tray minimization.
+- 🎙️ **AI DJ 双模交互、自定义主播与多曲编排**：文字畅聊支持单曲点歌与 AI 对话编排多曲队列，按住麦克风即可离线语音点歌（Whisper 本地识别 + LLM 同音纠错）；支持按真实时段与天气动态生成开台欢迎语、自动串场与 `STORY` 现曲讲述；内置复古像素风口型联动头像，并支持创建**自定义 AI 主播**（多帧头像试看、免费 Edge TTS 或 OpenAI 兼容 / GPT-SoVITS / Fish Audio 可扩展语音引擎、以及脱敏角色卡导入导出）。
+- 📻 **复古电台视听美学与专注/伴眠场景**：纯数学算法程序化合成调频静电杂音与台呼（零外部音频体积）、WASAPI 回环硬件采集 1024 点真实 FFT 频谱（点击循环切换经典柱状 / 镜像脉冲 / 霓虹波形 / 星点粒子 / **复古荧光 VFD** / **模拟 VU 表** / **CRT 示波器** 共 7 种样式）、底边微光边缝进度条与同款音量滑条、时钟/歌词双模切换、简洁迷你卡与系统托盘、**专注伴学模式**（偏向纯音乐、曲间静默免打扰）以及**睡眠定时渐弱淡出与深夜伴眠柔声模式**。
+- 🌍 **全球网络电台与自定义流导入**：集成全球开源网络电台与 8 大离线精选流派保底库，支持单流 URL 手动录入（含 ICY 流可用性探测与局域网自建电台直连）及 M3U / M3U8 / PLS 批量列表导入与收藏隔离。
+- 🎧 **播客 RSS / OPML 订阅与 AI 一分钟速读**：曲库抽屉内置精选公开播客与自定义 RSS / Atom 订阅，支持标准 OPML 文件批量导入导出、长音频断点续播持久化以及专属 **0.75x–2.0x 倍速播放与 -15s / +30s 快捷跳转**；每期提供独立「AI 速读」按钮由 AI DJ 基于 Shownotes 语音导听，无文字简介时自动安全截取开头音频经内置 Whisper 转写后再提炼导听。
+- 📱 **局域网 Web 遥控器（Web Remote）**：零第三方依赖内嵌 HTTP/WebSocket 局域网服务与令牌鉴权，同一 Wi-Fi 下手机扫码直连离线 SPA 遥控台；支持播控、音量、进度拖拽、播客倍速与快退快进、专注/睡眠模式切换、实时滚动点击跳转歌词、AI DJ 点歌对话，以及按需浏览点播节目单、歌单、收藏夹、网络电台与播客单集。
+- 🧠 **长期口味画像与防茧房推荐**：Radio Mode 自动续播按收听意图生成会话节目单；本地 30 天半衰期长期收听画像（歌手亲和度、语种配比、分时段偏好、Dislike 黑名单、LLM 口味摘要与性格印象）同时注入推荐与 DJ 对话双链路，并主动引入探索方向防止茧房。
+- 🔀 **高可用多音源自愈中枢（Broker）**：本地曲库、OpenSubsonic 私有云、Audius 开放曲库开箱即用，配置开发者凭据后可接入 Jamendo CC 与 SoundCloud 开放曲库，完整构建另含网易云、酷狗与 YouTube；播放队列前瞻 3 首预检解析，URL 失效或遇试听截断时自动跨源重搜自愈。
+- 💎 **真声音质透明呈现**：实时展示音质品级（标准 / 高清 / 无损 / 试听），悬停 ToolTip 可见以 LibVLC 底层解码为准的真实编码（MP3/FLAC/AAC）、码率、采样率与声道。
+- 🎨 **无障碍与多调色板**：跟随系统 / 浅色 / 深色三态主题 × 四套调色板（薄荷绿 / 暖琥珀 / 蒸汽波紫 / 冰蓝），全量通过 WCAG 2.1 自动化对比度门禁测试。
+- 🚀 **现代自动更新与系统整合**：安装版内置 Velopack 差分升级；完整支持耳机/键盘媒体键、Windows SMTC 锁屏封面与进度联动及最小化到托盘。
 
 ---
 
-## Interface & Settings Tour
+## 界面与设置导览
 
-### Main Window Regions
+### 主界面四大区域
 
-- **Title Bar & Brand Header**: Top chrome provides one-click Compact Mode collapse, minimize, and close; below it, the Brand Header hosts the animated retro pixel-art (or custom multi-frame) DJ avatar and bio with voice-driven lip-sync, expressions, and natural blinking (click to open the host roster card grid), paired with the 5-button action cluster (multi-source search overlay, Focus Mode, Sleep Timer, LAN Web Remote QR pairing, Settings).
-- **Clock Stage & Lyrics**: Recessed glass stage featuring a pulsing-colon retro digital clock (subtle dark-mode VFD glow) and line-by-line synced lyrics toggled with a single click, flanked by 1024-point real-time WASAPI loopback spectrums (click to cycle 7 styles including Retro VFD, Analog VU, and CRT Scope) and an Open-Meteo ambient weather indicator.
-- **Player Deck**: Live 3-bar mini level meter, track metadata and true audio quality badge, tactile transport controls (including Shuffle and 4-state Repeat `DJ/ALL/ONE/OFF`) and heart favorite, library/radio/podcast drawer button, matching hairline glow volume rail (2px at rest with persistent percentage readout, thickening to 4px with a centered tuning needle on hover/drag), instant feedback row (`NOPE` / `SIM` / `CALM` / `FIRE` / `STORY`; automatically switches to podcast speed & `-15s / +30s` controls during podcast episodes), and bottom edge hairline glow progress rail.
-- **Chat & Status Bar**: Studio logbook DJ subtitles (tagged with each speaking host's avatar & accent) and song-request note bubbles with multi-track queue curation and hold-to-talk offline Whisper voice requests, paired with the `TUANRADIO FM` callsign and unified broadcast indicator (`ON AIR` / `CURATING` / `SEARCHING` / `SPEAKING` / `ERROR`, switching to studio red when the DJ speaks or the mic is live).
+- **标题栏与品牌头（Title Bar & Brand Header）**：顶部标题栏提供一键收缩至简洁播放模式、最小化与关闭；品牌头左侧为动态复古像素风（或自定义多帧）主播头像与简介，支持语音音量驱动口型、情绪表情与自然眨眼（点击展开主播名片网格切换），右侧集成 5 项功能按钮簇（多源搜索、专注模式、睡眠定时、局域网 Web 遥控器、设置）。
+- **时钟舞台（Clock Stage & Lyrics）**：内嵌玻璃表窗承载中央复古大字时钟（冒号 1Hz 柔和呼吸、深色态微辉光）与逐行同步滚动歌词轻点切换，两侧 1024 点真实 FFT 动态频谱（点击循环切换 7 种样式，含复古荧光 VFD、模拟 VU 表与 CRT 示波器），右下角集成 Open-Meteo 实时天气简述与温度指示器。
+- **播放甲板（Player Deck）**：左侧三连播放电平条微动、曲目信息与真声音质徽标、带按压触感的播控（含随机与四态循环 `DJ/ALL/ONE/OFF`）与红心收藏、曲库/电台/播客抽屉入口、同款微光音量轨（静止常显 2px 细光带与百分比，悬停/拖拽时平滑增厚并淡入调谐针）、即时反馈行（`NOPE` / `SIM` / `CALM` / `FIRE` / `STORY`；播客模式下自动切换为倍速与 `-15s / +30s` 控制条）与底边微光边缝进度轨道。
+- **聊天交互区与状态栏（Chat & Status Bar）**：演播室场记条（带发言主播头像与专属色标识）与点歌纸条对话样式，支持 AI 多曲编排与按住麦克风离线语音点歌；底部展示 `TUANRADIO FM` 台标与统一状态机灯箱（`ON AIR` / `CURATING` / `SEARCHING` / `SPEAKING` / `ERROR`，AI 播报或录音时切入演播室红灯态）。
 
-### Settings Navigation (5 Sections)
+### 设置页 5 大分组
 
-| Section | What You Can Configure |
+| 分组 | 核心配置内容 |
 | :--- | :--- |
-| **AI Service** | Multi-endpoint preset catalog (DeepSeek, Zhipu GLM, Kimi, Qwen, SiliconFlow, OpenAI, Anthropic, Gemini, local Ollama) with provider & billing-tier endpoint switching, per-domain DPAPI-encrypted credentials, recommended & remote-fetched model picker, and one-click connection diagnostics |
-| **Music Sources** | NetEase / KuGou QR login & yt-dlp browser cookies (full builds), OpenSubsonic / Audius / Jamendo / SoundCloud credentials, per-source enable/priority ordering (including Local Library; folder import & rescan live in the Library drawer), global source policy, and per-source health/entitlement/risk/version diagnostics |
-| **Host & Voice** | Built-in & custom AI host creation/editing, static or multi-frame avatar preview & prompt copy, Edge TTS or OpenAI-compatible / GPT-SoVITS / Fish Audio external TTS engines, character card import/export, voice broadcast & procedural FM static/chimes toggles, and music ducking vs. pause-on-speak mixing |
-| **Appearance & General** | English / Chinese UI & AI reply language, weather city search or IP auto-location, System / Light / Dark themes × 4 WCAG-checked palettes, starfield & spectrum style, Compact Mode pinning/lyrics, close-to-tray behavior, LAN Web Remote settings, and Velopack in-app updates |
-| **Listening Profile** | Local-only taste learning toggle, LLM taste digest & listener impression, language mix and time-of-day preferences, favorite/avoided artists, Dislike blacklist management, and one-click profile reset |
+| **AI 服务** | 主流厂商多端点预设目录（DeepSeek / 智谱 GLM / Kimi / 通义千问 / 硅基流动 / OpenAI / Anthropic / Gemini / 本地 Ollama），支持多协议与专属套餐端点切换、按服务商与计费域独立安全存储凭据、多模型推荐/远端拉取及一键连接诊断 |
+| **音乐音源** | 网易云/酷狗扫码登录与 yt-dlp Cookie（完整构建）、OpenSubsonic / Audius / Jamendo / SoundCloud 配置、逐源启停/排序（含本地曲库；目录导入与重扫位于曲库抽屉内）、全局源策略与逐源健康/权益/风控/版本诊断 |
+| **主播与语音** | 内置与自定义 AI 主播创建/管理、静态与多帧口型头像试看及提示词复制、Edge TTS 或 OpenAI 兼容 / GPT-SoVITS / Fish Audio 外部语音引擎、脱敏角色卡导入导出、播报与程序化 FM 杂音/台呼开关及混音方式（压低音乐 / 暂停音乐） |
+| **外观与通用** | 中英文界面与 AI 回复语言、天气城市搜索/自动定位、三态主题 × 四套调色板、星空与频谱样式、简洁模式置顶与单行歌词、关闭动作与局域网 Web 遥控器、应用内版本检查与胶囊进度更新 |
+| **收听画像** | 纯本地口味学习开关、LLM 口味摘要与性格印象生成、语种配比与时段偏好、喜爱/避开歌手排行、Dislike 黑名单逐项解封与一键清除 |
 
-> **Data & Logs:** All settings, playlists, local taste profiles, and logs are stored locally under `%APPDATA%\AIRadio\` (check `logs\airadio-*.log` if troubleshooting playback).
+> **数据与日志位置**：用户设置、本地歌单、收听画像、本地曲库索引与运行日志均保存在 `%APPDATA%\AIRadio\`（播放排查优先查看 `logs\airadio-*.log`）。
 
 ---
 
-## Project Structure
+## 项目结构
 
 ```text
-AIRadio.Desktop/            Host app (Avalonia 11.3.9 + ReactiveUI + Velopack)
-  Assets/                   App icons and vector assets
-  Converters/               Shared XAML value converters
-  Models/                   RadioState, VoiceOption, and desktop models
-  Services/                 AudioService (LibVLC), AI DJ, LLM, Edge TTS, Lyrics, Whisper STT,
-                            Podcast transcription, Weather, Sleep Timer, Scene Modes,
-                            LAN Web Remote (WebRemote/), System Tray & SMTC
-  Themes/                   Colors.axaml tokens + 4 WCAG-checked accent palettes
-  ViewModels/ Views/        ReactiveUI ViewModels & Avalonia views (Main, Settings, Compact, Search, Drawer)
-  server/ server-kugou/     Optional Node.js music source proxies (excluded in slim core builds)
-AIRadio.Desktop.Music/      Standalone music domain library (one-way reference from host)
-  Models/                   Track, RadioStation, PodcastFeed, PodcastEpisode, RadioSceneMode
-  Services/Music/           Contracts, Broker (orchestration, policy, cache),
-                            Providers (Local, OpenSubsonic, Audius, Jamendo, SoundCloud, Radio, Podcast),
-                            Adapters, and Playback security (MediaUriPolicy & redirect guard)
-AIRadio.Desktop.Tests/      xUnit & Avalonia headless test suite (1,750+ tests)
-tools/                      Release pipeline (publish.ps1), branding scripts, screenshot utilities
+AIRadio.Desktop/            宿主应用（Avalonia 11.3.9 + ReactiveUI + Velopack）
+  Assets/                   应用图标与矢量资源
+  Converters/               共享 XAML Converter
+  Models/                   RadioState、VoiceOption 等桌面数据模型
+  Services/                 播放中枢 (AudioService)、AI DJ、LLM、Edge TTS、歌词、Whisper ASR、播客转写、天气、睡眠定时、专注/伴眠场景、局域网 Web 遥控器 (WebRemote/)、系统托盘与 SMTC 等
+  Services/Music/Playback/  播放队列预检与调度
+  Themes/                   Colors.axaml 主题 token + Palettes/ 四套调色板叠加层
+  ViewModels/ Views/        ReactiveUI ViewModel 与 Avalonia 视图（主界面/设置/简洁模式/曲库抽屉/独立搜索浮层）
+  server/ server-kugou/     网易 / 酷狗 Node.js 代理进程与补丁基线（精简核心构建不打包）
+AIRadio.Desktop.Music/      音乐领域独立类库（宿主单向引用）
+  Models/                   Track、RadioStation、PodcastFeed、PodcastEpisode、RadioSceneMode 等核心实体
+  Services/Music/           Contracts、Broker（中枢聚合、策略编排与解析缓存）、
+                            Providers（本地/OpenSubsonic/Audius/Jamendo/SoundCloud、Radio/ 网络电台、Podcast/ RSS 与 OPML）、
+                            Adapters、Playback（MediaUriPolicy 安全白名单与重定向复检）
+AIRadio.Desktop.Tests/      xUnit 自动化测试套件（1750+ 测试用例）
+tools/                      publish.ps1 自动化出包流水线、品牌图标导出与截图工具
 ```
 
 ---
 
-## Architecture & Reliability
+## 架构与稳定性
 
-- **Decoupled Service Broker**: `AudioService` centralizes LibVLC playback, TTS ducking/interruption, and procedural FM audio; `MusicSourceBroker` orchestrates multi-source search, health circuit-breaking, policy ranking, and cross-source recovery behind `IMusicSourceBroker`.
-- **Defense-in-Depth Playback Security**: Every external media URL passes fail-closed validation (`MediaUriPolicy`: scheme allowlist, private IPv4/IPv6 blocking, DNS re-check, no embedded credentials) plus hop-by-hop redirect inspection (`PlaybackRedirectGuard`).
-- **Atomic Local Persistence**: Settings, playlists, podcast progress, and listener profiles use temp-file write-and-replace atomic saves with immutable cross-thread snapshots.
-
----
-
-## Known Limitations
-
-- Third-party streaming APIs may change due to upstream rate limits or regional restrictions; mitigated via strict timeouts, health circuit breakers, lookahead preflighting, and cross-source fallback.
-- Playback `Referer` headers are best-effort due to an upstream LibVLC 3 HTTP client limitation (`User-Agent` and `Cookie` headers are delivered reliably).
-- Long-term taste profiles stay strictly local (`listener-profile.json`) by design—no cloud sync or telemetry.
+- **服务解耦与中枢模式**：`AudioService` 集中管理 LibVLC 播放状态、TTS 语音插播与调频音效；`MusicSourceBroker` 承接多音源搜索编排、逐源熔断、跨源回退择优与连接诊断。
+- **播放安全纵深防御**：外部媒体 URL 进 LibVLC 前经 `MediaUriPolicy`（fail-closed scheme 白名单、私网禁段、DNS 复查、禁内嵌凭据）与 `PlaybackRedirectGuard`（逐跳重定向复检）双重把关。
+- **持久化原子性**：本地歌单、应用设置、播客进度与收听画像均采用临时文件落盘再替换的原子写入机制，跨线程读取返回不可变快照。
 
 ---
 
-## License
+## 已知限制
 
-Released under **GPL-3.0-only** (see [LICENSE](LICENSE)), Copyright (C) 2026 chenlianwd.  
-Third-party component licenses and attributions are listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+- 外部流媒体音乐 API 可能因上游风控、地区限制或版权状态变动失效；应用通过硬超时、逐源健康度监控、队列前瞻 3 首预检和跨源自动自愈降级应对。
+- 音源声明的 `Referer` 播放请求头为尽力投递——LibVLC 3 原生核心 HTTP 客户端不支持动态设置该请求头，属上游限制；`User-Agent` 与 `Cookie` 通道完全可靠。
+- 长期收听画像严格保存在本地文件（`listener-profile.json`），有意不做云端收集与跨设备同步以保护隐私。
+
+---
+
+## 许可证
+
+本项目以 **GPL-3.0-only** 许可证发布（见 [LICENSE](LICENSE)），Copyright (C) 2026 chenlianwd。  
+随包分发的第三方开源组件许可声明与版权见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
