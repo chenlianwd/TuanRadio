@@ -22,7 +22,7 @@ TuanRadio is a Windows desktop AI radio player built with **.NET 10** and **Aval
 <div align="center">
   <img src="docs/screenshots/en/demo.gif" alt="TuanRadio live demo — retro clock stage, real-time spectrum, synced lyrics, and AI DJ chat" width="520" />
   <br />
-  <sub><em>Live demo: real-time spectrum visuals, seamless Clock ↔ Synced Lyrics stage switching, and conversational AI DJ song requests.</em></sub>
+  <sub><em>Live demo: pixel-art DJ lip-sync & studio red ON AIR lamp, live spectrum switching (Bars / Analog VU / CRT Scope / Retro VFD), hover-revealed edge progress rail, and Clock ↔ Synced Lyrics mode.</em></sub>
 </div>
 
 ---
@@ -72,7 +72,7 @@ dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests/AIRadio.Desktop.Tests.cs
 | :---: | :---: |
 | ![Clock Stage](docs/screenshots/en/main-stage.png) | ![Lyrics Mode](docs/screenshots/en/main-lyrics.png) |
 
-*Left: Retro digital clock + real-time 1024-point WASAPI loopback spectrum + ambient weather + conversational AI DJ chat. Right: Click the center stage to toggle between the clock and line-by-line synced lyrics while keeping live dual-side spectrums active.*
+*Left: Retro pixel-art DJ avatar + pulsing-colon digital clock + real-time 1024-point WASAPI loopback spectrum + ambient weather + edge-glow progress & volume rails + conversational AI DJ chat with host avatars. Right: Click the center stage to toggle between the clock and line-by-line synced lyrics while keeping live dual-side spectrums active.*
 
 | Settings: AI Service & Presets | Settings: Music Sources & Governance |
 | :---: | :---: |
@@ -105,9 +105,9 @@ dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests/AIRadio.Desktop.Tests.cs
 
 ### Main Window Regions
 
-- **Brand Header**: Animated retro pixel-art (or custom multi-frame) DJ avatar with voice-driven lip-sync and expressions (click to open the host roster card grid), action cluster (multi-source search overlay, Focus Mode, Sleep Timer, LAN Web Remote QR pairing, Settings), and one-click Compact Mode toggle.
+- **Title Bar & Brand Header**: Top chrome provides one-click Compact Mode collapse, minimize, and close; below it, the Brand Header hosts the animated retro pixel-art (or custom multi-frame) DJ avatar and bio with voice-driven lip-sync, expressions, and natural blinking (click to open the host roster card grid), paired with the 5-button action cluster (multi-source search overlay, Focus Mode, Sleep Timer, LAN Web Remote QR pairing, Settings).
 - **Clock Stage & Lyrics**: Recessed glass stage featuring a pulsing-colon retro digital clock (subtle dark-mode VFD glow) and line-by-line synced lyrics toggled with a single click, flanked by 1024-point real-time WASAPI loopback spectrums (click to cycle 7 styles including Retro VFD, Analog VU, and CRT Scope) and an Open-Meteo ambient weather indicator.
-- **Player Deck**: Live 3-bar mini level meter, track metadata and true audio quality badge, tactile transport controls (including Shuffle and 4-state Repeat `DJ/ALL/ONE/OFF`) and heart favorite, library/radio/podcast drawer button, hover-reveal hairline glow volume slider, instant feedback row (`NOPE` / `SIM` / `CALM` / `FIRE` / `STORY`; automatically switches to podcast speed & `-15s / +30s` controls during podcast episodes), and bottom edge hairline glow progress rail.
+- **Player Deck**: Live 3-bar mini level meter, track metadata and true audio quality badge, tactile transport controls (including Shuffle and 4-state Repeat `DJ/ALL/ONE/OFF`) and heart favorite, library/radio/podcast drawer button, matching hairline glow volume rail (2px at rest with persistent percentage readout, thickening to 4px with a centered tuning needle on hover/drag), instant feedback row (`NOPE` / `SIM` / `CALM` / `FIRE` / `STORY`; automatically switches to podcast speed & `-15s / +30s` controls during podcast episodes), and bottom edge hairline glow progress rail.
 - **Chat & Status Bar**: Studio logbook DJ subtitles (tagged with each speaking host's avatar & accent) and song-request note bubbles with multi-track queue curation and hold-to-talk offline Whisper voice requests, paired with the `TUANRADIO FM` callsign and unified broadcast indicator (`ON AIR` / `CURATING` / `SEARCHING` / `SPEAKING` / `ERROR`, switching to studio red when the DJ speaks or the mic is live).
 
 ### Settings Navigation (5 Sections)
@@ -115,7 +115,7 @@ dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests/AIRadio.Desktop.Tests.cs
 | Section | What You Can Configure |
 | :--- | :--- |
 | **AI Service** | Multi-endpoint preset catalog (DeepSeek, Zhipu GLM, Kimi, Qwen, SiliconFlow, OpenAI, Anthropic, Gemini, local Ollama) with provider & billing-tier endpoint switching, per-domain DPAPI-encrypted credentials, recommended & remote-fetched model picker, and one-click connection diagnostics |
-| **Music Sources** | NetEase / KuGou QR login & yt-dlp browser cookies (full builds), OpenSubsonic / Audius / Jamendo / SoundCloud credentials, local library folders, per-source enable/priority ordering, global source policy, and per-source health/entitlement/risk/version diagnostics |
+| **Music Sources** | NetEase / KuGou QR login & yt-dlp browser cookies (full builds), OpenSubsonic / Audius / Jamendo / SoundCloud credentials, per-source enable/priority ordering (including Local Library; folder import & rescan live in the Library drawer), global source policy, and per-source health/entitlement/risk/version diagnostics |
 | **Host & Voice** | Built-in & custom AI host creation/editing, static or multi-frame avatar preview & prompt copy, Edge TTS or OpenAI-compatible / GPT-SoVITS / Fish Audio external TTS engines, character card import/export, voice broadcast & procedural FM static/chimes toggles, and music ducking vs. pause-on-speak mixing |
 | **Appearance & General** | English / Chinese UI & AI reply language, weather city search or IP auto-location, System / Light / Dark themes × 4 WCAG-checked palettes, starfield & spectrum style, Compact Mode pinning/lyrics, close-to-tray behavior, LAN Web Remote settings, and Velopack in-app updates |
 | **Listening Profile** | Local-only taste learning toggle, LLM taste digest & listener impression, language mix and time-of-day preferences, favorite/avoided artists, Dislike blacklist management, and one-click profile reset |

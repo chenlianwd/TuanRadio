@@ -1,7 +1,7 @@
 # 天气与日历设计（时钟舞台角落指示器）
 
 日期：2026-09-17
-状态：已实施（DurabilityTests 六用例 + 天气/日历全链路落地，541/541 测试通过。实施中发现并规避一个 Avalonia 11.3 编译器陷阱：`DataContext="{Binding WeatherVM}"` 重定向与编译绑定组合会静默破坏整个程序集的 XAML 预编译层（ChatAreaMicButtonTests 报"找不到预编译 XAML"）——指示器子树必须用 `{Binding WeatherVM.X}` 路径绑定，已在 ClockStage 注释与本节锚定）
+状态：已实施（DurabilityTests 六用例 + 天气/日历全链路落地，541/541 测试通过；**2026-10-13 后续裁决移除了 ClockStage 日历徽标，仅保留右下角天气指示器**。实施中发现并规避一个 Avalonia 11.3 编译器陷阱：`DataContext="{Binding WeatherVM}"` 重定向与编译绑定组合会静默破坏整个程序集的 XAML 预编译层（ChatAreaMicButtonTests 报"找不到预编译 XAML"）——指示器子树必须用 `{Binding WeatherVM.X}` 路径绑定，已在 ClockStage 注释与本节锚定）
 结论来源：用户四项决策（Open-Meteo+IP 定位、时钟舞台角落图标、农历+节气+节日、悬停 Tooltip）+「简洁至上：默认只有图标，悬停才见详情」的产品要求。
 
 ## 1. 目标与非目标
