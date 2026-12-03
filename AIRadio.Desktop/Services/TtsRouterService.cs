@@ -80,12 +80,21 @@ public sealed class TtsRouterService : ITtsService, IDisposable
 
         var custom = request.CustomTts;
         var engine = TtsEngineKinds.Normalize(custom?.Engine);
+        var effectiveVoiceId = string.IsNullOrWhiteSpace(request.VoiceId) ? "female-shaonv" : request.VoiceId;
+        var effectivePitch = CharacterTtsConfig.ClampEdgePitch(
+            request.EdgePitchHz != 0 ? request.EdgePitchHz : (custom?.EdgePitchHz ?? 0));
+        var effectiveRate = CharacterTtsConfig.ClampEdgeRate(
+            request.EdgeRatePct != 0 ? request.EdgeRatePct : (custom?.EdgeRatePct ?? 0));
+
         if (custom == null || !TtsEngineKinds.IsExternal(engine))
         {
-            return await _edgeTts.SynthesizeAsync(
+            return await SynthesizeWithEdgeAsync(
                 request.Text,
-                string.IsNullOrWhiteSpace(request.VoiceId) ? "female-shaonv" : request.VoiceId,
+                effectiveVoiceId,
                 request.Emotion,
+                request.IsSleepMode,
+                effectivePitch,
+                effectiveRate,
                 cancellationToken);
         }
 
@@ -105,12 +114,38 @@ public sealed class TtsRouterService : ITtsService, IDisposable
                 $"外部语音（{GetEngineDisplayName(engine)}）暂不可用，已临时回退 Edge TTS。",
                 $"External voice ({GetEngineDisplayName(engine)}) is unavailable; fell back to Edge TTS.");
 
-            return await _edgeTts.SynthesizeAsync(
+            return await SynthesizeWithEdgeAsync(
                 request.Text,
-                string.IsNullOrWhiteSpace(request.VoiceId) ? "female-shaonv" : request.VoiceId,
+                effectiveVoiceId,
                 request.Emotion,
+                request.IsSleepMode,
+                effectivePitch,
+                effectiveRate,
                 cancellationToken);
         }
+    }
+
+    private Task<byte[]> SynthesizeWithEdgeAsync(
+        string text,
+        string voiceId,
+        string emotion,
+        bool isSleepMode,
+        int edgePitchHz,
+        int edgeRatePct,
+        CancellationToken cancellationToken)
+    {
+        if (edgePitchHz == 0 && edgeRatePct == 0 && _edgeTts is not EdgeTtsService)
+            return _edgeTts.SynthesizeAsync(text, voiceId, emotion, cancellationToken);
+
+        return _edgeTts.SynthesizeAsync(new TtsSynthesisRequest
+        {
+            Text = text,
+            VoiceId = voiceId,
+            Emotion = emotion,
+            IsSleepMode = isSleepMode,
+            EdgePitchHz = edgePitchHz,
+            EdgeRatePct = edgeRatePct
+        }, cancellationToken);
     }
 
     public Task<IReadOnlyList<VoiceOption>> GetVoicesAsync()
@@ -192,6 +227,20 @@ public sealed class TtsRouterService : ITtsService, IDisposable
                     "The TTS API key contains non-ASCII characters; please re-paste it."));
             }
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+        }
+
+        // Fish Audio 官方云端通过 HTTP Header "model" 区分付费与免费档（如 s3-pro-free / s3-pro）；
+        // 留空时不发送，兼容本地自建 Fish Speech API Server。
+        if (engine == TtsEngineKinds.FishAudio && !string.IsNullOrWhiteSpace(config.Model))
+        {
+            var fishModel = config.Model.Trim();
+            if (HasNonAscii(fishModel))
+            {
+                throw new InvalidOperationException(AppLanguage.T(
+                    "Fish Audio 模型名称包含非法字符，请仅使用英文、数字、点或连字符（如 s3-pro-free）。",
+                    "The Fish Audio model header contains invalid characters (e.g. use s3-pro-free)."));
+            }
+            req.Headers.TryAddWithoutValidation("model", fishModel);
         }
 
         var speed = Math.Clamp(config.Speed <= 0 ? 1.0 : config.Speed, 0.5, 2.0);

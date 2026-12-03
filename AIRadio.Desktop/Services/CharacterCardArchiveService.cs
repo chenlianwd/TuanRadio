@@ -92,6 +92,8 @@ public sealed class CharacterCardArchiveService
                 PromptLang = string.IsNullOrWhiteSpace(tts.PromptLang) ? "zh" : tts.PromptLang.Trim(),
                 TextLang = string.IsNullOrWhiteSpace(tts.TextLang) ? "auto" : tts.TextLang.Trim(),
                 Speed = Math.Clamp(tts.Speed <= 0 ? 1.0 : tts.Speed, 0.5, 2.0),
+                EdgePitchHz = CharacterTtsConfig.ClampEdgePitch(tts.EdgePitchHz),
+                EdgeRatePct = CharacterTtsConfig.ClampEdgeRate(tts.EdgeRatePct),
                 RequiresLocalRefAudio = engine == TtsEngineKinds.GptSovits,
                 RequiresApiKey = engine is TtsEngineKinds.OpenAiCompatible or TtsEngineKinds.FishAudio
             }
@@ -198,6 +200,8 @@ public sealed class CharacterCardArchiveService
                 PromptLang = string.IsNullOrWhiteSpace(manifest.Tts?.PromptLang) ? "zh" : TrimMax(manifest.Tts.PromptLang, 20),
                 TextLang = string.IsNullOrWhiteSpace(manifest.Tts?.TextLang) ? "auto" : TrimMax(manifest.Tts.TextLang, 20),
                 Speed = speed,
+                EdgePitchHz = CharacterTtsConfig.ClampEdgePitch(manifest.Tts?.EdgePitchHz ?? 0),
+                EdgeRatePct = CharacterTtsConfig.ClampEdgeRate(manifest.Tts?.EdgeRatePct ?? 0),
                 ApiKeySlot = CustomCharacterStore.GetTtsApiKeySlot(newId)
             };
 
@@ -379,6 +383,8 @@ public sealed class CharacterCardArchiveService
         public string PromptLang { get; set; } = "zh";
         public string TextLang { get; set; } = "auto";
         public double Speed { get; set; } = 1.0;
+        public int EdgePitchHz { get; set; }
+        public int EdgeRatePct { get; set; }
         public bool RequiresLocalRefAudio { get; set; }
         public bool RequiresApiKey { get; set; }
     }

@@ -686,7 +686,7 @@ public class CustomCharacterAndTtsTests
             Assert.True(scroll!.MaxHeight > 0);
             vm.IsCharacterPickerOpen = false;
 
-            // Settings PageHost：新建自定义主播后展示自定义编辑卡、像素开关与引擎下拉
+            // Settings PageHost：新建自定义主播后展示自定义编辑卡、音调语速滑块与默认折叠的外部语音面板
             vm.IsSettingsOpen = true;
             vm.SettingsVM.TabIndex = 2;
             Dispatcher.UIThread.RunJobs();
@@ -694,18 +694,45 @@ public class CustomCharacterAndTtsTests
             var settingsView = window.FindDescendantOfType<SettingsView>()!;
             var customCard = settingsView.FindControl<Border>("CustomCharacterEditorCard")!;
             Assert.False(customCard.IsVisible);
+            var prosodyCard = settingsView.FindControl<Border>("EdgeProsodyCard")!;
+            Assert.True(prosodyCard.IsVisible);
+            var pitchSlider = settingsView.FindControl<Slider>("EdgePitchSlider")!;
+            var rateSlider = settingsView.FindControl<Slider>("EdgeRateSlider")!;
+            pitchSlider.Value = 4;
+            rateSlider.Value = -15;
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(4, vm.SettingsVM.CharacterEdgePitchHz);
+            Assert.Equal(-15, vm.SettingsVM.CharacterEdgeRatePct);
+            vm.SettingsVM.ResetEdgeProsody();
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(0, pitchSlider.Value);
+            Assert.Equal(0, rateSlider.Value);
 
             vm.SettingsVM.CreateCustomCharacter();
             Dispatcher.UIThread.RunJobs();
 
             Assert.True(customCard.IsVisible);
+            var externalExpander = settingsView.FindControl<Expander>("ExternalTtsExpander")!;
+            Assert.True(externalExpander.IsVisible);
+            Assert.False(vm.SettingsVM.IsExternalTtsExpanded);
             Assert.NotNull(settingsView.FindControl<ToggleSwitch>("CustomAvatarPixelateToggle"));
             Assert.NotNull(settingsView.FindControl<ComboBox>("CustomTtsEngineCombo"));
+            Assert.NotNull(settingsView.FindControl<Button>("TtsPresetSiliconFlowButton"));
+            Assert.NotNull(settingsView.FindControl<Button>("TtsPresetFishFreeButton"));
             Assert.NotNull(settingsView.FindControl<Button>("AvatarPreviewToggleButton"));
             Assert.NotNull(settingsView.FindControl<TextBlock>("AvatarPreviewStateText"));
             Assert.NotNull(settingsView.FindControl<Button>("CopySpeakingPromptButton"));
             Assert.NotNull(settingsView.FindControl<Button>("CopyBlinkPromptButton"));
             Assert.NotNull(settingsView.FindControl<TextBlock>("AvatarPromptCopyStatusText"));
+
+            // 点一下 Fish Audio 免费档预设自动展开外部语音并隐藏 Edge 音调卡
+            vm.SettingsVM.ApplyTtsPreset("fish_free");
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(vm.SettingsVM.IsExternalTtsExpanded);
+            Assert.False(prosodyCard.IsVisible);
+            vm.SettingsVM.ApplyTtsPreset("edge");
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(prosodyCard.IsVisible);
 
             var avatarPreview = settingsView.FindControl<DjPixelAvatarView>("CustomAvatarPreview")!;
             vm.SettingsVM.ToggleAvatarPreview();
@@ -917,6 +944,226 @@ public class CustomCharacterAndTtsTests
             CustomCharacterVisualRegistry.Clear();
             TryDeleteDir(dir);
         }
+    }
+
+    [Fact]
+    public async Task TtsRouterService_FishAudioModelHeader_SendsWhenConfiguredAndRejectsInvalidChars()
+    {
+        string? capturedModelHeader = null;
+        bool capturedHasModelHeader = false;
+        var handler = new StubHttpHandler((req, _) =>
+        {
+            capturedHasModelHeader = req.Headers.TryGetValues("model", out var vals);
+            capturedModelHeader = vals?.FirstOrDefault();
+            var resp = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(new byte[] { 0x49, 0x44, 0x33, 0x03 })
+            };
+            resp.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("audio/mpeg");
+            return Task.FromResult(resp);
+        });
+
+        using var http = new HttpClient(handler);
+        using var router = new TtsRouterService(http, new InMemorySecureStorage(), new StubTtsService(Array.Empty<byte>()));
+
+        // 1. 指定免费档 s3-pro-free 时必须通过 HTTP Header "model" 透传
+        await router.SynthesizeAsync(new TtsSynthesisRequest
+        {
+            Text = "你好",
+            AllowFallbackToEdge = false,
+            CustomTts = new CharacterTtsConfig
+            {
+                Engine = TtsEngineKinds.FishAudio,
+                Model = "s3-pro-free",
+                Voice = "ref-123"
+            }
+        });
+        Assert.True(capturedHasModelHeader);
+        Assert.Equal("s3-pro-free", capturedModelHeader);
+
+        // 2. Model 留空时不发送 model 头（兼容自建 Fish Speech）
+        await router.SynthesizeAsync(new TtsSynthesisRequest
+        {
+            Text = "你好",
+            AllowFallbackToEdge = false,
+            CustomTts = new CharacterTtsConfig
+            {
+                Engine = TtsEngineKinds.FishAudio,
+                BaseUrl = "http://127.0.0.1:8080",
+                Model = ""
+            }
+        });
+        Assert.False(capturedHasModelHeader);
+
+        // 3. 包含非 ASCII 字符时直接抛明确校验错误
+        await Assert.ThrowsAsync<InvalidOperationException>(() => router.SynthesizeAsync(new TtsSynthesisRequest
+        {
+            Text = "你好",
+            AllowFallbackToEdge = false,
+            CustomTts = new CharacterTtsConfig
+            {
+                Engine = TtsEngineKinds.FishAudio,
+                Model = "非法模型"
+            }
+        }));
+    }
+
+    [Fact]
+    public async Task SettingsViewModel_TtsPresetsAndSiliconFlowKeyReuse_AutoFillAndPersistProsody()
+    {
+        var dir = CreateTempDir();
+        try
+        {
+            var settingsFile = Path.Combine(dir, "settings.json");
+            var storage = new InMemorySecureStorage();
+            // 模拟真实槽位：先通过 AI 服务页保存硅基流动密钥，再在新实例的自定义主播中一键复用
+            using var http = new HttpClient(new StubHttpHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK))));
+            using var router = new TtsRouterService(http, storage, new StubTtsService(Array.Empty<byte>()));
+            using (var setupVm = new SettingsViewModel(new LLMService(http), storage, settingsFile, httpClient: http, ttsService: router))
+            {
+                await setupVm.LoadAsync();
+                setupVm.ApplyLlmPresetCommand.Execute("siliconflow").Subscribe();
+                setupVm.ApiKey = "sk-sf-from-llm";
+                await setupVm.SaveCommand.Execute().FirstAsync();
+            }
+
+            using var vm = new SettingsViewModel(new LLMService(http), storage, settingsFile, httpClient: http, ttsService: router);
+            await vm.LoadAsync();
+
+            vm.CreateCustomCharacter();
+            Assert.False(vm.IsExternalTtsExpanded);
+
+            // 1. 硅基流动预设：自动填 URL/模型/默认音色，支持一键复用 AI 服务里的硅基流动 Key
+            vm.ApplyTtsPreset("siliconflow");
+            Assert.Equal(TtsEngineKinds.OpenAiCompatible, vm.CharacterTtsEngine);
+            Assert.Equal("https://api.siliconflow.cn/v1", vm.CharacterTtsBaseUrl);
+            Assert.Equal("FunAudioLLM/CosyVoice2-0.5B", vm.CharacterTtsModel);
+            Assert.Equal("FunAudioLLM/CosyVoice2-0.5B:anna", vm.CharacterTtsVoice);
+            Assert.True(vm.IsSiliconFlowCosyVoiceContext);
+            Assert.True(vm.ShowExternalTtsModelField);
+            Assert.True(vm.HasExternalTtsPresetHint);
+
+            await vm.ReuseSiliconFlowApiKeyAsync();
+            Assert.Equal("sk-sf-from-llm", vm.CharacterTtsApiKey);
+
+            // 2. Fish Audio 免费档预设：自动填 s3-pro-free 并开放模型框
+            vm.ApplyTtsPreset("fish_free");
+            Assert.Equal(TtsEngineKinds.FishAudio, vm.CharacterTtsEngine);
+            Assert.Equal(TtsRouterService.DefaultFishAudioBaseUrl, vm.CharacterTtsBaseUrl);
+            Assert.Equal("s3-pro-free", vm.CharacterTtsModel);
+            Assert.True(vm.ShowExternalTtsModelField);
+
+            // 3. 本地 Kokoro / GPT-SoVITS 预设与切回 Edge
+            vm.ApplyTtsPreset("kokoro_local");
+            Assert.Equal("http://127.0.0.1:8880/v1", vm.CharacterTtsBaseUrl);
+            Assert.Equal("kokoro", vm.CharacterTtsModel);
+
+            vm.ApplyTtsPreset("gpt_sovits_local");
+            Assert.Equal(TtsEngineKinds.GptSovits, vm.CharacterTtsEngine);
+            Assert.Equal("http://127.0.0.1:9880", vm.CharacterTtsBaseUrl);
+            Assert.False(vm.ShowExternalTtsModelField);
+
+            vm.ApplyTtsPreset("edge");
+            vm.CharacterEdgePitchHz = -4;
+            vm.CharacterEdgeRatePct = 15;
+            await vm.SaveCommand.Execute().FirstAsync();
+
+            // 4. 导出/导入角色卡保留 EdgePitchHz / EdgeRatePct（自定义与内置主播均生效）
+            var cardPath = Path.Combine(dir, "prosody.trdj");
+            Assert.True(vm.ExportCharacterCard(cardPath));
+            var store = new CustomCharacterStore(dir);
+            var imported = new CharacterCardArchiveService(store).ImportCard(cardPath);
+            Assert.Equal(-4, imported.Profile.TtsConfig!.EdgePitchHz);
+            Assert.Equal(15, imported.Profile.TtsConfig!.EdgeRatePct);
+
+            // 内置主播调音调/语速后导出角色卡同样保留
+            vm.SelectedCharacter = vm.Characters.First(c => !c.IsCustom);
+            vm.CharacterEdgePitchHz = 6;
+            vm.CharacterEdgeRatePct = -20;
+            var builtInCardPath = Path.Combine(dir, "builtin-prosody.trdj");
+            Assert.True(vm.ExportCharacterCard(builtInCardPath));
+            var importedBuiltIn = new CharacterCardArchiveService(store).ImportCard(builtInCardPath);
+            Assert.Equal(6, importedBuiltIn.Profile.TtsConfig!.EdgePitchHz);
+            Assert.Equal(-20, importedBuiltIn.Profile.TtsConfig!.EdgeRatePct);
+        }
+        finally
+        {
+            CustomCharacterVisualRegistry.Clear();
+            TryDeleteDir(dir);
+        }
+    }
+
+    [Fact]
+    public async Task SettingsViewModel_SiliconFlowReuse_RefreshesOnTabReturnAndGuardsCharacterSwitch()
+    {
+        var dir = CreateTempDir();
+        try
+        {
+            var settingsFile = Path.Combine(dir, "settings.json");
+            var gate = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var storage = new DelayedSlotSecureStorage("llm.preset.siliconflow", gate.Task);
+            using var http = new HttpClient(new StubHttpHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK))));
+            using var router = new TtsRouterService(http, storage, new StubTtsService(Array.Empty<byte>()));
+            using var vm = new SettingsViewModel(new LLMService(http), storage, settingsFile, httpClient: http, ttsService: router);
+            await vm.LoadAsync();
+
+            // 1. 异步复用期间切换主播：返回后绝不可把硅基流动 Key 误填到新主播
+            vm.CreateCustomCharacter();
+            var charA = vm.SelectedCharacter!;
+            vm.ApplyTtsPreset("siliconflow");
+
+            var reuseTask = vm.ReuseSiliconFlowApiKeyAsync();
+            vm.CreateCustomCharacter();
+            var charB = vm.SelectedCharacter!;
+            Assert.NotEqual(charA.Id, charB.Id);
+            vm.ApplyTtsPreset("fish_free");
+
+            gate.SetResult("sk-sf-delayed");
+            await reuseTask;
+            Assert.Equal(string.Empty, vm.CharacterTtsApiKey);
+
+            // 2. 在 Tab 0 填完硅基流动 AI Key 后切回 Tab 2，CanReuseSiliconFlowLlmKey 必须自动刷新为 true
+            vm.SelectedCharacter = charA;
+            vm.ApplyTtsPreset("siliconflow");
+            vm.TabIndex = 0;
+            vm.ApplyLlmPresetCommand.Execute("siliconflow").Subscribe();
+            vm.ApiKey = "sk-sf-fresh-from-tab0";
+            vm.TabIndex = 2;
+            Assert.True(vm.CanReuseSiliconFlowLlmKey);
+        }
+        finally
+        {
+            CustomCharacterVisualRegistry.Clear();
+            TryDeleteDir(dir);
+        }
+    }
+
+    private sealed class DelayedSlotSecureStorage : ISecureStorage
+    {
+        private readonly string _delayedSlot;
+        private readonly Task<string?> _delayedTask;
+        private readonly Dictionary<string, string> _data = new(StringComparer.OrdinalIgnoreCase);
+
+        public DelayedSlotSecureStorage(string delayedSlot, Task<string?> delayedTask)
+        {
+            _delayedSlot = delayedSlot;
+            _delayedTask = delayedTask;
+        }
+
+        public Task SaveApiKeyAsync(string service, string apiKey)
+        {
+            _data[service] = apiKey;
+            return Task.CompletedTask;
+        }
+
+        public Task<string?> GetApiKeyAsync(string service)
+        {
+            if (string.Equals(service, _delayedSlot, StringComparison.OrdinalIgnoreCase))
+                return _delayedTask;
+            return Task.FromResult(_data.TryGetValue(service, out var val) ? val : null);
+        }
+
+        public void DeleteApiKey(string service) => _data.Remove(service);
     }
 
     private sealed class StubHttpHandler : HttpMessageHandler

@@ -1,6 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:AIRadio.Desktop.ViewModels"
+             xmlns:models="using:AIRadio.Desktop.Models"
              xmlns:services="using:AIRadio.Desktop.Services"
              xmlns:local="using:AIRadio.Desktop.Views"
              xmlns:conv="using:AIRadio.Desktop.Converters"
@@ -710,83 +711,6 @@
                                 </StackPanel>
                             </Border>
 
-                            <!-- 自定义主播外部 TTS 引擎配置 -->
-                            <StackPanel Spacing="6" IsVisible="{Binding IsEditingCustomCharacter}" Margin="0,2,0,0">
-                                <TextBlock Text="{DynamicResource S_TtsEngineLabel}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11"/>
-                                <ComboBox x:Name="CustomTtsEngineCombo"
-                                          SelectedValue="{Binding CharacterTtsEngine}"
-                                          ItemsSource="{Binding TtsEngineOptions}"
-                                          SelectedValueBinding="{Binding Id}"
-                                          DisplayMemberBinding="{Binding DisplayName}"
-                                          HorizontalAlignment="Stretch"/>
-
-                                <StackPanel Spacing="6" IsVisible="{Binding IsExternalTtsSelected}">
-                                    <StackPanel Spacing="3">
-                                        <TextBlock Text="{DynamicResource S_TtsBaseUrlLabel}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11"/>
-                                        <TextBox Text="{Binding CharacterTtsBaseUrl, Mode=TwoWay}"
-                                                 Watermark="{Binding CharacterTtsBaseUrlWatermark}"
-                                                 CornerRadius="6"/>
-                                    </StackPanel>
-
-                                    <StackPanel Spacing="3" IsVisible="{Binding IsOpenAiTtsSelected}">
-                                        <TextBlock Text="{DynamicResource S_TtsModelLabel}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11"/>
-                                        <TextBox Text="{Binding CharacterTtsModel, Mode=TwoWay}"
-                                                 Watermark="tts-1 / FunAudioLLM/CosyVoice2-0.5B"
-                                                 CornerRadius="6"/>
-                                    </StackPanel>
-
-                                    <StackPanel Spacing="3" IsVisible="{Binding !IsGptSovitsSelected}">
-                                        <TextBlock Text="{DynamicResource S_TtsVoiceOrRefLabel}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11"/>
-                                        <TextBox Text="{Binding CharacterTtsVoice, Mode=TwoWay}"
-                                                 Watermark="{Binding CharacterTtsVoiceWatermark}"
-                                                 CornerRadius="6"/>
-                                    </StackPanel>
-
-                                    <StackPanel Spacing="6" IsVisible="{Binding IsGptSovitsSelected}">
-                                        <StackPanel Spacing="3">
-                                            <TextBlock Text="{DynamicResource S_TtsRefAudioLabel}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11"/>
-                                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
-                                                <TextBox Grid.Column="0" Text="{Binding CharacterTtsRefAudioPath, Mode=TwoWay}"
-                                                         Watermark="D:\voices\character_ref.wav"
-                                                         CornerRadius="6"/>
-                                                <Button Grid.Column="1" Click="OnBrowseRefAudioClick"
-                                                        Content="{DynamicResource S_TtsBrowseFile}" Padding="10,5" FontSize="11"/>
-                                            </Grid>
-                                        </StackPanel>
-                                        <StackPanel Spacing="3">
-                                            <TextBlock Text="{DynamicResource S_TtsPromptTextLabel}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11"/>
-                                            <TextBox Text="{Binding CharacterTtsPromptText, Mode=TwoWay}"
-                                                     CornerRadius="6"/>
-                                        </StackPanel>
-                                        <Grid ColumnDefinitions="*,*,*" ColumnSpacing="8">
-                                            <StackPanel Grid.Column="0" Spacing="3">
-                                                <TextBlock Text="{DynamicResource S_TtsPromptLangLabel}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11"/>
-                                                <TextBox Text="{Binding CharacterTtsPromptLang, Mode=TwoWay}" Watermark="zh" CornerRadius="6"/>
-                                            </StackPanel>
-                                            <StackPanel Grid.Column="1" Spacing="3">
-                                                <TextBlock Text="{DynamicResource S_TtsTextLangLabel}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11"/>
-                                                <TextBox Text="{Binding CharacterTtsTextLang, Mode=TwoWay}" Watermark="auto" CornerRadius="6"/>
-                                            </StackPanel>
-                                            <StackPanel Grid.Column="2" Spacing="3">
-                                                <TextBlock Text="{DynamicResource S_TtsSpeedLabel}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11"/>
-                                                <TextBox Text="{Binding CharacterTtsSpeedText, Mode=TwoWay}" Watermark="1.0" CornerRadius="6"/>
-                                            </StackPanel>
-                                        </Grid>
-                                    </StackPanel>
-
-                                    <StackPanel Spacing="3" IsVisible="{Binding IsOpenAiTtsSelected}">
-                                        <TextBlock Text="{DynamicResource S_TtsSpeedLabel}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11"/>
-                                        <TextBox Text="{Binding CharacterTtsSpeedText, Mode=TwoWay}" Watermark="1.0" CornerRadius="6"/>
-                                    </StackPanel>
-
-                                    <StackPanel Spacing="3">
-                                        <TextBlock Text="{DynamicResource S_TtsApiKeyLabel}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11"/>
-                                        <TextBox Text="{Binding CharacterTtsApiKey, Mode=TwoWay}"
-                                                 PasswordChar="•" CornerRadius="6"/>
-                                    </StackPanel>
-                                </StackPanel>
-                            </StackPanel>
-
                             <StackPanel Spacing="4" Margin="0,4,0,0">
                                 <TextBlock Text="{DynamicResource S_TtsEdgeBackupVoice}"
                                            IsVisible="{Binding IsExternalTtsSelected}"
@@ -809,6 +733,215 @@
                                            Foreground="{DynamicResource C_FFFFC86B}"
                                            FontSize="11" TextWrapping="Wrap"/>
                             </StackPanel>
+
+                            <!-- 内置 Edge 音调与语速微调（内置与自定义主播通用，零配置调出不同声线） -->
+                            <Border x:Name="EdgeProsodyCard"
+                                    IsVisible="{Binding !IsExternalTtsSelected}"
+                                    Background="{DynamicResource C_11121620}"
+                                    BorderBrush="{DynamicResource C_333A3D4A}"
+                                    BorderThickness="1" CornerRadius="8" Padding="10,8">
+                                <StackPanel Spacing="6">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Grid.Column="0" Text="{DynamicResource S_TtsEdgeProsodyTitle}"
+                                                   Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11"
+                                                   VerticalAlignment="Center"/>
+                                        <Button Grid.Column="1" x:Name="ResetEdgeProsodyButton"
+                                                Command="{Binding ResetEdgeProsodyCommand}"
+                                                IsVisible="{Binding HasCustomEdgeProsody}"
+                                                Content="{DynamicResource S_TtsEdgeProsodyReset}"
+                                                Padding="8,2" FontSize="10"/>
+                                    </Grid>
+                                    <Grid ColumnDefinitions="*,*" ColumnSpacing="14">
+                                        <StackPanel Grid.Column="0" Spacing="2">
+                                            <Grid ColumnDefinitions="*,Auto">
+                                                <TextBlock Grid.Column="0" Text="{DynamicResource S_TtsEdgePitchLabel}"
+                                                           Foreground="{DynamicResource C_FF9B9BA8}" FontSize="11"/>
+                                                <TextBlock Grid.Column="1" x:Name="EdgePitchValueText"
+                                                           Text="{Binding CharacterEdgePitchLabel}"
+                                                           Foreground="{DynamicResource C_FFEDEDF5}" FontSize="11"/>
+                                            </Grid>
+                                            <Slider x:Name="EdgePitchSlider"
+                                                    Minimum="-10" Maximum="10"
+                                                    TickFrequency="1" IsSnapToTickEnabled="True"
+                                                    Value="{Binding CharacterEdgePitchHz, Mode=TwoWay}"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1" Spacing="2">
+                                            <Grid ColumnDefinitions="*,Auto">
+                                                <TextBlock Grid.Column="0" Text="{DynamicResource S_TtsEdgeRateLabel}"
+                                                           Foreground="{DynamicResource C_FF9B9BA8}" FontSize="11"/>
+                                                <TextBlock Grid.Column="1" x:Name="EdgeRateValueText"
+                                                           Text="{Binding CharacterEdgeRateLabel}"
+                                                           Foreground="{DynamicResource C_FFEDEDF5}" FontSize="11"/>
+                                            </Grid>
+                                            <Slider x:Name="EdgeRateSlider"
+                                                    Minimum="-25" Maximum="25"
+                                                    TickFrequency="5" IsSnapToTickEnabled="True"
+                                                    Value="{Binding CharacterEdgeRatePct, Mode=TwoWay}"/>
+                                        </StackPanel>
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- 进阶：自定义主播外部 TTS 引擎配置（默认折叠，提供服务商一键预设） -->
+                            <Expander x:Name="ExternalTtsExpander"
+                                      HorizontalAlignment="Stretch"
+                                      IsVisible="{Binding IsEditingCustomCharacter}"
+                                      IsExpanded="{Binding IsExternalTtsExpanded, Mode=TwoWay}"
+                                      Padding="10,8" Margin="0,2,0,0">
+                                <Expander.Header>
+                                    <TextBlock Text="{Binding ExternalTtsExpanderHeader}"
+                                               Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11"
+                                               TextTrimming="CharacterEllipsis"/>
+                                </Expander.Header>
+                                <StackPanel Spacing="8" Margin="0,4,0,0">
+                                    <StackPanel Spacing="4">
+                                        <TextBlock Text="{DynamicResource S_TtsPresetsLabel}"
+                                                   Foreground="{DynamicResource C_FF9B9BA8}" FontSize="10"/>
+                                        <WrapPanel Orientation="Horizontal">
+                                            <Button x:Name="TtsPresetSiliconFlowButton"
+                                                    Classes="preset-chip"
+                                                    Command="{Binding ApplyTtsPresetCommand}"
+                                                    CommandParameter="siliconflow"
+                                                    Content="{DynamicResource S_TtsPresetSiliconFlow}"
+                                                    Margin="0,0,6,6"/>
+                                            <Button x:Name="TtsPresetFishFreeButton"
+                                                    Classes="preset-chip"
+                                                    Command="{Binding ApplyTtsPresetCommand}"
+                                                    CommandParameter="fish_free"
+                                                    Content="{DynamicResource S_TtsPresetFishFree}"
+                                                    Margin="0,0,6,6"/>
+                                            <Button x:Name="TtsPresetKokoroButton"
+                                                    Classes="preset-chip"
+                                                    Command="{Binding ApplyTtsPresetCommand}"
+                                                    CommandParameter="kokoro_local"
+                                                    Content="{DynamicResource S_TtsPresetKokoro}"
+                                                    Margin="0,0,6,6"/>
+                                            <Button x:Name="TtsPresetGptSovitsButton"
+                                                    Classes="preset-chip"
+                                                    Command="{Binding ApplyTtsPresetCommand}"
+                                                    CommandParameter="gpt_sovits_local"
+                                                    Content="{DynamicResource S_TtsPresetGptSovits}"
+                                                    Margin="0,0,6,6"/>
+                                            <Button Classes="preset-chip"
+                                                    IsVisible="{Binding IsExternalTtsSelected}"
+                                                    Command="{Binding ApplyTtsPresetCommand}"
+                                                    CommandParameter="edge"
+                                                    Content="{DynamicResource S_TtsPresetBackToEdge}"
+                                                    Margin="0,0,6,6"/>
+                                        </WrapPanel>
+                                        <TextBlock x:Name="ExternalTtsPresetHintText"
+                                                   Text="{Binding ExternalTtsPresetHint}"
+                                                   IsVisible="{Binding HasExternalTtsPresetHint}"
+                                                   Foreground="{DynamicResource AccentGreen}"
+                                                   FontSize="10" TextWrapping="Wrap"/>
+                                    </StackPanel>
+
+                                    <StackPanel Spacing="3">
+                                        <TextBlock Text="{DynamicResource S_TtsEngineLabel}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11"/>
+                                        <ComboBox x:Name="CustomTtsEngineCombo"
+                                                  SelectedValue="{Binding CharacterTtsEngine}"
+                                                  ItemsSource="{Binding TtsEngineOptions}"
+                                                  SelectedValueBinding="{Binding Id}"
+                                                  DisplayMemberBinding="{Binding DisplayName}"
+                                                  HorizontalAlignment="Stretch"/>
+                                    </StackPanel>
+
+                                    <StackPanel Spacing="6" IsVisible="{Binding IsExternalTtsSelected}">
+                                        <StackPanel Spacing="3">
+                                            <TextBlock Text="{DynamicResource S_TtsBaseUrlLabel}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11"/>
+                                            <TextBox Text="{Binding CharacterTtsBaseUrl, Mode=TwoWay}"
+                                                     Watermark="{Binding CharacterTtsBaseUrlWatermark}"
+                                                     CornerRadius="6"/>
+                                        </StackPanel>
+
+                                        <StackPanel Spacing="3" IsVisible="{Binding ShowExternalTtsModelField}">
+                                            <TextBlock Text="{DynamicResource S_TtsModelLabel}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11"/>
+                                            <TextBox x:Name="CustomTtsModelBox"
+                                                     Text="{Binding CharacterTtsModel, Mode=TwoWay}"
+                                                     Watermark="{Binding CharacterTtsModelWatermark}"
+                                                     CornerRadius="6"/>
+                                        </StackPanel>
+
+                                        <StackPanel Spacing="4" IsVisible="{Binding !IsGptSovitsSelected}">
+                                            <TextBlock Text="{DynamicResource S_TtsVoiceOrRefLabel}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11"/>
+                                            <TextBox Text="{Binding CharacterTtsVoice, Mode=TwoWay}"
+                                                     Watermark="{Binding CharacterTtsVoiceWatermark}"
+                                                     CornerRadius="6"/>
+                                            <StackPanel Spacing="3" IsVisible="{Binding IsSiliconFlowCosyVoiceContext}">
+                                                <TextBlock Text="{DynamicResource S_TtsSiliconFlowVoicesLabel}"
+                                                           Foreground="{DynamicResource C_FF9B9BA8}" FontSize="10"/>
+                                                <ItemsControl x:Name="SiliconFlowVoiceChips"
+                                                              ItemsSource="{Binding SiliconFlowPresetVoices}">
+                                                    <ItemsControl.ItemsPanel>
+                                                        <ItemsPanelTemplate>
+                                                            <WrapPanel/>
+                                                        </ItemsPanelTemplate>
+                                                    </ItemsControl.ItemsPanel>
+                                                    <ItemsControl.ItemTemplate>
+                                                        <DataTemplate DataType="models:VoiceOption">
+                                                            <Button Classes="preset-chip"
+                                                                    Content="{Binding DisplayName}"
+                                                                    Command="{Binding $parent[ItemsControl].((vm:SettingsViewModel)DataContext).SelectSiliconFlowVoiceCommand}"
+                                                                    CommandParameter="{Binding Id}"
+                                                                    Margin="0,0,6,6"/>
+                                                        </DataTemplate>
+                                                    </ItemsControl.ItemTemplate>
+                                                </ItemsControl>
+                                            </StackPanel>
+                                        </StackPanel>
+
+                                        <StackPanel Spacing="6" IsVisible="{Binding IsGptSovitsSelected}">
+                                            <StackPanel Spacing="3">
+                                                <TextBlock Text="{DynamicResource S_TtsRefAudioLabel}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11"/>
+                                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                                                    <TextBox Grid.Column="0" Text="{Binding CharacterTtsRefAudioPath, Mode=TwoWay}"
+                                                             Watermark="D:\voices\character_ref.wav"
+                                                             CornerRadius="6"/>
+                                                    <Button Grid.Column="1" Click="OnBrowseRefAudioClick"
+                                                            Content="{DynamicResource S_TtsBrowseFile}" Padding="10,5" FontSize="11"/>
+                                                </Grid>
+                                            </StackPanel>
+                                            <StackPanel Spacing="3">
+                                                <TextBlock Text="{DynamicResource S_TtsPromptTextLabel}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11"/>
+                                                <TextBox Text="{Binding CharacterTtsPromptText, Mode=TwoWay}"
+                                                         CornerRadius="6"/>
+                                            </StackPanel>
+                                            <Grid ColumnDefinitions="*,*,*" ColumnSpacing="8">
+                                                <StackPanel Grid.Column="0" Spacing="3">
+                                                    <TextBlock Text="{DynamicResource S_TtsPromptLangLabel}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11"/>
+                                                    <TextBox Text="{Binding CharacterTtsPromptLang, Mode=TwoWay}" Watermark="zh" CornerRadius="6"/>
+                                                </StackPanel>
+                                                <StackPanel Grid.Column="1" Spacing="3">
+                                                    <TextBlock Text="{DynamicResource S_TtsTextLangLabel}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11"/>
+                                                    <TextBox Text="{Binding CharacterTtsTextLang, Mode=TwoWay}" Watermark="auto" CornerRadius="6"/>
+                                                </StackPanel>
+                                                <StackPanel Grid.Column="2" Spacing="3">
+                                                    <TextBlock Text="{DynamicResource S_TtsSpeedLabel}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11"/>
+                                                    <TextBox Text="{Binding CharacterTtsSpeedText, Mode=TwoWay}" Watermark="1.0" CornerRadius="6"/>
+                                                </StackPanel>
+                                            </Grid>
+                                        </StackPanel>
+
+                                        <StackPanel Spacing="3" IsVisible="{Binding IsOpenAiTtsSelected}">
+                                            <TextBlock Text="{DynamicResource S_TtsSpeedLabel}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11"/>
+                                            <TextBox Text="{Binding CharacterTtsSpeedText, Mode=TwoWay}" Watermark="1.0" CornerRadius="6"/>
+                                        </StackPanel>
+
+                                        <StackPanel Spacing="3">
+                                            <TextBlock Text="{DynamicResource S_TtsApiKeyLabel}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11"/>
+                                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                                                <TextBox Grid.Column="0" Text="{Binding CharacterTtsApiKey, Mode=TwoWay}"
+                                                         PasswordChar="•" CornerRadius="6"/>
+                                                <Button Grid.Column="1" x:Name="ReuseSiliconFlowKeyButton"
+                                                        IsVisible="{Binding CanReuseSiliconFlowLlmKey}"
+                                                        Command="{Binding ReuseSiliconFlowApiKeyCommand}"
+                                                        Content="{DynamicResource S_TtsReuseAiKey}"
+                                                        Padding="10,5" FontSize="11"/>
+                                            </Grid>
+                                        </StackPanel>
+                                    </StackPanel>
+                                </StackPanel>
+                            </Expander>
 
                             <StackPanel Spacing="4">
                                 <TextBlock Text="{DynamicResource S_Personality}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11"/>

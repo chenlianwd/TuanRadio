@@ -330,6 +330,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
                 SettingsVM.IsSoundCloudExpanded = false;
                 SettingsVM.IsYtdlpExpanded = false;
                 SettingsVM.IsMultiFrameAvatarExpanded = false;
+                if (!SettingsVM.IsExternalTtsSelected)
+                    SettingsVM.IsExternalTtsExpanded = false;
             });
 
         // 搜索已独立成浮层：曲库打开时若 TabIndex 仍停在旧搜索页签 2（例如刚执行过 SearchAsync），自动复位到播放列表
@@ -1543,6 +1545,9 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         var ov = character.IsCustom ? null : SettingsVM.GetOverride(character.Id);
         var voiceId = ov?.VoiceId ?? character.VoiceId;
         var personality = ov?.Personality ?? character.PersonalityPrompt;
+        var prosody = character.IsCustom
+            ? (PitchHz: character.TtsConfig?.EdgePitchHz ?? 0, RatePct: character.TtsConfig?.EdgeRatePct ?? 0)
+            : SettingsVM.GetVoiceProsodyOverride(character.Id);
 
         _djService.Initialize(new DJProfile
         {
@@ -1553,7 +1558,9 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             TtsEnabled = SettingsVM.TtsEnabled,
             SystemPrompt = personality,
             Language = SettingsVM.SelectedLanguage,
-            TtsConfig = character.IsCustom ? character.TtsConfig?.Clone() : null
+            TtsConfig = character.IsCustom ? character.TtsConfig?.Clone() : null,
+            EdgePitchHz = CharacterTtsConfig.ClampEdgePitch(prosody.PitchHz),
+            EdgeRatePct = CharacterTtsConfig.ClampEdgeRate(prosody.RatePct)
         });
 
         Log.Information("Switched to character: {Name} (voice: {Voice})", character.DisplayName, voiceId);

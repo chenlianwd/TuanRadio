@@ -386,6 +386,8 @@ public sealed class CustomCharacterStore : ICustomCharacterStore
                 PromptLang = string.IsNullOrWhiteSpace(dto.TtsConfig.PromptLang) ? "zh" : dto.TtsConfig.PromptLang.Trim(),
                 TextLang = string.IsNullOrWhiteSpace(dto.TtsConfig.TextLang) ? "auto" : dto.TtsConfig.TextLang.Trim(),
                 Speed = Math.Clamp(dto.TtsConfig.Speed <= 0 ? 1.0 : dto.TtsConfig.Speed, 0.5, 2.0),
+                EdgePitchHz = CharacterTtsConfig.ClampEdgePitch(dto.TtsConfig.EdgePitchHz),
+                EdgeRatePct = CharacterTtsConfig.ClampEdgeRate(dto.TtsConfig.EdgeRatePct),
                 ApiKeySlot = string.IsNullOrWhiteSpace(dto.TtsConfig.ApiKeySlot)
                     ? GetTtsApiKeySlot(id)
                     : dto.TtsConfig.ApiKeySlot.Trim()
@@ -437,6 +439,8 @@ public sealed class CustomCharacterStore : ICustomCharacterStore
                 PromptLang = string.IsNullOrWhiteSpace(tts.PromptLang) ? "zh" : tts.PromptLang.Trim(),
                 TextLang = string.IsNullOrWhiteSpace(tts.TextLang) ? "auto" : tts.TextLang.Trim(),
                 Speed = Math.Clamp(tts.Speed <= 0 ? 1.0 : tts.Speed, 0.5, 2.0),
+                EdgePitchHz = CharacterTtsConfig.ClampEdgePitch(tts.EdgePitchHz),
+                EdgeRatePct = CharacterTtsConfig.ClampEdgeRate(tts.EdgeRatePct),
                 ApiKeySlot = string.IsNullOrWhiteSpace(tts.ApiKeySlot) ? GetTtsApiKeySlot(id) : tts.ApiKeySlot.Trim()
             }
         };
@@ -489,6 +493,8 @@ public sealed class CustomCharacterStore : ICustomCharacterStore
         public string PromptLang { get; set; } = "zh";
         public string TextLang { get; set; } = "auto";
         public double Speed { get; set; } = 1.0;
+        public int EdgePitchHz { get; set; }
+        public int EdgeRatePct { get; set; }
         public string ApiKeySlot { get; set; } = string.Empty;
     }
 }

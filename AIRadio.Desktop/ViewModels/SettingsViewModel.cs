@@ -259,6 +259,8 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
 
     // Per-character overrides: character id → (voiceId, personalityPrompt)
     private readonly Dictionary<string, (string VoiceId, string Personality)> _overrides = new();
+    // Per-character built-in Edge prosody overrides: character id → (pitchHz, ratePct)
+    private readonly Dictionary<string, (int PitchHz, int RatePct)> _voiceProsodyOverrides = new(StringComparer.OrdinalIgnoreCase);
 
     [Reactive] public partial string ApiKey { get; set; } = string.Empty;
     [Reactive] public partial string SelectedProvider { get; set; } = "openai";
@@ -1063,6 +1065,16 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
             new() { Id = "female-shaonv", DisplayName = AppLanguage.T("少女音", "Girl voice") },
             new() { Id = "female-yujie", DisplayName = AppLanguage.T("知性女声", "Refined female") },
             new() { Id = "female-chengshu", DisplayName = AppLanguage.T("成熟女声", "Grown female") },
+            new() { Id = "zh-CN-YunxiaNeural", DisplayName = AppLanguage.T("少年男声（云夏）", "Youthful male (Yunxia)") },
+            new() { Id = "zh-CN-liaoning-XiaobeiNeural", DisplayName = AppLanguage.T("东北女声（晓北）", "Northeastern female (Xiaobei)") },
+            new() { Id = "zh-CN-shaanxi-XiaoniNeural", DisplayName = AppLanguage.T("陕西女声（晓妮）", "Shaanxi female (Xiaoni)") },
+            new() { Id = "zh-TW-HsiaoChenNeural", DisplayName = AppLanguage.T("台湾女声（晓臻）", "Taiwan female (HsiaoChen)") },
+            new() { Id = "zh-TW-YunJheNeural", DisplayName = AppLanguage.T("台湾男声（云哲）", "Taiwan male (YunJhe)") },
+            new() { Id = "zh-HK-HiuGaaiNeural", DisplayName = AppLanguage.T("粤语女声（晓佳）", "Cantonese female (HiuGaai)") },
+            new() { Id = "zh-HK-WanLungNeural", DisplayName = AppLanguage.T("粤语男声（云龙）", "Cantonese male (WanLung)") },
+            new() { Id = "en-US-AriaNeural", DisplayName = AppLanguage.T("英语女声（Aria）", "English female (Aria)") },
+            new() { Id = "en-US-GuyNeural", DisplayName = AppLanguage.T("英语男声（Guy）", "English male (Guy)") },
+            new() { Id = "ja-JP-NanamiNeural", DisplayName = AppLanguage.T("日语女声（Nanami）", "Japanese female (Nanami)") },
         };
         if (voiceId != null)
             CharacterVoice = Voices.FirstOrDefault(v => v.Id == voiceId) ?? Voices[0];
@@ -1524,6 +1536,17 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                         var voiceId = prop.Value.TryGetProperty("voice_id", out var v) ? v.GetString() ?? "" : "";
                         var personality = prop.Value.TryGetProperty("personality", out var p) ? p.GetString() ?? "" : "";
                         _overrides[prop.Name] = (voiceId, CharacterProfile.LocalizeBuiltInPersonality(personality));
+
+                        var pitch = prop.Value.TryGetProperty("edge_pitch_hz", out var ep) && ep.TryGetInt32(out var epVal)
+                            ? CharacterTtsConfig.ClampEdgePitch(epVal)
+                            : 0;
+                        var rate = prop.Value.TryGetProperty("edge_rate_pct", out var er) && er.TryGetInt32(out var erVal)
+                            ? CharacterTtsConfig.ClampEdgeRate(erVal)
+                            : 0;
+                        if (pitch != 0 || rate != 0)
+                            _voiceProsodyOverrides[prop.Name] = (pitch, rate);
+                        else
+                            _voiceProsodyOverrides.Remove(prop.Name);
                     }
                 }
             }
@@ -1827,6 +1850,15 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
     public (string VoiceId, string Personality)? GetOverride(string characterId)
     {
         return _overrides.TryGetValue(characterId, out var ov) ? ov : null;
+    }
+
+    public (int PitchHz, int RatePct) GetVoiceProsodyOverride(string characterId)
+    {
+        if (string.IsNullOrWhiteSpace(characterId))
+            return (0, 0);
+        return _voiceProsodyOverrides.TryGetValue(characterId, out var prosody)
+            ? prosody
+            : (0, 0);
     }
 
     private async Task ConnectOpenSubsonicAsync()
@@ -2784,7 +2816,14 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
             fallbackToEdge = ExternalTtsFallbackToEdge,
             overrides = _overrides
                 .OrderBy(kv => kv.Key)
-                .Select(kv => new { id = kv.Key, kv.Value.VoiceId, kv.Value.Personality }),
+                .Select(kv => new
+                {
+                    id = kv.Key,
+                    kv.Value.VoiceId,
+                    kv.Value.Personality,
+                    pitch = GetVoiceProsodyOverride(kv.Key).PitchHz,
+                    rate = GetVoiceProsodyOverride(kv.Key).RatePct
+                }),
             custom = Characters
                 .Where(c => c.IsCustom)
                 .OrderBy(c => c.Id)
@@ -2808,7 +2847,9 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                     promptText = c.TtsConfig?.PromptText ?? "",
                     promptLang = c.TtsConfig?.PromptLang ?? "zh",
                     textLang = c.TtsConfig?.TextLang ?? "auto",
-                    speed = c.TtsConfig?.Speed ?? 1.0
+                    speed = c.TtsConfig?.Speed ?? 1.0,
+                    edgePitchHz = c.TtsConfig?.EdgePitchHz ?? 0,
+                    edgeRatePct = c.TtsConfig?.EdgeRatePct ?? 0
                 })
         });
 
@@ -3013,6 +3054,18 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
             {
                 audio = await router.SynthesizeAsync(BuildDraftPreviewRequest(customChar, voice), cts.Token);
             }
+            else if (CharacterEdgePitchHz != 0 || CharacterEdgeRatePct != 0)
+            {
+                audio = await _tts.SynthesizeAsync(new TtsSynthesisRequest
+                {
+                    Text = GetVoicePreviewText(voice.Id),
+                    VoiceId = voice.Id,
+                    Emotion = "neutral",
+                    IsSleepMode = false,
+                    EdgePitchHz = CharacterTtsConfig.ClampEdgePitch(CharacterEdgePitchHz),
+                    EdgeRatePct = CharacterTtsConfig.ClampEdgeRate(CharacterEdgeRatePct)
+                }, cts.Token);
+            }
             else
             {
                 audio = await _tts.SynthesizeAsync(GetVoicePreviewText(voice.Id), voice.Id, "neutral", cts.Token);
@@ -3100,6 +3153,33 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         "male-qn-badao" => AppLanguage.T(
             "别换台，这个频道我说了算。我是你的电台 DJ，现在，听我的。",
             "Don't touch that dial — this channel plays by my rules. I'm your radio DJ. Now, listen."),
+        "zh-CN-YunxiaNeural" => AppLanguage.T(
+            "哈喽！我是活力满满的少年电台 DJ，挑一首好歌，咱们这就出发吧！",
+            "Hey! I'm your upbeat young radio DJ — let's queue up a great track and roll!"),
+        "zh-CN-liaoning-XiaobeiNeural" => AppLanguage.T(
+            "哎呀来啦！我是你的东北电台 DJ，啥烦心事儿都先放放，咱边听歌边唠嗑！",
+            "Hey there! I'm your warm Northeastern radio DJ — put your worries aside and enjoy the music!"),
+        "zh-CN-shaanxi-XiaoniNeural" => AppLanguage.T(
+            "你好呀！我是爽朗的电台 DJ，好歌已经备齐了，舒舒服服听起来吧。",
+            "Hello! I'm your cheerful radio DJ — the playlist is ready, sit back and tune in."),
+        "zh-TW-HsiaoChenNeural" => AppLanguage.T(
+            "哈囉，歡迎收聽！我是你的電台 DJ，讓溫柔的旋律陪你度過這段時光。",
+            "Hello and welcome! I'm your radio DJ, bringing gentle melodies to keep you company."),
+        "zh-TW-YunJheNeural" => AppLanguage.T(
+            "你好，歡迎回到這個頻道。我是你的電台 DJ，接下來放一首輕鬆的好歌給你。",
+            "Hello, welcome back to the station. I'm your radio DJ — next up is an easygoing favorite."),
+        "zh-HK-HiuGaaiNeural" => AppLanguage.T(
+            "哈囉，歡迎收聽！我係你嘅電台 DJ，放鬆心情，一齊聽首靚歌啦。",
+            "Hello and welcome! I'm your Cantonese radio DJ — relax and enjoy a lovely song together."),
+        "zh-HK-WanLungNeural" => AppLanguage.T(
+            "你好，歡迎返到呢個頻道。我係你嘅電台 DJ，而家同你分享下一首好歌。",
+            "Hello, welcome back. I'm your Cantonese radio DJ, sharing the next great track with you."),
+        "en-US-AriaNeural" =>
+            "Hey there! I'm Aria, your radio DJ — sit back, relax, and enjoy the music on air.",
+        "en-US-GuyNeural" =>
+            "Welcome to the station. I'm Guy, your radio DJ, spinning handpicked tracks just for you.",
+        "ja-JP-NanamiNeural" =>
+            "こんにちは、ラジオDJのナナミです。素敵な音楽と一緒に、心地よい時間を過ごしましょう。",
         _ => AppLanguage.T(
             "你好，我是你的电台 DJ，很高兴在这里遇见你。",
             "Hi, I'm your radio DJ — great to have you here."),
@@ -3584,6 +3664,8 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
             var committedCharacter = persistLlmFields ? SelectedCharacter : null;
             var committedVoice = persistLlmFields ? CharacterVoice : null;
             var committedPersonality = persistLlmFields ? CharacterPersonality : string.Empty;
+            var committedEdgePitchHz = persistLlmFields ? CharacterTtsConfig.ClampEdgePitch(CharacterEdgePitchHz) : 0;
+            var committedEdgeRatePct = persistLlmFields ? CharacterTtsConfig.ClampEdgeRate(CharacterEdgeRatePct) : 0;
 
             string providerToWrite, baseUrlToWrite, modelToWrite, activePresetToWrite;
             Dictionary<string, object>? profilesToWrite;
@@ -3690,13 +3772,33 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
             var selectedCharacterIdToWrite = NormalizeCharacterIdForInstance(
                 committedCharacter != null ? committedCharacter.Id : SelectedCharacterId);
             var overridesSnapshot = new Dictionary<string, (string VoiceId, string Personality)>(_overrides);
+            var prosodySnapshot = new Dictionary<string, (int PitchHz, int RatePct)>(_voiceProsodyOverrides, StringComparer.OrdinalIgnoreCase);
             if (committedCharacter != null && !committedCharacter.IsCustom && committedVoice != null)
+            {
                 overridesSnapshot[committedCharacter.Id] = (committedVoice.Id, committedPersonality);
+                if (committedEdgePitchHz != 0 || committedEdgeRatePct != 0)
+                    prosodySnapshot[committedCharacter.Id] = (committedEdgePitchHz, committedEdgeRatePct);
+                else
+                    prosodySnapshot.Remove(committedCharacter.Id);
+            }
 
             var overridesJson = new Dictionary<string, object>();
             foreach (var kv in overridesSnapshot)
             {
-                overridesJson[kv.Key] = new { voice_id = kv.Value.VoiceId, personality = kv.Value.Personality };
+                if (prosodySnapshot.TryGetValue(kv.Key, out var pr) && (pr.PitchHz != 0 || pr.RatePct != 0))
+                {
+                    overridesJson[kv.Key] = new
+                    {
+                        voice_id = kv.Value.VoiceId,
+                        personality = kv.Value.Personality,
+                        edge_pitch_hz = pr.PitchHz,
+                        edge_rate_pct = pr.RatePct
+                    };
+                }
+                else
+                {
+                    overridesJson[kv.Key] = new { voice_id = kv.Value.VoiceId, personality = kv.Value.Personality };
+                }
             }
 
             if (int.TryParse(WebRemotePortText?.Trim(), out var parsedPort) && parsedPort >= 1024 && parsedPort <= 65535)
@@ -3802,7 +3904,13 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                 selectedCharacterChanged = !string.Equals(SelectedCharacterId, selectedCharacterIdToWrite, StringComparison.OrdinalIgnoreCase);
                 SelectedCharacterId = selectedCharacterIdToWrite;
                 if (!committedCharacter.IsCustom && committedVoice != null)
+                {
                     _overrides[committedCharacter.Id] = (committedVoice.Id, committedPersonality);
+                    if (committedEdgePitchHz != 0 || committedEdgeRatePct != 0)
+                        _voiceProsodyOverrides[committedCharacter.Id] = (committedEdgePitchHz, committedEdgeRatePct);
+                    else
+                        _voiceProsodyOverrides.Remove(committedCharacter.Id);
+                }
             }
 
             // 角色相关设置（显式切换主播/语言/TTS/覆盖项）未变化时不触发 CharacterSettingsChanged：

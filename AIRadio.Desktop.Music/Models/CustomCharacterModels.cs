@@ -71,6 +71,11 @@ public class CharacterAvatarConfig
 /// </summary>
 public class CharacterTtsConfig
 {
+    public const int MinEdgePitchHz = -10;
+    public const int MaxEdgePitchHz = 10;
+    public const int MinEdgeRatePct = -25;
+    public const int MaxEdgeRatePct = 25;
+
     public string Engine { get; set; } = TtsEngineKinds.Edge;
     public string BaseUrl { get; set; } = string.Empty;
     public string Model { get; set; } = string.Empty;
@@ -83,8 +88,15 @@ public class CharacterTtsConfig
     public string PromptLang { get; set; } = "zh";
     public string TextLang { get; set; } = "auto";
     public double Speed { get; set; } = 1.0;
+    /// <summary>Edge TTS 主播音调微调（Hz，范围 -10 到 +10，0 为默认）。</summary>
+    public int EdgePitchHz { get; set; }
+    /// <summary>Edge TTS 主播语速微调（%，范围 -25 到 +25，0 为默认）。</summary>
+    public int EdgeRatePct { get; set; }
     /// <summary>ISecureStorage 密钥槽位名（例如 tts_char_custom_xxx），绝不存明文密钥。</summary>
     public string ApiKeySlot { get; set; } = string.Empty;
+
+    public static int ClampEdgePitch(int value) => Math.Clamp(value, MinEdgePitchHz, MaxEdgePitchHz);
+    public static int ClampEdgeRate(int value) => Math.Clamp(value, MinEdgeRatePct, MaxEdgeRatePct);
 
     public CharacterTtsConfig Clone() => new()
     {
@@ -97,6 +109,8 @@ public class CharacterTtsConfig
         PromptLang = string.IsNullOrWhiteSpace(PromptLang) ? "zh" : PromptLang,
         TextLang = string.IsNullOrWhiteSpace(TextLang) ? "auto" : TextLang,
         Speed = Math.Clamp(Speed <= 0 ? 1.0 : Speed, 0.5, 2.0),
+        EdgePitchHz = ClampEdgePitch(EdgePitchHz),
+        EdgeRatePct = ClampEdgeRate(EdgeRatePct),
         ApiKeySlot = ApiKeySlot
     };
 }
@@ -110,6 +124,10 @@ public sealed class TtsSynthesisRequest
     public string VoiceId { get; init; } = string.Empty;
     public string Emotion { get; init; } = "neutral";
     public bool IsSleepMode { get; init; }
+    /// <summary>Edge TTS 音调微调（Hz，0 为不调整）。</summary>
+    public int EdgePitchHz { get; init; }
+    /// <summary>Edge TTS 语速微调（%，0 为不调整）。</summary>
+    public int EdgeRatePct { get; init; }
     public CharacterTtsConfig? CustomTts { get; init; }
     /// <summary>试听未保存草稿时的临时 API Key（仅内存透传，不落盘不入日志）。</summary>
     public string? ApiKeyOverride { get; init; }

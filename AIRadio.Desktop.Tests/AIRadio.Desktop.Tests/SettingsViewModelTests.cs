@@ -225,9 +225,57 @@ public class SettingsViewModelTests
     {
         var vm = new SettingsViewModel(_mockLlm.Object, _mockStorage.Object, CreateTempSettingsFile());
 
-        Assert.Equal(6, vm.Voices.Count);
+        Assert.Equal(16, vm.Voices.Count);
         Assert.Contains(vm.Voices, v => v.Id == "male-qn-qingse");
         Assert.Contains(vm.Voices, v => v.Id == "female-shaonv");
+        Assert.Contains(vm.Voices, v => v.Id == "zh-CN-YunxiaNeural");
+        Assert.Contains(vm.Voices, v => v.Id == "zh-CN-liaoning-XiaobeiNeural");
+        Assert.Contains(vm.Voices, v => v.Id == "zh-TW-HsiaoChenNeural");
+        Assert.Contains(vm.Voices, v => v.Id == "zh-HK-HiuGaaiNeural");
+        Assert.Contains(vm.Voices, v => v.Id == "en-US-AriaNeural");
+        Assert.Contains(vm.Voices, v => v.Id == "ja-JP-NanamiNeural");
+    }
+
+    [Fact]
+    public async Task BuiltInCharacter_EdgeProsody_PersistsAndReloadsCleanly()
+    {
+        var settingsFile = CreateTempSettingsFile();
+        try
+        {
+            using (var vm = new SettingsViewModel(_mockLlm.Object, _mockStorage.Object, settingsFile))
+            {
+                await vm.LoadAsync();
+                vm.SelectedCharacter = vm.Characters.First(c => c.Id == "haru");
+                vm.CharacterVoice = vm.Voices.First(v => v.Id == "zh-TW-HsiaoChenNeural");
+                vm.CharacterEdgePitchHz = 4;
+                vm.CharacterEdgeRatePct = -10;
+                Assert.True(vm.HasCustomEdgeProsody);
+
+                await vm.SaveCommand.Execute().FirstAsync();
+                Assert.Equal((4, -10), vm.GetVoiceProsodyOverride("haru"));
+            }
+
+            using (var reloaded = new SettingsViewModel(_mockLlm.Object, _mockStorage.Object, settingsFile))
+            {
+                await reloaded.LoadAsync();
+                Assert.Equal((4, -10), reloaded.GetVoiceProsodyOverride("haru"));
+                reloaded.SelectedCharacter = reloaded.Characters.First(c => c.Id == "haru");
+                Assert.Equal("zh-TW-HsiaoChenNeural", reloaded.CharacterVoice?.Id);
+                Assert.Equal(4, reloaded.CharacterEdgePitchHz);
+                Assert.Equal(-10, reloaded.CharacterEdgeRatePct);
+
+                reloaded.ResetEdgeProsody();
+                Assert.Equal(0, reloaded.CharacterEdgePitchHz);
+                Assert.Equal(0, reloaded.CharacterEdgeRatePct);
+                Assert.False(reloaded.HasCustomEdgeProsody);
+                await reloaded.SaveCommand.Execute().FirstAsync();
+                Assert.Equal((0, 0), reloaded.GetVoiceProsodyOverride("haru"));
+            }
+        }
+        finally
+        {
+            if (File.Exists(settingsFile)) File.Delete(settingsFile);
+        }
     }
 
     [Fact]

@@ -1518,6 +1518,10 @@ Requirements:
                 routerService.IsSleepMode = isSleep;
 
             var speechText = StripControlTags(text);
+            var edgePitchHz = CharacterTtsConfig.ClampEdgePitch(
+                _profile.EdgePitchHz != 0 ? _profile.EdgePitchHz : (_profile.TtsConfig?.EdgePitchHz ?? 0));
+            var edgeRatePct = CharacterTtsConfig.ClampEdgeRate(
+                _profile.EdgeRatePct != 0 ? _profile.EdgeRatePct : (_profile.TtsConfig?.EdgeRatePct ?? 0));
             if (_tts is TtsRouterService router)
             {
                 return await router.SynthesizeAsync(new TtsSynthesisRequest
@@ -1526,17 +1530,23 @@ Requirements:
                     VoiceId = _profile.VoiceId,
                     Emotion = _currentEmotion,
                     IsSleepMode = isSleep,
+                    EdgePitchHz = edgePitchHz,
+                    EdgeRatePct = edgeRatePct,
                     CustomTts = _profile.TtsConfig,
                     AllowFallbackToEdge = true
                 }, cancellationToken);
             }
 
             return _tts is EdgeTtsService edgeTts
-                ? await edgeTts.SynthesizeAsync(
-                    speechText,
-                    _profile.VoiceId,
-                    _currentEmotion,
-                    cancellationToken)
+                ? await edgeTts.SynthesizeAsync(new TtsSynthesisRequest
+                {
+                    Text = speechText,
+                    VoiceId = _profile.VoiceId,
+                    Emotion = _currentEmotion,
+                    IsSleepMode = isSleep,
+                    EdgePitchHz = edgePitchHz,
+                    EdgeRatePct = edgeRatePct
+                }, cancellationToken)
                 : await _tts.SynthesizeAsync(speechText, _profile.VoiceId, _currentEmotion)
                     .WaitAsync(cancellationToken);
         }

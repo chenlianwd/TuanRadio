@@ -76,10 +76,35 @@ public class EdgeTtsService : ITtsService, IDisposable
     public Task<byte[]> SynthesizeAsync(string text, string voiceId, string emotion = "neutral")
         => SynthesizeAsync(text, voiceId, emotion, CancellationToken.None);
 
-    public async Task<byte[]> SynthesizeAsync(
+    public Task<byte[]> SynthesizeAsync(
         string text,
         string voiceId,
         string emotion,
+        CancellationToken cancellationToken)
+        => SynthesizeCoreAsync(text, voiceId, emotion, 0, 0, IsSleepMode, cancellationToken);
+
+    public Task<byte[]> SynthesizeAsync(TtsSynthesisRequest request, CancellationToken cancellationToken = default)
+    {
+        if (request == null)
+            return Task.FromResult(Array.Empty<byte>());
+
+        return SynthesizeCoreAsync(
+            request.Text,
+            request.VoiceId,
+            request.Emotion,
+            CharacterTtsConfig.ClampEdgePitch(request.EdgePitchHz),
+            CharacterTtsConfig.ClampEdgeRate(request.EdgeRatePct),
+            request.IsSleepMode,
+            cancellationToken);
+    }
+
+    private async Task<byte[]> SynthesizeCoreAsync(
+        string text,
+        string voiceId,
+        string emotion,
+        int userPitchHz,
+        int userRatePct,
+        bool isSleepMode,
         CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(text) || Volatile.Read(ref _disposed) != 0)
@@ -95,7 +120,7 @@ public class EdgeTtsService : ITtsService, IDisposable
 
         try
         {
-            var audio = await SynthesizeViaWebSocketAsync(text, voice, emotion, voiceId, linkedCts.Token);
+            var audio = await SynthesizeViaWebSocketAsync(text, voice, emotion, voiceId, userPitchHz, userRatePct, isSleepMode, linkedCts.Token);
             // 空音频说明本次合成没有产出任何数据，按失败处理走重试，避免"合成成功但无声"
             if (audio.Length > 0)
                 return audio;
@@ -112,7 +137,7 @@ public class EdgeTtsService : ITtsService, IDisposable
             Log.Warning(firstAttempt, "Edge TTS first attempt failed for voice {Voice}, retrying with fresh connection", voice);
             try
             {
-                var audio = await SynthesizeViaWebSocketAsync(text, voice, emotion, voiceId, linkedCts.Token);
+                var audio = await SynthesizeViaWebSocketAsync(text, voice, emotion, voiceId, userPitchHz, userRatePct, isSleepMode, linkedCts.Token);
                 if (audio.Length > 0)
                     return audio;
                 throw new InvalidOperationException("Edge TTS returned empty audio after retry");
@@ -221,6 +246,9 @@ public class EdgeTtsService : ITtsService, IDisposable
         string voice,
         string emotion,
         string? sourceVoiceId,
+        int userPitchHz,
+        int userRatePct,
+        bool isSleepMode,
         CancellationToken cancellationToken)
     {
         await _wsLock.WaitAsync(cancellationToken);
@@ -235,7 +263,7 @@ public class EdgeTtsService : ITtsService, IDisposable
             await SendWebSocketMessageAsync(ws, configMsg, timeoutCts.Token);
 
             // Send SSML
-            var ssml = BuildSsml(text, voice, emotion, sourceVoiceId, IsSleepMode);
+            var ssml = BuildSsml(text, voice, emotion, sourceVoiceId, isSleepMode, userPitchHz, userRatePct);
             var ssmlMsg = BuildSsmlMessage(ssml);
             await SendWebSocketMessageAsync(ws, ssmlMsg, timeoutCts.Token);
 
@@ -332,24 +360,38 @@ public class EdgeTtsService : ITtsService, IDisposable
         return $"X-Timestamp:{timestamp}\r\nContent-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n{json}";
     }
 
-    internal static string BuildSsml(string text, string voice, string? emotion = null, string? sourceVoiceId = null, bool isSleepMode = false)
+    internal static string BuildSsml(
+        string text,
+        string voice,
+        string? emotion = null,
+        string? sourceVoiceId = null,
+        bool isSleepMode = false,
+        int userPitchHz = 0,
+        int userRatePct = 0)
     {
         // Escape XML special characters
         var escaped = EscapeXml(text);
         // voice 名进入单引号属性：与正文一致转义，防含引号/尖括号的值破坏 SSML 结构
         var voiceAttr = EscapeXml(voice);
 
-        // 情绪与音色基线按数值叠加后格式化，避免解析拼合已格式化的字符串
+        // 情绪、音色基线与用户微调按数值叠加后格式化，避免解析拼合已格式化的字符串
         var (pitchHz, ratePct, volumePct) = ResolveEmotionProsody(emotion);
         var (basePitchHz, baseRatePct) = ResolveVoiceBaseline(sourceVoiceId);
+        var clampedUserPitch = CharacterTtsConfig.ClampEdgePitch(userPitchHz);
+        var clampedUserRate = CharacterTtsConfig.ClampEdgeRate(userRatePct);
 
         // 伴眠模式韵律微调叠加：耳畔轻语（-1Hz, -6%, -5%）
         var sleepPitchDelta = isSleepMode ? -1 : 0;
         var sleepRateDelta = isSleepMode ? -6 : 0;
         var sleepVolumeDelta = isSleepMode ? -5 : 0;
 
-        var finalPitch = Math.Clamp(basePitchHz + pitchHz + sleepPitchDelta, -10, 15);
-        var finalRate = Math.Clamp(baseRatePct + ratePct + sleepRateDelta, -25, 30);
+        var minPitch = clampedUserPitch == 0 ? -10 : -15;
+        var maxPitch = clampedUserPitch == 0 ? 15 : 20;
+        var minRate = clampedUserRate == 0 ? -25 : -35;
+        var maxRate = clampedUserRate == 0 ? 30 : 40;
+
+        var finalPitch = Math.Clamp(basePitchHz + pitchHz + clampedUserPitch + sleepPitchDelta, minPitch, maxPitch);
+        var finalRate = Math.Clamp(baseRatePct + ratePct + clampedUserRate + sleepRateDelta, minRate, maxRate);
         var finalVolume = Math.Clamp(volumePct + sleepVolumeDelta, -20, 10);
 
         // xml:lang 跟随音色 locale（如 en-US-AriaNeural → en-US），英文音色不再声明成 zh-CN

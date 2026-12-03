@@ -410,6 +410,10 @@ public class DJProfile
     public string Language { get; set; } = "zh";
     /// <summary>可选的主播专属外部 TTS 配置；为空或 Engine=="edge" 时走默认 Edge TTS。</summary>
     public CharacterTtsConfig? TtsConfig { get; set; }
+    /// <summary>Edge TTS 主播音调微调（Hz，范围 -10 到 +10）。</summary>
+    public int EdgePitchHz { get; set; }
+    /// <summary>Edge TTS 主播语速微调（%，范围 -25 到 +25）。</summary>
+    public int EdgeRatePct { get; set; }
 }
 
 public class DJScript

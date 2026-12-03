@@ -73,6 +73,61 @@ public class SettingsVoicePreviewTests
     }
 
     [Fact]
+    public void PreviewTexts_ExpandedVoices_DistinctAndTimeNeutral()
+    {
+        string[] voiceIds =
+        {
+            "zh-CN-YunxiaNeural",
+            "zh-CN-liaoning-XiaobeiNeural",
+            "zh-CN-shaanxi-XiaoniNeural",
+            "zh-TW-HsiaoChenNeural",
+            "zh-TW-YunJheNeural",
+            "zh-HK-HiuGaaiNeural",
+            "zh-HK-WanLungNeural",
+            "en-US-AriaNeural",
+            "en-US-GuyNeural",
+            "ja-JP-NanamiNeural"
+        };
+
+        var texts = voiceIds
+            .Select(SettingsViewModel.GetVoicePreviewText)
+            .Append(SettingsViewModel.GetVoicePreviewText("unknown-voice"))
+            .ToArray();
+        Assert.All(texts, t => Assert.False(string.IsNullOrWhiteSpace(t)));
+        Assert.Equal(texts.Length, texts.Distinct().Count());
+        Assert.All(texts, t =>
+        {
+            Assert.DoesNotContain("今晚", t, StringComparison.Ordinal);
+            Assert.DoesNotContain("tonight", t, StringComparison.OrdinalIgnoreCase);
+        });
+    }
+
+    [Fact]
+    public async Task PreviewVoice_WithCustomEdgeProsody_ForwardsPitchAndRate()
+    {
+        TtsSynthesisRequest? captured = null;
+        var mockTts = new Mock<ITtsService>();
+        var mockAudio = CreateAudioMock();
+        var audio = new byte[] { 9, 8, 7 };
+        mockTts.Setup(x => x.SynthesizeAsync(It.IsAny<TtsSynthesisRequest>(), It.IsAny<CancellationToken>()))
+            .Callback<TtsSynthesisRequest, CancellationToken>((req, _) => captured = req)
+            .ReturnsAsync(audio);
+
+        using var vm = CreateViewModel(mockTts.Object, mockAudio.Object);
+        vm.CharacterVoice = vm.Voices.First(v => v.Id == "zh-TW-HsiaoChenNeural");
+        vm.CharacterEdgePitchHz = -3;
+        vm.CharacterEdgeRatePct = 15;
+
+        await vm.PreviewVoiceCommand.Execute().FirstAsync();
+
+        Assert.NotNull(captured);
+        Assert.Equal("zh-TW-HsiaoChenNeural", captured!.VoiceId);
+        Assert.Equal(-3, captured.EdgePitchHz);
+        Assert.Equal(15, captured.EdgeRatePct);
+        mockAudio.Verify(x => x.PlayTtsAudio(audio), Times.Once);
+    }
+
+    [Fact]
     public async Task PreviewVoice_SynthesizesSelectedStyle_ThroughProductionChain()
     {
         var mockTts = new Mock<ITtsService>();

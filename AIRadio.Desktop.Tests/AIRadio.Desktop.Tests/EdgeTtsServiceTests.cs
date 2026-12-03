@@ -111,6 +111,41 @@ public class EdgeTtsServiceTests
     }
 
     [Fact]
+    public void BuildSsml_UserPitchAndRate_StacksWithBaselineEmotionAndSleep()
+    {
+        // 基线（-3Hz, -8%）+ 情绪 happy（+2Hz, +8%）+ 用户微调（+5Hz, +10%）+ 伴眠（-1Hz, -6%）
+        // = (+3Hz, +4%)
+        var ssml = EdgeTtsService.BuildSsml(
+            "测试",
+            "zh-CN-XiaoxiaoNeural",
+            emotion: "happy",
+            sourceVoiceId: "female-yujie",
+            isSleepMode: true,
+            userPitchHz: 5,
+            userRatePct: 10);
+
+        Assert.Contains("pitch='+3Hz'", ssml);
+        Assert.Contains("rate='+4%'", ssml);
+    }
+
+    [Theory]
+    [InlineData("zh-CN-YunxiaNeural", "zh-CN-YunxiaNeural", "zh-CN")]
+    [InlineData("zh-CN-liaoning-XiaobeiNeural", "zh-CN-liaoning-XiaobeiNeural", "zh-CN")]
+    [InlineData("zh-CN-shaanxi-XiaoniNeural", "zh-CN-shaanxi-XiaoniNeural", "zh-CN")]
+    [InlineData("zh-TW-HsiaoChenNeural", "zh-TW-HsiaoChenNeural", "zh-TW")]
+    [InlineData("zh-HK-HiuGaaiNeural", "zh-HK-HiuGaaiNeural", "zh-HK")]
+    [InlineData("en-US-AriaNeural", "en-US-AriaNeural", "en-US")]
+    [InlineData("ja-JP-NanamiNeural", "ja-JP-NanamiNeural", "ja-JP")]
+    public void ResolveVoiceAndLocale_SupportsExpandedEdgeFreeVoices(
+        string voiceId,
+        string expectedVoice,
+        string expectedLocale)
+    {
+        Assert.Equal(expectedVoice, EdgeTtsService.ResolveVoice(voiceId));
+        Assert.Equal(expectedLocale, EdgeTtsService.ResolveLocale(expectedVoice));
+    }
+
+    [Fact]
     public void CharacterDefaults_DistinctVoiceOrBaselinePerHost()
     {
         // 免费池女声仅两条：晓晓被「少女音」与「知性女声」共用、晓伊归「成熟女声」，
