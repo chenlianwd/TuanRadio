@@ -947,6 +947,37 @@ public class CustomCharacterAndTtsTests
     }
 
     [Fact]
+    public async Task TtsRouterService_EmptyExternalAudio_ThrowsTypedEmptyAudioException()
+    {
+        var handler = new StubHttpHandler((_, _) =>
+        {
+            var resp = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(Array.Empty<byte>())
+            };
+            resp.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("audio/mpeg");
+            return Task.FromResult(resp);
+        });
+
+        using var http = new HttpClient(handler);
+        using var router = new TtsRouterService(http, new InMemorySecureStorage(), new StubTtsService(Array.Empty<byte>()));
+
+        // 不回退 Edge 时异常原样抛出：必须是专用类型，失败提示才能显示"语音服务没有返回音频"
+        // 而不是落入"AI 服务异常"兜底
+        var ex = await Assert.ThrowsAsync<TtsEmptyAudioException>(() => router.SynthesizeAsync(new TtsSynthesisRequest
+        {
+            Text = "你好",
+            AllowFallbackToEdge = false,
+            CustomTts = new CharacterTtsConfig
+            {
+                Engine = TtsEngineKinds.OpenAiCompatible,
+                BaseUrl = "https://example.com/v1"
+            }
+        }));
+        Assert.Equal(ApiFailureKind.InvalidResponse, ApiFailureInfo.FromException(ex).Kind);
+    }
+
+    [Fact]
     public async Task TtsRouterService_FishAudioModelHeader_SendsWhenConfiguredAndRejectsInvalidChars()
     {
         string? capturedModelHeader = null;

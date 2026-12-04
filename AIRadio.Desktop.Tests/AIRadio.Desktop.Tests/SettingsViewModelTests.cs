@@ -223,17 +223,116 @@ public class SettingsViewModelTests
     [Fact]
     public void Voices_ListContainsAllOptions()
     {
-        var vm = new SettingsViewModel(_mockLlm.Object, _mockStorage.Object, CreateTempSettingsFile());
+        var original = AppLanguage.Current;
+        var settingsFile = CreateTempSettingsFile();
+        try
+        {
+            using var vm = new SettingsViewModel(_mockLlm.Object, _mockStorage.Object, settingsFile);
 
-        Assert.Equal(16, vm.Voices.Count);
-        Assert.Contains(vm.Voices, v => v.Id == "male-qn-qingse");
-        Assert.Contains(vm.Voices, v => v.Id == "female-shaonv");
-        Assert.Contains(vm.Voices, v => v.Id == "zh-CN-YunxiaNeural");
-        Assert.Contains(vm.Voices, v => v.Id == "zh-CN-liaoning-XiaobeiNeural");
-        Assert.Contains(vm.Voices, v => v.Id == "zh-TW-HsiaoChenNeural");
-        Assert.Contains(vm.Voices, v => v.Id == "zh-HK-HiuGaaiNeural");
-        Assert.Contains(vm.Voices, v => v.Id == "en-US-AriaNeural");
-        Assert.Contains(vm.Voices, v => v.Id == "ja-JP-NanamiNeural");
+            // 中文界面（DJ 说中文）：不提供英语音色——实测英语音色念中文台词返回空音频
+            vm.SelectedLanguage = "zh";
+            Assert.Equal(13, vm.Voices.Count);
+            Assert.Contains(vm.Voices, v => v.Id == "male-qn-qingse");
+            Assert.Contains(vm.Voices, v => v.Id == "female-shaonv");
+            Assert.Contains(vm.Voices, v => v.Id == "zh-CN-YunxiaNeural");
+            Assert.Contains(vm.Voices, v => v.Id == "zh-CN-liaoning-XiaobeiNeural");
+            Assert.Contains(vm.Voices, v => v.Id == "zh-TW-HsiaoChenNeural");
+            Assert.Contains(vm.Voices, v => v.Id == "zh-HK-HiuGaaiNeural");
+            Assert.DoesNotContain(vm.Voices, v => v.Id.StartsWith("en-", StringComparison.Ordinal));
+
+            // 英文界面：英语音色可用；中文音色读英文台词可行故保留
+            vm.SelectedLanguage = "en";
+            Assert.Equal(15, vm.Voices.Count);
+            Assert.Contains(vm.Voices, v => v.Id == "en-US-AriaNeural");
+            Assert.Contains(vm.Voices, v => v.Id == "en-US-GuyNeural");
+            Assert.Contains(vm.Voices, v => v.Id == "female-shaonv");
+        }
+        finally
+        {
+            AppLanguage.Apply(original);
+            DeleteTempSettingsFiles(settingsFile);
+        }
+    }
+
+    [Theory]
+    [InlineData("female-shaonv", "zh", true)]
+    [InlineData("male-qn-qingse", "en", true)]
+    [InlineData("zh-HK-HiuGaaiNeural", "zh", true)]
+    [InlineData("zh-TW-HsiaoChenNeural", "en", true)]
+    [InlineData("en-US-AriaNeural", "zh", false)]
+    [InlineData("en-US-GuyNeural", "en", true)]
+    // DJ 只说中文或英文：其它语种的音色读不了台词，任何界面语言下都不用
+    [InlineData("ja-JP-NanamiNeural", "zh", false)]
+    [InlineData("ja-JP-NanamiNeural", "en", false)]
+    [InlineData(null, "zh", true)]
+    public void VoiceSupportedForLanguage_MatchesDjLanguage(string? voiceId, string language, bool expected)
+    {
+        Assert.Equal(expected, SettingsViewModel.VoiceSupportedForLanguage(voiceId, language));
+    }
+
+    // 编辑器选着英语音色时切回中文界面：选中项被过滤掉后应落到主播默认音色（与 DJ 实际
+    // 使用的一致），而不是列表第一项——否则界面显示一个音色、播出的是另一个，保存还会写错
+    [Fact]
+    public void VoicePicker_WhenLanguageFilterDropsSelection_FallsBackToHostDefaultVoice()
+    {
+        var original = AppLanguage.Current;
+        try
+        {
+            using var vm = new SettingsViewModel(_mockLlm.Object, _mockStorage.Object, CreateTempSettingsFile());
+            var lumen = vm.Characters.First(c => c.Id == "haru");
+            vm.SelectedLanguage = "en";
+            vm.SelectedCharacter = lumen;
+            vm.CharacterVoice = vm.Voices.First(v => v.Id == "en-US-AriaNeural");
+
+            vm.SelectedLanguage = "zh";
+
+            Assert.Equal(lumen.VoiceId, vm.CharacterVoice?.Id);
+        }
+        finally
+        {
+            AppLanguage.Apply(original);
+        }
+    }
+
+    [Fact]
+    public async Task ResolveEffectiveVoiceId_StaleEnglishVoiceUnderChineseUi_FallsBackLikeEditor()
+    {
+        var original = AppLanguage.Current;
+        var settingsFile = CreateTempSettingsFile();
+        try
+        {
+            using var vm = new SettingsViewModel(_mockLlm.Object, _mockStorage.Object, settingsFile);
+            await vm.LoadAsync();
+            vm.SelectedLanguage = "zh";
+
+            // 英文界面下保存过的英语音色（切换界面语言后仍在配置里）：内置主播回退到自己的默认音色
+            var lumen = vm.Characters.First(c => c.Id == "haru");
+            vm.SelectedCharacter = lumen;
+            vm.CharacterVoice = new VoiceOption { Id = "en-US-AriaNeural", DisplayName = "stale" };
+            await vm.SaveCommand.Execute().FirstAsync();
+            Assert.Equal("en-US-AriaNeural", vm.GetOverride("haru")?.VoiceId);
+            Assert.Equal(lumen.VoiceId, vm.ResolveEffectiveVoiceId(lumen));
+
+            // 自定义主播没有可退的默认音色：回退到首个可用音色
+            var custom = new CharacterProfile { Id = "custom_stale", IsCustom = true, VoiceId = "en-US-GuyNeural" };
+            Assert.Equal(vm.Voices[0].Id, vm.ResolveEffectiveVoiceId(custom));
+
+            // 切回英文界面后英语音色恢复可用
+            vm.SelectedLanguage = "en";
+            Assert.Equal("en-US-AriaNeural", vm.ResolveEffectiveVoiceId(lumen));
+            Assert.Equal("en-US-GuyNeural", vm.ResolveEffectiveVoiceId(custom));
+
+            // 日语音色已从列表移除：旧配置里残留的也不再交给 DJ
+            vm.CharacterVoice = new VoiceOption { Id = "ja-JP-NanamiNeural", DisplayName = "stale" };
+            await vm.SaveCommand.Execute().FirstAsync();
+            Assert.Equal("ja-JP-NanamiNeural", vm.GetOverride("haru")?.VoiceId);
+            Assert.Equal(lumen.VoiceId, vm.ResolveEffectiveVoiceId(lumen));
+        }
+        finally
+        {
+            AppLanguage.Apply(original);
+            DeleteTempSettingsFiles(settingsFile);
+        }
     }
 
     [Fact]

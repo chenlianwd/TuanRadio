@@ -1773,6 +1773,75 @@ public class MainWindowViewModelTests
         }
     }
 
+    // 英文界面下保存的英语音色，切回中文界面后不得再被 DJ 使用（实测英语音色念中文台词
+    // 返回空音频，DJ 整句不出声）：别的主播身上残留的英语音色在 DJ 重新初始化时回退到默认音色
+    [Fact]
+    public async Task SwitchCharacter_DropsStaleEnglishVoiceAfterSwitchingToChineseUi()
+    {
+        var originalScheduler = RxApp.MainThreadScheduler;
+        RxApp.MainThreadScheduler = CurrentThreadScheduler.Instance;
+        var originalLanguage = AppLanguage.Current;
+
+        var dir = Path.Combine(Path.GetTempPath(), $"airadio_stale_voice_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        var playlistFile = Path.Combine(dir, "playlist.json");
+        var settingsFile = Path.Combine(dir, "settings.json");
+
+        try
+        {
+            var playlist = new List<Track>();
+            var audio = CreateAudioMock(playlist, () => playlist.FirstOrDefault());
+            var dj = new Mock<IDJService>();
+            var profiles = new List<DJProfile>();
+            dj.Setup(x => x.Initialize(It.IsAny<DJProfile>())).Callback<DJProfile>(p => profiles.Add(p));
+            dj.Setup(x => x.GenerateSpeechAsync(It.IsAny<string>())).ReturnsAsync((byte[]?)null);
+
+            using (var vm = new MainWindowViewModel(
+                audio.Object,
+                dj.Object,
+                new Mock<ILLMService>().Object,
+                new Mock<ISecureStorage>().Object,
+                new Mock<IMusicSearchService>().Object,
+                new Mock<ISttService>().Object,
+                playlistFile,
+                settingsFile))
+            {
+                await vm.LoadLocalStateAsync();
+                var noir = vm.Characters.First(c => c.Id == "mao");
+                var lumen = vm.Characters.First(c => c.Id == "haru");
+                await vm.SelectCharacterCommand.Execute(noir).FirstAsync();
+                Assert.Equal(noir.VoiceId, profiles[^1].VoiceId);
+
+                // 英文界面：给当前主播 Noir 存英语音色，此语言下合法，DJ 照常使用
+                vm.SettingsVM.SelectedLanguage = "en";
+                vm.SettingsVM.CharacterVoice = vm.SettingsVM.Voices.First(v => v.Id == "en-US-AriaNeural");
+                await vm.SettingsVM.SaveCommand.Execute().FirstAsync();
+                Assert.Equal("en-US-AriaNeural", profiles[^1].VoiceId);
+
+                // 切回中文界面：语言切换会立刻重新初始化 DJ，残留的英语音色回退到主播默认音色
+                vm.SettingsVM.SelectedCharacter = lumen;
+                vm.SettingsVM.SelectedLanguage = "zh";
+                Assert.Equal("mao", profiles[^1].Id);
+                Assert.Equal(noir.VoiceId, profiles[^1].VoiceId);
+
+                // 随后显式保存：编辑目标是 Lumen，电台当前主播随之切到 Lumen；
+                // Noir 的英语音色原样留在配置里，再切回 Noir 时 DJ 仍然不用它
+                await vm.SettingsVM.SaveCommand.Execute().FirstAsync();
+                Assert.Equal("en-US-AriaNeural", vm.SettingsVM.GetOverride("mao")?.VoiceId);
+
+                await vm.SelectCharacterCommand.Execute(noir).FirstAsync();
+                Assert.Equal("mao", profiles[^1].Id);
+                Assert.Equal(noir.VoiceId, profiles[^1].VoiceId);
+            }
+        }
+        finally
+        {
+            AppLanguage.Apply(originalLanguage);
+            RxApp.MainThreadScheduler = originalScheduler;
+            try { if (Directory.Exists(dir)) Directory.Delete(dir, true); } catch { }
+        }
+    }
+
     [Fact]
     public void BuildFallbackWelcomeText_DiffersAcrossCharactersAndMatchesTimeOfDay()
     {

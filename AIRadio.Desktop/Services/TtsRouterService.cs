@@ -287,7 +287,7 @@ public sealed class TtsRouterService : ITtsService, IDisposable
 
         var audio = await ReadBoundedBytesAsync(response.Content, MaxAudioResponseBytes, timeoutCts.Token);
         if (audio.Length == 0)
-            throw new InvalidOperationException($"TTS {engine} returned empty audio.");
+            throw new TtsEmptyAudioException($"TTS {engine} returned empty audio.");
 
         return audio;
     }

@@ -124,7 +124,7 @@ public class EdgeTtsService : ITtsService, IDisposable
             // 空音频说明本次合成没有产出任何数据，按失败处理走重试，避免"合成成功但无声"
             if (audio.Length > 0)
                 return audio;
-            throw new InvalidOperationException("Edge TTS returned empty audio");
+            throw new TtsEmptyAudioException("Edge TTS returned empty audio");
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested || Volatile.Read(ref _disposed) != 0)
         {
@@ -140,7 +140,7 @@ public class EdgeTtsService : ITtsService, IDisposable
                 var audio = await SynthesizeViaWebSocketAsync(text, voice, emotion, voiceId, userPitchHz, userRatePct, isSleepMode, linkedCts.Token);
                 if (audio.Length > 0)
                     return audio;
-                throw new InvalidOperationException("Edge TTS returned empty audio after retry");
+                throw new TtsEmptyAudioException("Edge TTS returned empty audio after retry");
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested || Volatile.Read(ref _disposed) != 0)
             {

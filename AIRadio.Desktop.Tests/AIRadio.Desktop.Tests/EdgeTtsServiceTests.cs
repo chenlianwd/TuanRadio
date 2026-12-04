@@ -135,7 +135,6 @@ public class EdgeTtsServiceTests
     [InlineData("zh-TW-HsiaoChenNeural", "zh-TW-HsiaoChenNeural", "zh-TW")]
     [InlineData("zh-HK-HiuGaaiNeural", "zh-HK-HiuGaaiNeural", "zh-HK")]
     [InlineData("en-US-AriaNeural", "en-US-AriaNeural", "en-US")]
-    [InlineData("ja-JP-NanamiNeural", "ja-JP-NanamiNeural", "ja-JP")]
     public void ResolveVoiceAndLocale_SupportsExpandedEdgeFreeVoices(
         string voiceId,
         string expectedVoice,

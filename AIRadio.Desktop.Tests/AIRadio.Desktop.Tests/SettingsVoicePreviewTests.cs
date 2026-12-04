@@ -85,8 +85,7 @@ public class SettingsVoicePreviewTests
             "zh-HK-HiuGaaiNeural",
             "zh-HK-WanLungNeural",
             "en-US-AriaNeural",
-            "en-US-GuyNeural",
-            "ja-JP-NanamiNeural"
+            "en-US-GuyNeural"
         };
 
         var texts = voiceIds

@@ -87,6 +87,46 @@ public class ApiFailureInfoTests
         }
     }
 
+    // 合成请求被接受却没有产出声音：不得落入 Unknown 兜底显示"AI 服务异常"
+    [Fact]
+    public void FromException_TtsEmptyAudioException_ReturnsVoiceServiceFailure()
+    {
+        var original = AppLanguage.Current;
+        try
+        {
+            AppLanguage.Apply("zh");
+            var result = ApiFailureInfo.FromException(
+                new TtsEmptyAudioException("Edge TTS returned empty audio after retry"));
+
+            Assert.Equal(ApiFailureKind.InvalidResponse, result.Kind);
+            Assert.Equal("语音服务没有返回音频", result.Title);
+        }
+        finally
+        {
+            AppLanguage.Apply(original);
+        }
+    }
+
+    [Fact]
+    public void FromException_TtsEmptyAudioException_EnglishTitleSurvivesKindLocalization()
+    {
+        var original = AppLanguage.Current;
+        try
+        {
+            AppLanguage.Apply("en");
+            var result = ApiFailureInfo.FromException(new TtsEmptyAudioException("Edge TTS returned empty audio"));
+
+            // 自带双语的文案经 ForCurrentLanguage 应原样放行，不被 InvalidResponse Kind 的
+            // 英文模板（"Invalid AI service response"）覆盖
+            var localized = ApiFailureLocalization.ForCurrentLanguage(result);
+            Assert.Equal("Voice service returned no audio", localized.Title);
+        }
+        finally
+        {
+            AppLanguage.Apply(original);
+        }
+    }
+
     [Fact]
     public void FromStatusCode_Unauthorized_ReturnsAuthentication()
     {

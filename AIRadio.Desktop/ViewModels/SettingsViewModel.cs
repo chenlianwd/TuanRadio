@@ -1053,7 +1053,10 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         HasEndpointHint = !string.IsNullOrEmpty(hint);
     }
 
-    /// <summary>重建依赖语言的选项列表；按 Id 保留既有选择，浏览器与 LLM 选择重建不触发自动保存或档案切换。</summary>
+    /// <summary>
+    /// 重建依赖语言的选项列表；按 Id 保留既有选择，被当前语言过滤掉的选中音色回退到
+    /// 编辑目标主播的默认音色。浏览器与 LLM 选择重建不触发自动保存或档案切换。
+    /// </summary>
     private void RebuildLocalizedOptionLists()
     {
         var voiceId = CharacterVoice?.Id;
@@ -1074,10 +1077,15 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
             new() { Id = "zh-HK-WanLungNeural", DisplayName = AppLanguage.T("粤语男声（云龙）", "Cantonese male (WanLung)") },
             new() { Id = "en-US-AriaNeural", DisplayName = AppLanguage.T("英语女声（Aria）", "English female (Aria)") },
             new() { Id = "en-US-GuyNeural", DisplayName = AppLanguage.T("英语男声（Guy）", "English male (Guy)") },
-            new() { Id = "ja-JP-NanamiNeural", DisplayName = AppLanguage.T("日语女声（Nanami）", "Japanese female (Nanami)") },
-        };
+        }
+            // 英语音色只在英文界面（DJ 说英文）下提供，见 VoiceSupportedForLanguage
+            .Where(voice => VoiceSupportedForLanguage(voice.Id, SelectedLanguage))
+            .ToList();
         if (voiceId != null)
-            CharacterVoice = Voices.FirstOrDefault(v => v.Id == voiceId) ?? Voices[0];
+            // 回退到主播默认音色而不是列表第一项：与 DJ 实际使用的音色保持一致
+            CharacterVoice = Voices.FirstOrDefault(v => v.Id == voiceId)
+                ?? Voices.FirstOrDefault(v => v.Id == SelectedCharacter?.VoiceId)
+                ?? Voices[0];
 
         RebuildCustomCharacterLocalizedOptions();
 
@@ -1859,6 +1867,36 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         return _voiceProsodyOverrides.TryGetValue(characterId, out var prosody)
             ? prosody
             : (0, 0);
+    }
+
+    // Edge 神经音色不能跨语种朗读（实测英语音色遇中文台词返回空音频，日语音色把中文念成
+    // 日文）。DJ 只说中文或英文：英语音色只在英文界面提供，其它语种的音色一律不用；
+    // 中文音色读英文台词可行，两种界面语言下都保留
+    internal static bool VoiceSupportedForLanguage(string? voiceId, string? language)
+    {
+        // 音色 Id 形如 zh-CN-XiaoxiaoNeural / en-US-AriaNeural，首段是语种；
+        // 内置旧音色（female-shaonv 等）没有语种前缀，都是中文
+        var voiceLanguage = voiceId is { Length: > 2 } && voiceId[2] == '-'
+            ? voiceId[..2].ToLowerInvariant()
+            : "zh";
+        return voiceLanguage == "zh"
+               || (voiceLanguage == "en" && string.Equals(language, "en", StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// 主播在当前界面语言下实际生效的音色，回退链与设置页编辑表单一致：
+    /// 已保存音色 → 主播默认音色 → 首个可用音色。DJ 取音色必须走这里：切换界面语言后，
+    /// 旧配置里的英语音色（或已移除的其它语种音色）不再可用，直接沿用会让 DJ 念不出声或乱读。
+    /// </summary>
+    public string ResolveEffectiveVoiceId(CharacterProfile character)
+    {
+        var ov = character.IsCustom ? null : GetOverride(character.Id);
+        var voiceId = ov?.VoiceId ?? character.VoiceId;
+        if (VoiceSupportedForLanguage(voiceId, SelectedLanguage))
+            return voiceId;
+
+        var fallback = ov != null ? character.VoiceId : Voices[0].Id;
+        return VoiceSupportedForLanguage(fallback, SelectedLanguage) ? fallback : Voices[0].Id;
     }
 
     private async Task ConnectOpenSubsonicAsync()
@@ -3178,8 +3216,6 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
             "Hey there! I'm Aria, your radio DJ — sit back, relax, and enjoy the music on air.",
         "en-US-GuyNeural" =>
             "Welcome to the station. I'm Guy, your radio DJ, spinning handpicked tracks just for you.",
-        "ja-JP-NanamiNeural" =>
-            "こんにちは、ラジオDJのナナミです。素敵な音楽と一緒に、心地よい時間を過ごしましょう。",
         _ => AppLanguage.T(
             "你好，我是你的电台 DJ，很高兴在这里遇见你。",
             "Hi, I'm your radio DJ — great to have you here."),

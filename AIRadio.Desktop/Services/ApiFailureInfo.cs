@@ -63,6 +63,19 @@ public sealed record ApiFailureInfo(
                     "Check the system clock, network and proxy, then retry. If it keeps failing, disable voice playback in Settings for now."));
         }
 
+        // 合成请求被接受却没有产出声音：常见原因是音色读不了台词的语言（实测英语音色遇
+        // 中文台词即如此）或服务端临时异常。同样不得落 Unknown 兜底，把语音问题显示成 AI 服务故障
+        if (ex is TtsEmptyAudioException)
+        {
+            return new ApiFailureInfo(
+                ApiFailureKind.InvalidResponse,
+                AppLanguage.T("语音服务没有返回音频", "Voice service returned no audio"),
+                AppLanguage.T("合成服务接受了请求但没有产出声音，常见原因是所选音色读不了这段台词的语言，或服务端临时异常。",
+                    "The voice service accepted the request but produced no sound. Common causes are a voice that cannot read the language of the text, or a temporary service issue."),
+                AppLanguage.T("在「设置 → 主播与语音」里换一个音色或检查语音配置后重试；持续失败可暂时关闭语音播报。",
+                    "Try another voice or check the voice settings under Settings → Host & voice; if it keeps failing, disable voice playback in Settings for now."));
+        }
+
         return new ApiFailureInfo(
             ApiFailureKind.Unknown,
             "AI 服务异常",
@@ -119,5 +132,13 @@ public sealed class LlmApiException : Exception
         : base($"{failure.Title}: {failure.Detail}", innerException)
     {
         Failure = failure;
+    }
+}
+
+/// <summary>语音合成请求被接受却没有产出任何声音；单列类型是为了让失败提示指向语音本身，而不是落入"AI 服务异常"兜底。</summary>
+public sealed class TtsEmptyAudioException : InvalidOperationException
+{
+    public TtsEmptyAudioException(string message) : base(message)
+    {
     }
 }

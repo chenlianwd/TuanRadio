@@ -1543,7 +1543,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
 
         // Apply per-character overrides from settings if available
         var ov = character.IsCustom ? null : SettingsVM.GetOverride(character.Id);
-        var voiceId = ov?.VoiceId ?? character.VoiceId;
+        var voiceId = SettingsVM.ResolveEffectiveVoiceId(character);
         var personality = ov?.Personality ?? character.PersonalityPrompt;
         var prosody = character.IsCustom
             ? (PitchHz: character.TtsConfig?.EdgePitchHz ?? 0, RatePct: character.TtsConfig?.EdgeRatePct ?? 0)
