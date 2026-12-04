@@ -72,6 +72,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     private readonly EventHandler _onKugouCredentialChanged;
     private readonly EventHandler? _onProviderConfigChanged;
     private readonly IDisposable _showKugouPromptSub;
+    private readonly IDisposable _showAiSetupPromptSub;
     private int _kugouLoginPromptShownThisSession;
     private int _autoRadioAdvancing;
     private int _disposed;
@@ -140,6 +141,9 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     [Reactive] public partial bool IsKugouLoginPromptVisible { get; private set; }
     [Reactive] public partial string KugouLoginPromptMessage { get; private set; } = string.Empty;
     [Reactive] public partial bool ShowKugouLoginPrompt { get; private set; }
+    /// <summary>状态栏「免费开启 AI DJ」引导横幅：未配置且未被用户忽略时显示。</summary>
+    [Reactive] public partial bool ShowAiSetupPrompt { get; private set; }
+    [Reactive] public partial string AiSetupPromptMessage { get; private set; } = BuildAiSetupPromptMessage();
     [Reactive] public partial bool IsCompactLyricsVisible { get; private set; }
 
     /// <summary>当前时间，1s 推进，供 ClockStage 绑定（spec §5.5）。</summary>
@@ -168,6 +172,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     public ReactiveCommand<Unit, Unit> ToggleSettingsCommand { get; }
     public ReactiveCommand<Unit, Unit> OpenMusicAccountSettingsCommand { get; }
     public ReactiveCommand<Unit, Unit> DismissKugouLoginPromptCommand { get; }
+    public ReactiveCommand<Unit, Unit> OpenAiSetupCommand { get; }
+    public ReactiveCommand<Unit, Unit> DismissAiSetupPromptCommand { get; }
     public ReactiveCommand<Unit, Unit> ToggleLibraryCommand { get; }
     public ReactiveCommand<Unit, Unit> OpenPlaylistCommand { get; }
     public ReactiveCommand<Unit, Unit> OpenFavoritesCommand { get; }
@@ -294,6 +300,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             appUpdateService: appUpdateService, jamendo: jamendo, soundCloud: soundCloud, localLibrary: localLibrary);
         SelectedCharacter = Characters[0];
         SpectrumVM = new SpectrumViewModel(_audioService);
+        // 聊天区首次撞上「未配置」时自动打开向导（会话内一次）
+        ChatVM.AiSetupRequested = OpenAiSetupFromChat;
         WeatherVM = new WeatherViewModel(
             weatherService ?? new WeatherService(httpClient ?? new System.Net.Http.HttpClient()));
         LyricsVM = new LyricsViewModel(
@@ -377,6 +385,17 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
                 x => x.HasPlaybackRecoveryFailure,
                 (visible, hasFailure) => visible && !hasFailure)
             .Subscribe(show => ShowKugouLoginPrompt = show);
+        OpenAiSetupCommand = ReactiveCommand.Create(OpenAiSetup);
+        DismissAiSetupPromptCommand = ReactiveCommand.Create(DismissAiSetupPrompt);
+        // 状态栏中格三条提示叠放（最小窗口宽度放不下并排）：AI 引导让位于酷狗登录引导与
+        // 播放恢复错误。不改酷狗横幅自身的合成表达式——有既有测试锁定其语义
+        _showAiSetupPromptSub = this.WhenAnyValue(
+                x => x.SettingsVM.IsAiConfigured,
+                x => x.SettingsVM.AiSetupPromptDismissed,
+                x => x.ShowKugouLoginPrompt,
+                x => x.HasPlaybackRecoveryFailure,
+                (configured, dismissed, kugouPrompt, hasFailure) => !configured && !dismissed && !kugouPrompt && !hasFailure)
+            .Subscribe(show => ShowAiSetupPrompt = show);
         _onKugouCredentialChanged = (_, _) => RunOnUiThread(() =>
         {
             if (!string.IsNullOrEmpty(_accountStore?.KugouCookie))
@@ -693,6 +712,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             UpdateCanStopAfterCurrentTrack(_audioService.CurrentTrack);
             if (IsKugouLoginPromptVisible)
                 KugouLoginPromptMessage = BuildKugouLoginPromptMessage();
+            AiSetupPromptMessage = BuildAiSetupPromptMessage();
             RefreshWebRemoteUiState();
             UpdateWebRemoteSnapshot(immediate: true);
         };
@@ -1062,6 +1082,30 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
 
     private void DismissKugouLoginPrompt()
         => IsKugouLoginPromptVisible = false;
+
+    // 状态栏「免费开启」横幅：打开设置并落在 AI 服务页（向导卡片就在该页顶部）
+    private void OpenAiSetup()
+    {
+        CloseTransientOverlays();
+        SettingsVM.TabIndex = 0;
+        IsSettingsOpen = true;
+    }
+
+    private void DismissAiSetupPrompt()
+    {
+        SettingsVM.AiSetupPromptDismissed = true;
+        SettingsVM.RequestUiStateSave();
+    }
+
+    private void OpenAiSetupFromChat()
+    {
+        if (IsDisposed)
+            return;
+        RunOnUiThread(OpenAiSetup);
+    }
+
+    private static string BuildAiSetupPromptMessage()
+        => AppLanguage.T("AI 功能未开启，可免费启用", "AI features are off — enable for free");
 
     internal void TryShowKugouLoginPrompt(Track? failedTrack)
     {
@@ -2610,6 +2654,9 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         _playbackHistorySub?.Dispose();
         _playbackRecoverySub?.Dispose();
         _showKugouPromptSub?.Dispose();
+        _showAiSetupPromptSub?.Dispose();
+        // 释放后不再从聊天区弹出向导
+        ChatVM.AiSetupRequested = null;
         if (_accountStore != null)
             _accountStore.KugouCredentialChanged -= _onKugouCredentialChanged;
         if (_musicSearchService is IMusicSourceBroker configBroker && _onProviderConfigChanged != null)

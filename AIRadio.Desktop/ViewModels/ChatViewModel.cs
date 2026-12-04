@@ -47,6 +47,9 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
     private RecordingSession? _activeRecording;
     // 录音设备注入点：headless 测试注入假设备，避免触碰真实麦克风（会打开设备直到进程退出）
     internal Func<IWaveIn>? RecordingDeviceFactory { get; set; }
+    // 「未配置」首次撞上闲聊时请求主窗口打开向导（主窗口赋值；会话内只触发一次）
+    internal Action? AiSetupRequested { get; set; }
+    private int _aiSetupPromptShownThisSession;
     // 最短录音时长与有效音量门限（internal 供测试覆盖，默认防误触点击与静音幻觉）
     internal TimeSpan MinRecordingDuration { get; set; } = TimeSpan.FromMilliseconds(300);
     internal int MinRecordedBytes { get; set; } = 3200; // 16kHz 16-bit mono 约 100ms
@@ -957,20 +960,30 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
                 return;
             }
 
-            // LLM not configured — show setup prompt instead of raw message
+            // 未配置大模型：提示可免费开启。会话内首次自动打开向导（录音中不打断），之后只留
+            // 气泡与状态条——入口另有状态栏的「免费开启」横幅
             if (response.StartsWith("请先在设置中配置", StringComparison.Ordinal) ||
                 response.StartsWith("Configure the AI service", StringComparison.OrdinalIgnoreCase))
             {
                 AddMessage(new ChatMessage
                 {
                     Role = MessageRole.System,
-                    Content = AppLanguage.T("AI 服务尚未配置。请在设置中填写 API Key 后再试。", "AI service is not configured. Fill in your API key in Settings and try again.")
+                    Content = AppLanguage.T("AI 功能还没开启，可以免费启用。", "AI features aren't enabled yet — you can enable them for free.")
                 });
+                var openSetup = !IsListening &&
+                                Interlocked.CompareExchange(ref _aiSetupPromptShownThisSession, 1, 0) == 0;
+                if (openSetup)
+                    AiSetupRequested?.Invoke();
                 SetFailureNotice(new ApiFailureInfo(
                     ApiFailureKind.MissingApiKey,
                     AppLanguage.T("AI 服务未配置", "AI service not configured"),
-                    AppLanguage.T("需要在设置中配置 LLM API Key 才能使用 AI 对话功能。", "An LLM API key is required in Settings to use AI chat."),
-                    AppLanguage.T("打开设置页填写 API Key。", "Open Settings and enter the API key.")));
+                    AppLanguage.T("开启后即可与 AI DJ 对话，并获得按口味推荐的节目。",
+                        "Once enabled you can chat with the AI DJ and get programs picked to your taste."),
+                    openSetup
+                        ? AppLanguage.T("已为你打开设置页，点「一键领取免费 Key」即可。",
+                            "Settings is open — click “Get a free key”.")
+                        : AppLanguage.T("点击状态栏的「免费开启」即可。",
+                            "Click “Enable free” in the status bar.")));
                 return;
             }
 

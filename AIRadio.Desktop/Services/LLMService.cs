@@ -66,6 +66,9 @@ public class LLMService : ILLMService
         };
     }
 
+    /// <summary>当前生效的运行配置：已归一化，原样传回 <see cref="Configure"/> 即等价恢复。</summary>
+    public LLMConfig CurrentConfig => _config;
+
     public Task<string> ChatAsync(string userMessage, List<ChatMessage> history)
         => ChatAsync(userMessage, history, CancellationToken.None);
 
@@ -310,9 +313,21 @@ public class LLMService : ILLMService
             // 仅对 local 注入，云端 OpenAI 兼容服务不认这个取值会 400。
             // 留档：local≠必是 Ollama——严格校验未知字段的本地兼容层（vLLM 类）
             // 可能因此 400，届时再裁决按端点收窄或加开关，llama.cpp/LM Studio 已知容忍
-            object requestBody = config.Provider == "local"
-                ? new { model, messages, max_tokens = MaxOutputTokens, temperature = 0.8, reasoning_effort = "none" }
-                : new { model, messages, max_tokens = MaxOutputTokens, temperature = 0.8 };
+            object requestBody;
+            if (config.Provider == "local")
+            {
+                requestBody = new { model, messages, max_tokens = MaxOutputTokens, temperature = 0.8, reasoning_effort = "none" };
+            }
+            else if (LlmProviderCatalog.ShouldDisableThinking(baseUrl, model))
+            {
+                // 智谱免费模型默认开启思考：一两句话的 DJ 台词也要先推理两三百 token、耗时 3.5~10 秒，
+                // 关闭后 0.8~2.4 秒且正文正常（2026-12-04 实测）。开台与串场只有几秒预算，等不起
+                requestBody = new { model, messages, max_tokens = MaxOutputTokens, temperature = 0.8, thinking = new { type = "disabled" } };
+            }
+            else
+            {
+                requestBody = new { model, messages, max_tokens = MaxOutputTokens, temperature = 0.8 };
+            }
 
             var json = JsonSerializer.Serialize(requestBody);
             using var content = new StringContent(json, Encoding.UTF8, "application/json");

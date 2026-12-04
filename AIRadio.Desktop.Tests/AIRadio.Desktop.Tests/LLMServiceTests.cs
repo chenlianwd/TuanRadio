@@ -364,6 +364,35 @@ public class LLMServiceTests
     }
 
     [Theory]
+    // 智谱标准端点 + 免费清单内的模型：注入关闭思考。该模型默认开启思考，一两句话也要先推理两三百 token
+    [InlineData("https://open.bigmodel.cn/api/paas/v4", "glm-4.7-flash", true)]
+    [InlineData("https://open.bigmodel.cn/api/paas/v4/", "GLM-4.7-FLASH", true)]
+    // 不在清单内的型号可能是强制思考，不能注入
+    [InlineData("https://open.bigmodel.cn/api/paas/v4", "glm-4.5-flash", false)]
+    [InlineData("https://open.bigmodel.cn/api/paas/v4", "glm-5.4", false)]
+    // 同名模型走别的地址（Coding Plan 端点、自建中转）不在范围内
+    [InlineData("https://open.bigmodel.cn/api/coding/paas/v4", "glm-4.7-flash", false)]
+    [InlineData("https://my-proxy.example/v1", "glm-4.7-flash", false)]
+    public async Task ChatAsync_DisableThinking_OnlyForWhitelistedFreeModelOnItsEndpoint(
+        string baseUrl, string model, bool expectField)
+    {
+        // 2026-12-04 实测：默认 3.5~10 秒，关闭后 0.8~2.4 秒且正文正常。条件写反或扩散到别的地址与型号时此处必红
+        string? body = null;
+        var service = new LLMService(CreateMockHttpClient(
+            """{"choices":[{"message":{"content":"ok"}}]}""",
+            request => body = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult()));
+        service.Configure(new LLMConfig { Provider = "openai", BaseUrl = baseUrl, Model = model, ApiKey = "k" });
+
+        await service.ChatAsync("hello", new List<ChatMessage>());
+
+        Assert.NotNull(body);
+        if (expectField)
+            Assert.Contains("\"thinking\":{\"type\":\"disabled\"}", body);
+        else
+            Assert.DoesNotContain("thinking", body);
+    }
+
+    [Theory]
     [InlineData("https://api.deepseek.com/v1", "https://api.deepseek.com/v1/chat/completions")]
     [InlineData("https://api.deepseek.com/v1/chat/completions", "https://api.deepseek.com/v1/chat/completions")]
     [InlineData("https://api.deepseek.com/v1/chat/completions/", "https://api.deepseek.com/v1/chat/completions")]

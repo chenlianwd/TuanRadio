@@ -37,7 +37,7 @@ TuanRadio 是一个基于 **.NET 10** 与 **Avalonia** 构建的 Windows 桌面 
 1. 前往 **[GitHub Releases](https://github.com/chenlianwd/TuanRadio/releases)** 下载最新版本：
    - **一键安装版（推荐）**：下载 `TuanRadio-win-Setup.exe` 双击安装（无需管理员权限、自带 .NET 运行时、自动创建桌面快捷方式，支持在「设置 → 外观与通用 → 版本与更新」中一键静默差分升级）。
    - **绿色免安装版**：下载 `TuanRadio-v*-win-x64.zip`，解压到任意目录，直接运行 `AIRadio.exe`。
-2. 打开即可收听；如需体验 AI DJ 串场、歌曲故事与智能点歌，进入 **「设置 → AI 服务」** 一键选择 DeepSeek / 智谱 GLM / Kimi / 通义千问 / 硅基流动 / 本地 Ollama 等预置并填入 API Key 即可。
+2. 打开即可收听；如需体验 AI DJ 串场、歌曲故事与智能点歌，进入 **「设置 → AI 服务」** 一键选择 DeepSeek / 智谱 GLM / Kimi / 通义千问 / 硅基流动 / 本地 Ollama 等预置并填入 API Key 即可。没有 API Key 也能用：点状态栏的 **「免费开启」**，按向导注册智谱并领取免费的 GLM-4.7-Flash Key。
 
 > **运行环境与系统说明**
 > - **最低系统要求**：Windows 10 2004（内部版本 19041）及以上，x64。
@@ -115,7 +115,7 @@ dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests/AIRadio.Desktop.Tests.cs
 
 | 分组 | 核心配置内容 |
 | :--- | :--- |
-| **AI 服务** | 主流厂商多端点预设目录（DeepSeek / 智谱 GLM / Kimi / 通义千问 / 硅基流动 / OpenAI / Anthropic / Gemini / 本地 Ollama），支持多协议与专属套餐端点切换、按服务商与计费域独立安全存储凭据、多模型推荐/远端拉取及一键连接诊断 |
+| **AI 服务** | 主流厂商多端点预设目录（DeepSeek / 智谱 GLM / Kimi / 通义千问 / 硅基流动 / OpenAI / Anthropic / Gemini / 本地 Ollama），支持多协议与专属套餐端点切换、按服务商与计费域独立安全存储凭据、多模型推荐/远端拉取及一键连接诊断；未配置时提供「免费开启」向导（免费模型角标、智谱免费 Key 一键领取） |
 | **音乐音源** | 网易云/酷狗扫码登录与 yt-dlp Cookie（完整构建）、OpenSubsonic / Audius / Jamendo / SoundCloud 配置、逐源启停/排序（含本地曲库；目录导入与重扫位于曲库抽屉内）、全局源策略与逐源健康/权益/风控/版本诊断 |
 | **主播与语音** | 内置与自定义 AI 主播创建/管理、静态与多帧口型头像试看及提示词复制、Edge TTS 或 OpenAI 兼容 / GPT-SoVITS / Fish Audio 外部语音引擎、脱敏角色卡导入导出、播报与程序化 FM 杂音/台呼开关及混音方式（压低音乐 / 暂停音乐） |
 | **外观与通用** | 中英文界面与 AI 回复语言、天气城市搜索/自动定位、三态主题 × 四套调色板、星空与频谱样式、简洁模式置顶与单行歌词、关闭动作与局域网 Web 遥控器、应用内版本检查与胶囊进度更新 |

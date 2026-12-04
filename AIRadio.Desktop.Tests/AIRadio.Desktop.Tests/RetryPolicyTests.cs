@@ -85,6 +85,41 @@ public class RetryPolicyTests
         Assert.Equal(1, attempts);
     }
 
+    // 平台过载（智谱 1305）虽然走 429，但它是逐次随机的瞬态故障：紧接着重试通常就能成功
+    // （2026-12-04 实测），所以按瞬态处理。账户限流（1302）是自己调太快，重试无意义，仍不重试
+    [Fact]
+    public async Task ExecuteAsync_RetriesLlmPlatformOverload()
+    {
+        int attempts = 0;
+        var result = await RetryPolicy.ExecuteAsync(() =>
+        {
+            attempts++;
+            if (attempts < 3)
+                throw new LlmApiException(ApiFailureInfo.FromStatusCode(
+                    (System.Net.HttpStatusCode)429,
+                    "{\"error\":{\"code\":\"1305\",\"message\":\"该模型当前访问量过大，请您稍后再试\"}}"));
+            return Task.FromResult("ok");
+        }, maxRetries: 3, baseDelayMs: 1);
+
+        Assert.Equal("ok", result);
+        Assert.Equal(3, attempts);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_DoesNotRetryLlmAccountRateLimit()
+    {
+        int attempts = 0;
+        await Assert.ThrowsAsync<LlmApiException>(() =>
+            RetryPolicy.ExecuteAsync<string>(() =>
+            {
+                attempts++;
+                throw new LlmApiException(ApiFailureInfo.FromStatusCode(
+                    (System.Net.HttpStatusCode)429,
+                    "{\"error\":{\"code\":\"1302\",\"message\":\"您的账户已达到速率限制，请您控制请求频率\"}}"));
+            }, maxRetries: 3, baseDelayMs: 1));
+        Assert.Equal(1, attempts);
+    }
+
     [Fact]
     public async Task ExecuteAsync_VoidOverload_Works()
     {

@@ -148,6 +148,112 @@ public class ApiFailureInfoTests
         Assert.Equal(ApiFailureKind.RateLimited, result.Kind);
     }
 
+    // 429 不只是「请求太快」：智谱把平台过载、套餐到期也编码成 429（2026-12-04 实测 1305 / 1309）。
+    // 这两种靠「等一会儿」「检查额度」都解决不了，必须按服务端原话分开提示
+    [Fact]
+    public void FromStatusCode_PlatformOverload_SaysBusyInsteadOfRateLimited()
+    {
+        var result = ApiFailureInfo.FromStatusCode((HttpStatusCode)429,
+            "{\"error\":{\"code\":\"1305\",\"message\":\"该模型当前访问量过大，请您稍后再试\"}}");
+
+        // 分类仍是限流，但带「平台过载」标记：重试策略据此重试（逐次随机，紧接着重试通常成功）
+        Assert.Equal(ApiFailureKind.RateLimited, result.Kind);
+        Assert.True(result.IsPlatformOverload);
+        Assert.Equal("AI 服务当前繁忙", result.Title);
+        Assert.Contains("与请求频率无关", result.Detail);
+    }
+
+    [Fact]
+    public void FromStatusCode_PlatformOverload_StaysSpecificInEnglish()
+    {
+        var original = AppLanguage.Current;
+        AppLanguage.Apply("en");
+        try
+        {
+            var result = ApiFailureInfo.FromStatusCode((HttpStatusCode)429,
+                "{\"error\":{\"code\":\"1305\",\"message\":\"该模型当前访问量过大，请您稍后再试\"}}");
+
+            var localized = ApiFailureLocalization.ForCurrentLanguage(result);
+            Assert.Equal("The AI service is busy right now", localized.Title);
+        }
+        finally
+        {
+            AppLanguage.Apply(original);
+        }
+    }
+
+    // 官方原文是「您的 GLM Coding Plan 套餐已到期」。2026-12-04 实测：一把有效的套餐 Key 调通用端点
+    // 也得到这句（两类 Key 分开管理、互不通用）。只提示「去续订」会让套餐并未到期的用户白花钱，
+    // 必须先点明套餐 Key 与通用 Key 不通用
+    [Fact]
+    public void FromStatusCode_ExpiredPlan_MentionsPlanKeysAreNotInterchangeable_BeforeRenewal()
+    {
+        var result = ApiFailureInfo.FromStatusCode((HttpStatusCode)429,
+            "{\"error\":{\"code\":\"1309\",\"message\":\"您的GLM Coding Plan套餐已到期，暂无法使用，前往官方续订后即可恢复https://bigmodel.cn/claude-code。\"}}");
+
+        Assert.Equal(ApiFailureKind.RateLimited, result.Kind);
+        Assert.False(result.IsPlatformOverload);
+        Assert.Equal("AI 服务套餐已到期", result.Title);
+        Assert.Contains("不通用", result.RecoveryHint);
+        Assert.Contains("续订", result.RecoveryHint);
+        // 服务端原话带着续订入口，原样保留
+        Assert.Contains("https://bigmodel.cn/claude-code", result.Detail);
+    }
+
+    // 「测试连接」通过即自动保存。提示「重新填写并保存后再测试」等于教人把没验证过的 Key 存进去，
+    // 「免费开启」向导沿用这条提示时尤其如此：存进去的那一刻向导卡片与状态栏引导都会消失
+    [Fact]
+    public void FromStatusCode_InvalidKey_TellsUserToTestBeforeItSaves()
+    {
+        var result = ApiFailureInfo.FromStatusCode(HttpStatusCode.Unauthorized,
+            "{\"error\":{\"code\":\"1000\",\"message\":\"身份验证失败。\"}}");
+
+        Assert.Equal(ApiFailureKind.Authentication, result.Kind);
+        Assert.Contains("自动保存", result.RecoveryHint);
+        Assert.DoesNotContain("并保存", result.RecoveryHint);
+
+        var original = AppLanguage.Current;
+        AppLanguage.Apply("en");
+        try
+        {
+            var localized = ApiFailureLocalization.ForCurrentLanguage(result);
+            Assert.Contains("saves automatically", localized.RecoveryHint);
+        }
+        finally
+        {
+            AppLanguage.Apply(original);
+        }
+    }
+
+    [Fact]
+    public void FromStatusCode_AccountRateLimit_KeepsGenericWordingAndCarriesServerMessage()
+    {
+        var result = ApiFailureInfo.FromStatusCode((HttpStatusCode)429,
+            "{\"error\":{\"code\":\"1302\",\"message\":\"您的账户已达到速率限制，请您控制请求频率\"}}");
+
+        Assert.Equal(ApiFailureKind.RateLimited, result.Kind);
+        Assert.False(result.IsPlatformOverload);
+        Assert.Equal("AI 服务请求过于频繁", result.Title);
+        Assert.Contains("您的账户已达到速率限制", result.Detail);
+    }
+
+    [Theory]
+    [InlineData("{\"error\":\"Rate limit reached for requests\"}", "Rate limit reached for requests")]
+    [InlineData("{\"message\":\"Too many requests\"}", "Too many requests")]
+    [InlineData("{\"error\":{\"message\":\"quota exceeded\"}}", "quota exceeded")]
+    [InlineData("<html>429</html>", null)]      // 非 JSON 响应：读不出原话就沿用固定文案
+    [InlineData("", null)]
+    public void FromStatusCode_RateLimit_ReadsServerMessageWhenPresent(string body, string? expectedMessage)
+    {
+        var result = ApiFailureInfo.FromStatusCode((HttpStatusCode)429, body);
+
+        Assert.Equal(ApiFailureKind.RateLimited, result.Kind);
+        if (expectedMessage is null)
+            Assert.Equal("AI 服务返回限流，短时间内请求太多或额度不足。", result.Detail);
+        else
+            Assert.Equal($"AI 服务返回限流：{expectedMessage}", result.Detail);
+    }
+
     [Fact]
     public void FromStatusCode_ServerError_ReturnsServer()
     {

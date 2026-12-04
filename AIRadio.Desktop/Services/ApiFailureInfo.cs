@@ -2,6 +2,7 @@ using System;
 using System.Net;
 using System.Net.Http;
 using System.Net.WebSockets;
+using System.Text.Json;
 using System.Threading.Tasks;
 
 namespace AIRadio.Desktop.Services;
@@ -25,6 +26,12 @@ public sealed record ApiFailureInfo(
     string Detail,
     string RecoveryHint)
 {
+    /// <summary>
+    /// 平台过载（服务端回「访问量过大」）。分类仍是限流，但它逐次随机、紧接着重试通常就成功，
+    /// 重试策略据此决定是否重试；账户限流、套餐到期等没有这个标记。
+    /// </summary>
+    public bool IsPlatformOverload { get; init; }
+
     public static ApiFailureInfo FromException(Exception ex)
     {
         if (ex is LlmApiException apiEx)
@@ -92,12 +99,9 @@ public sealed record ApiFailureInfo(
                 ApiFailureKind.Authentication,
                 "API Key 无效或未授权",
                 "AI 服务拒绝了请求，通常是 API Key 缺失、填错、过期，或账号没有对应接口权限。",
-                "打开设置页重新填写并保存 API Key，然后点击测试连接。"),
-            (HttpStatusCode)429 => new ApiFailureInfo(
-                ApiFailureKind.RateLimited,
-                "AI 服务请求过于频繁",
-                "AI 服务返回限流，短时间内请求太多或额度不足。",
-                "稍等一会儿再试，或检查账号额度。"),
+                // 「测试连接」通过即自动保存：不能提示「先保存再测试」，那等于教人把没验证过的 Key 存进去
+                "打开设置页检查 API Key 是否完整有效，重新填写后点击测试连接，验证通过会自动保存。"),
+            (HttpStatusCode)429 => FromRateLimit(body),
             var code when (int)code >= 500 => new ApiFailureInfo(
                 ApiFailureKind.Server,
                 "AI 服务暂时不可用",
@@ -109,6 +113,80 @@ public sealed record ApiFailureInfo(
                 $"服务返回错误：{body}",
                 "检查设置和日志后重试。")
         };
+    }
+
+    // 429 不只表示「请求太快」：智谱把平台过载、套餐到期、欠费也编码成 429（2026-12-04 实测 1305 / 1309）。
+    // 过载与套餐到期靠「等一会儿」「检查账号额度」都解决不了，按服务端原话分开提示；认不出的保留限流口径。
+    // 按原话认而不按错误码认：数字码在不同服务商之间会重复。分类仍是限流，但平台过载带专门标记：
+    // 它逐次随机、紧接着重试通常就成功，重试策略据此重试；鉴权、账户限流等其余 4xx 不重试
+    private static ApiFailureInfo FromRateLimit(string responseBody)
+    {
+        var hasMessage = TryReadServerMessage(responseBody, out var serverMessage);
+        if (hasMessage && serverMessage.Contains("访问量过大", StringComparison.Ordinal))
+        {
+            return new ApiFailureInfo(
+                ApiFailureKind.RateLimited,
+                AppLanguage.T("AI 服务当前繁忙", "The AI service is busy right now"),
+                AppLanguage.T("模型当前访问量过大（平台过载），与请求频率无关。",
+                    "The model is overloaded on the provider's side, not because of your request rate."),
+                AppLanguage.T("稍等片刻再重试。", "Wait a little and try again."))
+            {
+                IsPlatformOverload = true
+            };
+        }
+
+        if (hasMessage && serverMessage.Contains("套餐已到期", StringComparison.Ordinal))
+        {
+            // 智谱官方原文是「您的 GLM Coding Plan 套餐已到期」。实测一把有效的套餐 Key 调通用端点也得到这句
+            // （两类 Key 分开管理、互不通用）：先提示另建通用 Key，续订排在后面，免得套餐并未到期的用户白花钱
+            return new ApiFailureInfo(
+                ApiFailureKind.RateLimited,
+                AppLanguage.T("AI 服务套餐已到期", "The AI plan has expired"),
+                AppLanguage.T(serverMessage, "The provider reports that the plan tied to this API key has expired."),
+                AppLanguage.T(
+                    "套餐 Key 与通用 Key 不通用：在通用接口上使用 Coding Plan 之类的套餐 Key 也会出现这个提示，请另建一把通用 Key；若套餐确实已到期，再前往控制台续订。",
+                    "Plan keys and standard keys aren't interchangeable: using a plan key (such as GLM Coding Plan) on the standard endpoint gives this error too. Create a standard key instead; renew only if the plan has really expired."));
+        }
+
+        return new ApiFailureInfo(
+            ApiFailureKind.RateLimited,
+            "AI 服务请求过于频繁",
+            hasMessage ? $"AI 服务返回限流：{serverMessage}" : "AI 服务返回限流，短时间内请求太多或额度不足。",
+            "稍等一会儿再试，或检查账号额度。");
+    }
+
+    /// <summary>读取错误体里服务端原话的常见形态：error 为字符串、error.message、顶层 message。读不出返回假。</summary>
+    private static bool TryReadServerMessage(string responseBody, out string message)
+    {
+        message = string.Empty;
+        try
+        {
+            using var doc = JsonDocument.Parse(responseBody);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+                return false;
+
+            if (root.TryGetProperty("error", out var error))
+            {
+                if (error.ValueKind == JsonValueKind.String)
+                    message = error.GetString() ?? string.Empty;
+                else if (error.ValueKind == JsonValueKind.Object &&
+                         error.TryGetProperty("message", out var nested) &&
+                         nested.ValueKind == JsonValueKind.String)
+                    message = nested.GetString() ?? string.Empty;
+            }
+            else if (root.TryGetProperty("message", out var top) && top.ValueKind == JsonValueKind.String)
+            {
+                message = top.GetString() ?? string.Empty;
+            }
+
+            message = message.Trim();
+            return message.Length > 0;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     public static ApiFailureInfo MissingApiKey() => new(

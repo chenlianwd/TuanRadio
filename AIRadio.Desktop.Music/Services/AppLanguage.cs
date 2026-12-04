@@ -194,6 +194,15 @@ public static class AppLanguage
         ["S_LlmBaseUrlLabel"] = "接口地址 (Base URL)",
         ["S_LlmModelLabel"] = "模型名称",
         ["S_LlmPickModelTooltip"] = "展开全部可用模型列表",
+        // 「免费开启 AI DJ」向导
+        ["S_AiSetupTitle"] = "免费开启 AI DJ",
+        ["S_AiSetupDesc"] = "不用花钱也能用上 AI 点歌、聊天和个性化串场。注册智谱账号领取免费模型 Key。",
+        ["S_AiSetupCloudStart"] = "一键领取免费 Key",
+        ["S_AiSetupPasteLabel"] = "或手动粘贴 API Key",
+        ["S_AiSetupPasteWatermark"] = "粘贴智谱 API Key",
+        ["S_AiSetupReadClipboard"] = "我已复制，自动填入",
+        ["S_AiSetupRetry"] = "重新领取",
+        ["S_AiSetupOpenShort"] = "免费开启",
         // 设置页侧边导航
         ["S_SettingsNavMusic"] = "音乐音源",
         ["S_SettingsNavHost"] = "主播与语音",
@@ -517,6 +526,15 @@ public static class AppLanguage
         ["S_LlmBaseUrlLabel"] = "Base URL",
         ["S_LlmModelLabel"] = "Model",
         ["S_LlmPickModelTooltip"] = "Show all available models",
+        // "Enable AI DJ for free" wizard
+        ["S_AiSetupTitle"] = "Enable AI DJ for free",
+        ["S_AiSetupDesc"] = "AI song requests, chat and personalized transitions at no cost. Sign up with Zhipu to get a free model key.",
+        ["S_AiSetupCloudStart"] = "Get a free key",
+        ["S_AiSetupPasteLabel"] = "Or paste the API key",
+        ["S_AiSetupPasteWatermark"] = "Paste your Zhipu API key",
+        ["S_AiSetupReadClipboard"] = "I've copied it",
+        ["S_AiSetupRetry"] = "Start over",
+        ["S_AiSetupOpenShort"] = "Enable free",
         // Settings side navigation
         ["S_SettingsNavMusic"] = "Music sources",
         ["S_SettingsNavHost"] = "Host & voice",

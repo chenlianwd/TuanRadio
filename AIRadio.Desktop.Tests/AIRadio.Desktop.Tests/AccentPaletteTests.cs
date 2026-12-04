@@ -347,6 +347,18 @@ public class AccentPaletteTests
         // 复古电台视觉增强语义色门禁
         ("StudioOnAirColor", "footer", 4.5, "演播室 ON AIR 红灯文字"),
         ("VfdPeakColor", "stage", 3.0, "VFD 频谱峰值图形"),
+        // 「免费开启 AI DJ」向导：服务商/模型芯片上的「免费」角标（未选中强调绿；选中态芯片底是
+        // 半透明强调色叠弹层，深浅变体明暗相反——强调绿在薄荷绿 Light 档只有 4.29、深色字在
+        // Dark 档只有 1.68——故与芯片文字同用 C_FFEDEDF5）、向导卡片文字、主按钮、状态栏引导提示
+        ("AccentGreen", "chip", 4.5, "服务商芯片「免费」角标文字"),
+        ("AccentGreen", "chipHover", 4.5, "服务商芯片「免费」角标文字（悬停）"),
+        ("C_FFEDEDF5", "chipActive", 4.5, "选中芯片「免费」角标文字"),
+        ("C_FFEDEDF5", "chipActiveHover", 4.5, "选中芯片「免费」角标文字（悬停）"),
+        ("C_FF07070B", "accentFill", 4.5, "向导主按钮文字"),
+        ("C_FFEDEDF5", "aiSetupCard", 4.5, "向导卡片标题与状态文字"),
+        ("C_FFB3B3B3", "aiSetupCard", 4.5, "向导卡片说明文字"),
+        ("StateErrorColor", "aiSetupCard", 4.5, "向导失败状态文字"),
+        ("C_FFFFC86B", "footer", 4.5, "状态栏引导提示文字"),
     };
 
     private static Dictionary<string, Color> BuildBackgrounds(Dictionary<string, Color> table)
@@ -365,6 +377,13 @@ public class AccentPaletteTests
             ["navChip"] = CompositeOver(table["C_3356F5C4"], overlayPanel),
             // 画像展示卡底：不透明色（C_FF262632），各主题 Light 档重映射为浅色
             ["profileCard"] = table["C_FF262632"],
+            // 设置弹层内的芯片与向导卡片：半透明底叠在弹层底上
+            ["chip"] = CompositeOver(table["C_11121620"], overlayPanel),
+            ["chipHover"] = CompositeOver(table["C_24212632"], overlayPanel),
+            ["chipActive"] = CompositeOver(table["C_3356F5C4"], overlayPanel),
+            ["chipActiveHover"] = CompositeOver(table["C_6656F5C4"], overlayPanel),
+            ["aiSetupCard"] = CompositeOver(table["C_11121620"], overlayPanel),
+            ["accentFill"] = table["AccentGreen"],
         };
     }
 

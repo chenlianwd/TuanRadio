@@ -970,7 +970,9 @@ public class SettingsViewModelTests
             await vm.TestConnectionCommand.Execute();
 
             Assert.Contains("非 ASCII", vm.StatusMessage);
+            // 连接验证走带取消令牌的重载（与「免费开启」向导共用同一条链路）
             _mockLlm.Verify(x => x.ChatAsync(It.IsAny<string>(), It.IsAny<List<ChatMessage>>()), Times.Never);
+            _mockLlm.Verify(x => x.ChatAsync(It.IsAny<string>(), It.IsAny<List<ChatMessage>>(), It.IsAny<CancellationToken>()), Times.Never);
         }
         finally
         {
@@ -982,7 +984,7 @@ public class SettingsViewModelTests
     public async Task TestConnection_FullWidthSpaceSuffix_TrimsThenProceeds()
     {
         // 尾缀全角空格（U+3000）是可修剪空白，Trim 后即合法 Key，不得误拦成死循环
-        _mockLlm.Setup(x => x.ChatAsync(It.IsAny<string>(), It.IsAny<List<ChatMessage>>()))
+        _mockLlm.Setup(x => x.ChatAsync(It.IsAny<string>(), It.IsAny<List<ChatMessage>>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync("连接正常");
 
         var settingsFile = CreateTempSettingsFile();
@@ -994,7 +996,7 @@ public class SettingsViewModelTests
 
             await vm.TestConnectionCommand.Execute();
 
-            _mockLlm.Verify(x => x.ChatAsync(It.IsAny<string>(), It.IsAny<List<ChatMessage>>()), Times.Once);
+            _mockLlm.Verify(x => x.ChatAsync(It.IsAny<string>(), It.IsAny<List<ChatMessage>>(), It.IsAny<CancellationToken>()), Times.Once);
         }
         finally
         {
@@ -1030,7 +1032,7 @@ public class SettingsViewModelTests
     [Fact]
     public async Task TestConnectionCommand_LocalWithoutApiKey_CallsLlm()
     {
-        _mockLlm.Setup(x => x.ChatAsync(It.IsAny<string>(), It.IsAny<List<ChatMessage>>()))
+        _mockLlm.Setup(x => x.ChatAsync(It.IsAny<string>(), It.IsAny<List<ChatMessage>>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync("本地模型正常");
         LLMConfig? captured = null;
         _mockLlm.Setup(x => x.Configure(It.IsAny<LLMConfig>()))
@@ -1049,7 +1051,7 @@ public class SettingsViewModelTests
 
             await vm.TestConnectionCommand.Execute();
 
-            _mockLlm.Verify(x => x.ChatAsync(It.IsAny<string>(), It.IsAny<List<ChatMessage>>()), Times.Once);
+            _mockLlm.Verify(x => x.ChatAsync(It.IsAny<string>(), It.IsAny<List<ChatMessage>>(), It.IsAny<CancellationToken>()), Times.Once);
             _mockStorage.Verify(x => x.SaveApiKeyAsync("llm", It.IsAny<string>()), Times.Never);
             Assert.NotNull(captured);
             Assert.Equal("local", captured!.Provider);
@@ -1088,7 +1090,7 @@ public class SettingsViewModelTests
     [Fact]
     public async Task TestConnectionCommand_WithRemoteKey_PersistsConfiguration()
     {
-        _mockLlm.Setup(x => x.ChatAsync(It.IsAny<string>(), It.IsAny<List<ChatMessage>>()))
+        _mockLlm.Setup(x => x.ChatAsync(It.IsAny<string>(), It.IsAny<List<ChatMessage>>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync("连接正常");
         var settingsFile = Path.Combine(Path.GetTempPath(), $"airadio-settings-{Guid.NewGuid():N}.json");
         try
@@ -1120,7 +1122,7 @@ public class SettingsViewModelTests
     [Fact]
     public async Task SuccessfulConnection_RoundTripsProviderModelBaseUrlAndApiKey()
     {
-        _mockLlm.Setup(x => x.ChatAsync(It.IsAny<string>(), It.IsAny<List<ChatMessage>>()))
+        _mockLlm.Setup(x => x.ChatAsync(It.IsAny<string>(), It.IsAny<List<ChatMessage>>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync("连接正常");
         _mockStorage.Setup(x => x.GetApiKeyAsync("llm")).ReturnsAsync("roundtrip-key");
         var settingsFile = Path.Combine(Path.GetTempPath(), $"airadio-settings-{Guid.NewGuid():N}.json");
@@ -2370,7 +2372,7 @@ public class SettingsViewModelTests
 
     [Theory]
     [InlineData("deepseek", "openai", "https://api.deepseek.com/v1", "deepseek-chat")]
-    [InlineData("zhipu", "openai", "https://open.bigmodel.cn/api/paas/v4", "glm-4.5-flash")]
+    [InlineData("zhipu", "openai", "https://open.bigmodel.cn/api/paas/v4", "glm-4.7-flash")]
     [InlineData("kimi", "openai", "https://api.moonshot.cn/v1", "kimi-k2.5")]
     [InlineData("qwen", "openai", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus")]
     [InlineData("minimax", "openai", "https://api.minimaxi.com/v1", "MiniMax-M2.5")]
@@ -2411,7 +2413,10 @@ public class SettingsViewModelTests
         Assert.Equal("zhipu", vm.ActivePresetId);
         Assert.Equal("openai", vm.SelectedProvider);
         Assert.Equal("https://open.bigmodel.cn/api/paas/v4", vm.BaseUrl);
-        Assert.Equal("glm-4.5-flash", vm.Model);
+        // 首位即默认模型：免费的 glm-4.7-flash；官方已安排下线的 glm-4.5-flash 保留在列，
+        // 已选中它的老用户芯片选中态才不失配
+        Assert.Equal("glm-4.7-flash", vm.Model);
+        Assert.Contains("glm-4.5-flash", vm.QuickModelOptions.Select(option => option.ModelId));
         Assert.Equal(string.Empty, vm.ApiKey);
         Assert.True(vm.LlmNeedsApiKey);
 

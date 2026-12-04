@@ -13,13 +13,24 @@ public sealed record LlmEndpointSpec(
     string BaseUrl,
     IReadOnlyList<string> Models,
     string? HintZh = null,
-    string? HintEn = null)
+    string? HintEn = null,
+    // 必须留在末尾：12 个预设全按位置参数构造，中段插入会整体错位
+    IReadOnlyList<string>? FreeModels = null)
 {
     public string DisplayName => AppLanguage.T(NameZh, NameEn);
 
     public string Hint => string.IsNullOrEmpty(HintZh) && string.IsNullOrEmpty(HintEn)
         ? string.Empty
         : AppLanguage.T(HintZh ?? string.Empty, HintEn ?? string.Empty);
+
+    /// <summary>
+    /// 指定模型是否在免费清单内。清单只收官方定价页核实免费的模型；它同时用作请求体
+    /// 注入关思考参数的白名单，所以未经实测确认可关闭思考的模型不得加入。
+    /// </summary>
+    public bool IsFreeModel(string? modelId) =>
+        FreeModels is { Count: > 0 } &&
+        modelId != null &&
+        FreeModels.Contains(modelId, StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// 凭据计费域标识：同一服务商下通用 OpenAI/Anthropic 端点共享默认空域（""），
@@ -37,12 +48,40 @@ public sealed record LlmPresetSpec(
     bool IsCustom = false)
 {
     public string DisplayName => AppLanguage.T(NameZh, NameEn);
+
+    public bool HasFreeModel => Endpoints.Any(e => e.FreeModels is { Count: > 0 });
 }
 
 /// <summary>内置大模型服务商目录、端点匹配与历史配置反推工具。</summary>
 public static class LlmProviderCatalog
 {
     public const string CustomId = "custom";
+
+    /// <summary>
+    /// 「免费开启」向导落定的云端配置：智谱通用 OpenAI 端点上的免费模型。
+    /// 向导必须钉到通用端点：它要的是「模型标准 API」类型的 Key，与 Coding Plan 的套餐 Key
+    /// 分开管理、互不通用；留有旧智谱档案的用户可能停在 Coding Plan 端点，标准 Key 在那个计费域必然鉴权失败。
+    /// </summary>
+    public const string FreeCloudPresetId = "zhipu";
+    public const string FreeCloudEndpointId = "openai";
+    public const string FreeCloudModelId = "glm-4.7-flash";
+    /// <summary>
+    /// 首选免费模型平台过载时，向导改用它验证 Key 是否可用。同样免费，实测当时稳定但慢
+    /// （3.6 至 14 秒），所以只用于验证，不作为保存的型号。
+    /// </summary>
+    public const string FreeCloudFallbackModelId = "glm-4-flash-250414";
+
+    /// <summary>
+    /// 聊天请求体是否应显式关闭思考。仅对智谱通用端点免费清单内的模型生效（清单即「已实测可关闭」的
+    /// 白名单），且接口地址须与官方端点一致：同名模型走 Coding Plan 端点或自建中转时不在范围内。
+    /// </summary>
+    public static bool ShouldDisableThinking(string? baseUrl, string? model)
+    {
+        var endpoint = FindEndpoint(FindPreset(FreeCloudPresetId)!, FreeCloudEndpointId)!;
+        var normalized = (baseUrl ?? string.Empty).Trim().TrimEnd('/');
+        return normalized.Equals(endpoint.BaseUrl.TrimEnd('/'), StringComparison.OrdinalIgnoreCase) &&
+               endpoint.IsFreeModel(model);
+    }
 
     public static IReadOnlyList<LlmPresetSpec> All { get; } = new List<LlmPresetSpec>
     {
@@ -79,7 +118,10 @@ public static class LlmProviderCatalog
                     "OpenAI-compatible (Standard)",
                     "openai",
                     "https://open.bigmodel.cn/api/paas/v4",
-                    new[] { "glm-4.5-flash", "glm-4.5-air", "glm-4.5", "glm-4.6", "glm-4.7", "glm-4-flash", "glm-4-plus" }),
+                    // 首位即套用预设时的默认模型。glm-4.5-flash 官方已安排下线（请求自动路由到
+                    // glm-4.7-flash），保留在列只为已选中它的老用户芯片选中态不失配
+                    new[] { "glm-4.7-flash", "glm-4.5-flash", "glm-4.5-air", "glm-4.5", "glm-4.6", "glm-4.7", "glm-4-flash", "glm-4-plus" },
+                    FreeModels: new[] { FreeCloudModelId }),
                 new(
                     "anthropic",
                     "Anthropic 兼容",

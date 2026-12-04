@@ -1,5 +1,8 @@
 using System;
+using System.Threading.Tasks;
+using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using AIRadio.Desktop.ViewModels;
 
@@ -7,9 +10,65 @@ namespace AIRadio.Desktop.Views;
 
 public partial class SettingsView : UserControl
 {
+    private Window? _hostWindow;
+    private bool _readingCloudSetupClipboard;
+
     public SettingsView()
     {
         InitializeComponent();
+    }
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        // 「一键领取」靠窗口激活读剪贴板：用户在浏览器复制 Key 后切回本窗口时触发一次
+        if (TopLevel.GetTopLevel(this) is Window window)
+        {
+            _hostWindow = window;
+            window.Activated += OnHostWindowActivated;
+        }
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        if (_hostWindow != null)
+        {
+            _hostWindow.Activated -= OnHostWindowActivated;
+            _hostWindow = null;
+        }
+        base.OnDetachedFromVisualTree(e);
+    }
+
+    private void OnHostWindowActivated(object? sender, EventArgs e)
+        => _ = ReadClipboardForCloudSetupAsync();
+
+    private async void OnCloudSetupReadClipboardClick(object? sender, RoutedEventArgs e)
+        => await ReadClipboardForCloudSetupAsync();
+
+    /// <summary>
+    /// 把剪贴板文本交给向导。只有向导处于等待态、且文本形态像 API Key 时才会有后续动作，
+    /// 其他内容不保存也不记录；剪贴板不可用（无界面环境、被别的进程占用）时静默跳过。
+    /// </summary>
+    internal async Task ReadClipboardForCloudSetupAsync()
+    {
+        if (_readingCloudSetupClipboard)
+            return;
+        if (DataContext is not SettingsViewModel { IsWaitingForCloudKey: true })
+            return;
+
+        _readingCloudSetupClipboard = true;
+        try
+        {
+            var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
+            if (clipboard == null)
+                return;
+            // TryGet：剪贴板被占用或没有文本时返回 null，不抛异常
+            var text = await clipboard.TryGetTextAsync();
+            if (DataContext is SettingsViewModel vm)
+                await vm.TryCompleteCloudSetupFromClipboardAsync(text);
+        }
+        catch (Exception ex) { Serilog.Log.Debug(ex, "Could not read clipboard for AI setup"); }
+        finally { _readingCloudSetupClipboard = false; }
     }
 
     private void OnModelPickerItemClicked(object? sender, RoutedEventArgs e)

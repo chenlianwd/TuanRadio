@@ -16,9 +16,19 @@ public interface ILLMService
     void Configure(LLMConfig config);
 
     /// <summary>
+    /// 当前生效的运行配置（只读快照）：供「先验证后保存」的流程在失败时原样恢复。
+    /// </summary>
+    LLMConfig CurrentConfig { get; }
+
+    /// <summary>
     /// 聊天对话。
     /// </summary>
     Task<string> ChatAsync(string userMessage, List<ChatMessage> history);
+
+    /// <summary>
+    /// 聊天对话（带取消令牌）：供有超时预算的调用方使用，超时后请求真正中止而不是弃用结果。
+    /// </summary>
+    Task<string> ChatAsync(string userMessage, List<ChatMessage> history, CancellationToken cancellationToken);
 
     /// <summary>
     /// 枚举可用模型名称（local=Ollama /api/tags；openai 兼容=GET /models Bearer；

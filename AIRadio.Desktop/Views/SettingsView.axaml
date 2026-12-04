@@ -108,6 +108,68 @@
         <Style Selector="Button.preset-chip.active:pointerover /template/ ContentPresenter#PART_ContentPresenter">
             <Setter Property="Background" Value="{DynamicResource C_6656F5C4}"/>
         </Style>
+
+        <!-- 「免费」角标：未选中的芯片上用强调绿描边胶囊。选中芯片的底是半透明强调色叠在弹层上，
+             深浅变体下明暗相反——强调绿在浅色档只有 4.29、深色字在深色档只有 1.68——
+             所以选中态改用芯片自己的选中文字色（与导航选中芯片同一色对，八种组合均已过门禁） -->
+        <Style Selector="Border.free-badge">
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentGreen}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="3"/>
+            <Setter Property="Padding" Value="4,0"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+        <Style Selector="TextBlock.free-badge-text">
+            <Setter Property="Foreground" Value="{DynamicResource AccentGreen}"/>
+            <Setter Property="FontSize" Value="9"/>
+        </Style>
+        <Style Selector="Button.preset-chip.active Border.free-badge">
+            <Setter Property="BorderBrush" Value="{DynamicResource C_FFEDEDF5}"/>
+        </Style>
+        <Style Selector="Button.preset-chip.active TextBlock.free-badge-text">
+            <Setter Property="Foreground" Value="{DynamicResource C_FFEDEDF5}"/>
+        </Style>
+        <!-- 模型选择弹层里的来源标签：颜色一律走样式类，免费模型用强调绿点亮，选中行同理切选中文字色 -->
+        <Style Selector="TextBlock.model-source">
+            <Setter Property="Foreground" Value="{DynamicResource C_FF8A8A9E}"/>
+        </Style>
+        <Style Selector="TextBlock.model-source.free">
+            <Setter Property="Foreground" Value="{DynamicResource AccentGreen}"/>
+        </Style>
+        <Style Selector="Button.citySuggestion.active TextBlock.model-source.free">
+            <Setter Property="Foreground" Value="{DynamicResource C_FFEDEDF5}"/>
+        </Style>
+
+        <!-- 「免费开启」向导卡片：主按钮强调底，字色随主题成对（深色主题近黑、浅色主题纯白）；
+             状态文字失败时切语义错误色 -->
+        <Style Selector="Button.ai-setup-primary">
+            <Setter Property="Background" Value="{DynamicResource AccentGreen}"/>
+            <Setter Property="Foreground" Value="{DynamicResource C_FF07070B}"/>
+            <Setter Property="FontWeight" Value="Bold"/>
+            <Setter Property="Padding" Value="14,7"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="CornerRadius" Value="6"/>
+        </Style>
+        <!-- 悬停与按下必须锁住强调底：窗口级悬停样式和 Fluent 模板会把内容呈现器的底改回中性色，
+             主按钮的字压上去不可读。悬停反馈改用整钮轻微降不透明度 -->
+        <Style Selector="Button.ai-setup-primary:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource AccentGreen}"/>
+        </Style>
+        <Style Selector="Button.ai-setup-primary:pressed /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource AccentGreen}"/>
+        </Style>
+        <Style Selector="Button.ai-setup-primary:pointerover">
+            <Setter Property="Opacity" Value="0.88"/>
+        </Style>
+        <Style Selector="Button.ai-setup-primary:pressed">
+            <Setter Property="Opacity" Value="0.78"/>
+        </Style>
+        <Style Selector="TextBlock.cloud-setup-status">
+            <Setter Property="Foreground" Value="{DynamicResource C_FFEDEDF5}"/>
+        </Style>
+        <Style Selector="TextBlock.cloud-setup-status.error">
+            <Setter Property="Foreground" Value="{DynamicResource StateErrorColor}"/>
+        </Style>
     </UserControl.Styles>
 
     <Grid RowDefinitions="*,Auto" RowSpacing="16">
@@ -149,6 +211,67 @@
                 <Grid Margin="0,0,16,0">
                     <!-- 页 0：AI 服务 -->
                     <StackPanel x:Name="PageAi" Spacing="16" IsVisible="{Binding TabIndex, Converter={StaticResource TabVisibleConverter}, ConverterParameter=0}">
+                        <!-- 「免费开启 AI DJ」向导卡片：仅未配置时显示，状态机在 SettingsViewModel.AiSetup.cs。
+                             粘贴框走 PasswordChar，Key 不回显（与下方 API Key 输入框同口径）。 -->
+                        <Border x:Name="AiSetupCard"
+                                IsVisible="{Binding ShowAiSetupCard}"
+                                Background="{DynamicResource C_11121620}"
+                                BorderBrush="{DynamicResource C_333A3D4A}"
+                                BorderThickness="1"
+                                CornerRadius="8"
+                                Padding="14,12">
+                            <StackPanel Spacing="10">
+                                <StackPanel Spacing="4">
+                                    <TextBlock Text="{DynamicResource S_AiSetupTitle}"
+                                               Foreground="{DynamicResource C_FFEDEDF5}"
+                                               FontSize="13" FontWeight="SemiBold"/>
+                                    <TextBlock Text="{DynamicResource S_AiSetupDesc}"
+                                               Foreground="{DynamicResource C_FFB3B3B3}"
+                                               FontSize="12" TextWrapping="Wrap"/>
+                                </StackPanel>
+
+                                <Button x:Name="CloudSetupStartButton"
+                                        Classes="ai-setup-primary"
+                                        Content="{DynamicResource S_AiSetupCloudStart}"
+                                        Command="{Binding StartCloudSetupCommand}"
+                                        IsVisible="{Binding IsCloudSetupIdle}"
+                                        HorizontalAlignment="Left"/>
+
+                                <StackPanel x:Name="CloudSetupPanel" Spacing="8" IsVisible="{Binding !IsCloudSetupIdle}">
+                                    <TextBlock x:Name="CloudSetupStatusTextBlock"
+                                               Classes="cloud-setup-status"
+                                               Classes.error="{Binding IsCloudSetupFailed}"
+                                               Text="{Binding CloudSetupStatusText}"
+                                               FontSize="12" TextWrapping="Wrap"/>
+                                    <Button Content="{DynamicResource S_AiSetupRetry}"
+                                            Command="{Binding StartCloudSetupCommand}"
+                                            IsVisible="{Binding IsCloudSetupFailed}"
+                                            HorizontalAlignment="Left" Padding="14,6" FontSize="12"/>
+                                    <StackPanel Spacing="4" IsVisible="{Binding !IsCloudSetupVerifying}">
+                                        <TextBlock Text="{DynamicResource S_AiSetupPasteLabel}"
+                                                   Foreground="{DynamicResource C_FFB3B3B3}" FontSize="12"/>
+                                        <TextBox Text="{Binding CloudSetupKeyInput, Mode=TwoWay}"
+                                                 Watermark="{DynamicResource S_AiSetupPasteWatermark}"
+                                                 PasswordChar="•"/>
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <Button x:Name="CloudSetupReadClipboardButton"
+                                                Content="{DynamicResource S_AiSetupReadClipboard}"
+                                                Click="OnCloudSetupReadClipboardClick"
+                                                IsVisible="{Binding IsWaitingForCloudKey}"
+                                                Padding="14,6" FontSize="12"/>
+                                        <Button Content="{Binding CloudSetupVerifyButtonText}"
+                                                Command="{Binding CompleteCloudSetupCommand}"
+                                                IsVisible="{Binding !IsCloudSetupVerifying}"
+                                                Padding="14,6" FontSize="12"/>
+                                        <Button Content="{DynamicResource S_Cancel}"
+                                                Command="{Binding CancelCloudSetupCommand}"
+                                                Padding="14,6" FontSize="12"/>
+                                    </StackPanel>
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+
                         <StackPanel Spacing="10">
                             <StackPanel Spacing="4">
                                 <TextBlock Text="{DynamicResource S_LlmPresetsLabel}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="12"/>
@@ -162,10 +285,18 @@
                                         <DataTemplate DataType="vm:LlmPresetOption">
                                             <Button Classes="preset-chip"
                                                     Classes.active="{Binding IsSelected}"
-                                                    Content="{Binding DisplayName}"
                                                     Command="{Binding $parent[ItemsControl].((vm:SettingsViewModel)DataContext).ApplyLlmPresetCommand}"
                                                     CommandParameter="{Binding Id}"
-                                                    Margin="0,0,6,6"/>
+                                                    Margin="0,0,6,6"
+                                                    AutomationProperties.Name="{Binding DisplayName}">
+                                                <!-- 内容是面板时自动化名称会退化成类型名，所以在按钮上显式指定（模型芯片同理） -->
+                                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                                    <TextBlock Text="{Binding DisplayName}" VerticalAlignment="Center"/>
+                                                    <Border Classes="free-badge" IsVisible="{Binding HasFreeModel}">
+                                                        <TextBlock Classes="free-badge-text" Text="{Binding FreeBadgeText}"/>
+                                                    </Border>
+                                                </StackPanel>
+                                            </Button>
                                         </DataTemplate>
                                     </ItemsControl.ItemTemplate>
                                 </ItemsControl>
@@ -248,8 +379,9 @@
                                                                                    FontSize="12"
                                                                                    VerticalAlignment="Center"/>
                                                                         <TextBlock Grid.Column="1"
+                                                                                   Classes="model-source"
+                                                                                   Classes.free="{Binding IsFree}"
                                                                                    Text="{Binding SourceLabel}"
-                                                                                   Foreground="{DynamicResource C_FF8A8A9E}"
                                                                                    FontSize="11"
                                                                                    VerticalAlignment="Center"/>
                                                                     </Grid>
@@ -284,10 +416,17 @@
                                         <DataTemplate DataType="vm:LlmModelOption">
                                             <Button Classes="preset-chip"
                                                     Classes.active="{Binding IsSelected}"
-                                                    Content="{Binding ModelId}"
                                                     Command="{Binding $parent[ItemsControl].((vm:SettingsViewModel)DataContext).SelectModelCommand}"
                                                     CommandParameter="{Binding ModelId}"
-                                                    Margin="0,0,6,6"/>
+                                                    Margin="0,0,6,6"
+                                                    AutomationProperties.Name="{Binding ModelId}">
+                                                <StackPanel Orientation="Horizontal" Spacing="5">
+                                                    <TextBlock Text="{Binding ModelId}" VerticalAlignment="Center"/>
+                                                    <Border Classes="free-badge" IsVisible="{Binding IsFree}">
+                                                        <TextBlock Classes="free-badge-text" Text="{Binding FreeBadgeText}"/>
+                                                    </Border>
+                                                </StackPanel>
+                                            </Button>
                                         </DataTemplate>
                                     </ItemsControl.ItemTemplate>
                                 </ItemsControl>

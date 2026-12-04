@@ -30,6 +30,9 @@ public sealed class LlmPresetOption : ReactiveObject
     public string Provider { get; }
     public string BaseUrl { get; }
     public string DefaultModel { get; }
+    /// <summary>该服务商预置下有官方定价页核实的免费模型。</summary>
+    public bool HasFreeModel { get; }
+    public string FreeBadgeText => HasFreeModel ? AppLanguage.T("免费", "Free") : string.Empty;
 
     public bool IsSelected
     {
@@ -43,13 +46,15 @@ public sealed class LlmPresetOption : ReactiveObject
         string provider,
         string baseUrl,
         string defaultModel,
-        bool isSelected = false)
+        bool isSelected = false,
+        bool hasFreeModel = false)
     {
         Id = id;
         DisplayName = displayName;
         Provider = provider;
         BaseUrl = baseUrl;
         DefaultModel = defaultModel;
+        HasFreeModel = hasFreeModel;
         _isSelected = isSelected;
     }
 }
@@ -61,9 +66,15 @@ public sealed class LlmModelOption : ReactiveObject
 
     public string ModelId { get; }
     public bool IsRemote { get; }
-    public string SourceLabel => IsRemote
-        ? AppLanguage.T("远端", "Live")
-        : AppLanguage.T("推荐", "Preset");
+    /// <summary>官方定价页核实的免费模型（随当前端点的免费清单）。</summary>
+    public bool IsFree { get; }
+    public string FreeBadgeText => IsFree ? AppLanguage.T("免费", "Free") : string.Empty;
+    // 语言切换时列表整体重建，计算属性无需单独变更通知
+    public string SourceLabel => IsFree
+        ? AppLanguage.T("免费", "Free")
+        : IsRemote
+            ? AppLanguage.T("远端", "Live")
+            : AppLanguage.T("推荐", "Preset");
 
     public bool IsSelected
     {
@@ -71,11 +82,12 @@ public sealed class LlmModelOption : ReactiveObject
         set => this.RaiseAndSetIfChanged(ref _isSelected, value);
     }
 
-    public LlmModelOption(string modelId, bool isSelected = false, bool isRemote = false)
+    public LlmModelOption(string modelId, bool isSelected = false, bool isRemote = false, bool isFree = false)
     {
         ModelId = modelId;
         _isSelected = isSelected;
         IsRemote = isRemote;
+        IsFree = isFree;
     }
 }
 
@@ -248,7 +260,9 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
     private Func<string>? _updateStatusFactory;
     private Func<string>? _voicePreviewStatusFactory;
     private readonly IAppUpdateService _appUpdate;
-    private readonly Action<string> _openExternalUrl;
+    // 打开外部链接的注入点：宿主可在构造时指定（默认调系统浏览器）；测试在构造后替换，
+    // 避免界面用例真的弹出浏览器（同聊天区录音设备注入点的手法）
+    internal Action<string> OpenExternalUrl { get; set; }
     private AppUpdateCheckResult? _pendingUpdate;
     private int _disposed;
     private static readonly string SettingsDir = Path.Combine(
@@ -341,6 +355,8 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
     [Reactive] public partial bool CompactShowLyrics { get; set; } = true;
     [Reactive] public partial string CloseAction { get; set; } = "tray";
     [Reactive] public partial bool HasPromptedCloseAction { get; set; } = false;
+    /// <summary>用户点 × 关掉过状态栏的「免费开启」提示；配置成功后自动清除，之后再变为未配置会重新提示。</summary>
+    [Reactive] public partial bool AiSetupPromptDismissed { get; set; } = false;
     [Reactive] public partial bool RadioSoundFxEnabled { get; set; } = true;
     [Reactive] public partial bool SleepTimerCloseApp { get; set; }
     [Reactive] public partial float PodcastPlaybackRate { get; set; } = 1.0f;
@@ -585,7 +601,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         _tts = ttsService;
         _audio = audioService;
         _appUpdate = appUpdateService ?? new AppUpdateService(http);
-        _openExternalUrl = openExternalUrl ?? OpenExternalUrlSafe;
+        OpenExternalUrl = openExternalUrl ?? OpenExternalUrlSafe;
         InitializeCustomCharacters(customCharacterStore);
         RefreshUpdateTexts();
         SetNeteaseAccountStatus(FormatNeteaseSignedOutStatus);
@@ -729,6 +745,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
             () => RefreshLocalModelsAsync(debounce: false, userInitiated: true),
             this.WhenAnyValue(x => x.IsFetchingModels).Select(busy => !busy));
         SelectModelCommand = ReactiveCommand.Create<string>(SelectModel);
+        InitializeAiSetup();
         ShowAiTabCommand = ReactiveCommand.Create(() => { TabIndex = 0; });
         ShowMusicTabCommand = ReactiveCommand.Create(() => { TabIndex = 1; });
         ShowHostTabCommand = ReactiveCommand.Create(() => { TabIndex = 2; });
@@ -897,6 +914,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                 YtdlpCookieNotice = BuildYtdlpCookieNotice(browser.Id);
             RebuildLocalizedOptionLists();
             foreach (var option in MusicProviders) option.RefreshLanguage();
+            RefreshAiSetupTexts();
             _ = RelocalizeWeatherCityAsync(onlyWhenScriptMismatches: false);
         };
         AppLanguage.Changed += _onLanguageChanged;
@@ -1105,7 +1123,8 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                     firstEndpoint?.Protocol ?? "openai",
                     firstEndpoint?.BaseUrl ?? string.Empty,
                     firstEndpoint?.Models.FirstOrDefault() ?? string.Empty,
-                    isSelected: string.Equals(spec.Id, ActivePresetId, StringComparison.OrdinalIgnoreCase));
+                    isSelected: string.Equals(spec.Id, ActivePresetId, StringComparison.OrdinalIgnoreCase),
+                    hasFreeModel: spec.HasFreeModel);
             }).ToList();
 
             var activeSpec = LlmProviderCatalog.FindPreset(ActivePresetId);
@@ -1331,6 +1350,13 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                 return;
 
             await LoadCoreAsync(cancellationToken);
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
+
+            // 出厂默认必须等 LoadCoreAsync 返回：它全程置 _isLoading，而 ApplyLlmPreset 首行
+            // 见 _isLoading 即静默返回，挂在加载流程内部会成为死代码
+            ApplyFactoryLlmDefaultIfUntouched();
+            RefreshIsAiConfigured();
         }
         finally
         {
@@ -1430,6 +1456,8 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                 }
                 if (root.TryGetProperty("has_prompted_close_action", out var promptedClose))
                     HasPromptedCloseAction = promptedClose.GetBoolean();
+                if (root.TryGetProperty("ai_setup_prompt_dismissed", out var aiSetupDismissed))
+                    AiSetupPromptDismissed = aiSetupDismissed.GetBoolean();
 
                 if (root.TryGetProperty("radio_sound_fx_enabled", out var radioFx))
                     RadioSoundFxEnabled = radioFx.GetBoolean();
@@ -3013,11 +3041,32 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
     }
 
     private async Task TestConnectionAsync()
+        => await TestConnectionAndSaveAsync(CancellationToken.None);
+
+    // 最近一次连接验证的失败详情；前置校验未过或保存失败时为 null（那两种情况详情在状态条）
+    private ApiFailureInfo? _lastConnectionTestFailure;
+    // 最近一次验证是否改用了备选型号（首选型号平台过载）
+    private bool _lastVerificationUsedFallback;
+
+    /// <summary>
+    /// 用一句问候验证当前表单配置可连通，成功则保存。「测试连接」按钮与「免费开启」向导
+    /// 共用这一条链路：IsTesting 互斥、状态文案、保存入口完全一致。返回是否已连通并保存；
+    /// 调用方取消（向导超时）原样抛出，由调用方给出针对性文案。
+    /// <paramref name="overloadFallbackModel"/>：首选型号平台过载时改用它再验一次，仅向导传入。
+    /// 手动「测试连接」测的就是表单选定的型号，不传。备选型号只进运行配置、不进表单，保存的仍是首选型号。
+    /// </summary>
+    internal async Task<bool> TestConnectionAndSaveAsync(
+        CancellationToken cancellationToken,
+        string? overloadFallbackModel = null)
     {
+        _lastConnectionTestFailure = null;
+        _lastVerificationUsedFallback = false;
+        if (IsTesting)
+            return false;
         if (RequiresApiKey(SelectedProvider) && string.IsNullOrWhiteSpace(ApiKey))
         {
             SetStatusMessage(() => AppLanguage.T("请先输入 API Key", "Enter your API key first"));
-            return;
+            return false;
         }
         // Trim 先行：尾缀全角空格（U+3000）属可修剪空白，不应误判为非法字符；
         // NormalizeLlmInputs 在 try 内才执行，此处的校验必须自带 Trim
@@ -3026,12 +3075,12 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
             SetStatusMessage(() => AppLanguage.T(
                 "API Key 含非 ASCII 字符（复制时可能混入中文或全角符号），请重新粘贴",
                 "The API key contains non-ASCII characters (likely pasted Chinese or full-width symbols); please re-paste it"));
-            return;
+            return false;
         }
         if (string.IsNullOrWhiteSpace(Model))
         {
             SetStatusMessage(() => AppLanguage.T("请先输入模型名称", "Enter a model name first"));
-            return;
+            return false;
         }
 
         IsTesting = true;
@@ -3041,26 +3090,71 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         {
             NormalizeLlmInputs();
             ConfigureLlm(ApiKey);
-            var result = await _llmService.ChatAsync(AppLanguage.T("你好，请用一句话回复", "Hello, reply in one sentence"), new List<ChatMessage>());
+            var result = await VerifyReachabilityAsync(cancellationToken, overloadFallbackModel);
             var resultPreview = result[..Math.Min(50, result.Length)];
+            // 调用方已取消（向导被用户中止或超时）：连通也不落盘
+            cancellationToken.ThrowIfCancellationRequested();
             await SaveAsync();
             if (_lastSaveSucceeded)
-                SetStatusMessage(() => AppLanguage.T($"连接成功并已保存：{resultPreview}...", $"Connected and saved: {resultPreview}..."));
+            {
+                var fallbackNote = _lastVerificationUsedFallback
+                    ? AppLanguage.T("（首选模型当前繁忙，已用备选模型验证）",
+                        " (the preferred model was busy, verified with a backup model)")
+                    : string.Empty;
+                SetStatusMessage(() => AppLanguage.T(
+                    $"连接成功并已保存{fallbackNote}：{resultPreview}...",
+                    $"Connected and saved{fallbackNote}: {resultPreview}..."));
+            }
+            return _lastSaveSucceeded;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
-            var failure = ApiFailureLocalization.ForCurrentLanguage(ApiFailureInfo.FromException(ex));
+            var failure = ApiFailureInfo.FromException(ex);
+            _lastConnectionTestFailure = failure;
             Log.Error(ex, "AI service API error");
             SetStatusMessage(() =>
             {
                 var localized = ApiFailureLocalization.ForCurrentLanguage(failure);
                 return AppLanguage.T($"连接失败：{localized.Title}。{localized.RecoveryHint}", $"Connection failed: {localized.Title}. {localized.RecoveryHint}");
             });
+            return false;
         }
         finally
         {
             IsTesting = false;
             TestConnectionButtonText = AppLanguage.T("测试连接", "Test");
+        }
+    }
+
+    /// <summary>
+    /// 用一句问候验证运行配置可连通。首选型号平台过载且调用方给了备选型号时，
+    /// 只把运行配置里的型号换成备选再验一次：免费模型的过载逐次随机，不能让用户因为某个型号繁忙就开不了。
+    /// </summary>
+    private async Task<string> VerifyReachabilityAsync(CancellationToken cancellationToken, string? overloadFallbackModel)
+    {
+        var greeting = AppLanguage.T("你好，请用一句话回复", "Hello, reply in one sentence");
+        try
+        {
+            return await _llmService.ChatAsync(greeting, new List<ChatMessage>(), cancellationToken);
+        }
+        catch (LlmApiException ex) when (ex.Failure.IsPlatformOverload && overloadFallbackModel != null)
+        {
+            var primaryConfig = _llmService.CurrentConfig;
+            _llmService.Configure(primaryConfig with { Model = overloadFallbackModel });
+            try
+            {
+                var reply = await _llmService.ChatAsync(greeting, new List<ChatMessage>(), cancellationToken);
+                _lastVerificationUsedFallback = true;
+                return reply;
+            }
+            finally
+            {
+                _llmService.Configure(primaryConfig);
+            }
         }
     }
 
@@ -3782,6 +3876,10 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                 // 把空值视为"未填写"而不是"要清除"
                 _secureStorage.DeleteApiKey(LegacyMinimaxCredentialService);
                 ConfigureLlm();
+                // 「已配置」口径的另一个重算点（加载完成是第一个）：紧跟运行配置生效，
+                // 且早于下方 settingsData 装配——配置成功顺带清除的「忽略提示」标记
+                // 要随这次写盘一起落盘
+                RefreshIsAiConfigured();
             }
             else
             {
@@ -3870,6 +3968,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                 compact_show_lyrics = CompactShowLyrics,
                 close_action = NormalizeCloseAction(CloseAction),
                 has_prompted_close_action = HasPromptedCloseAction,
+                ai_setup_prompt_dismissed = AiSetupPromptDismissed,
                 radio_sound_fx_enabled = RadioSoundFxEnabled,
                 sleep_timer_close_app = SleepTimerCloseApp,
                 podcast_playback_rate = AudioService.NormalizePlaybackRate(PodcastPlaybackRate),
@@ -4420,7 +4519,8 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                 trimmed,
                 isSelected: !string.IsNullOrEmpty(currentModel) &&
                             string.Equals(trimmed, currentModel, StringComparison.OrdinalIgnoreCase),
-                isRemote: true));
+                isRemote: true,
+                isFree: endpoint?.IsFreeModel(trimmed) == true));
         }
 
         foreach (var id in recommendedModels)
@@ -4433,7 +4533,8 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                 trimmed,
                 isSelected: !string.IsNullOrEmpty(currentModel) &&
                             string.Equals(trimmed, currentModel, StringComparison.OrdinalIgnoreCase),
-                isRemote: false));
+                isRemote: false,
+                isFree: endpoint?.IsFreeModel(trimmed) == true));
         }
 
         AvailableModels = mergedIds;
@@ -4454,7 +4555,8 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                 trimmed,
                 isSelected: !string.IsNullOrEmpty(currentModel) &&
                             string.Equals(trimmed, currentModel, StringComparison.OrdinalIgnoreCase),
-                isRemote: recommendedModels.Count == 0));
+                isRemote: recommendedModels.Count == 0,
+                isFree: endpoint?.IsFreeModel(trimmed) == true));
         }
         QuickModelOptions = quickList;
         HasQuickModelOptions = quickList.Count > 0;
@@ -5048,7 +5150,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
 
             case UpdateActionPhase.OpenReleasePage:
                 var url = _pendingUpdate?.ReleasePageUrl ?? AppUpdateService.ReleasesPageUrl;
-                _openExternalUrl(url);
+                OpenExternalUrl(url);
                 break;
 
             case UpdateActionPhase.RestartToApply:

@@ -27,7 +27,7 @@ public static class ApiFailureLocalization
             failure.Kind,
             AppLanguage.T("API Key 无效或未授权", "Invalid or unauthorized API key"),
             AppLanguage.T("AI 服务拒绝了请求，请检查 API Key 与账号接口权限。", "The AI service rejected the request. Check the API key and account permissions."),
-            AppLanguage.T("重新填写并保存 API Key，然后测试连接。", "Enter and save the API key again, then test the connection.")),
+            AppLanguage.T("重新填写 API Key 后点击测试连接，验证通过会自动保存。", "Enter the API key again and test the connection; it saves automatically once the test passes.")),
         ApiFailureKind.Timeout => new(
             failure.Kind,
             AppLanguage.T("AI 响应超时", "AI response timed out"),

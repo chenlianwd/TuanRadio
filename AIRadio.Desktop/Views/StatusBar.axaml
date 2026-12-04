@@ -130,6 +130,44 @@
                         VerticalAlignment="Center"
                         VerticalContentAlignment="Center"/>
             </Grid>
+            <!-- 「免费开启 AI DJ」引导：未配置大模型时显示。与上方酷狗横幅、恢复错误同格叠放——
+                 主窗口最小宽 700，中列放不下并排两条；可见性在 VM 侧合成，让位于另外两者。 -->
+            <Grid x:Name="AiSetupPromptBar"
+                  Grid.Column="1"
+                  IsVisible="{Binding ShowAiSetupPrompt}"
+                  ColumnDefinitions="*,Auto,Auto"
+                  ColumnSpacing="6"
+                  Margin="12,0"
+                  VerticalAlignment="Center"
+                  HorizontalAlignment="Center">
+                <TextBlock x:Name="AiSetupPromptText"
+                           Text="{Binding AiSetupPromptMessage}"
+                           ToolTip.Tip="{Binding AiSetupPromptMessage}"
+                           TextTrimming="CharacterEllipsis"
+                           FontSize="11"
+                           Foreground="{DynamicResource C_FFFFC86B}"
+                           VerticalAlignment="Center"/>
+                <Button x:Name="AiSetupPromptActionButton"
+                        Grid.Column="1"
+                        Content="{DynamicResource S_AiSetupOpenShort}"
+                        Command="{Binding OpenAiSetupCommand}"
+                        Height="20" MinHeight="20"
+                        Padding="8,0"
+                        FontSize="10"
+                        VerticalAlignment="Center"
+                        VerticalContentAlignment="Center"/>
+                <Button x:Name="AiSetupPromptDismissButton"
+                        Grid.Column="2"
+                        Content="×"
+                        Command="{Binding DismissAiSetupPromptCommand}"
+                        ToolTip.Tip="{DynamicResource S_Dismiss}"
+                        AutomationProperties.Name="{DynamicResource S_Dismiss}"
+                        Width="20" Height="20" MinWidth="20" MinHeight="20"
+                        Padding="0"
+                        FontSize="11"
+                        VerticalAlignment="Center"
+                        VerticalContentAlignment="Center"/>
+            </Grid>
             <!-- 状态灯箱（复古电台 ON AIR 指示灯）：宝石灯+同色辉光+状态词；灯色随 State*Color
                  语义 token（跟随配色主题），DJ 说话/听众录音切入演播室红灯态（.studio-live），
                  Idle 熄灯但字母常驻——真实灯箱的背光语义 -->
