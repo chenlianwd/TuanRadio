@@ -579,4 +579,30 @@ public class LLMServiceTests
 
         Assert.Empty(models);
     }
+
+    [Fact]
+    public void CreateHttpClient_HasInfiniteTimeout_SoLocalResponseTimeoutCanTakeEffect()
+    {
+        using var client = LLMService.CreateHttpClient();
+        Assert.Equal(Timeout.InfiniteTimeSpan, client.Timeout);
+    }
+
+    [Fact]
+    public void LoopbackBypassWebProxy_BypassesLoopback_AndForwardsExternalHosts()
+    {
+        var upstream = new WebProxy("http://proxy.example:3128") { BypassProxyOnLocal = false };
+        var proxy = new LLMService.LoopbackBypassWebProxy(() => upstream);
+
+        var loopbackIpv4 = new Uri("http://127.0.0.1:11440/v1/chat/completions");
+        var loopbackName = new Uri("http://localhost:11434/v1/chat/completions");
+        var external = new Uri("https://open.bigmodel.cn/api/paas/v4/chat/completions");
+
+        Assert.True(proxy.IsBypassed(loopbackIpv4));
+        Assert.Equal(loopbackIpv4, proxy.GetProxy(loopbackIpv4));
+        Assert.True(proxy.IsBypassed(loopbackName));
+        Assert.Equal(loopbackName, proxy.GetProxy(loopbackName));
+
+        Assert.False(proxy.IsBypassed(external));
+        Assert.Equal(new Uri("http://proxy.example:3128"), proxy.GetProxy(external));
+    }
 }

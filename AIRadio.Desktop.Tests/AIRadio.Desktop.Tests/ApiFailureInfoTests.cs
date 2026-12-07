@@ -274,4 +274,33 @@ public class ApiFailureInfoTests
         var result = ApiFailureInfo.MissingApiKey();
         Assert.Equal(ApiFailureKind.MissingApiKey, result.Kind);
     }
+
+    [Fact]
+    public void ForCurrentLanguage_PreservesPlatformOverloadAndPlanExpired_WhenLanguageSwitches()
+    {
+        var original = AppLanguage.Current;
+        AppLanguage.Apply("zh");
+        try
+        {
+            var overload = ApiFailureInfo.FromStatusCode((HttpStatusCode)429,
+                "{\"error\":{\"code\":\"1305\",\"message\":\"该模型当前访问量过大，请您稍后再试\"}}");
+            var expired = ApiFailureInfo.FromStatusCode((HttpStatusCode)429,
+                "{\"error\":{\"code\":\"1309\",\"message\":\"您的GLM Coding Plan套餐已到期\"}}");
+
+            AppLanguage.Apply("en");
+
+            var localizedOverload = ApiFailureLocalization.ForCurrentLanguage(overload);
+            Assert.True(localizedOverload.IsPlatformOverload);
+            Assert.Equal("The AI service is busy right now", localizedOverload.Title);
+
+            var localizedExpired = ApiFailureLocalization.ForCurrentLanguage(expired);
+            Assert.True(localizedExpired.IsPlanExpired);
+            Assert.Equal("The AI plan has expired", localizedExpired.Title);
+            Assert.Contains("aren't interchangeable", localizedExpired.RecoveryHint);
+        }
+        finally
+        {
+            AppLanguage.Apply(original);
+        }
+    }
 }

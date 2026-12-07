@@ -137,6 +137,8 @@ internal sealed class OllamaLocalSetup : IOllamaLocalSetup
     private readonly Uri _downloadUri;
     private readonly long _packageSize;
     private readonly string _packageSha256;
+    // 部署、启动自启与卸载串行化：取消部署后用户立刻重试或删除时，必须等上一轮释放文件句柄与临时目录
+    private readonly SemaphoreSlim _operationGate = new(1, 1);
 
     /// <summary>
     /// 末尾三个包参数默认取固定清单；单测传小文件的地址、大小与校验值，免得为了跑用例去下 1.7GB。
@@ -214,6 +216,20 @@ internal sealed class OllamaLocalSetup : IOllamaLocalSetup
     public async Task<LocalDeployResult> DeployAsync(
         IProgress<LocalDeployProgress>? progress, bool pullThroughProxy, CancellationToken cancellationToken)
     {
+        await _operationGate.WaitAsync(cancellationToken);
+        try
+        {
+            return await DeployCoreAsync(progress, pullThroughProxy, cancellationToken);
+        }
+        finally
+        {
+            _operationGate.Release();
+        }
+    }
+
+    private async Task<LocalDeployResult> DeployCoreAsync(
+        IProgress<LocalDeployProgress>? progress, bool pullThroughProxy, CancellationToken cancellationToken)
+    {
         var report = await ProbeAsync(cancellationToken);
         if (!report.EnoughDiskSpace)
             throw new LocalSetupException(LocalSetupFailure.DiskSpace, "磁盘空间不足");
@@ -233,7 +249,13 @@ internal sealed class OllamaLocalSetup : IOllamaLocalSetup
             if (!report.ManagedRuntimeInstalled)
                 await InstallRuntimeAsync(progress, cancellationToken);
 
-            var port = _findFreePort(OllamaRuntimePackage.ManagedPortStart, OllamaRuntimePackage.ManagedPortCount);
+            // 托管服务已在托管端口段上运行时优先复用同一端口：直接调 _findFreePort 会因为该端口
+            // 正被自己监听而跳到下一个端口，导致无故重启，甚至在取消时把原本就正常在跑的服务停掉
+            var port = _server.IsRunning &&
+                       _server.Port is { } runningPort &&
+                       OllamaRuntimePackage.IsManagedPort(runningPort)
+                ? runningPort
+                : _findFreePort(OllamaRuntimePackage.ManagedPortStart, OllamaRuntimePackage.ManagedPortCount);
             if (port == 0)
                 throw new LocalSetupException(LocalSetupFailure.ServerStart, "没有可用的托管端口");
 
@@ -335,40 +357,47 @@ internal sealed class OllamaLocalSetup : IOllamaLocalSetup
     public async Task EnsureRunningForStartupAsync(
         Uri llmBaseUrl, string model, CancellationToken cancellationToken)
     {
-        if (OllamaRuntimePackage.TryGetRootUri(llmBaseUrl) is not { } root || root.Port <= 0)
-            return;
-
-        // 配置地址上已经有服务在答（用户自己的 Ollama 抢先起了，或上次没退干净被复用）：直接用
-        if (await _api.ProbeAsync(root, cancellationToken) != null)
+        await _operationGate.WaitAsync(cancellationToken);
+        try
         {
+            if (OllamaRuntimePackage.TryGetRootUri(llmBaseUrl) is not { } root || root.Port <= 0)
+                return;
+
+            // 配置地址上已经有服务在答（用户自己的 Ollama 抢先起了，或上次没退干净被复用）：直接用
+            if (await _api.ProbeAsync(root, cancellationToken) != null)
+            {
+                WarmUpInBackground(root, model);
+                return;
+            }
+
+            // 只在托管端口段上代为拉起：配置地址若是手改到别处（例如自己那套 Ollama 的 11434），
+            // 那里没在跑也不该由播放器去起——托管运行时的模型目录里未必有那个地址上原本可用的模型
+            if (!OllamaRuntimePackage.IsManagedPort(root.Port))
+            {
+                Log.Debug(
+                    "Configured local endpoint {Root} is outside the managed port range; the managed runtime is not started for it",
+                    root);
+                return;
+            }
+
+            var exePath = OllamaRuntimePackage.RuntimeExePath(_rootDir);
+            if (!File.Exists(exePath))
+            {
+                Log.Warning(
+                    "Managed Ollama runtime is missing at {Path}; AI features stay unavailable until it is set up again",
+                    exePath);
+                return;
+            }
+
+            // 启动自启不需要出网（要拉模型是向导的事）：一律直连，不占用户的代理流量
+            await _server.EnsureStartedAsync(
+                exePath, OllamaRuntimePackage.ModelsDir(_rootDir), root.Port, useProxy: false, cancellationToken);
             WarmUpInBackground(root, model);
-            return;
         }
-
-        // 只在托管端口段上代为拉起：配置地址若是手改到别处（例如自己那套 Ollama 的 11434），
-        // 那里没在跑也不该由播放器去起——托管运行时的模型目录里未必有那个地址上原本可用的模型
-        if (root.Port < OllamaRuntimePackage.ManagedPortStart ||
-            root.Port >= OllamaRuntimePackage.ManagedPortStart + OllamaRuntimePackage.ManagedPortCount)
+        finally
         {
-            Log.Debug(
-                "Configured local endpoint {Root} is outside the managed port range; the managed runtime is not started for it",
-                root);
-            return;
+            _operationGate.Release();
         }
-
-        var exePath = OllamaRuntimePackage.RuntimeExePath(_rootDir);
-        if (!File.Exists(exePath))
-        {
-            Log.Warning(
-                "Managed Ollama runtime is missing at {Path}; AI features stay unavailable until it is set up again",
-                exePath);
-            return;
-        }
-
-        // 启动自启不需要出网（要拉模型是向导的事）：一律直连，不占用户的代理流量
-        await _server.EnsureStartedAsync(
-            exePath, OllamaRuntimePackage.ModelsDir(_rootDir), root.Port, useProxy: false, cancellationToken);
-        WarmUpInBackground(root, model);
     }
 
     public Task StopManagedServerAsync()
@@ -402,18 +431,26 @@ internal sealed class OllamaLocalSetup : IOllamaLocalSetup
 
     public async Task RemoveManagedRuntimeAsync(CancellationToken cancellationToken)
     {
-        _server.Stop();
-        if (!Directory.Exists(_rootDir))
-            return;
-
+        await _operationGate.WaitAsync(cancellationToken);
         try
         {
-            await DeleteDirectoryWithRetryAsync(_rootDir, cancellationToken);
-            Log.Information("Managed Ollama runtime removed from {Dir}", _rootDir);
+            _server.Stop();
+            if (!Directory.Exists(_rootDir))
+                return;
+
+            try
+            {
+                await DeleteDirectoryWithRetryAsync(_rootDir, cancellationToken);
+                Log.Information("Managed Ollama runtime removed from {Dir}", _rootDir);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                throw new LocalSetupException(LocalSetupFailure.RemoveFailed, "删除本地运行时失败", ex.Message);
+            }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        finally
         {
-            throw new LocalSetupException(LocalSetupFailure.RemoveFailed, "删除本地运行时失败", ex.Message);
+            _operationGate.Release();
         }
     }
 

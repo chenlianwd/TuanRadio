@@ -60,6 +60,15 @@ internal static class OllamaRuntimePackage
     public static Uri RootUri(int port) => new($"http://127.0.0.1:{port}");
     public static Uri LlmUri(int port) => new($"http://127.0.0.1:{port}/v1");
 
+    public static bool IsManagedPort(int port)
+        => port >= ManagedPortStart && port < ManagedPortStart + ManagedPortCount;
+
+    /// <summary>判断配置的大模型地址是否落在播放器托管的本地回环端口段内。</summary>
+    public static bool IsManagedLlmUrl(string? baseUrl)
+        => Uri.TryCreate(baseUrl?.Trim(), UriKind.Absolute, out var uri) &&
+           TryGetRootUri(uri) is { } root &&
+           IsManagedPort(root.Port);
+
     /// <summary>从大模型配置地址还原原生接口根地址（去掉 /v1 与末尾斜杠）；不是回环地址时返回 null。</summary>
     public static Uri? TryGetRootUri(Uri llmBaseUrl)
     {

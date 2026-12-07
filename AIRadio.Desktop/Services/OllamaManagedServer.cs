@@ -103,6 +103,8 @@ internal sealed class OllamaManagedServer : IDisposable
                 startInfo.Environment[name] = value;
 
             Process process;
+            bool jobCreated;
+            bool jobAssigned = false;
             lock (_processGate)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -113,14 +115,18 @@ internal sealed class OllamaManagedServer : IDisposable
                 _runningUseProxy = useProxy;
                 LaunchCount++;
                 launchedHere = true;
+                // 在同一把锁里建作业对象并绑定，防止 Dispose 在刚拉起后穿插进来导致新作业句柄泄漏
+                var job = _childJob ??= KillOnCloseJob.TryCreate();
+                jobCreated = job != null;
+                if (job != null)
+                    jobAssigned = job.TryAssign(process);
             }
 
             // 强杀（停止调试/任务管理器）不再留孤儿：作业对象 kill-on-close 绑定父子生命周期；
             // 创建/绑定失败仅降级（可留孤儿），不阻断启动
-            var job = _childJob ??= KillOnCloseJob.TryCreate();
-            if (job == null)
+            if (!jobCreated)
                 Log.Warning("Managed Ollama server could not create a kill-on-close job; force-killing the app may leave an orphan process");
-            else if (!job.TryAssign(process))
+            else if (!jobAssigned)
                 Log.Warning("Managed Ollama server process could not be bound to the parent lifetime job");
             process.Exited += OnProcessExited;
 
@@ -224,10 +230,18 @@ internal sealed class OllamaManagedServer : IDisposable
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
 
-        // 先关 job 句柄——内核 kill-on-close 立即终止全部绑定进程，不经过 .NET 的整树轮询路径
+        // 先摘除并关 job 句柄——内核 kill-on-close 立即终止全部绑定进程，不经过 .NET 的整树轮询路径
         // （关闭线程同步 Kill 整树在调试器下实测阻塞 8~12 秒）；Kill 降级为后台兜底
-        _childJob?.Dispose();
-        var process = DetachProcess();
+        KillOnCloseJob? job;
+        Process? process;
+        lock (_processGate)
+        {
+            job = _childJob;
+            _childJob = null;
+            process = _process;
+            _process = null;
+        }
+        job?.Dispose();
         Port = null;
         if (process != null)
         {

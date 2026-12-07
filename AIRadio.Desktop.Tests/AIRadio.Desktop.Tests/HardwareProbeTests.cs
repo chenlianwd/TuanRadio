@@ -93,6 +93,9 @@ public class HardwareProbeTests
         Assert.Null(RegistryVideoAdapterSource.ToInt64("not a number"));
         // 放不进有符号 64 位的值
         Assert.Null(RegistryVideoAdapterSource.ToInt64(ulong.MaxValue));
+        // REG_DWORD 2GB（0x80000000）在 .NET 里以负数 int 返回，需按无符号转换；-1（0xFFFFFFFF）视作无效值
+        Assert.Equal(2L << 30, RegistryVideoAdapterSource.ToInt64(unchecked((int)0x80000000)));
+        Assert.Null(RegistryVideoAdapterSource.ToInt64(-1));
         // REG_BINARY：8 字节小端
         Assert.Equal(0x1_0000_0000L, RegistryVideoAdapterSource.ToInt64(new byte[] { 0, 0, 0, 0, 1, 0, 0, 0 }));
         Assert.Null(RegistryVideoAdapterSource.ToInt64(new byte[] { 1, 2, 3 }));
@@ -122,8 +125,12 @@ public class LocalRuntimeExpectationTests
     [InlineData("Amd", "AMD Radeon R9 200 Series", null, true)]
     [InlineData("Amd", "AMD Radeon(TM) Graphics", 2L << 30, false)]
     [InlineData("Amd", "AMD Radeon 780M Graphics", 2L << 30, false)]
-    // Intel：Arc 是独显，UHD / Iris Xe 是核显（核显也可能报一个显存值）
+    // Intel：Arc A/B/Pro 系列是独显，Core Ultra 的 Arc Graphics / 140V 与 UHD / Iris Xe 是核显
     [InlineData("Intel", "Intel(R) Arc(TM) A770 Graphics", null, true)]
+    [InlineData("Intel", "Intel(R) Arc(TM) B580 Graphics", null, true)]
+    [InlineData("Intel", "Intel(R) Arc(TM) Pro A60 Graphics", null, true)]
+    [InlineData("Intel", "Intel(R) Arc(TM) Graphics", 2L << 30, false)]
+    [InlineData("Intel", "Intel(R) Arc(TM) 140V GPU", 2L << 30, false)]
     [InlineData("Intel", "Intel(R) UHD Graphics 770", 2L << 30, false)]
     [InlineData("Intel", "Intel(R) Iris(R) Xe Graphics", null, false)]
     // 其它厂商：按显存判断

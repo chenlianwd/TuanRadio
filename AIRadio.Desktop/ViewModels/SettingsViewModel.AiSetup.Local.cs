@@ -65,6 +65,8 @@ public partial class SettingsViewModel
     private CancellationTokenSource? _localSetupCts;
     // 部署代次：取消后迟到的进度与结果不得再改写界面
     private int _localSetupRunId;
+    // 仅在真正启动新一轮部署时自增：用于区分「单纯被取消」与「取消后已启动新一轮」，防止旧轮收尾杀掉新轮服务
+    private int _localDeploySessionId;
     private LocalEnvironmentReport? _localReport;
     // 上一次失败发生在哪一步，决定「重试」是重新检测还是重新部署
     private AiLocalSetupPhase _localFailedPhase;
@@ -170,6 +172,7 @@ public partial class SettingsViewModel
         DisarmLocalRemove();
 
         var runId = Interlocked.Increment(ref _localSetupRunId);
+        var sessionId = Interlocked.Increment(ref _localDeploySessionId);
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token);
         _localSetupCts = cts;
         SetLocalPhase(AiLocalSetupPhase.Probing);
@@ -184,6 +187,9 @@ public partial class SettingsViewModel
             ApplyLocalReport(report);
             SetLocalPhase(AiLocalSetupPhase.Ready);
         }
+        catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested)
+        {
+        }
         catch (OperationCanceledException) when (cts.IsCancellationRequested && !_lifetimeCts.IsCancellationRequested)
         {
         }
@@ -196,6 +202,11 @@ public partial class SettingsViewModel
                 AiLocalSetupPhase.Probing,
                 () => AppLanguage.T("检测本机环境失败，请重试。", "Couldn't check this PC — try again."));
         }
+        finally
+        {
+            if (ReferenceEquals(_localSetupCts, cts))
+                _localSetupCts = null;
+        }
     }
 
     private async Task DeployLocalAsync()
@@ -206,6 +217,7 @@ public partial class SettingsViewModel
             return;
 
         var runId = Interlocked.Increment(ref _localSetupRunId);
+        var sessionId = Interlocked.Increment(ref _localDeploySessionId);
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token);
         _localSetupCts = cts;
         DisarmLocalRemove();
@@ -289,6 +301,9 @@ public partial class SettingsViewModel
             var route = CurrentPullRoute();
             FailLocalSetup(AiLocalSetupPhase.Deploying, () => DescribeLocalDeployFailure(ex.Failure, ex.Detail, route));
         }
+        catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested)
+        {
+        }
         catch (OperationCanceledException) when (cts.IsCancellationRequested && !_lifetimeCts.IsCancellationRequested)
         {
             // 用户取消（代次已作废）时界面已由 CancelLocalSetup 复位；只有验证预算到期才提示超时
@@ -321,8 +336,9 @@ public partial class SettingsViewModel
                 // 托管标志不回滚，随表单留着：它说明的是表单里这个地址上的运行时归谁管。
                 // 失败后用户若直接点「保存」，存出来的配置仍然自洽（下次启动会把运行时拉起来），
                 // 而不是「地址在托管端口段、标志却是外部运行时」——那样 AI 会静默失效
-                // 这一轮拉起的服务不留着占显存和端口；复用用户自己的 Ollama 时不动它
-                if (result is { Managed: true })
+                // 这一轮拉起的服务不留着占显存和端口；复用用户自己的 Ollama 时不动它。
+                // 若取消后用户已立刻开始新一轮部署，不能在此把新轮服务杀掉
+                if (result is { Managed: true } && sessionId == Volatile.Read(ref _localDeploySessionId))
                     await StopManagedServerQuietlyAsync(setup);
             }
             if (ReferenceEquals(_localSetupCts, cts))
@@ -760,7 +776,7 @@ public partial class SettingsViewModel
             // 当前配置正用着这套运行时：删掉后它就不可用了，清空模型名回到未配置状态，向导卡片重新出现
             if (OllamaManagedRuntime)
             {
-                if (NormalizeProvider(SelectedProvider) == "local")
+                if (NormalizeProvider(SelectedProvider) == "local" && OllamaRuntimePackage.IsManagedLlmUrl(BaseUrl))
                     Model = string.Empty;
                 OllamaManagedRuntime = false;
                 await SaveAsync();

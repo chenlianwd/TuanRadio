@@ -210,7 +210,8 @@ public class OllamaLocalSetupTests
             long freeBytes = PlentyOfDisk,
             string? packageSha256 = null,
             HttpStatusCode downloadStatus = HttpStatusCode.OK,
-            bool packageWithoutExecutable = false)
+            bool packageWithoutExecutable = false,
+            Func<int, int, int>? findFreePort = null)
         {
             Directory.CreateDirectory(Root);
             Zip = BuildPackageZip(withExecutable: !packageWithoutExecutable);
@@ -236,7 +237,7 @@ public class OllamaLocalSetupTests
                 new FakeHardware(freeBytes),
                 new ResumableDownloader(_http),
                 isOllamaInstalled: () => OllamaInstalled,
-                findFreePort: (_, _) => ManagedPort,
+                findFreePort: findFreePort ?? ((_, _) => ManagedPort),
                 downloadUri: DownloadUri,
                 packageSizeBytes: Zip.Length,
                 packageSha256: packageSha256 ?? Convert.ToHexStringLower(SHA256.HashData(Zip)));
@@ -971,5 +972,73 @@ public class OllamaLocalSetupTests
             new DownloadProgress(2L << 30, OllamaRuntimePackage.SizeBytes, 1, 0, null));
 
         Assert.Contains("2.0 GB", justStarted);
+    }
+
+    [Fact]
+    public async Task Deploy_ReusesRunningManagedPort_EvenWhenPortFinderWouldSkipIt_AndCancellationLeavesItRunning()
+    {
+        // 真实 PortFinder 在 11440 正被托管服务自身监听时会跳过它返回 11441；
+        // DeployAsync 必须优先复用当前已运行的托管端口，不无故重启，且取消拉模型时不把原有服务停掉
+        var portFinderCalls = 0;
+        using var f = new Fixture(
+            findFreePort: (_, _) =>
+            {
+                portFinderCalls++;
+                return ManagedPort + 1;
+            })
+        {
+            ReadyOnlyAfterLaunch = true,
+        };
+        Directory.CreateDirectory(OllamaRuntimePackage.RuntimeDir(f.Root));
+        await File.WriteAllTextAsync(OllamaRuntimePackage.RuntimeExePath(f.Root), "placeholder");
+        await f.Setup.EnsureRunningForStartupAsync(OllamaRuntimePackage.LlmUri(ManagedPort), "qwen3.5:4b", CancellationToken.None);
+        Assert.True(f.ServerRunning);
+        Assert.Single(f.LaunchedPids);
+
+        using var cts = new CancellationTokenSource();
+        f.Api.OnPull = (_, token) =>
+        {
+            cts.Cancel();
+            token.ThrowIfCancellationRequested();
+            return Task.CompletedTask;
+        };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => f.Setup.DeployAsync(null, pullThroughProxy: false, cts.Token));
+
+        Assert.Equal(0, portFinderCalls);
+        Assert.Single(f.LaunchedPids);
+        Assert.True(f.ServerRunning);
+    }
+
+    [Fact]
+    public async Task DeployAndRemove_AreSerialized_SoRemoveWaitsUntilDeployFinishes()
+    {
+        using var f = new Fixture();
+        f.Api.ManagedReady = true;
+        var enteredPull = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allowFinish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        f.Api.OnPull = async (_, _) =>
+        {
+            enteredPull.TrySetResult();
+            await allowFinish.Task;
+            f.Api.Models.Add(OllamaRuntimePackage.ModelTag);
+        };
+
+        var deployTask = f.Setup.DeployAsync(null, pullThroughProxy: false, CancellationToken.None);
+        await enteredPull.Task;
+
+        var removeTask = f.Setup.RemoveManagedRuntimeAsync(CancellationToken.None);
+        await Task.Delay(80);
+        // 部署尚未退出前，卸载必须等待门控，不得中途删掉正在使用的目录
+        Assert.False(removeTask.IsCompleted);
+        Assert.True(f.Setup.IsManagedRuntimeInstalled);
+
+        allowFinish.TrySetResult();
+        await deployTask;
+        await removeTask;
+
+        Assert.False(f.Setup.IsManagedRuntimeInstalled);
+        Assert.False(f.ServerRunning);
     }
 }

@@ -311,7 +311,9 @@ public partial class App : Application
 #endif
         services.AddSingleton(http);
         services.AddSingleton<IAudioService, AudioService>();
-        services.AddSingleton<ILLMService, LLMService>();
+        // LLMService 独立持有无限超时且回环直连的客户端：不能复用上方 30 秒超时的共享 HttpClient，
+        // 否则本地模型 3 分钟响应上限会在第 30 秒被强杀并触发无效重试
+        services.AddSingleton<ILLMService>(_ => new LLMService(LLMService.CreateHttpClient()));
         services.AddSingleton<ITtsService>(sp => new TtsRouterService(
             sp.GetRequiredService<System.Net.Http.HttpClient>(),
             sp.GetRequiredService<ISecureStorage>()));

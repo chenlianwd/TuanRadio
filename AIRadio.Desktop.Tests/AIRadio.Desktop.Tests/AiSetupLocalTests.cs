@@ -1140,4 +1140,114 @@ public class AiSetupLocalTests : IDisposable
         Assert.Contains("About 4.7 GB to download", vm.LocalStatusText);
         Assert.Equal("Set up", vm.LocalDeployButtonText);
     }
+
+    [Fact]
+    public async Task LightweightUiSave_DoesNotPersistUnsavedManagedFlagDraft()
+    {
+        var file = SettingsFile();
+        var setup = new FakeLocalSetup();
+        using var vm = await CreateReadyVmAsync(setup, settingsName: Path.GetFileName(file));
+        // 先落盘一份初始设置（ollama_managed_runtime = false）
+        await vm.SaveCommand.Execute().FirstAsync();
+        Assert.False(ReadSettings(file).GetProperty("ollama_managed_runtime").GetBoolean());
+
+        // 本机部署成功但验证失败：表单草稿保留托管标志，但并未保存
+        _mockLlm.Setup(x => x.ChatAsync(It.IsAny<string>(), It.IsAny<List<ChatMessage>>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("model failed"));
+        await DeployAsync(vm);
+        Assert.Equal(AiLocalSetupPhase.Failed, vm.LocalSetupPhase);
+        Assert.True(vm.OllamaManagedRuntime);
+
+        // 触发轻量 UI 保存（如切主题/关横幅）：盘上托管标志必须保持旧值 false
+        vm.AiSetupPromptDismissed = true;
+        vm.RequestUiStateSave();
+        await WaitUntilAsync(() => ReadSettings(file).GetProperty("ai_setup_prompt_dismissed").GetBoolean());
+
+        Assert.False(ReadSettings(file).GetProperty("ollama_managed_runtime").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Save_ClearsManagedFlag_WhenSwitchingToExternalOllama_SoRemoveKeepsExternalModel()
+    {
+        var file = SettingsFile();
+        var setup = new FakeLocalSetup { Installed = true };
+        using var vm = await CreateReadyVmAsync(setup, settingsName: Path.GetFileName(file));
+        await DeployAsync(vm);
+        Assert.True(vm.OllamaManagedRuntime);
+
+        // 改用用户自己的 11434 外部 Ollama 并保存：托管标志应同步归零
+        vm.BaseUrl = "http://127.0.0.1:11434/v1";
+        vm.Model = "llama3:8b";
+        await vm.SaveCommand.Execute().FirstAsync();
+        Assert.False(vm.OllamaManagedRuntime);
+        Assert.False(ReadSettings(file).GetProperty("ollama_managed_runtime").GetBoolean());
+
+        // 随后删除播放器自带运行时：不得误清空外部 Ollama 的模型名
+        await vm.RemoveLocalRuntimeCommand.Execute().FirstAsync();
+        await vm.RemoveLocalRuntimeCommand.Execute().FirstAsync();
+        await WaitUntilAsync(() => setup.RemoveCalls == 1);
+        await WaitUntilAsync(() => !vm.IsRemovingLocalRuntime);
+
+        Assert.Equal("llama3:8b", vm.Model);
+        Assert.True(vm.IsAiConfigured);
+    }
+
+    [Fact]
+    public async Task CancelThenImmediateRedeploy_OldRunCleanupDoesNotStopNewRunServer()
+    {
+        var firstEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource<LocalDeployResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var call = 0;
+        var setup = new FakeLocalSetup();
+        setup.OnDeploy = async (_, _) =>
+        {
+            var current = Interlocked.Increment(ref call);
+            if (current == 1)
+            {
+                firstEntered.TrySetResult();
+                return await releaseFirst.Task;
+            }
+            secondStarted.TrySetResult();
+            return FakeLocalSetup.ManagedResult();
+        };
+        using var vm = await CreateReadyVmAsync(setup);
+
+        var firstRun = DeployAsync(vm);
+        await firstEntered.Task;
+
+        // 取消第一轮后立即开始第二轮部署
+        await vm.CancelLocalSetupCommand.Execute().FirstAsync();
+        var secondRun = DeployAsync(vm);
+        await secondStarted.Task;
+        await secondRun;
+
+        // 第一轮此时才从 DeployAsync 返回 Managed=true：它的收尾不能把第二轮已经配好的服务停掉
+        releaseFirst.TrySetResult(FakeLocalSetup.ManagedResult());
+        await firstRun;
+
+        Assert.Equal(0, setup.StopCalls);
+        Assert.True(vm.IsAiConfigured);
+    }
+
+    [Fact]
+    public async Task Dispose_WhileDeploying_SwallowsLifetimeCancellationWithoutEnteringFailedPhase()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var setup = new FakeLocalSetup();
+        setup.OnDeploy = async (_, token) =>
+        {
+            entered.TrySetResult();
+            await Task.Delay(Timeout.Infinite, token);
+            return FakeLocalSetup.ManagedResult();
+        };
+        var vm = await CreateReadyVmAsync(setup);
+
+        var deployTask = DeployAsync(vm);
+        await entered.Task;
+        vm.Dispose();
+        await deployTask;
+
+        Assert.NotEqual(AiLocalSetupPhase.Failed, vm.LocalSetupPhase);
+    }
 }

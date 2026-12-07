@@ -142,12 +142,14 @@ internal sealed class RegistryVideoAdapterSource : IVideoAdapterSource
         return result;
     }
 
-    // 注册表值可能是 long、int、ulong，个别驱动存成 REG_BINARY（8 字节小端）
+    // 注册表值可能是 long、int、ulong，个别驱动存成 REG_BINARY（8 字节小端）。
+    // REG_DWORD 在 Windows 里是无符号 32 位，.NET 读出来是带符号 int：2GB（0x80000000）及以上
+    // 若直接扩成 long 会变负数，需按无符号转换；全 1（-1 / 0xFFFFFFFF）视作驱动无效值丢弃
     internal static long? ToInt64(object? value) => value switch
     {
         null => null,
         long v => v,
-        int v => v,
+        int v => v == -1 ? null : (long)(uint)v,
         ulong v => v <= long.MaxValue ? (long)v : null,
         byte[] { Length: 8 } bytes => BitConverter.ToInt64(bytes, 0),
         _ => null,
@@ -196,6 +198,12 @@ internal static class LocalRuntimeExpectation
         @"(?:^|\s)RX\s*\d|Pro W|Radeon Pro|Pro Duo|(?:^|\s)R[79]\s\d",
         RegexOptions.IgnoreCase | RegexOptions.Compiled,
         TimeSpan.FromMilliseconds(250));
+    // Intel 独显带系列型号（Arc A770 / Arc B580 / Arc Pro）；
+    // Core Ultra / Lunar Lake 核显叫 "Intel(R) Arc(TM) Graphics" 或 "Arc(TM) 140V GPU"，不带系列字母
+    private static readonly Regex IntelDiscretePattern = new(
+        @"\bArc(?:\(TM\)|™)?\s+(?:[A-Z]\d|Pro\b)",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled,
+        TimeSpan.FromMilliseconds(250));
 
     public static bool IsDiscrete(VideoAdapterInfo adapter)
     {
@@ -207,8 +215,8 @@ internal static class LocalRuntimeExpectation
                 // 核显叫 Radeon 780M / Radeon(TM) Graphics，独显叫 Radeon RX 7800 XT / Radeon Pro W……
                 return AmdDiscretePattern.IsMatch(adapter.Name);
             case VideoAdapterVendor.Intel:
-                // 核显叫 UHD / Iris Xe，独显叫 Arc
-                return adapter.Name.Contains("Arc", StringComparison.OrdinalIgnoreCase);
+                // 核显叫 UHD / Iris Xe / Arc Graphics / Arc 140V，独显叫 Arc A770 / B580 / Pro
+                return IntelDiscretePattern.IsMatch(adapter.Name);
             default:
                 return adapter.DedicatedMemoryBytes >= 2L << 30;
         }
@@ -306,7 +314,7 @@ internal static class LocalRuntimeExpectation
         return new LocalRuntimeVerdict(@class, tone, gpuLine, memoryLine, diskLine, text, lowMemory, enoughDisk);
     }
 
-    /// <summary>字节数转 GB：10GB 以内保留一位小数（3.3、5.7），再大就取整（32、123）。</summary>
+    /// <summary>字节数转 GB：10GB 以内保留一位小数（3.3、5.7），10GB 及以上省略末尾的 .0（10、32、111.8）。</summary>
     public static string Gb(long bytes)
     {
         var gigabytes = bytes / 1024d / 1024 / 1024;

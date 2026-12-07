@@ -459,4 +459,29 @@ public class ResumableDownloaderTests : IDisposable
         Assert.Equal(1.0, reports[^1].Percent);
         Assert.Null(reports[^1].Remaining);
     }
+
+    [Fact]
+    public async Task ProgressResetsFailureCounterCompletely_EvenWhenMaxConsecutiveFailuresIsZero()
+    {
+        var originalMax = ResumableDownloader.MaxConsecutiveFailures;
+        ResumableDownloader.MaxConsecutiveFailures = 0;
+        try
+        {
+            var data = RandomBytes(90_000);
+            var handler = new FakeHandler(data)
+            {
+                // 前两次各发一段就断，但每次都有真实进展：连续零进展失败次数始终为 0，不应被 MaxConsecutiveFailures=0 掐断
+                TruncateAt = index => index < 2 ? 30_000 : null,
+            };
+
+            await CreateDownloader(handler).DownloadAsync(PackageUri, PartPath, data.Length, null, CancellationToken.None);
+
+            Assert.Equal(3, handler.Requests);
+            Assert.Equal(data, await File.ReadAllBytesAsync(PartPath));
+        }
+        finally
+        {
+            ResumableDownloader.MaxConsecutiveFailures = originalMax;
+        }
+    }
 }

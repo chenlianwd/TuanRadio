@@ -197,7 +197,7 @@ public partial class SettingsViewModel
     private void CancelCloudSetup()
     {
         Interlocked.Increment(ref _cloudSetupRunId);
-        _cloudSetupCts?.Cancel();
+        try { _cloudSetupCts?.Cancel(); } catch (ObjectDisposedException) { }
         SetCloudSetupPhase(AiCloudSetupPhase.Idle);
         ClearCloudSetupStatus();
     }
@@ -269,6 +269,9 @@ public partial class SettingsViewModel
                     "未能开启，详情见页面底部的提示。",
                     "Couldn't enable it — see the message at the bottom of this page."));
                 }
+        }
+        catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested)
+        {
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested && !_lifetimeCts.IsCancellationRequested)
         {

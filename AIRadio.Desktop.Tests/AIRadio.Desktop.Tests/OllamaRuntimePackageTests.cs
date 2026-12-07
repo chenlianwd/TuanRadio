@@ -68,4 +68,15 @@ public class OllamaRuntimePackageTests
             Path.Combine(root, "downloads", "ollama-windows-amd64.zip"),
             OllamaRuntimePackage.ZipPath(root));
     }
+
+    [Theory]
+    [InlineData("http://127.0.0.1:11440/v1", true)]
+    [InlineData("http://localhost:11459/v1/", true)]
+    [InlineData("http://127.0.0.1:11434/v1", false)]
+    [InlineData("http://127.0.0.1:11439/v1", false)]
+    [InlineData("http://127.0.0.1:11460/v1", false)]
+    [InlineData("https://open.bigmodel.cn/api/paas/v4", false)]
+    [InlineData("", false)]
+    public void IsManagedLlmUrl_MatchesOnlyLoopbackAddressesInManagedPortRange(string baseUrl, bool expected)
+        => Assert.Equal(expected, OllamaRuntimePackage.IsManagedLlmUrl(baseUrl));
 }

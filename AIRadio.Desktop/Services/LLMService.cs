@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
@@ -56,6 +57,40 @@ public class LLMService : ILLMService
     public LLMService(HttpClient httpClient)
     {
         _httpClient = httpClient;
+    }
+
+    /// <summary>
+    /// 生产环境专用客户端：超时交给方法内的 CancellationTokenSource（云端 30 秒、本地 3 分钟、枚举 5/8 秒），
+    /// 避免共用应用级 30 秒 HttpClient 把本地模型首次加载/推理在第 30 秒掐断并触发无效重试；
+    /// 同时强制绕过回环地址代理，防止系统或环境变量代理拦截 127.0.0.1 本地模型请求。
+    /// </summary>
+    internal static HttpClient CreateHttpClient()
+    {
+        var handler = new SocketsHttpHandler
+        {
+            UseProxy = true,
+            Proxy = new LoopbackBypassWebProxy(() => HttpClient.DefaultProxy),
+        };
+        return new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+    }
+
+    internal sealed class LoopbackBypassWebProxy(Func<IWebProxy?> innerFactory) : IWebProxy
+    {
+        public ICredentials? Credentials
+        {
+            get => innerFactory()?.Credentials;
+            set
+            {
+                if (innerFactory() is { } inner)
+                    inner.Credentials = value;
+            }
+        }
+
+        public Uri? GetProxy(Uri destination)
+            => destination.IsLoopback ? destination : innerFactory()?.GetProxy(destination);
+
+        public bool IsBypassed(Uri host)
+            => host.IsLoopback || (innerFactory()?.IsBypassed(host) ?? true);
     }
 
     public void Configure(LLMConfig config)

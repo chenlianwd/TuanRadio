@@ -38,6 +38,8 @@ public static class ApiFailureLocalization
             AppLanguage.T("无法连接 AI 服务", "Can't connect to the AI service"),
             AppLanguage.T("请求未能到达 AI 服务，请检查网络、DNS、代理或 TLS 设置。", "The request could not reach the AI service. Check the network, DNS, proxy or TLS settings."),
             AppLanguage.T("检查网络后重试。", "Check your connection and try again.")),
+        ApiFailureKind.RateLimited when failure.IsPlatformOverload => ApiFailureInfo.PlatformOverload(),
+        ApiFailureKind.RateLimited when failure.IsPlanExpired => ApiFailureInfo.PlanExpired(),
         ApiFailureKind.RateLimited => new(
             failure.Kind,
             AppLanguage.T("AI 服务请求过于频繁", "AI request rate limited"),

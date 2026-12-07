@@ -3807,6 +3807,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
             var committedEdgeRatePct = persistLlmFields ? CharacterTtsConfig.ClampEdgeRate(CharacterEdgeRatePct) : 0;
 
             string providerToWrite, baseUrlToWrite, modelToWrite, activePresetToWrite;
+            bool managedRuntimeToWrite;
             Dictionary<string, object>? profilesToWrite;
             Dictionary<string, object>? presetProfilesToWrite;
             if (persistLlmFields)
@@ -3819,6 +3820,14 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                 baseUrlToWrite = BaseUrl;
                 modelToWrite = Model;
                 activePresetToWrite = activePreset;
+                // 切去云端服务或把本地地址改成外部 Ollama 时，自动清掉托管标志；
+                // 避免后续卸载本地运行时误把用户自己的外部模型名清空
+                if (OllamaManagedRuntime &&
+                    (activeProvider != "local" || !OllamaRuntimePackage.IsManagedLlmUrl(baseUrlToWrite)))
+                {
+                    OllamaManagedRuntime = false;
+                }
+                managedRuntimeToWrite = OllamaManagedRuntime;
                 // active 服务以归一化后的字段值覆盖快照（字典本体不回写——切换处理器是
                 // 唯一写者，档案与扁平的暂时性不一致由"加载扁平权威+切走存回自愈"兜底）
                 profilesToWrite = BuildLlmProfilesSnapshot(
@@ -3900,6 +3909,8 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                 modelToWrite = persisted?.Model ?? Model;
                 activePresetToWrite = persisted?.ActivePreset ??
                     LlmProviderCatalog.InferPresetFromConfig(providerToWrite, baseUrlToWrite).PresetId;
+                // 轻量 UI 保存不得把未保存的托管标志草稿提前落盘，口径同上方其余 llm_* 字段
+                managedRuntimeToWrite = persisted?.OllamaManagedRuntime ?? OllamaManagedRuntime;
                 // 盘上 llm_profiles 与 llm_preset_profiles 原样透传，不从内存档案重建（内存含未保存的切换存回态）
                 profilesToWrite = persisted?.Profiles;
                 if (profilesToWrite == null)
@@ -3978,7 +3989,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                 close_action = NormalizeCloseAction(CloseAction),
                 has_prompted_close_action = HasPromptedCloseAction,
                 ai_setup_prompt_dismissed = AiSetupPromptDismissed,
-                ollama_managed_runtime = OllamaManagedRuntime,
+                ollama_managed_runtime = managedRuntimeToWrite,
                 radio_sound_fx_enabled = RadioSoundFxEnabled,
                 sleep_timer_close_app = SleepTimerCloseApp,
                 podcast_playback_rate = AudioService.NormalizePlaybackRate(PodcastPlaybackRate),
@@ -4125,6 +4136,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         string BaseUrl,
         string Model,
         string? ActivePreset,
+        bool OllamaManagedRuntime,
         Dictionary<string, object>? Profiles,
         Dictionary<string, object>? PresetProfiles);
 
@@ -4201,11 +4213,15 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                 ? NormalizePresetId(ap.GetString())
                 : null;
 
+            var managedRuntime = root.TryGetProperty("ollama_managed_runtime", out var mr) &&
+                                 mr.ValueKind == JsonValueKind.True;
+
             return new PersistedLlmState(
                 root.TryGetProperty("llm_provider", out var p) ? NormalizeProvider(p.GetString()) : "openai",
                 root.TryGetProperty("llm_base_url", out var b) ? b.GetString() ?? string.Empty : string.Empty,
                 root.TryGetProperty("llm_model", out var m) ? m.GetString() ?? string.Empty : string.Empty,
                 activePreset,
+                managedRuntime,
                 profiles,
                 presetProfiles);
         }

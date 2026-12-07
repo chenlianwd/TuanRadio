@@ -32,6 +32,12 @@ public sealed record ApiFailureInfo(
     /// </summary>
     public bool IsPlatformOverload { get; init; }
 
+    /// <summary>
+    /// 套餐已到期（服务端回「套餐已到期」）。供界面切换语言时保留针对「套餐 Key 与通用 Key 不通用」的提示，
+    /// 避免退化成通用的「请求过于频繁」。
+    /// </summary>
+    public bool IsPlanExpired { get; init; }
+
     public static ApiFailureInfo FromException(Exception ex)
     {
         if (ex is LlmApiException apiEx)
@@ -123,30 +129,10 @@ public sealed record ApiFailureInfo(
     {
         var hasMessage = TryReadServerMessage(responseBody, out var serverMessage);
         if (hasMessage && serverMessage.Contains("访问量过大", StringComparison.Ordinal))
-        {
-            return new ApiFailureInfo(
-                ApiFailureKind.RateLimited,
-                AppLanguage.T("AI 服务当前繁忙", "The AI service is busy right now"),
-                AppLanguage.T("模型当前访问量过大（平台过载），与请求频率无关。",
-                    "The model is overloaded on the provider's side, not because of your request rate."),
-                AppLanguage.T("稍等片刻再重试。", "Wait a little and try again."))
-            {
-                IsPlatformOverload = true
-            };
-        }
+            return PlatformOverload();
 
         if (hasMessage && serverMessage.Contains("套餐已到期", StringComparison.Ordinal))
-        {
-            // 智谱官方原文是「您的 GLM Coding Plan 套餐已到期」。实测一把有效的套餐 Key 调通用端点也得到这句
-            // （两类 Key 分开管理、互不通用）：先提示另建通用 Key，续订排在后面，免得套餐并未到期的用户白花钱
-            return new ApiFailureInfo(
-                ApiFailureKind.RateLimited,
-                AppLanguage.T("AI 服务套餐已到期", "The AI plan has expired"),
-                AppLanguage.T(serverMessage, "The provider reports that the plan tied to this API key has expired."),
-                AppLanguage.T(
-                    "套餐 Key 与通用 Key 不通用：在通用接口上使用 Coding Plan 之类的套餐 Key 也会出现这个提示，请另建一把通用 Key；若套餐确实已到期，再前往控制台续订。",
-                    "Plan keys and standard keys aren't interchangeable: using a plan key (such as GLM Coding Plan) on the standard endpoint gives this error too. Create a standard key instead; renew only if the plan has really expired."));
-        }
+            return PlanExpired(serverMessage);
 
         return new ApiFailureInfo(
             ApiFailureKind.RateLimited,
@@ -154,6 +140,31 @@ public sealed record ApiFailureInfo(
             hasMessage ? $"AI 服务返回限流：{serverMessage}" : "AI 服务返回限流，短时间内请求太多或额度不足。",
             "稍等一会儿再试，或检查账号额度。");
     }
+
+    internal static ApiFailureInfo PlatformOverload() => new(
+        ApiFailureKind.RateLimited,
+        AppLanguage.T("AI 服务当前繁忙", "The AI service is busy right now"),
+        AppLanguage.T("模型当前访问量过大（平台过载），与请求频率无关。",
+            "The model is overloaded on the provider's side, not because of your request rate."),
+        AppLanguage.T("稍等片刻再重试。", "Wait a little and try again."))
+    {
+        IsPlatformOverload = true
+    };
+
+    // 智谱官方原文是「您的 GLM Coding Plan 套餐已到期」。实测一把有效的套餐 Key 调通用端点也得到这句
+    // （两类 Key 分开管理、互不通用）：先提示另建通用 Key，续订排在后面，免得套餐并未到期的用户白花钱
+    internal static ApiFailureInfo PlanExpired(string? serverMessage = null) => new(
+        ApiFailureKind.RateLimited,
+        AppLanguage.T("AI 服务套餐已到期", "The AI plan has expired"),
+        AppLanguage.T(
+            string.IsNullOrWhiteSpace(serverMessage) ? "服务商提示当前 API Key 关联的套餐已到期。" : serverMessage,
+            "The provider reports that the plan tied to this API key has expired."),
+        AppLanguage.T(
+            "套餐 Key 与通用 Key 不通用：在通用接口上使用 Coding Plan 之类的套餐 Key 也会出现这个提示，请另建一把通用 Key；若套餐确实已到期，再前往控制台续订。",
+            "Plan keys and standard keys aren't interchangeable: using a plan key (such as GLM Coding Plan) on the standard endpoint gives this error too. Create a standard key instead; renew only if the plan has really expired."))
+    {
+        IsPlanExpired = true
+    };
 
     /// <summary>读取错误体里服务端原话的常见形态：error 为字符串、error.message、顶层 message。读不出返回假。</summary>
     private static bool TryReadServerMessage(string responseBody, out string message)

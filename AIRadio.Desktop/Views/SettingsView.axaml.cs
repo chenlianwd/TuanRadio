@@ -40,7 +40,13 @@ public partial class SettingsView : UserControl
     }
 
     private void OnHostWindowActivated(object? sender, EventArgs e)
-        => _ = ReadClipboardForCloudSetupAsync();
+    {
+        // SettingsView 常驻主窗口视觉树（关闭设置弹层只改外层可见性）：
+        // 仅在设置页实际可见时响应窗口激活，避免关闭设置后仍在后台读剪贴板
+        if (!IsEffectivelyVisible)
+            return;
+        _ = ReadClipboardForCloudSetupAsync();
+    }
 
     private async void OnCloudSetupReadClipboardClick(object? sender, RoutedEventArgs e)
         => await ReadClipboardForCloudSetupAsync();

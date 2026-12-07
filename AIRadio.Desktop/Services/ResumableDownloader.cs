@@ -76,7 +76,8 @@ internal sealed class ResumableDownloader(HttpClient http)
                 // 不能累计到上限被掐断（1.7GB 在差网络上下一小时，停滞几次很常见）
                 if (GetResumableLength(partPath, expectedSize) > resumeFrom)
                     failures = 0;
-                failures++;
+                else
+                    failures++;
                 if (failures > MaxConsecutiveFailures)
                     throw;
                 await Task.Delay(RetryDelay, cancellationToken);
