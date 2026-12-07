@@ -357,6 +357,11 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
     [Reactive] public partial bool HasPromptedCloseAction { get; set; } = false;
     /// <summary>用户点 × 关掉过状态栏的「免费开启」提示；配置成功后自动清除，之后再变为未配置会重新提示。</summary>
     [Reactive] public partial bool AiSetupPromptDismissed { get; set; } = false;
+    /// <summary>
+    /// 当前的大模型配置用的是播放器自己拉起的本地运行时（而不是用户自己装的 Ollama）。
+    /// 应用启动时据此把运行时拉起来；退出时停掉它。
+    /// </summary>
+    [Reactive] public partial bool OllamaManagedRuntime { get; set; }
     [Reactive] public partial bool RadioSoundFxEnabled { get; set; } = true;
     [Reactive] public partial bool SleepTimerCloseApp { get; set; }
     [Reactive] public partial float PodcastPlaybackRate { get; set; } = 1.0f;
@@ -746,6 +751,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
             this.WhenAnyValue(x => x.IsFetchingModels).Select(busy => !busy));
         SelectModelCommand = ReactiveCommand.Create<string>(SelectModel);
         InitializeAiSetup();
+        InitializeAiLocalSetup();
         ShowAiTabCommand = ReactiveCommand.Create(() => { TabIndex = 0; });
         ShowMusicTabCommand = ReactiveCommand.Create(() => { TabIndex = 1; });
         ShowHostTabCommand = ReactiveCommand.Create(() => { TabIndex = 2; });
@@ -915,6 +921,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
             RebuildLocalizedOptionLists();
             foreach (var option in MusicProviders) option.RefreshLanguage();
             RefreshAiSetupTexts();
+            RefreshAiLocalSetupTexts();
             _ = RelocalizeWeatherCityAsync(onlyWhenScriptMismatches: false);
         };
         AppLanguage.Changed += _onLanguageChanged;
@@ -1458,6 +1465,8 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                     HasPromptedCloseAction = promptedClose.GetBoolean();
                 if (root.TryGetProperty("ai_setup_prompt_dismissed", out var aiSetupDismissed))
                     AiSetupPromptDismissed = aiSetupDismissed.GetBoolean();
+                if (root.TryGetProperty("ollama_managed_runtime", out var managedRuntime))
+                    OllamaManagedRuntime = managedRuntime.GetBoolean();
 
                 if (root.TryGetProperty("radio_sound_fx_enabled", out var radioFx))
                     RadioSoundFxEnabled = radioFx.GetBoolean();
@@ -3969,6 +3978,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                 close_action = NormalizeCloseAction(CloseAction),
                 has_prompted_close_action = HasPromptedCloseAction,
                 ai_setup_prompt_dismissed = AiSetupPromptDismissed,
+                ollama_managed_runtime = OllamaManagedRuntime,
                 radio_sound_fx_enabled = RadioSoundFxEnabled,
                 sleep_timer_close_app = SleepTimerCloseApp,
                 podcast_playback_rate = AudioService.NormalizePlaybackRate(PodcastPlaybackRate),

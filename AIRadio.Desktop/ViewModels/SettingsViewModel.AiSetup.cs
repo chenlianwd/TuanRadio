@@ -60,6 +60,9 @@ public partial class SettingsViewModel
     /// <summary>设置页 AI 服务页顶部的向导卡片：未配置时显示。</summary>
     [Reactive] public partial bool ShowAiSetupCard { get; private set; }
 
+    /// <summary>两条路线都没进入：卡片空闲态，云端与本机两个入口并列。</summary>
+    [Reactive] public partial bool IsAiSetupIdle { get; private set; } = true;
+
     [Reactive] public partial AiCloudSetupPhase CloudSetupPhase { get; private set; }
     [Reactive] public partial bool IsCloudSetupIdle { get; private set; } = true;
     [Reactive] public partial bool IsWaitingForCloudKey { get; private set; }
@@ -121,6 +124,19 @@ public partial class SettingsViewModel
             AiSetupPromptDismissed = false;
     }
 
+    /// <summary>空闲态 = 云端与本机两条路线都没进入。两边的阶段 setter 都会调到这里。</summary>
+    private void RefreshAiSetupIdleState()
+        => IsAiSetupIdle = IsCloudSetupIdle && LocalSetupPhase == AiLocalSetupPhase.None;
+
+    /// <summary>本机路线开始时调用：离开云端领取流程（正在验证的那一轮按代次作废并回滚）。</summary>
+    private void ResetCloudSetupForOtherRoute()
+    {
+        Interlocked.Increment(ref _cloudSetupRunId);
+        try { _cloudSetupCts?.Cancel(); } catch (ObjectDisposedException) { }
+        SetCloudSetupPhase(AiCloudSetupPhase.Idle);
+        ClearCloudSetupStatus();
+    }
+
     private void ClearStatusMessage()
     {
         _statusMessageFactory = null;
@@ -136,6 +152,8 @@ public partial class SettingsViewModel
 
     private void StartCloudSetup()
     {
+        // 路线互斥：进入云端领取流程即离开本机路线
+        ResetLocalSetupForOtherRoute();
         OpenExternalUrl(FreeCloudKeyPageUrl);
         CloudSetupKeyInput = string.Empty;
         SetCloudSetupPhase(AiCloudSetupPhase.Waiting);
@@ -290,6 +308,7 @@ public partial class SettingsViewModel
         IsWaitingForCloudKey = phase == AiCloudSetupPhase.Waiting;
         IsCloudSetupVerifying = phase == AiCloudSetupPhase.Verifying;
         IsCloudSetupFailed = phase == AiCloudSetupPhase.Failed;
+        RefreshAiSetupIdleState();
         RefreshAiSetupTexts();
     }
 

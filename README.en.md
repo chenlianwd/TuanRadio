@@ -36,12 +36,12 @@ No build tools or API keys required to start listening right away (local library
 1. Download the latest release from **[GitHub Releases](https://github.com/chenlianwd/TuanRadio/releases)**:
    - **Installer (Recommended):** `TuanRadio-win-Setup.exe` — no admin rights needed, self-contained .NET runtime, desktop shortcut, and one-click in-app delta auto-updates via Velopack.
    - **Portable ZIP:** `TuanRadio-v*-win-x64.zip` — unzip anywhere and launch `AIRadio.exe`.
-2. Launch TuanRadio and press play — or open **Settings → AI Service** to connect any OpenAI-compatible, Anthropic-compatible, or local Ollama LLM to unlock AI DJ hosting, voice requests, and smart curation. No API key? Click **Enable free** in the status bar and follow the wizard to sign up with Zhipu for a free GLM-4.7-Flash key.
+2. Launch TuanRadio and press play — or open **Settings → AI Service** to connect any OpenAI-compatible, Anthropic-compatible, or local Ollama LLM to unlock AI DJ hosting, voice requests, and smart curation. No API key? Click **Enable free** in the status bar and pick one of two paths in the wizard: sign up with Zhipu for a free GLM-4.7-Flash key, or choose **Run offline on this PC** and let the player download and start a local AI for you (about 4.7 GB, works without Internet; needs a dedicated GPU to feel fast — the wizard tells you honestly whether your PC can handle it first).
 
 > **Windows Notes**
 > - **Minimum OS:** Windows 10 2004 (Build 19041) or later, x64.
 > - **SmartScreen:** Releases are currently unsigned. On first launch, click **More info → Run anyway** if prompted.
-> - **On-Demand Downloads:** Hold-to-talk voice requests download the offline Whisper model (`ggml-base.bin`, ~140 MB) on first use (can also be placed manually at `%LOCALAPPDATA%\AIRadio\models\ggml-base.bin`). Official release packages bundle a SHA256-verified Node.js runtime (`runtime/node/node.exe`).
+> - **On-Demand Downloads:** Hold-to-talk voice requests download the offline Whisper model (`ggml-base.bin`, ~140 MB) on first use (can also be placed manually at `%LOCALAPPDATA%\AIRadio\models\ggml-base.bin`). Official release packages bundle a SHA256-verified Node.js runtime (`runtime/node/node.exe`). Choosing **Run offline on this PC** downloads a local AI runtime and model on demand (about 4.7 GB, stored under `%LOCALAPPDATA%\AIRadio\ollama`; removable from **Settings → AI Service**).
 
 ### Option 2: Run from Source in 3 Minutes (For Developers)
 
@@ -114,7 +114,7 @@ dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests/AIRadio.Desktop.Tests.cs
 
 | Section | What You Can Configure |
 | :--- | :--- |
-| **AI Service** | Multi-endpoint preset catalog (DeepSeek, Zhipu GLM, Kimi, Qwen, SiliconFlow, OpenAI, Anthropic, Gemini, local Ollama) with provider & billing-tier endpoint switching, per-domain DPAPI-encrypted credentials, recommended & remote-fetched model picker, and one-click connection diagnostics; an **Enable AI DJ for free** wizard (free-model badges and one-click Zhipu free key setup) appears until an LLM is configured |
+| **AI Service** | Multi-endpoint preset catalog (DeepSeek, Zhipu GLM, Kimi, Qwen, SiliconFlow, OpenAI, Anthropic, Gemini, local Ollama) with provider & billing-tier endpoint switching, per-domain DPAPI-encrypted credentials, recommended & remote-fetched model picker, and one-click connection diagnostics; an **Enable AI DJ for free** wizard (free-model badges, one-click Zhipu free key setup, or running offline on this PC: hardware check, resumable download, and automatic start of a local AI runtime and model, with an uninstall entry) appears until an LLM is configured |
 | **Music Sources** | NetEase / KuGou QR login & yt-dlp browser cookies (full builds), OpenSubsonic / Audius / Jamendo / SoundCloud credentials, per-source enable/priority ordering (including Local Library; folder import & rescan live in the Library drawer), global source policy, and per-source health/entitlement/risk/version diagnostics |
 | **Host & Voice** | Built-in & custom AI host creation/editing, static or multi-frame avatar preview & prompt copy, Edge TTS or OpenAI-compatible / GPT-SoVITS / Fish Audio external TTS engines, character card import/export, voice broadcast & procedural FM static/chimes toggles, and music ducking vs. pause-on-speak mixing |
 | **Appearance & General** | English / Chinese UI & AI reply language, weather city search or IP auto-location, System / Light / Dark themes × 4 WCAG-checked palettes, starfield & spectrum style, Compact Mode pinning/lyrics, close-to-tray behavior, LAN Web Remote settings, and Velopack in-app updates |

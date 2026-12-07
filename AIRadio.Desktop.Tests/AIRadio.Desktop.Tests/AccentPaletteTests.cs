@@ -358,6 +358,10 @@ public class AccentPaletteTests
         ("C_FFEDEDF5", "aiSetupCard", 4.5, "向导卡片标题与状态文字"),
         ("C_FFB3B3B3", "aiSetupCard", 4.5, "向导卡片说明文字"),
         ("StateErrorColor", "aiSetupCard", 4.5, "向导失败状态文字"),
+        // 本机离线路线的硬件结论按三档着色：流畅=强调绿，偏慢或只能靠 CPU=黄，磁盘不足=错误色（同上）
+        ("AccentGreen", "aiSetupCard", 4.5, "向导硬件结论（流畅）文字"),
+        ("C_FFFFC86B", "aiSetupCard", 4.5, "向导硬件结论（偏慢）文字"),
+        ("AccentGreen", "aiSetupCard", 3.0, "向导本机部署进度条填充"),
         ("C_FFFFC86B", "footer", 4.5, "状态栏引导提示文字"),
     };
 

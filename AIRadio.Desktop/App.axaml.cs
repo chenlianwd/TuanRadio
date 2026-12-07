@@ -201,6 +201,10 @@ public partial class App : Application
                 }
             }
 
+            // 配置为播放器自带的本地运行时时，把它拉起来并预热：开台欢迎语只有 4 秒预算。
+            // 与音乐代理并行（拉起要一两秒，不必让音乐启动等它），但必须早于会话开场。失败只记日志
+            var managedOllamaTask = EnsureManagedOllamaAsync(cancellationToken);
+
 #if !TUANRADIO_SLIM_CORE
             // 两个本地代理彼此独立并行启动：网易健康检查可能因外网响应较慢，
             // 不应把酷狗歌单请求留在端口尚未监听的窗口中。歌单服务自身仍有
@@ -208,7 +212,9 @@ public partial class App : Application
             var musicServerTask = _musicApiServer?.StartAsync(cancellationToken)
                                   ?? Task.CompletedTask;
             var kugouServerTask = StartKugouApiAsync(cancellationToken);
-            await Task.WhenAll(musicServerTask, kugouServerTask);
+            await Task.WhenAll(musicServerTask, kugouServerTask, managedOllamaTask);
+#else
+            await managedOllamaTask;
 #endif
 
             cancellationToken.ThrowIfCancellationRequested();
@@ -242,6 +248,24 @@ public partial class App : Application
         {
             Log.Error(ex, "Failed to initialize AI Radio services");
         }
+    }
+
+    /// <summary>
+    /// 按已加载的设置决定要不要拉起托管的本地运行时（设置加载完成之后才调：标志与地址都在设置里）。
+    /// 判定与容错在 ManagedOllamaLifetime，这里只把设置项递过去。
+    /// </summary>
+    internal Task EnsureManagedOllamaAsync(CancellationToken cancellationToken)
+    {
+        var settings = _mainVm?.SettingsVM;
+        if (settings == null)
+            return Task.CompletedTask;
+        return ManagedOllamaLifetime.StartAsync(
+            _serviceProvider,
+            settings.OllamaManagedRuntime,
+            settings.SelectedProvider,
+            settings.Model,
+            settings.BaseUrl,
+            cancellationToken);
     }
 
 #if !TUANRADIO_SLIM_CORE
@@ -376,39 +400,51 @@ public partial class App : Application
             new PodcastTranscriptionService(sp.GetRequiredService<ISttService>()));
         services.AddSingleton<Services.WebRemote.IWebRemoteService>(_ => new Services.WebRemote.WebRemoteService());
         services.AddSingleton<ISleepTimerService, SleepTimerService>();
+        // 播放器自带的本地大模型运行时：子进程管理器登记成可释放的单例（容器释放时顺带停掉进程），
+        // 部署编排围绕它组装。正常退出与更新重启两条路径还会提前显式停一次
+        services.AddSingleton(_ => new OllamaManagedServer(
+            new OllamaApiClient(OllamaApiClient.CreateLoopbackClient())));
+        services.AddSingleton<IOllamaLocalSetup>(sp => OllamaLocalSetup.CreateDefault(
+            sp.GetRequiredService<OllamaManagedServer>()));
         // 真实用户数据路径只在这里落定；测试构造 MainWindowViewModel 必须显式传临时路径（编译期强制）
-        services.AddSingleton(sp => new MainWindowViewModel(
-            sp.GetRequiredService<IAudioService>(),
-            sp.GetRequiredService<IDJService>(),
-            sp.GetRequiredService<ILLMService>(),
-            sp.GetRequiredService<ISecureStorage>(),
-            sp.GetRequiredService<IMusicSearchService>(),
-            sp.GetRequiredService<ISttService>(),
-            PlaylistViewModel.DefaultPlaylistFile,
-            SettingsViewModel.DefaultSettingsFile,
-            accountStore: sp.GetRequiredService<MusicAccountStore>(),
-            httpClient: sp.GetRequiredService<System.Net.Http.HttpClient>(),
-            kugouVerification: sp.GetRequiredService<KugouVerificationService>(),
-            lyricService: sp.GetRequiredService<ILyricService>(),
-            listeningProfile: sp.GetRequiredService<IListeningProfileService>(),
-            weatherService: sp.GetRequiredService<IWeatherService>(),
-            localLibrary: sp.GetRequiredService<Services.Music.LocalLibraryProvider>(),
-            openSubsonic: sp.GetRequiredService<Services.Music.OpenSubsonicProvider>(),
-            audius: sp.GetRequiredService<Services.Music.AudiusProvider>(),
-            jamendo: sp.GetRequiredService<Services.Music.JamendoProvider>(),
-            soundCloud: sp.GetRequiredService<Services.Music.SoundCloudProvider>(),
-            ttsService: sp.GetRequiredService<ITtsService>(),
-            appUpdateService: sp.GetRequiredService<IAppUpdateService>(),
-            radioBrowserService: sp.GetRequiredService<IRadioBrowserService>(),
-            sleepTimerService: sp.GetRequiredService<ISleepTimerService>(),
-            customRadioStorage: sp.GetRequiredService<ICustomRadioStorage>(),
-            radioStreamProbeService: sp.GetRequiredService<IRadioStreamProbeService>(),
-            playlistFileParser: sp.GetRequiredService<IPlaylistFileParser>(),
-            podcastRssService: sp.GetRequiredService<IPodcastRssService>(),
-            podcastStorage: sp.GetRequiredService<IPodcastStorage>(),
-            webRemoteService: sp.GetRequiredService<Services.WebRemote.IWebRemoteService>(),
-            podcastOpmlService: sp.GetRequiredService<IPodcastOpmlService>(),
-            podcastTranscriptionService: sp.GetRequiredService<IPodcastTranscriptionService>()));
+        services.AddSingleton(sp =>
+        {
+            var mainVm = new MainWindowViewModel(
+                sp.GetRequiredService<IAudioService>(),
+                sp.GetRequiredService<IDJService>(),
+                sp.GetRequiredService<ILLMService>(),
+                sp.GetRequiredService<ISecureStorage>(),
+                sp.GetRequiredService<IMusicSearchService>(),
+                sp.GetRequiredService<ISttService>(),
+                PlaylistViewModel.DefaultPlaylistFile,
+                SettingsViewModel.DefaultSettingsFile,
+                accountStore: sp.GetRequiredService<MusicAccountStore>(),
+                httpClient: sp.GetRequiredService<System.Net.Http.HttpClient>(),
+                kugouVerification: sp.GetRequiredService<KugouVerificationService>(),
+                lyricService: sp.GetRequiredService<ILyricService>(),
+                listeningProfile: sp.GetRequiredService<IListeningProfileService>(),
+                weatherService: sp.GetRequiredService<IWeatherService>(),
+                localLibrary: sp.GetRequiredService<Services.Music.LocalLibraryProvider>(),
+                openSubsonic: sp.GetRequiredService<Services.Music.OpenSubsonicProvider>(),
+                audius: sp.GetRequiredService<Services.Music.AudiusProvider>(),
+                jamendo: sp.GetRequiredService<Services.Music.JamendoProvider>(),
+                soundCloud: sp.GetRequiredService<Services.Music.SoundCloudProvider>(),
+                ttsService: sp.GetRequiredService<ITtsService>(),
+                appUpdateService: sp.GetRequiredService<IAppUpdateService>(),
+                radioBrowserService: sp.GetRequiredService<IRadioBrowserService>(),
+                sleepTimerService: sp.GetRequiredService<ISleepTimerService>(),
+                customRadioStorage: sp.GetRequiredService<ICustomRadioStorage>(),
+                radioStreamProbeService: sp.GetRequiredService<IRadioStreamProbeService>(),
+                playlistFileParser: sp.GetRequiredService<IPlaylistFileParser>(),
+                podcastRssService: sp.GetRequiredService<IPodcastRssService>(),
+                podcastStorage: sp.GetRequiredService<IPodcastStorage>(),
+                webRemoteService: sp.GetRequiredService<Services.WebRemote.IWebRemoteService>(),
+                podcastOpmlService: sp.GetRequiredService<IPodcastOpmlService>(),
+                podcastTranscriptionService: sp.GetRequiredService<IPodcastTranscriptionService>());
+            // 本地部署服务在主 VM 建好之后接上：设置页的构造签名不必为它再开一个可选参数
+            mainVm.SettingsVM.OllamaLocalSetup = sp.GetRequiredService<IOllamaLocalSetup>();
+            return mainVm;
+        });
     }
 
     private void PrepareForUpdateRestart()
@@ -424,6 +460,8 @@ public partial class App : Application
         {
             Log.Debug(ex, "Early audio dispose failed before update restart");
         }
+        // 更新重启不经 DI 容器释放：播放器拉起的本地运行时要在这里显式停掉
+        ManagedOllamaLifetime.Stop(_serviceProvider);
 #if !TUANRADIO_SLIM_CORE
         try { _kugouApiServer?.Dispose(); } catch { }
         try { _musicApiServer?.Dispose(); } catch { }
@@ -465,6 +503,8 @@ public partial class App : Application
             _thumbnailToolbar.Dispose();
         }
         Log.Information("Shutdown trace: thumbnail toolbar disposed");
+        // 先于音乐代理与 DI 容器释放：模型进程占着显存，越早收走越好
+        ManagedOllamaLifetime.Stop(_serviceProvider);
 #if !TUANRADIO_SLIM_CORE
         _kugouApiServer?.Dispose();
         Log.Information("Shutdown trace: kugou proxy disposed");

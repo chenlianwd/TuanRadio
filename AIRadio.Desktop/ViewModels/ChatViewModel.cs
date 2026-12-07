@@ -980,8 +980,8 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
                     AppLanguage.T("开启后即可与 AI DJ 对话，并获得按口味推荐的节目。",
                         "Once enabled you can chat with the AI DJ and get programs picked to your taste."),
                     openSetup
-                        ? AppLanguage.T("已为你打开设置页，点「一键领取免费 Key」即可。",
-                            "Settings is open — click “Get a free key”.")
+                        ? AppLanguage.T("已为你打开设置页：可以一键领取免费 Key，或选择在本机离线运行。",
+                            "Settings is open — get a free key, or choose to run offline on this PC.")
                         : AppLanguage.T("点击状态栏的「免费开启」即可。",
                             "Click “Enable free” in the status bar.")));
                 return;

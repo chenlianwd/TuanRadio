@@ -22,6 +22,13 @@ public class LLMService : ILLMService
     // 生成量，上调上限不增加典型响应成本
     private const int MaxOutputTokens = 2048;
 
+    // 单次对话的响应上限，与调用方令牌取先到者。云端 30 秒足够；本地模型（Ollama）首次请求要把模型
+    // 加载进显存或内存，没有独立显卡的机器光加载就要十几秒到几十秒，每次回复也要十几秒到几十秒，
+    // 照搬云端的上限会让首次请求必超时。向导给本地路线的验证预算也是经这里才作数。
+    // internal 非只读：单测缩短它们来覆盖两个上限的差异
+    internal static TimeSpan CloudResponseTimeout = TimeSpan.FromSeconds(30);
+    internal static TimeSpan LocalResponseTimeout = TimeSpan.FromMinutes(3);
+
     private static readonly Dictionary<string, string> Providers = new()
     {
         ["openai"] = "https://api.openai.com/v1",
@@ -304,7 +311,7 @@ public class LLMService : ILLMService
         var model = (config.Model ?? string.Empty).Trim();
         var apiKey = config.ApiKey;
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeoutCts.CancelAfter(TimeSpan.FromSeconds(30));
+        timeoutCts.CancelAfter(config.Provider == "local" ? LocalResponseTimeout : CloudResponseTimeout);
 
         return await RetryPolicy.ExecuteAsync(async cancellationToken =>
         {
@@ -414,7 +421,7 @@ public class LLMService : ILLMService
         var baseUrl = ResolveBaseUrl(config);
 
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeoutCts.CancelAfter(TimeSpan.FromSeconds(30));
+        timeoutCts.CancelAfter(CloudResponseTimeout);
 
         return await RetryPolicy.ExecuteAsync(async ct =>
         {

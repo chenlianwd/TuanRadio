@@ -363,6 +363,51 @@ public class LLMServiceTests
             Assert.DoesNotContain("reasoning_effort", body);
     }
 
+    /// <summary>磨蹭 delay 才回话的服务端；调用方取消时原样抛取消异常。</summary>
+    private sealed class DelayingHandler(TimeSpan delay) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            await Task.Delay(delay, cancellationToken);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"choices":[{"message":{"content":"ok"}}]}"""),
+            };
+        }
+    }
+
+    [Fact]
+    public async Task ChatAsync_LocalModel_IsNotCappedByTheCloudResponseTimeout()
+    {
+        // 本地模型首次请求要把模型加载进显存或内存，没有独立显卡的机器光加载就要十几秒到几十秒。
+        // 云端那 30 秒若原样套在本地头上，向导给本地路线的验证预算就不作数，首次请求必超时。
+        // 两个上限都调短：同一个慢服务端，云端到点报超时，本地等得到回话
+        var cloudTimeout = LLMService.CloudResponseTimeout;
+        var localTimeout = LLMService.LocalResponseTimeout;
+        LLMService.CloudResponseTimeout = TimeSpan.FromMilliseconds(200);
+        LLMService.LocalResponseTimeout = TimeSpan.FromSeconds(5);
+        try
+        {
+            var slowServer = TimeSpan.FromMilliseconds(800);
+            var cloud = new LLMService(new HttpClient(new DelayingHandler(slowServer)));
+            cloud.Configure(new LLMConfig { Provider = "openai", Model = "m", ApiKey = "k" });
+            var local = new LLMService(new HttpClient(new DelayingHandler(slowServer)));
+            local.Configure(new LLMConfig { Provider = "local", Model = "m", BaseUrl = "http://127.0.0.1:11440/v1" });
+
+            var failure = await Assert.ThrowsAsync<LlmApiException>(
+                () => cloud.ChatAsync("hello", new List<ChatMessage>()));
+
+            Assert.Equal(ApiFailureKind.Timeout, failure.Failure.Kind);
+            Assert.Equal("ok", await local.ChatAsync("hello", new List<ChatMessage>()));
+        }
+        finally
+        {
+            LLMService.CloudResponseTimeout = cloudTimeout;
+            LLMService.LocalResponseTimeout = localTimeout;
+        }
+    }
+
     [Theory]
     // 智谱标准端点 + 免费清单内的模型：注入关闭思考。该模型默认开启思考，一两句话也要先推理两三百 token
     [InlineData("https://open.bigmodel.cn/api/paas/v4", "glm-4.7-flash", true)]

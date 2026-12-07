@@ -170,6 +170,36 @@
         <Style Selector="TextBlock.cloud-setup-status.error">
             <Setter Property="Foreground" Value="{DynamicResource StateErrorColor}"/>
         </Style>
+
+        <!-- 「在本机离线运行」路线：硬件摘要用说明文字色，结论按 流畅/偏慢/不可用 三档着色 -->
+        <Style Selector="TextBlock.local-hardware">
+            <Setter Property="Foreground" Value="{DynamicResource C_FFB3B3B3}"/>
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+        </Style>
+        <Style Selector="TextBlock.local-verdict">
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="Margin" Value="0,2,0,0"/>
+        </Style>
+        <Style Selector="TextBlock.local-verdict.ok">
+            <Setter Property="Foreground" Value="{DynamicResource AccentGreen}"/>
+        </Style>
+        <Style Selector="TextBlock.local-verdict.warn">
+            <Setter Property="Foreground" Value="{DynamicResource C_FFFFC86B}"/>
+        </Style>
+        <Style Selector="TextBlock.local-verdict.error">
+            <Setter Property="Foreground" Value="{DynamicResource StateErrorColor}"/>
+        </Style>
+        <Style Selector="ProgressBar.local-progress">
+            <Setter Property="Foreground" Value="{DynamicResource AccentGreen}"/>
+            <Setter Property="Background" Value="{DynamicResource C_333A3D4A}"/>
+        </Style>
+        <!-- 卸载的二次确认：武装态用错误色点出「再点一次就删了」 -->
+        <Style Selector="Button.local-remove.local-remove-armed">
+            <Setter Property="Foreground" Value="{DynamicResource StateErrorColor}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource StateErrorColor}"/>
+        </Style>
     </UserControl.Styles>
 
     <Grid RowDefinitions="*,Auto" RowSpacing="16">
@@ -211,7 +241,8 @@
                 <Grid Margin="0,0,16,0">
                     <!-- 页 0：AI 服务 -->
                     <StackPanel x:Name="PageAi" Spacing="16" IsVisible="{Binding TabIndex, Converter={StaticResource TabVisibleConverter}, ConverterParameter=0}">
-                        <!-- 「免费开启 AI DJ」向导卡片：仅未配置时显示，状态机在 SettingsViewModel.AiSetup.cs。
+                        <!-- 「免费开启 AI DJ」向导卡片：仅未配置时显示。两条路线互斥：
+                             云端领取的状态机在 SettingsViewModel.AiSetup.cs，本机离线运行在 SettingsViewModel.AiSetup.Local.cs。
                              粘贴框走 PasswordChar，Key 不回显（与下方 API Key 输入框同口径）。 -->
                         <Border x:Name="AiSetupCard"
                                 IsVisible="{Binding ShowAiSetupCard}"
@@ -230,12 +261,19 @@
                                                FontSize="12" TextWrapping="Wrap"/>
                                 </StackPanel>
 
-                                <Button x:Name="CloudSetupStartButton"
-                                        Classes="ai-setup-primary"
-                                        Content="{DynamicResource S_AiSetupCloudStart}"
-                                        Command="{Binding StartCloudSetupCommand}"
-                                        IsVisible="{Binding IsCloudSetupIdle}"
-                                        HorizontalAlignment="Left"/>
+                                <!-- 空闲态：云端（主按钮）与本机两个入口并列；进入任一路线后整行让位 -->
+                                <StackPanel x:Name="AiSetupEntryRow" Orientation="Horizontal" Spacing="8"
+                                            IsVisible="{Binding IsAiSetupIdle}">
+                                    <Button x:Name="CloudSetupStartButton"
+                                            Classes="ai-setup-primary"
+                                            Content="{DynamicResource S_AiSetupCloudStart}"
+                                            Command="{Binding StartCloudSetupCommand}"/>
+                                    <Button x:Name="LocalSetupStartButton"
+                                            Content="{DynamicResource S_AiSetupLocalStart}"
+                                            Command="{Binding StartLocalSetupCommand}"
+                                            IsVisible="{Binding LocalSetupAvailable}"
+                                            Padding="14,7" FontSize="12"/>
+                                </StackPanel>
 
                                 <StackPanel x:Name="CloudSetupPanel" Spacing="8" IsVisible="{Binding !IsCloudSetupIdle}">
                                     <TextBlock x:Name="CloudSetupStatusTextBlock"
@@ -267,6 +305,72 @@
                                         <Button Content="{DynamicResource S_Cancel}"
                                                 Command="{Binding CancelCloudSetupCommand}"
                                                 Padding="14,6" FontSize="12"/>
+                                    </StackPanel>
+                                </StackPanel>
+
+                                <!-- 本机离线路线：说明文字 → 硬件摘要与结论 → 代理勾选项 → 步骤文字与进度条 → 按钮。
+                                     按钮按阶段与情形显隐：检测完成（开始部署/继续下载、重新检测、返回）、
+                                     进行中（取消）、失败（重试；部署阶段失败时另有重新检测、返回）。 -->
+                                <StackPanel x:Name="LocalSetupPanel" Spacing="8" IsVisible="{Binding IsLocalSetupActive}">
+                                    <TextBlock x:Name="LocalSetupStatusTextBlock"
+                                               Classes="cloud-setup-status"
+                                               Classes.error="{Binding IsLocalFailed}"
+                                               Text="{Binding LocalStatusText}"
+                                               FontSize="12" TextWrapping="Wrap"/>
+                                    <StackPanel x:Name="LocalHardwarePanel" Spacing="2" IsVisible="{Binding IsLocalReady}">
+                                        <TextBlock Classes="local-hardware" Text="{Binding LocalGpuLine}"/>
+                                        <TextBlock Classes="local-hardware" Text="{Binding LocalMemoryLine}"/>
+                                        <TextBlock Classes="local-hardware" Text="{Binding LocalDiskLine}"/>
+                                        <TextBlock Classes="local-verdict"
+                                                   Classes.ok="{Binding LocalVerdictOk}"
+                                                   Classes.warn="{Binding LocalVerdictWarn}"
+                                                   Classes.error="{Binding LocalVerdictError}"
+                                                   Text="{Binding LocalVerdictText}"/>
+                                    </StackPanel>
+                                    <!-- 走不走代理由用户选：检测到系统代理时才出现，默认不勾 -->
+                                    <CheckBox x:Name="LocalUseProxyCheckBox"
+                                              Content="{DynamicResource S_AiSetupLocalUseProxy}"
+                                              IsChecked="{Binding LocalPullThroughProxy, Mode=TwoWay}"
+                                              IsVisible="{Binding ShowLocalProxyOption}"
+                                              FontSize="12"/>
+                                    <StackPanel x:Name="LocalProgressPanel" Spacing="4" IsVisible="{Binding IsLocalDeploying}">
+                                        <TextBlock x:Name="LocalProgressTextBlock" Classes="cloud-setup-status" Text="{Binding LocalProgressText}" FontSize="12"/>
+                                        <ProgressBar x:Name="LocalSetupProgressBar" Classes="local-progress"
+                                                     Minimum="0" Maximum="100"
+                                                     Value="{Binding LocalProgressPercent}"
+                                                     IsIndeterminate="{Binding IsLocalProgressIndeterminate}"
+                                                     Height="6"/>
+                                        <TextBlock x:Name="LocalProgressDetailTextBlock"
+                                                   Text="{Binding LocalProgressDetail}"
+                                                   IsVisible="{Binding LocalProgressDetail, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                                                   Foreground="{DynamicResource C_FFB3B3B3}" FontSize="11"/>
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <Button x:Name="LocalSetupDeployButton"
+                                                Classes="ai-setup-primary"
+                                                Content="{Binding LocalDeployButtonText}"
+                                                Command="{Binding DeployLocalCommand}"
+                                                IsVisible="{Binding ShowLocalDeployButton}"/>
+                                        <Button x:Name="LocalSetupRecheckButton"
+                                                Content="{DynamicResource S_AiSetupLocalRecheck}"
+                                                Command="{Binding RecheckLocalCommand}"
+                                                IsVisible="{Binding ShowLocalRecheckButton}"
+                                                Padding="14,7" FontSize="12"/>
+                                        <Button x:Name="LocalSetupRetryButton"
+                                                Classes="ai-setup-primary"
+                                                Content="{DynamicResource S_AiSetupLocalRetry}"
+                                                Command="{Binding RetryLocalCommand}"
+                                                IsVisible="{Binding IsLocalFailed}"/>
+                                        <Button x:Name="LocalSetupCancelButton"
+                                                Content="{DynamicResource S_Cancel}"
+                                                Command="{Binding CancelLocalSetupCommand}"
+                                                IsVisible="{Binding IsLocalBusy}"
+                                                Padding="14,7" FontSize="12"/>
+                                        <Button x:Name="LocalSetupBackButton"
+                                                Content="{DynamicResource S_AiSetupLocalBack}"
+                                                Command="{Binding BackLocalSetupCommand}"
+                                                IsVisible="{Binding IsLocalWaitingForUser}"
+                                                Padding="14,7" FontSize="12"/>
                                     </StackPanel>
                                 </StackPanel>
                             </StackPanel>
@@ -442,6 +546,21 @@
                                     IsEnabled="{Binding !IsTesting}"
                                     HorizontalAlignment="Left" Padding="18,8" FontSize="12" Background="{DynamicResource C_FF9B59B0}"
                                     Foreground="{DynamicResource C_FF000000}"/>
+                            <!-- 播放器自带的本地运行时（向导的本机路线下载的）：仅已安装时出现。
+                                 删除是不可恢复的操作：按钮文案承担两步确认，第一次点变成「确认删除」，限时内再点才执行 -->
+                            <StackPanel x:Name="LocalRuntimeRow" Orientation="Horizontal" Spacing="8"
+                                        IsVisible="{Binding LocalRuntimeInstalled}">
+                                <TextBlock Text="{DynamicResource S_AiSetupLocalRuntimeLabel}"
+                                           Foreground="{DynamicResource C_FFB3B3B3}" FontSize="12" VerticalAlignment="Center"/>
+                                <TextBlock Text="{Binding LocalRuntimeSizeText}"
+                                           Foreground="{DynamicResource C_FF666666}" FontSize="11" VerticalAlignment="Center"/>
+                                <Button x:Name="LocalRuntimeRemoveButton" Classes="local-remove"
+                                        Classes.local-remove-armed="{Binding LocalRemoveArmed}"
+                                        Content="{Binding LocalRemoveButtonText}"
+                                        Command="{Binding RemoveLocalRuntimeCommand}"
+                                        ToolTip.Tip="{DynamicResource S_AiSetupLocalRemoveHint}"
+                                        Padding="12,5" FontSize="11" VerticalAlignment="Center"/>
+                            </StackPanel>
                             <TextBlock Text="{DynamicResource S_AutoSaveHint}"
                                        Foreground="{DynamicResource C_FF666666}" FontSize="11"/>
                             <TextBlock Text="{Binding StatusMessage}" Foreground="{DynamicResource C_FFFFC86B}"

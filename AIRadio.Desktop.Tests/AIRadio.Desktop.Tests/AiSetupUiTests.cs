@@ -54,11 +54,16 @@ public class AiSetupUiTests
             Dispatcher.UIThread.RunJobs();
 
             Assert.True(card.IsVisible);
-            // 空闲态只露出「一键领取」，进行中面板不显示
+            // 空闲态只露出两个入口（云端、本机），两条路线的进行中面板都不显示。
+            // 本机入口依赖宿主接线的本地部署服务：没接线时不出现
             Assert.True(vm.SettingsVM.IsCloudSetupIdle);
+            Assert.True(vm.SettingsVM.IsAiSetupIdle);
+            Assert.True(view.FindControl<StackPanel>("AiSetupEntryRow")!.IsVisible);
+            Assert.False(view.FindControl<Button>("LocalSetupStartButton")!.IsVisible);
             var panel = view.FindControl<StackPanel>("CloudSetupPanel")
                 ?? throw new InvalidOperationException("CloudSetupPanel not found");
             Assert.False(panel.IsVisible);
+            Assert.False(view.FindControl<StackPanel>("LocalSetupPanel")!.IsVisible);
         }
         finally
         {
