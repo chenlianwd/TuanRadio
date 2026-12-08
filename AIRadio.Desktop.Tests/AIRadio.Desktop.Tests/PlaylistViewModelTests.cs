@@ -678,6 +678,24 @@ public class PlaylistViewModelTests
     }
 
     [Fact]
+    public void PlayOnlineCommand_WhenGlobalShuffleEnabled_ShowsShuffleStatusMessage()
+    {
+        AppLanguage.Apply("zh");
+        var (vm, audioMock, _) = CreateVm();
+        audioMock.SetupGet(x => x.IsShuffled).Returns(true);
+        var result1 = new OnlineTrack { Id = "netease:a", Title = "A", Artist = "X" };
+        var result2 = new OnlineTrack { Id = "netease:b", Title = "B", Artist = "Y" };
+        vm.SearchResults.Add(result1);
+        vm.SearchResults.Add(result2);
+
+        vm.PlayOnlineCommand.Execute(result2).Subscribe();
+
+        Assert.Contains("B", vm.SearchStatusMessage);
+        Assert.Contains("随机播放", vm.SearchStatusMessage);
+        Assert.DoesNotContain("按搜索结果顺序", vm.SearchStatusMessage);
+    }
+
+    [Fact]
     public async Task AddOnlineCommand_DoesNotDuplicateWhenUrlChanged()
     {
         var playlistFile = CreateTempPlaylistFile();

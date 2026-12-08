@@ -73,6 +73,15 @@ public interface IAudioService
     IReadOnlyList<Track> PlaybackQueue { get; }
     /// <summary>当前曲目在 PlaybackQueue 中的索引（无活动播放队列上下文时为 -1）。</summary>
     int PlaybackQueueIndex => -1;
+    /// <summary>
+    /// 获取当前播放上下文中尚未播放的剩余曲目（随机模式下排除本轮已播曲目）；
+    /// 返回 false 时调用方回退为按 PlaybackQueue / PlaybackQueueIndex 顺序估算。
+    /// </summary>
+    bool TryGetRemainingPlaybackContextTracks(out IReadOnlyList<Track> remaining)
+    {
+        remaining = Array.Empty<Track>();
+        return false;
+    }
     string PlaybackContextName { get; }
 
     void AddTracks(IEnumerable<Track> tracks);

@@ -2497,19 +2497,31 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         List<Track>? upcomingQueueTracks = null;
         if (queue is { Count: > 1 })
         {
-            var queueIndex = _audioService.PlaybackQueueIndex;
-            if (queueIndex >= 0)
+            if (_audioService.TryGetRemainingPlaybackContextTracks(out var remainingTracks))
             {
-                var remainingInQueue = queue.Count - 1 - queueIndex;
-                // 队列中至少还有 2 首未播时暂不预编排，留到倒数第二首再启动
-                if (remainingInQueue > 1)
+                // 队列中至少还有 2 首未播时暂不预编排，留到倒数第二首再启动（随机模式下按实际未播集统计）
+                if (remainingTracks.Count > 1)
                     return;
 
-                if (remainingInQueue > 0)
+                if (remainingTracks.Count > 0)
+                    upcomingQueueTracks = remainingTracks.ToList();
+            }
+            else
+            {
+                var queueIndex = _audioService.PlaybackQueueIndex;
+                if (queueIndex >= 0)
                 {
-                    upcomingQueueTracks = new List<Track>(remainingInQueue);
-                    for (var i = queueIndex + 1; i < queue.Count; i++)
-                        upcomingQueueTracks.Add(queue[i]);
+                    var remainingInQueue = queue.Count - 1 - queueIndex;
+                    // 队列中至少还有 2 首未播时暂不预编排，留到倒数第二首再启动
+                    if (remainingInQueue > 1)
+                        return;
+
+                    if (remainingInQueue > 0)
+                    {
+                        upcomingQueueTracks = new List<Track>(remainingInQueue);
+                        for (var i = queueIndex + 1; i < queue.Count; i++)
+                            upcomingQueueTracks.Add(queue[i]);
+                    }
                 }
             }
         }

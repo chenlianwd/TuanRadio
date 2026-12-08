@@ -183,6 +183,346 @@ public class RepeatModeRemediationTests
         }
     }
 
+    private static readonly MethodInfo TryAdvancePlaybackContextMethod = typeof(AudioService).GetMethod(
+        "TryAdvancePlaybackContext",
+        BindingFlags.Instance | BindingFlags.NonPublic,
+        binder: null,
+        types: new[] { typeof(bool), typeof(bool).MakeByRefType() },
+        modifiers: null)!;
+
+    private static bool TryAdvanceContext(AudioService svc, bool allowWrap, out bool hadContext)
+    {
+        var args = new object[] { allowWrap, false };
+        var advanced = (bool)TryAdvancePlaybackContextMethod.Invoke(svc, args)!;
+        hadContext = (bool)args[1];
+        return advanced;
+    }
+
+    [Theory]
+    [InlineData("radio")]
+    [InlineData("none")]
+    public void PlaybackContext_NonWrapModes_Shuffle_PlaysEachTrackOnceRandomlyThenExhausts(string mode)
+    {
+        using var svc = new AudioService();
+        svc.SetRepeatMode(mode);
+        svc.SetShuffle(true);
+
+        var titles = new[] { "One", "Two", "Three", "Four", "Five" };
+        // 从中间曲目（索引 2 = "Three"）开播，顺序推进时会是 Three -> Four -> Five 即结束，
+        // 真实随机时整单 5 首（含起点之前的 One/Two）各播一次且次序不再固定
+        var sequentialFromStart = new[] { "Three", "Four", "Five", "One", "Two" };
+        var sawNonSequentialOrder = false;
+
+        for (var pass = 0; pass < 20; pass++)
+        {
+            svc.StartPlaybackContext(titles.Select((title, i) => new Track
+            {
+                SourceId = $"kugou:{i + 1}",
+                Title = title,
+                FilePath = $"http://example.com/{i + 1}.mp3"
+            }), startIndex: 2, shuffle: false, contextName: "酷狗 · 我喜欢");
+            Assert.Equal("Three", svc.CurrentTrack?.Title);
+
+            var played = new System.Collections.Generic.List<string> { "Three" };
+            for (var step = 0; step < titles.Length - 1; step++)
+            {
+                Assert.True(TryAdvanceContext(svc, allowWrap: false, out var hadContext));
+                Assert.True(hadContext);
+                var title = svc.CurrentTrack?.Title;
+                Assert.NotNull(title);
+                Assert.DoesNotContain(title, played);
+                played.Add(title);
+            }
+
+            // 全部 5 首（含起点之前的曲目）各播一次后耗尽上下文
+            Assert.Equal(titles.Length, played.Count);
+            Assert.False(TryAdvanceContext(svc, allowWrap: false, out var exhaustedHadContext));
+            Assert.True(exhaustedHadContext);
+            Assert.Empty(svc.PlaybackQueue);
+
+            if (!played.SequenceEqual(sequentialFromStart))
+                sawNonSequentialOrder = true;
+        }
+
+        Assert.True(sawNonSequentialOrder);
+    }
+
+    [Fact]
+    public async Task PlaybackContext_RadioMode_Shuffle_ManualNextExhaustsToRecommendationCallback()
+    {
+        using var svc = new AudioService();
+        var callbackCount = 0;
+        var callbackStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        svc.SetRepeatMode("radio");
+        svc.SetShuffle(true);
+        svc.SetNextCallback(_ =>
+        {
+            System.Threading.Interlocked.Increment(ref callbackCount);
+            callbackStarted.TrySetResult();
+            return Task.FromResult<Track?>(new Track
+            {
+                SourceId = "radio:next",
+                Title = "Recommended",
+                FilePath = "http://example.com/recommended.mp3"
+            });
+        });
+
+        svc.StartPlaybackContext(new[]
+        {
+            new Track { SourceId = "kugou:a", Title = "A", FilePath = "http://example.com/a.mp3" },
+            new Track { SourceId = "kugou:b", Title = "B", FilePath = "http://example.com/b.mp3" },
+            new Track { SourceId = "kugou:c", Title = "C", FilePath = "http://example.com/c.mp3" }
+        }, startIndex: 1, contextName: "酷狗 · 我喜欢");
+
+        var played = new System.Collections.Generic.HashSet<string> { svc.CurrentTrack!.Title };
+        for (var i = 0; i < 2; i++)
+        {
+            svc.Next();
+            await Task.Delay(150);
+            Assert.Equal(0, callbackCount);
+            Assert.True(played.Add(svc.CurrentTrack!.Title));
+        }
+
+        Assert.Equal(new[] { "A", "B", "C" }.OrderBy(x => x), played.OrderBy(x => x));
+
+        // 上下文全部播尽后，下一次 Next 交回电台推荐链
+        svc.Next();
+        await callbackStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        await Task.Delay(150);
+        Assert.Equal(1, callbackCount);
+        Assert.Equal("Recommended", svc.CurrentTrack?.Title);
+    }
+
+    [Theory]
+    [InlineData("single")]
+    [InlineData("none")]
+    public async Task PlaybackContext_SingleAndNoneMode_Shuffle_ManualNextExhaustsWithoutJumpingToCanonical(string mode)
+    {
+        using var svc = new AudioService();
+        svc.LoadTracks(new[]
+        {
+            new Track { SourceId = "local:lib", Title = "Library", FilePath = "http://example.com/lib.mp3" }
+        });
+        svc.SetRepeatMode(mode);
+        svc.SetShuffle(true);
+        svc.StartPlaybackContext(new[]
+        {
+            new Track { SourceId = "kugou:a", Title = "A", FilePath = "http://example.com/a.mp3" },
+            new Track { SourceId = "kugou:b", Title = "B", FilePath = "http://example.com/b.mp3" }
+        }, startIndex: 1, contextName: "酷狗 · 歌单");
+
+        // 从末曲 B 开播且开启随机：第一次 Next 切到未播的 A（而非直接耗尽）
+        svc.Next();
+        await Task.Delay(150);
+        Assert.Equal("A", svc.CurrentTrack?.Title);
+
+        // 全部播完后再按 Next：保持当前上下文，不跳入主歌单
+        svc.Next();
+        await Task.Delay(150);
+        Assert.Equal("A", svc.CurrentTrack?.Title);
+        Assert.Equal("酷狗 · 歌单", svc.PlaybackContextName);
+    }
+
+    [Fact]
+    public async Task PlaybackContext_Shuffle_PlayedSetResets_OnShuffleToggleAndRepeatModeChange()
+    {
+        using var svc = new AudioService();
+        svc.SetRepeatMode("none");
+        svc.SetShuffle(true);
+        svc.StartPlaybackContext(new[]
+        {
+            new Track { SourceId = "kugou:a", Title = "A", FilePath = "http://example.com/a.mp3" },
+            new Track { SourceId = "kugou:b", Title = "B", FilePath = "http://example.com/b.mp3" }
+        }, startIndex: 0, contextName: "酷狗 · 歌单");
+
+        // 手动 Next 播完 B 后已播尽（clearOnExhausted=false 保留队列）
+        svc.Next();
+        await Task.Delay(150);
+        Assert.Equal("B", svc.CurrentTrack?.Title);
+
+        svc.Next();
+        await Task.Delay(150);
+        Assert.Equal("B", svc.CurrentTrack?.Title);
+
+        // 开关随机重置上下文已播集合：应能再次推进到 A
+        svc.Shuffle();
+        svc.Shuffle();
+        svc.Next();
+        await Task.Delay(150);
+        Assert.Equal("A", svc.CurrentTrack?.Title);
+
+        // 再次播尽后，切循环模式再切回也重置已播集合
+        svc.Next();
+        await Task.Delay(150);
+        Assert.Equal("A", svc.CurrentTrack?.Title);
+
+        svc.SetRepeatMode("list");
+        svc.SetRepeatMode("none");
+        svc.Next();
+        await Task.Delay(150);
+        Assert.Equal("B", svc.CurrentTrack?.Title);
+
+        // 再次播尽后，通过 SetShuffle(false/true) 也重置已播集合
+        svc.Next();
+        await Task.Delay(150);
+        Assert.Equal("B", svc.CurrentTrack?.Title);
+
+        svc.SetShuffle(false);
+        svc.SetShuffle(true);
+        svc.Next();
+        await Task.Delay(150);
+        Assert.Equal("A", svc.CurrentTrack?.Title);
+    }
+
+    [Fact]
+    public void PlaybackContext_Shuffle_SingleTrackAndQueuedWithoutCurrent_HandleEdgeCasesCleanly()
+    {
+        // 单曲上下文（如 PlayOneShot）：开启随机在非 wrap 下同样立即耗尽，不重复自身
+        using (var svc = new AudioService())
+        {
+            svc.SetRepeatMode("radio");
+            svc.SetShuffle(true);
+            svc.PlayOneShot(new Track
+            {
+                SourceId = "kugou:solo",
+                Title = "Solo",
+                FilePath = "http://example.com/solo.mp3"
+            }, "搜索结果");
+
+            Assert.False(TryAdvanceContext(svc, allowWrap: false, out var hadContext));
+            Assert.True(hadContext);
+            Assert.Empty(svc.PlaybackQueue);
+        }
+
+        // 无当前曲时加入队列：开启随机仍可正常推进到入列曲目
+        using (var svc = new AudioService())
+        {
+            svc.SetRepeatMode("none");
+            svc.SetShuffle(true);
+            svc.AddToQueue(new Track
+            {
+                SourceId = "kugou:first",
+                Title = "First",
+                FilePath = "http://example.com/first.mp3"
+            });
+
+            Assert.True(TryAdvanceContext(svc, allowWrap: false, out var hadContext));
+            Assert.True(hadContext);
+            Assert.Equal("First", svc.CurrentTrack?.Title);
+        }
+    }
+
+    [Theory]
+    [InlineData("radio")]
+    [InlineData("list")]
+    [InlineData("none")]
+    public async Task PlaybackContext_PlayNextInQueue_TakesPriorityOverShuffle_AcrossModes(string mode)
+    {
+        using var svc = new AudioService();
+        svc.SetRepeatMode(mode);
+        svc.SetShuffle(true);
+        svc.StartPlaybackContext(new[]
+        {
+            new Track { SourceId = "kugou:a", Title = "A", FilePath = "http://example.com/a.mp3" },
+            new Track { SourceId = "kugou:b", Title = "B", FilePath = "http://example.com/b.mp3" },
+            new Track { SourceId = "kugou:c", Title = "C", FilePath = "http://example.com/c.mp3" }
+        }, startIndex: 0, contextName: "酷狗 · 我喜欢");
+
+        // 连续两次 +1 插播：后插的 Y 紧贴当前曲，应按 Y -> X 顺序优先兑现，再继续随机播剩余曲目
+        svc.PlayNextInQueue(new Track { SourceId = "kugou:x", Title = "X", FilePath = "http://example.com/x.mp3" });
+        svc.PlayNextInQueue(new Track { SourceId = "kugou:y", Title = "Y", FilePath = "http://example.com/y.mp3" });
+
+        svc.Next();
+        await Task.Delay(150);
+        Assert.Equal("Y", svc.CurrentTrack?.Title);
+
+        svc.Next();
+        await Task.Delay(150);
+        Assert.Equal("X", svc.CurrentTrack?.Title);
+
+        svc.Next();
+        await Task.Delay(150);
+        Assert.Contains(svc.CurrentTrack?.Title, new[] { "B", "C" });
+    }
+
+    [Fact]
+    public async Task PlaybackContext_RequeuePlayedTrack_InShuffleMode_PlaysAgain()
+    {
+        var trackA = new Track { SourceId = "local:a", Title = "A", FilePath = "http://example.com/a.mp3" };
+        var trackB = new Track { SourceId = "local:b", Title = "B", FilePath = "http://example.com/b.mp3" };
+
+        // 1. +1 再次插播本轮已播过的同一 Track 实例
+        using (var svc = new AudioService())
+        {
+            svc.SetRepeatMode("none");
+            svc.SetShuffle(true);
+            svc.StartPlaybackContext(new[] { trackA, trackB }, startIndex: 0, contextName: "收藏");
+
+            svc.Next();
+            await Task.Delay(150);
+            Assert.Equal("B", svc.CurrentTrack?.Title);
+
+            // A 已在 _contextShufflePlayed 中，但用户显式 +1 插播 A 时必须播它
+            svc.PlayNextInQueue(trackA);
+            svc.Next();
+            await Task.Delay(150);
+            Assert.Equal("A", svc.CurrentTrack?.Title);
+        }
+
+        // 2. 加入队列末尾再次入列本轮已播过的同一 Track 实例
+        using (var svc = new AudioService())
+        {
+            svc.SetRepeatMode("none");
+            svc.SetShuffle(true);
+            svc.StartPlaybackContext(new[] { trackA, trackB }, startIndex: 0, contextName: "收藏");
+
+            svc.Next();
+            await Task.Delay(150);
+            Assert.Equal("B", svc.CurrentTrack?.Title);
+
+            svc.AddToQueue(trackA);
+            svc.Next();
+            await Task.Delay(150);
+            Assert.Equal("A", svc.CurrentTrack?.Title);
+        }
+    }
+
+    [Fact]
+    public void PlaybackContext_RemainingTracks_ReflectsUnplayedSetInRadioShuffleMode()
+    {
+        using var svc = new AudioService();
+        svc.SetRepeatMode("radio");
+        svc.SetShuffle(true);
+
+        var tracks = new[]
+        {
+            new Track { SourceId = "kugou:1", Title = "One", FilePath = "http://example.com/1.mp3" },
+            new Track { SourceId = "kugou:2", Title = "Two", FilePath = "http://example.com/2.mp3" },
+            new Track { SourceId = "kugou:3", Title = "Three", FilePath = "http://example.com/3.mp3" },
+            new Track { SourceId = "kugou:4", Title = "Four", FilePath = "http://example.com/4.mp3" }
+        };
+
+        // 从末曲（索引 3）开播：按数组下标会误判为 0 首剩余，随机模式下实际仍有 3 首未播
+        svc.StartPlaybackContext(tracks, startIndex: 3, contextName: "酷狗 · 我喜欢");
+        Assert.True(svc.TryGetRemainingPlaybackContextTracks(out var rem0));
+        Assert.Equal(3, rem0.Count);
+        Assert.DoesNotContain(tracks[3], rem0);
+
+        Assert.True(TryAdvanceContext(svc, allowWrap: false, out _));
+        Assert.True(svc.TryGetRemainingPlaybackContextTracks(out var rem1));
+        Assert.Equal(2, rem1.Count);
+
+        Assert.True(TryAdvanceContext(svc, allowWrap: false, out _));
+        Assert.True(svc.TryGetRemainingPlaybackContextTracks(out var rem2));
+        Assert.Single(rem2);
+        var lastExpected = rem2[0];
+
+        Assert.True(TryAdvanceContext(svc, allowWrap: false, out _));
+        Assert.Same(lastExpected, svc.CurrentTrack);
+        Assert.True(svc.TryGetRemainingPlaybackContextTracks(out var rem3));
+        Assert.Empty(rem3);
+    }
+
     private static readonly MethodInfo TryPlayNextCanonicalTrackMethod = typeof(AudioService).GetMethod(
         "TryPlayNextCanonicalTrack", BindingFlags.Instance | BindingFlags.NonPublic)!;
 

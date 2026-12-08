@@ -478,6 +478,59 @@ public class KugouPlaylistViewModelTests
         audio.Verify(x => x.AddTracks(It.IsAny<IEnumerable<Track>>()), Times.Once);
     }
 
+    [Fact]
+    public async Task KugouPlayback_WhenGlobalShuffleEnabled_PlayAllShufflesAndTrackPlayShowsShuffleStatus()
+    {
+        AppLanguage.Apply("zh");
+        var audio = new Mock<IAudioService>();
+        audio.SetupGet(x => x.IsShuffled).Returns(true);
+        audio.Setup(x => x.TrackEnded).Returns(new System.Reactive.Subjects.Subject<Track?>());
+        audio.Setup(x => x.TrackChanged).Returns(new System.Reactive.Subjects.Subject<Track?>());
+        audio.Setup(x => x.StateChanged).Returns(new System.Reactive.Subjects.Subject<PlaybackState>());
+        audio.Setup(x => x.Playlist).Returns(new List<Track>().AsReadOnly());
+        var search = new Mock<IMusicSearchService>();
+        var kugou = new Mock<IKugouPlaylistService>();
+        kugou.SetupGet(x => x.IsLoggedIn).Returns(true);
+        kugou.Setup(x => x.GetUserPlaylistsAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { new KugouPlaylistInfo { Id = "10", Name = "我喜欢", TrackCount = 2 } });
+        kugou.Setup(x => x.GetPlaylistTracksAsync("10", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                new OnlineTrack { Id = "kugou:A", Title = "暗里着迷", Artist = "歌手A", Source = "酷狗" },
+                new OnlineTrack { Id = "kugou:B", Title = "过客", Artist = "歌手B", Source = "酷狗" }
+            });
+
+        using var vm = new PlaylistViewModel(
+            audio.Object,
+            search.Object,
+            CreateTempPlaylistFile(),
+            kugouPlaylistService: kugou.Object);
+
+        await vm.LoadKugouPlaylistsAsync();
+        await WaitUntilAsync(() => vm.KugouPlaylistTracks.Count == 2);
+
+        // 全局随机开启时点击歌单「播放全部」：保留歌单原序（关闭随机后可恢复顺序），从随机曲目起播并提示后续随机
+        vm.PlayKugouPlaylistCommand.Execute().Subscribe();
+        audio.Verify(x => x.StartPlaybackContext(
+            It.Is<IEnumerable<Track>>(tracks => tracks.Select(t => t.SourceId).SequenceEqual(new[] { "kugou:A", "kugou:B" })),
+            It.IsInRange(0, 1, Moq.Range.Inclusive),
+            false,
+            "酷狗 · 我喜欢"), Times.Once);
+        Assert.Contains("随机播放", vm.KugouStatusMessage);
+        Assert.DoesNotContain("按歌单顺序", vm.KugouStatusMessage);
+
+        // 全局随机开启时点播指定单曲：首播仍为点击曲，状态文案如实提示后续随机播放
+        vm.PlayKugouTrackCommand.Execute(vm.KugouPlaylistTracks[1]).Subscribe();
+        audio.Verify(x => x.StartPlaybackContext(
+            It.Is<IEnumerable<Track>>(tracks => tracks.Count() == 2),
+            1,
+            false,
+            "酷狗 · 我喜欢"), Times.AtLeastOnce);
+        Assert.Contains("过客", vm.KugouStatusMessage);
+        Assert.Contains("随机播放", vm.KugouStatusMessage);
+        Assert.DoesNotContain("按歌单顺序", vm.KugouStatusMessage);
+    }
+
     private static string CreateTempPlaylistFile()
     {
         var directory = Path.Combine(Path.GetTempPath(), "AIRadio.Tests", Guid.NewGuid().ToString("N"));

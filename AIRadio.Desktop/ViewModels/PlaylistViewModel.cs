@@ -346,7 +346,12 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
         RefreshKugouPlaylistsCommand = ReactiveCommand.CreateFromTask(
             () => LoadKugouPlaylistsAsync(force: true));
         ImportKugouPlaylistCommand = ReactiveCommand.CreateFromTask(ImportSelectedKugouPlaylistAsync);
-        PlayKugouPlaylistCommand = ReactiveCommand.Create(() => StartKugouPlayback(0, shuffle: false));
+        PlayKugouPlaylistCommand = ReactiveCommand.Create(() =>
+        {
+            if (KugouPlaylistTracks.Count == 0) return;
+            var startIndex = _audioService.IsShuffled ? Random.Shared.Next(KugouPlaylistTracks.Count) : 0;
+            StartKugouPlayback(startIndex, shuffle: false);
+        });
         ShuffleKugouPlaylistCommand = ReactiveCommand.Create(() => StartKugouPlayback(0, shuffle: true));
         PlayKugouTrackCommand = ReactiveCommand.Create<OnlineTrack>(track =>
         {
@@ -1080,8 +1085,12 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
 
         _audioService.StartPlaybackContext(tracks, startIndex, shuffle: false,
             AppLanguage.T("搜索结果", "Search results"));
-        SetSearchStatus(() => AppLanguage.T($"正在播放《{track.Title}》，后续按搜索结果顺序播放。",
-            $"Now playing \"{track.Title}\"; continuing in search result order."));
+        var continueShuffled = _audioService.IsShuffled;
+        SetSearchStatus(() => continueShuffled
+            ? AppLanguage.T($"正在播放《{track.Title}》，后续将随机播放搜索结果。",
+                $"Now playing \"{track.Title}\"; continuing in shuffle order.")
+            : AppLanguage.T($"正在播放《{track.Title}》，后续按搜索结果顺序播放。",
+                $"Now playing \"{track.Title}\"; continuing in search result order."));
     }
 
     /// <summary>
@@ -1397,9 +1406,12 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
         var tracks = KugouPlaylistTracks.Select(track => track.ToTrack(string.Empty)).ToList();
         _audioService.StartPlaybackContext(tracks, startIndex, shuffle, $"酷狗 · {playlist.Name}");
         var current = shuffle ? null : KugouPlaylistTracks[Math.Clamp(startIndex, 0, KugouPlaylistTracks.Count - 1)];
+        var continueShuffled = !shuffle && _audioService.IsShuffled;
         SetKugouStatus(() => shuffle
             ? AppLanguage.T($"正在随机播放《{playlist.Name}》。", $"Shuffling \"{playlist.Name}\".")
-            : AppLanguage.T($"正在播放《{current!.Title}》，后续按歌单顺序播放。", $"Playing \"{current!.Title}\" and continuing in playlist order."));
+            : continueShuffled
+                ? AppLanguage.T($"正在播放《{current!.Title}》，后续将随机播放歌单。", $"Playing \"{current!.Title}\" and continuing in shuffle order.")
+                : AppLanguage.T($"正在播放《{current!.Title}》，后续按歌单顺序播放。", $"Playing \"{current!.Title}\" and continuing in playlist order."));
     }
 
     private void RefreshKugouImportedCount()

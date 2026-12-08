@@ -447,6 +447,96 @@ public class RadioProgramPrefetchAndNextIndicatorTests
     }
 
     [Fact]
+    public void MainWindowViewModel_ShuffledContext_UsesRemainingUnplayedTracksForPrefetchWindow()
+    {
+        var originalScheduler = RxApp.MainThreadScheduler;
+        RxApp.MainThreadScheduler = CurrentThreadScheduler.Instance;
+        try
+        {
+            var trackChanged = new Subject<Track?>();
+            var stateChanged = new Subject<PlaybackState>();
+            var queue = new[]
+            {
+                NewTrack("q1", "Q1"),
+                NewTrack("q2", "Q2"),
+                NewTrack("q3", "Q3"),
+                NewTrack("q4", "Q4")
+            };
+            var queueIndex = 3;
+            Track? current = queue[3];
+            IReadOnlyList<Track> remaining = new[] { queue[0], queue[1], queue[2] };
+
+            var audio = new Mock<IAudioService>();
+            audio.SetupGet(x => x.RepeatMode).Returns("radio");
+            audio.SetupGet(x => x.IsPlaying).Returns(true);
+            audio.SetupGet(x => x.CurrentTrack).Returns(() => current);
+            audio.SetupGet(x => x.Playlist).Returns(Array.Empty<Track>());
+            audio.SetupGet(x => x.PlaybackQueue).Returns(() => queue);
+            audio.SetupGet(x => x.PlaybackQueueIndex).Returns(() => queueIndex);
+            audio.Setup(x => x.TryGetRemainingPlaybackContextTracks(out It.Ref<IReadOnlyList<Track>>.IsAny))
+                .Returns((out IReadOnlyList<Track> r) =>
+                {
+                    r = remaining;
+                    return true;
+                });
+            audio.SetupGet(x => x.TrackChanged).Returns(trackChanged);
+            audio.SetupGet(x => x.StateChanged).Returns(stateChanged);
+            audio.SetupGet(x => x.PositionChanged).Returns(new Subject<TimeSpan>());
+            audio.SetupGet(x => x.TrackEnded).Returns(new Subject<Track?>());
+            audio.SetupGet(x => x.SpectrumData).Returns(new Subject<float[]>());
+            audio.SetupGet(x => x.PlaybackRecoveryNotices).Returns(new Subject<PlaybackRecoveryNotice>());
+            audio.SetupGet(x => x.TrackMediaInfo).Returns(new Subject<TrackMediaInfo>());
+            audio.SetupGet(x => x.TtsStateChanged).Returns(new Subject<bool>());
+            audio.SetupGet(x => x.TtsError).Returns(new Subject<string>());
+
+            var prefetchedRequests = new List<RecommendationRequest>();
+            var recommendations = new Mock<IRecommendationService>();
+            recommendations.SetupGet(x => x.RecentlyPlayed).Returns(Array.Empty<Track>());
+            recommendations.SetupGet(x => x.FeedbackHistory).Returns(Array.Empty<UserMusicFeedback>());
+            recommendations.Setup(x => x.PrefetchNextProgramIfLowAsync(
+                    It.IsAny<RecommendationRequest>(), It.IsAny<CancellationToken>()))
+                .Callback<RecommendationRequest, CancellationToken>((r, _) => prefetchedRequests.Add(r))
+                .ReturnsAsync(true);
+
+            var tempDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "AIRadio.Tests", Guid.NewGuid().ToString("N"));
+            System.IO.Directory.CreateDirectory(tempDir);
+            try
+            {
+                using var vm = new MainWindowViewModel(
+                    audio.Object,
+                    new Mock<IDJService>().Object,
+                    new Mock<ILLMService>().Object,
+                    new Mock<ISecureStorage>().Object,
+                    new Mock<IMusicSearchService>().Object,
+                    new Mock<ISttService>().Object,
+                    playlistFile: System.IO.Path.Combine(tempDir, "playlist.json"),
+                    settingsFile: System.IO.Path.Combine(tempDir, "settings.json"),
+                    recommendationService: recommendations.Object);
+
+                // 虽然当前下标已在末尾（index 3），但随机下仍有 3 首未播 -> 不得提前触发预编排
+                trackChanged.OnNext(current);
+                Assert.Empty(prefetchedRequests);
+
+                // 当仅剩 1 首未播（即使当前落在 index 0、剩余曲目是 index 1）-> 应触发预编排并排除该曲
+                queueIndex = 0;
+                current = queue[0];
+                remaining = new[] { queue[1] };
+                trackChanged.OnNext(current);
+                Assert.Single(prefetchedRequests);
+                Assert.Contains(prefetchedRequests[0].ExcludedTracks, t => t.SourceId == queue[1].SourceId);
+            }
+            finally
+            {
+                try { System.IO.Directory.Delete(tempDir, recursive: true); } catch { }
+            }
+        }
+        finally
+        {
+            RxApp.MainThreadScheduler = originalScheduler;
+        }
+    }
+
+    [Fact]
     public async Task AudioService_NextAdvancePending_TracksWaitAndCancelsOnStop()
     {
         var svc = new AudioService();
