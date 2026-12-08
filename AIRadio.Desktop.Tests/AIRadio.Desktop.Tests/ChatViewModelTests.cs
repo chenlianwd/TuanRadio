@@ -1531,6 +1531,77 @@ public class ChatViewModelTests
     }
 
     [Fact]
+    public async Task SendMessage_LlmPlaySet_DropsItemsWhoseSearchResultsAreByOtherArtists()
+    {
+        var (vm, djMock, audioMock, searchMock) = CreateVm();
+        djMock.SetupGet(x => x.IsLlmConfigured).Returns(true);
+        djMock.Setup(x => x.GenerateChatResponseAsync("推荐李荣浩的歌", It.IsAny<CancellationToken>()))
+            .ReturnsAsync("""
+                好的！[happy]
+                <cmd>{"action":"play_set","title":"李荣浩经典集","query":"李荣浩","queries":["李荣浩 - 麻雀","李荣浩 - 好运来","李荣浩 - 不将就"],"count":3}</cmd>
+                """);
+
+        var t1 = new OnlineTrack { Id = "kugou:l1", Title = "麻雀", Artist = "李荣浩" };
+        var wrong = new OnlineTrack { Id = "kugou:w1", Title = "好运来", Artist = "祖海" };
+        var t3 = new OnlineTrack { Id = "kugou:l3", Title = "不将就", Artist = "李荣浩" };
+        var t4 = new OnlineTrack { Id = "kugou:l4", Title = "慢慢喜欢你", Artist = "李荣浩" };
+        searchMock.Setup(x => x.SearchAsync("李荣浩 麻雀", It.IsAny<int>())).ReturnsAsync(new List<OnlineTrack> { t1 });
+        searchMock.Setup(x => x.SearchAsync("李荣浩 好运来", It.IsAny<int>())).ReturnsAsync(new List<OnlineTrack> { wrong });
+        searchMock.Setup(x => x.SearchAsync("李荣浩 不将就", It.IsAny<int>())).ReturnsAsync(new List<OnlineTrack> { t3 });
+        // 兜底回填的结果里混着别的歌手：同样不得入列
+        searchMock.Setup(x => x.SearchAsync("李荣浩", It.IsAny<int>())).ReturnsAsync(new List<OnlineTrack> { wrong, t4 });
+        searchMock.Setup(x => x.GetPlayUrlAsync("kugou:l1")).ReturnsAsync("http://example.com/l1.mp3");
+
+        List<Track>? started = null;
+        audioMock.Setup(x => x.StartPlaybackContext(It.IsAny<IEnumerable<Track>>(), 0, false, It.IsAny<string?>()))
+            .Callback<IEnumerable<Track>, int, bool, string?>((tracks, _, _, _) => started = tracks.ToList());
+
+        vm.InputText = "推荐李荣浩的歌";
+        await vm.SendMessageCommand.Execute().FirstAsync();
+
+        Assert.NotNull(started);
+        Assert.DoesNotContain(started!, t => t.Artist == "祖海");
+        Assert.Equal(new[] { "麻雀", "不将就", "慢慢喜欢你" }, started!.Select(t => t.Title).ToArray());
+    }
+
+    [Fact]
+    public async Task SendMessage_LlmPlaySet_KeepsMultiWordTitleOnlyItemWithoutArtist()
+    {
+        var (vm, djMock, audioMock, searchMock) = CreateVm();
+        djMock.SetupGet(x => x.IsLlmConfigured).Returns(true);
+        djMock.Setup(x => x.GenerateChatResponseAsync("来一组英文歌", It.IsAny<CancellationToken>()))
+            .ReturnsAsync("""
+                好的！[happy]
+                <cmd>{"action":"play_set","title":"英文歌","queries":["Shape of You","Love Story"],"count":2}</cmd>
+                """);
+
+        var t1 = new OnlineTrack { Id = "kugou:e1", Title = "Shape of You", Artist = "Ed Sheeran" };
+        var t2 = new OnlineTrack { Id = "kugou:e2", Title = "Love Story", Artist = "Taylor Swift" };
+        searchMock.Setup(x => x.SearchAsync("Shape of You", It.IsAny<int>())).ReturnsAsync(new List<OnlineTrack> { t1 });
+        searchMock.Setup(x => x.SearchAsync("Love Story", It.IsAny<int>())).ReturnsAsync(new List<OnlineTrack> { t2 });
+        searchMock.Setup(x => x.GetPlayUrlAsync("kugou:e1")).ReturnsAsync("http://example.com/e1.mp3");
+
+        List<Track>? started = null;
+        audioMock.Setup(x => x.StartPlaybackContext(It.IsAny<IEnumerable<Track>>(), 0, false, It.IsAny<string?>()))
+            .Callback<IEnumerable<Track>, int, bool, string?>((tracks, _, _, _) => started = tracks.ToList());
+
+        vm.InputText = "来一组英文歌";
+        await vm.SendMessageCommand.Execute().FirstAsync();
+
+        Assert.NotNull(started);
+        Assert.Equal(new[] { "Shape of You", "Love Story" }, started!.Select(t => t.Title).ToArray());
+    }
+
+    [Theory]
+    [InlineData("李荣浩 - 麻雀", 2)]
+    [InlineData("李荣浩 麻雀", 2)]
+    [InlineData("麻雀", 0)]
+    public void ExtractItemArtistHints_OnlyMultiSegmentItemsCarryHints(string item, int expectedCount)
+    {
+        Assert.Equal(expectedCount, ChatViewModel.ExtractItemArtistHints(item).Count);
+    }
+
+    [Fact]
     public async Task SendMessage_UserRequestsSet_WhenLlmEmitsSinglePlay_UpgradesToPlaySetAndDeduplicates()
     {
         // 复现用户实测场景：明确要求"对编排几首 坂井泉水的歌啊"，即使模型仍只吐单曲 play 指令，

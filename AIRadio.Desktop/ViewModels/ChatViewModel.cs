@@ -2361,6 +2361,39 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
                         .Where(r => !CandidateRanker.IsUnwantedVersion(r, itemQuery))
                         .ToList();
                     var pool = clean.Count > 0 ? clean : results;
+
+                    // 歌手把关：条目自带歌手信息（横杠或空格分词）时，没有任何结果的歌手能对上就整条丢弃，
+                    // 避免模型给错歌名时被搜到的同名异人歌曲（别的歌手的《好运来》）混入专场；
+                    // 条目没有歌手信息时，仅在池内确有本专场歌手的结果时优先取之，不硬过滤（兼容别名歌手）
+                    var itemArtistHints = ExtractItemArtistHints(rawItemQuery);
+                    var setArtistHint = setCommand.Query is null ? null : NormalizeMusicSearchQuery(setCommand.Query, out _);
+                    if (itemArtistHints.Count > 0)
+                    {
+                        var hinted = FilterByArtistNames(pool, itemArtistHints.Append(setArtistHint));
+                        if (hinted.Count == 0)
+                        {
+                            // 多词纯歌名（如 "Shape of You"）会被拆成多段：整条查询恰为某结果的完整歌名时不是歌手线索，原池放行
+                            var wholeQuery = NormalizeForMusicCompare(itemQuery);
+                            var titleOnly = pool
+                                .Where(r => NormalizeForMusicCompare(r.Title) == wholeQuery)
+                                .ToList();
+                            if (titleOnly.Count > 0)
+                                hinted = titleOnly;
+                        }
+                        if (hinted.Count == 0)
+                        {
+                            Log.Debug("DJ set item dropped, no result matches artist: {Query}", itemQuery);
+                            continue;
+                        }
+                        pool = hinted;
+                    }
+                    else if (!string.IsNullOrWhiteSpace(setArtistHint))
+                    {
+                        var preferred = FilterByArtistNames(pool, new[] { setArtistHint });
+                        if (preferred.Count > 0)
+                            pool = preferred;
+                    }
+
                     var best = SelectBestDistinctTrack(itemQuery, pool, itemIsArtist, candidates);
                     if (best == null)
                         continue;
@@ -2398,7 +2431,15 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
                         var clean = results
                             .Where(r => !CandidateRanker.IsUnwantedVersion(r, fallbackQuery))
                             .ToList();
-                        var ordered = OrderSetCandidates(fallbackQuery, clean.Count > 0 ? clean : results, isArtistFallback);
+                        var fallbackPool = clean.Count > 0 ? clean : results;
+                        if (isArtistFallback)
+                        {
+                            // 歌手专场回填：池内有该歌手的结果就只留这些；一条都对不上（别名歌手）才放行原池
+                            var onlyArtist = FilterByArtistNames(fallbackPool, new[] { fallbackQuery });
+                            if (onlyArtist.Count > 0)
+                                fallbackPool = onlyArtist;
+                        }
+                        var ordered = OrderSetCandidates(fallbackQuery, fallbackPool, isArtistFallback);
                         foreach (var item in ordered)
                         {
                             if (candidates.Count >= candidateCap)
@@ -2527,6 +2568,42 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
         {
             _isPlayingSong = false;
         }
+    }
+
+    /// <summary>
+    /// 从编排条目里取可能的歌手线索：横杠两侧、空格分出的各段（≥2 字）。
+    /// 单段条目（只有歌名）没有线索，返回空。
+    /// </summary>
+    internal static List<string> ExtractItemArtistHints(string rawItemQuery)
+    {
+        var normalized = NormalizeSongQuery(rawItemQuery ?? string.Empty);
+        var parts = Regex.Split(normalized, @"\s*[-—–]\s*|\s+")
+            .Select(NormalizeForMusicCompare)
+            .Where(p => p.Length >= 2)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        return parts.Count >= 2 ? parts : new List<string>();
+    }
+
+    internal static List<OnlineTrack> FilterByArtistNames(
+        IReadOnlyList<OnlineTrack> pool,
+        IEnumerable<string?> names)
+    {
+        var wanted = names
+            .Select(NormalizeForMusicCompare)
+            .Where(n => n.Length >= 2)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (wanted.Count == 0)
+            return pool.ToList();
+
+        return pool.Where(track =>
+        {
+            var artist = NormalizeForMusicCompare(track.Artist);
+            return artist.Length > 0 && wanted.Any(w =>
+                artist.Contains(w, StringComparison.OrdinalIgnoreCase) ||
+                w.Contains(artist, StringComparison.OrdinalIgnoreCase));
+        }).ToList();
     }
 
     private static OnlineTrack? SelectBestDistinctTrack(
