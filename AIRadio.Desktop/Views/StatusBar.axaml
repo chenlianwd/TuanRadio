@@ -87,8 +87,18 @@
 
     <Border Background="{DynamicResource SurfaceFooter}" Padding="22,0">
         <Grid ColumnDefinitions="Auto,*,Auto">
-            <TextBlock x:Name="StationCallSignText" Text="TUANRADIO FM" FontSize="11" FontFamily="Consolas"
-                       Foreground="{DynamicResource ShellText}" VerticalAlignment="Center"/>
+            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                <Canvas x:Name="WinterHollyEmblem" Width="12" Height="12" VerticalAlignment="Center"
+                        IsVisible="{Binding IsWinterTheme, FallbackValue=False}">
+                    <!-- 极简双叶冬青 + 两颗浆果红果 -->
+                    <Path Fill="#FF2E8B57" Data="M6,6 C3.6,3.6 1.2,4.2 0.8,6.6 C2.6,8.2 4.6,8.0 6,6 Z"/>
+                    <Path Fill="#FF3DA36B" Data="M6,6 C8.4,3.6 10.8,4.2 11.2,6.6 C9.4,8.2 7.4,8.0 6,6 Z"/>
+                    <Ellipse Canvas.Left="4.0" Canvas.Top="4.8" Width="2.8" Height="2.8" Fill="{DynamicResource C_FFA783FF}"/>
+                    <Ellipse Canvas.Left="6.2" Canvas.Top="5.4" Width="2.6" Height="2.6" Fill="{DynamicResource C_FFA783FF}"/>
+                </Canvas>
+                <TextBlock x:Name="StationCallSignText" Text="TUANRADIO FM" FontSize="11" FontFamily="Consolas"
+                           Foreground="{DynamicResource ShellText}" VerticalAlignment="Center"/>
+            </StackPanel>
             <TextBlock Grid.Column="1" Text="{Binding PlaybackRecoveryMessage}"
                        IsVisible="{Binding HasPlaybackRecoveryFailure}"
                        Margin="16,0" TextTrimming="CharacterEllipsis"

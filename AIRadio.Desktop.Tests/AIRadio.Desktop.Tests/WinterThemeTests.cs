@@ -236,14 +236,77 @@ public class WinterThemeTests
             Dispatcher.UIThread.RunJobs();
             Assert.Equal(Color.Parse("#FF6C8A9E"), view.ResolvedParticleColor);
 
-            // 摇树阵雪注入与自然衰减
-            view.TriggerSnowGust();
-            Assert.True(view.ActiveGustFlakeCount > 0);
-            Assert.True(view.GustRemainingSeconds > 2.0);
-            for (var i = 0; i < 200; i++)
+            // 摇树阵雪 + 树冠抖雪爆发与自然衰减
+            var initialDepth = view.AverageMainSnowDepth;
+            view.TriggerTreeSnowBurst(28, 150);
+            Assert.True(view.ActiveTreeBurstCount >= 24);
+            Assert.True(view.ActiveGustFlakeCount >= 30);
+            Assert.True(view.GustRemainingSeconds > 2.5);
+            for (var i = 0; i < 320; i++)
                 view.StepFrame(0.033, 600, 168);
             Assert.Equal(0, view.GustRemainingSeconds);
             Assert.Equal(0, view.ActiveGustFlakeCount);
+            Assert.Equal(0, view.ActiveTreeBurstCount);
+
+            // 真实动态积雪：落雪推进后主区积雪应明显增高，且封顶不遮挡时钟/天气安全区
+            Assert.True(view.AverageMainSnowDepth > initialDepth + 0.8,
+                $"期望雪花落地后地面积雪增长，初始={initialDepth:F2}，当前={view.AverageMainSnowDepth:F2}");
+            Assert.True(view.MaxGroundSnowDepth <= 27.5, $"积雪高度应受上限约束，实际={view.MaxGroundSnowDepth:F2}");
+            Assert.True(view.WeatherZoneSnowDepth <= 7.5, $"右侧天气区积雪应压低避让，实际={view.WeatherZoneSnowDepth:F2}");
+
+            // 播放中雪地小狗在 2D 平面（左右 X + 上下纵深 DepthRatio）连续移动，绝不单帧瞬移，
+            // 且所有姿态过渡严格遵循连续生物力学链：Running ↔ Standing ↔ Sitting ↔ Lying ↔ Rolling
+            view.IsTrackPlaying = true;
+            var prevDogX = view.DogX;
+            var prevDepth = view.DogDepthRatio;
+            var prevAction = view.DogAction;
+            var minDepthSeen = prevDepth;
+            var maxDepthSeen = prevDepth;
+            var seenActions = new HashSet<SnowDogAction> { prevAction };
+            for (var i = 0; i < 2400; i++)
+            {
+                view.StepFrame(0.033, 600, 168);
+                var deltaX = Math.Abs(view.DogX - prevDogX);
+                var deltaDepth = Math.Abs(view.DogDepthRatio - prevDepth);
+                Assert.True(deltaX < 8.0, $"小狗单帧 X 位移过大（疑似瞬移）：{deltaX:F1}px");
+                Assert.True(deltaDepth < 0.25, $"小狗单帧纵深跳变过大：{deltaDepth:F2}");
+
+                var nextAction = view.DogAction;
+                if (nextAction != prevAction)
+                {
+                    Assert.True(IsAdjacentDogTransition(prevAction, nextAction),
+                        $"小狗动作跳变不连续：{prevAction} -> {nextAction}");
+                    prevAction = nextAction;
+                }
+                seenActions.Add(nextAction);
+                minDepthSeen = Math.Min(minDepthSeen, view.DogDepthRatio);
+                maxDepthSeen = Math.Max(maxDepthSeen, view.DogDepthRatio);
+                prevDogX = view.DogX;
+                prevDepth = view.DogDepthRatio;
+            }
+            Assert.True(view.ActiveFootprintCount > 0, "播放中小狗跑动应在雪地留下 2D 脚印");
+            Assert.True(maxDepthSeen - minDepthSeen > 0.20,
+                $"期望小狗在 2D 雪地平面有明显上下纵深移动，实际范围={minDepthSeen:F2}..{maxDepthSeen:F2}");
+            Assert.Contains(SnowDogAction.Running, seenActions);
+            Assert.Contains(SnowDogAction.Standing, seenActions);
+            Assert.Contains(SnowDogAction.Sitting, seenActions);
+            Assert.Contains(SnowDogAction.Lying, seenActions);
+            Assert.Contains(SnowDogAction.Rolling, seenActions);
+
+            // 切歌平滑重置：积雪回落且小狗保持原地绝不瞬移
+            var depthBeforeReset = view.AverageMainSnowDepth;
+            var dogXBeforeReset = view.DogX;
+            var dogDepthBeforeReset = view.DogDepthRatio;
+            view.ResetSnowScene(smooth: true);
+            Assert.True(view.IsMeltingReset);
+            Assert.Equal(dogXBeforeReset, view.DogX);
+            Assert.Equal(dogDepthBeforeReset, view.DogDepthRatio);
+            for (var i = 0; i < 120; i++)
+                view.StepFrame(0.033, 600, 168);
+            Assert.False(view.IsMeltingReset);
+            Assert.True(view.AverageMainSnowDepth < depthBeforeReset,
+                $"平滑重置后积雪应回落，重置前={depthBeforeReset:F2}，重置后={view.AverageMainSnowDepth:F2}");
+            view.IsTrackPlaying = false;
 
             // 宽窗重算：放大至 1400 宽后雪花应立刻按比例铺展到右半区（不留右侧空白）
             view.StepFrame(0.033, 1400, 168);
@@ -276,6 +339,45 @@ public class WinterThemeTests
             window.Close();
             Dispatcher.UIThread.RunJobs();
             AccentPalettes.Apply(app, AccentPalettes.MintId);
+        }
+    }
+
+    private static bool IsAdjacentDogTransition(SnowDogAction from, SnowDogAction to)
+        => (from, to) is
+            (SnowDogAction.Running, SnowDogAction.Standing) or
+            (SnowDogAction.Standing, SnowDogAction.Running) or
+            (SnowDogAction.Standing, SnowDogAction.Sitting) or
+            (SnowDogAction.Sitting, SnowDogAction.Standing) or
+            (SnowDogAction.Sitting, SnowDogAction.Lying) or
+            (SnowDogAction.Lying, SnowDogAction.Sitting) or
+            (SnowDogAction.Lying, SnowDogAction.Rolling) or
+            (SnowDogAction.Rolling, SnowDogAction.Lying);
+
+    [AvaloniaFact]
+    public void SnowDogBadge_RendersAllBreedsAndAllFiveActionsSafely()
+    {
+        var dog = new SnowDogBadge();
+        var window = new Window { Content = dog, Width = 60, Height = 60 };
+        try
+        {
+            window.Show();
+            foreach (var breed in Enum.GetValues<SnowDogBreed>())
+            {
+                dog.Breed = breed;
+                foreach (var action in Enum.GetValues<SnowDogAction>())
+                {
+                    for (var frame = 0; frame < 4; frame++)
+                    {
+                        dog.UpdatePose(facingRight: frame % 2 == 0, action, frame, hopOffsetY: frame == 1 ? 2.5 : 0);
+                        Dispatcher.UIThread.RunJobs();
+                    }
+                }
+            }
+        }
+        finally
+        {
+            window.Close();
+            Dispatcher.UIThread.RunJobs();
         }
     }
 
@@ -322,6 +424,78 @@ public class WinterThemeTests
     }
 
     [AvaloniaFact]
+    public void SleighProgressOverlay_TracksProgress_AnimatesOnlyWhenPlaying_AndAutoSleepsOnPause()
+    {
+        var sleigh = new SleighProgressOverlay
+        {
+            Width = 600,
+            Height = 24,
+            IsVisible = true,
+            IsTrackSeekable = true,
+            IsMotionEnabled = true,
+            Progress = 0.0,
+        };
+        var window = new Window { Content = sleigh, Width = 640, Height = 80 };
+        try
+        {
+            window.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            // 暂停且无尾迹：静止 0 FPS
+            Assert.False(sleigh.IsTimerRunning);
+            var leftStart = sleigh.ComputeSpriteLeft(600);
+            sleigh.Progress = 0.5;
+            var leftMid = sleigh.ComputeSpriteLeft(600);
+            sleigh.Progress = 1.0;
+            var leftEnd = sleigh.ComputeSpriteLeft(600);
+            Assert.True(leftMid > leftStart + 200);
+            Assert.True(leftEnd > leftMid + 200);
+            Assert.True(leftEnd <= 600 - 33.6 - 2.0 + 0.1);
+
+            // 开始播放：启动定时器并洒出暖金/雪白星尘尾迹
+            sleigh.IsPlaying = true;
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(sleigh.IsTimerRunning);
+            for (var i = 0; i < 6; i++)
+                sleigh.StepFrame(0.04, 600, 24);
+            Assert.True(sleigh.ActiveTrailCount > 0);
+
+            // 暂停后推进帧直到星尘消散：自动停帧收敛
+            sleigh.IsPlaying = false;
+            var settled = false;
+            for (var i = 0; i < 40; i++)
+            {
+                if (!sleigh.StepFrame(0.04, 600, 24))
+                {
+                    settled = true;
+                    break;
+                }
+            }
+            Assert.True(settled);
+            Assert.Equal(0, sleigh.ActiveTrailCount);
+
+            // 暂停态进度跳变（如切歌归零）不误洒星尘或启动定时器
+            sleigh.Progress = 0.0;
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(sleigh.IsTimerRunning);
+            Assert.Equal(0, sleigh.ActiveTrailCount);
+
+            // 关闭背景动效开关：保留静止雪橇但立刻清尾迹停帧
+            sleigh.IsPlaying = true;
+            sleigh.StepFrame(0.04, 600, 24);
+            sleigh.IsMotionEnabled = false;
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(sleigh.IsTimerRunning);
+            Assert.Equal(0, sleigh.ActiveTrailCount);
+        }
+        finally
+        {
+            window.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    [AvaloniaFact]
     public void WinterTheme_Integration_TogglesDecorations_TreeGustDoesNotLeakTap_AndCompactSuspendsTimers()
     {
         var app = Application.Current!;
@@ -334,23 +508,30 @@ public class WinterThemeTests
             var stage = new ClockStage { DataContext = vm, Height = 168 };
             var deck = new PlayerDeck { DataContext = vm };
             var chat = new ChatArea { DataContext = vm, Height = 200 };
+            var statusBar = new StatusBar { DataContext = vm, Height = 28 };
             var host = new StackPanel();
             host.Children.Add(titleBar);
             host.Children.Add(stage);
             host.Children.Add(deck);
             host.Children.Add(chat);
+            host.Children.Add(statusBar);
 
-            window = new Window { Content = host, Width = 740, Height = 560, RequestedThemeVariant = ThemeVariant.Dark };
+            window = new Window { Content = host, Width = 740, Height = 600, RequestedThemeVariant = ThemeVariant.Dark };
             window.Show();
             Dispatcher.UIThread.RunJobs();
 
             var snowflake = titleBar.FindControl<Avalonia.Controls.Shapes.Path>("WinterTitleSnowflake")!;
             var starfield = stage.FindControl<StarfieldView>("Starfield")!;
+            var fairyLights = stage.FindControl<FairyLightsOverlay>("WinterFairyLights")!;
             var tree = stage.FindControl<ChristmasTreeBadge>("WinterTreeBadge")!;
+            var dogLayer = stage.FindControl<Canvas>("SnowDogLayer")!;
+            var snowDog = stage.FindControl<SnowDogBadge>("WinterSnowDog")!;
             var favButton = deck.FindControl<Button>("FavoriteButton")!;
+            var sleigh = deck.FindControl<SleighProgressOverlay>("WinterSleighOverlay")!;
             var favLitIcon = favButton.GetVisualDescendants().OfType<PathIcon>().Single(p => p.Classes.Contains("fav-lit"));
             var chatInput = chat.FindControl<TextBox>("ChatInputBox")!;
             var snowLine = chat.FindControl<SnowLineOverlay>("InputSnowLine")!;
+            var holly = statusBar.FindControl<Canvas>("WinterHollyEmblem")!;
 
             // 默认薄荷绿：所有冬日装饰隐藏，收藏点亮色走主强调色
             vm.IsCurrentFavorite = true;
@@ -358,8 +539,12 @@ public class WinterThemeTests
             Assert.False(vm.IsWinterTheme);
             Assert.False(snowflake.IsVisible);
             Assert.False(starfield.IsSnowMode);
+            Assert.False(fairyLights.IsVisible);
             Assert.False(tree.IsVisible);
+            Assert.False(dogLayer.IsVisible);
+            Assert.False(sleigh.IsVisible);
             Assert.False(snowLine.IsVisible);
+            Assert.False(holly.IsVisible);
             Assert.DoesNotContain("winter", favButton.Classes);
             Assert.Equal(Color.Parse("#FF56F5C4"), Assert.IsAssignableFrom<ISolidColorBrush>(favLitIcon.Foreground).Color);
 
@@ -370,9 +555,14 @@ public class WinterThemeTests
             Assert.True(vm.IsWinterTheme);
             Assert.True(snowflake.IsVisible);
             Assert.True(starfield.IsSnowMode);
+            Assert.True(fairyLights.IsVisible);
+            Assert.True(fairyLights.IsTimerRunning);
             Assert.True(tree.IsVisible);
             Assert.True(tree.IsTimerRunning);
+            Assert.True(dogLayer.IsVisible);
+            Assert.True(sleigh.IsVisible);
             Assert.True(snowLine.IsVisible);
+            Assert.True(holly.IsVisible);
             Assert.Contains("winter", favButton.Classes);
             Assert.Equal(Color.Parse("#FFFF8A8F"), Assert.IsAssignableFrom<ISolidColorBrush>(favLitIcon.Foreground).Color);
 
@@ -410,7 +600,7 @@ public class WinterThemeTests
             Dispatcher.UIThread.RunJobs();
             Assert.True(snowLine.ActiveParticleCount >= 12);
 
-            // 点击左下角小圣诞树：触发阵雪且绝不冒泡误切歌词或频谱样式
+            // 点击左下角小圣诞树：树身立即进入摇摆态、树冠抖出雪花且掀起阵雪，并绝不冒泡误切歌词或频谱样式
             var styleBefore = vm.SpectrumVM.SelectedStyle;
             var lyricsBefore = vm.IsLyricsMode;
             var treeCenter = tree.TranslatePoint(new Point(tree.Bounds.Width / 2, tree.Bounds.Height / 2), window)!.Value;
@@ -420,31 +610,55 @@ public class WinterThemeTests
             window.MouseUp(treeCenter, MouseButton.Left);
             Dispatcher.UIThread.RunJobs();
 
-            Assert.True(starfield.ActiveGustFlakeCount > 0);
+            Assert.True(tree.IsShaking);
+            Assert.True(fairyLights.IsFlashing);
+            Assert.True(starfield.ActiveTreeBurstCount >= 24);
+            Assert.True(starfield.ActiveGustFlakeCount >= 30);
             Assert.Equal(styleBefore, vm.SpectrumVM.SelectedStyle);
             Assert.Equal(lyricsBefore, vm.IsLyricsMode);
 
-            // 简洁模式低功耗门控：舞台飘雪与小树呼吸定时器同步暂停
+            // 点击雪地小狗（含快速连点）：循环切换 4 种雪橇犬（萨摩耶→柴犬→阿拉斯加→哈士奇→萨摩耶），且不冒泡误切歌词/频谱
+            Assert.Equal(SnowDogBreed.Samoyed, snowDog.Breed);
+            foreach (var expectedBreed in new[] { SnowDogBreed.Shiba, SnowDogBreed.Malamute, SnowDogBreed.Husky, SnowDogBreed.Samoyed })
+            {
+                var dogCenter = snowDog.TranslatePoint(new Point(snowDog.Bounds.Width / 2, snowDog.Bounds.Height / 2), window)!.Value;
+                window.MouseMove(dogCenter);
+                Dispatcher.UIThread.RunJobs();
+                window.MouseDown(dogCenter, MouseButton.Left);
+                window.MouseUp(dogCenter, MouseButton.Left);
+                Dispatcher.UIThread.RunJobs();
+                Assert.Equal(expectedBreed, snowDog.Breed);
+                Assert.Equal(styleBefore, vm.SpectrumVM.SelectedStyle);
+                Assert.Equal(lyricsBefore, vm.IsLyricsMode);
+            }
+
+            // 简洁模式低功耗门控：舞台飘雪、顶沿灯串与小树呼吸定时器同步暂停
             vm.IsCompactMode = true;
             Dispatcher.UIThread.RunJobs();
             Assert.False(starfield.IsTimerRunning);
+            Assert.False(fairyLights.IsTimerRunning);
             Assert.False(tree.IsTimerRunning);
 
             vm.IsCompactMode = false;
             Dispatcher.UIThread.RunJobs();
             Assert.True(starfield.IsTimerRunning);
+            Assert.True(fairyLights.IsTimerRunning);
             Assert.True(tree.IsTimerRunning);
 
-            // 关闭背景动效开关：小树停帧且光标退回默认箭头（不谎报可点击落雪）
+            // 关闭背景动效开关：小树与灯串停帧、小狗随雪地隐藏，且小树光标退回默认箭头
             vm.SettingsVM.EnableStarfield = false;
             Dispatcher.UIThread.RunJobs();
             Assert.False(tree.IsTimerRunning);
+            Assert.False(fairyLights.IsTimerRunning);
+            Assert.False(dogLayer.IsVisible);
             Assert.Same(Cursor.Default, tree.Cursor);
             Assert.True(snowLine.IsVisible);
 
             vm.SettingsVM.EnableStarfield = true;
             Dispatcher.UIThread.RunJobs();
             Assert.True(tree.IsTimerRunning);
+            Assert.True(fairyLights.IsTimerRunning);
+            Assert.True(dogLayer.IsVisible);
             Assert.NotSame(Cursor.Default, tree.Cursor);
 
             // 切回薄荷绿：零残留复原
@@ -453,9 +667,14 @@ public class WinterThemeTests
             Assert.False(vm.IsWinterTheme);
             Assert.False(snowflake.IsVisible);
             Assert.False(starfield.IsSnowMode);
+            Assert.False(fairyLights.IsVisible);
+            Assert.False(fairyLights.IsTimerRunning);
             Assert.False(tree.IsVisible);
             Assert.False(tree.IsTimerRunning);
+            Assert.False(dogLayer.IsVisible);
+            Assert.False(sleigh.IsVisible);
             Assert.False(snowLine.IsVisible);
+            Assert.False(holly.IsVisible);
             Assert.DoesNotContain("winter", favButton.Classes);
         }
         finally

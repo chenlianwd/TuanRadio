@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using System.Reactive;
+using System.Reactive.Linq;
 using AIRadio.Desktop.ViewModels;
 using Avalonia;
 using Avalonia.Controls;
@@ -24,6 +25,9 @@ public partial class ClockStage : UserControl
     private const double LyricsPanelWidthRatio = 0.55;
 
     private IDisposable? _starfieldVisSub;
+    private IDisposable? _snowDogVisSub;
+    private IDisposable? _trackChangedSub;
+    private IDisposable? _trackEndedSub;
     private IDisposable? _compactModeSub;
     private Action<float[]>? _spectrumHandler;
     private SpectrumViewModel? _spectrumSource;
@@ -39,7 +43,38 @@ public partial class ClockStage : UserControl
         AddHandler(Gestures.TappedEvent, OnStageTapped, RoutingStrategies.Bubble);
         StageRoot.SizeChanged += OnStageSizeChanged;
         if (WinterTreeBadge != null)
-            WinterTreeBadge.TreeClicked += () => Starfield?.TriggerSnowGust();
+            WinterTreeBadge.TreeClicked += OnWinterTreeClicked;
+        if (Starfield != null)
+            Starfield.DogPoseUpdated += OnDogPoseUpdated;
+        if (WinterSnowDog != null)
+            WinterSnowDog.BreedSwitched += _ => Starfield?.TriggerDogHappyHop();
+    }
+
+    private void OnDogPoseUpdated(SnowDogPose pose)
+    {
+        if (WinterSnowDog == null)
+            return;
+        Canvas.SetLeft(WinterSnowDog, pose.X - WinterSnowDog.Width * 0.5);
+        Canvas.SetTop(WinterSnowDog, pose.GroundY - WinterSnowDog.Height + 2.0);
+        WinterSnowDog.UpdatePose(pose.FacingRight, pose.Action, pose.AnimFrame, pose.HopOffsetY);
+    }
+
+    private void OnWinterTreeClicked()
+    {
+        WinterFairyLights?.TriggerFestiveFlash();
+        if (Starfield == null)
+            return;
+        if (WinterTreeBadge != null &&
+            WinterTreeBadge.TranslatePoint(
+                new Point(WinterTreeBadge.Bounds.Width * 0.5, WinterTreeBadge.Bounds.Height * 0.5),
+                Starfield) is { } origin)
+        {
+            Starfield.TriggerTreeSnowBurst(origin.X, origin.Y);
+        }
+        else
+        {
+            Starfield.TriggerSnowGust();
+        }
     }
 
     private void OnAttachedToVisualTree(object? sender, VisualTreeAttachmentEventArgs e)
@@ -81,6 +116,8 @@ public partial class ClockStage : UserControl
             Starfield.IsAnimationSuspended = suspended;
         if (WinterTreeBadge != null)
             WinterTreeBadge.IsAnimationSuspended = suspended;
+        if (WinterFairyLights != null)
+            WinterFairyLights.IsAnimationSuspended = suspended;
     }
 
     private void OnStageSizeChanged(object? sender, SizeChangedEventArgs e)
@@ -102,6 +139,12 @@ public partial class ClockStage : UserControl
     {
         _starfieldVisSub?.Dispose();
         _starfieldVisSub = null;
+        _snowDogVisSub?.Dispose();
+        _snowDogVisSub = null;
+        _trackChangedSub?.Dispose();
+        _trackChangedSub = null;
+        _trackEndedSub?.Dispose();
+        _trackEndedSub = null;
         _compactModeSub?.Dispose();
         _compactModeSub = null;
         if (_spectrumSource != null && _spectrumHandler != null)
@@ -118,8 +161,33 @@ public partial class ClockStage : UserControl
 
             _starfieldVisSub = vm.SettingsVM.WhenAnyValue(x => x.EnableStarfield)
                 .Subscribe(v => { if (Starfield != null) Starfield.IsVisible = v; });
+            _snowDogVisSub = vm.WhenAnyValue(x => x.IsWinterTheme, x => x.SettingsVM.EnableStarfield)
+                .Subscribe(state =>
+                {
+                    if (SnowDogLayer != null)
+                        SnowDogLayer.IsVisible = state.Item1 && state.Item2;
+                });
+            // 歌曲切换或自然结束时柔和重置雪地厚度、脚印与小狗位置，形成“一首歌一轮雪景”的自然循环
+            _trackChangedSub = vm.PlayerVM.AudioService.TrackChanged?
+                .ObserveOn(RxApp.MainThreadScheduler)
+                .Subscribe(_ =>
+                {
+                    if (Starfield is { IsSnowMode: true })
+                        Starfield.ResetSnowScene(smooth: true);
+                });
+            _trackEndedSub = vm.PlayerVM.AudioService.TrackEnded?
+                .ObserveOn(RxApp.MainThreadScheduler)
+                .Subscribe(_ =>
+                {
+                    if (Starfield is { IsSnowMode: true })
+                        Starfield.ResetSnowScene(smooth: true);
+                });
             _compactModeSub = vm.WhenAnyValue(x => x.IsCompactMode)
                 .Subscribe(_ => UpdateAnimationSuspension());
+        }
+        else if (SnowDogLayer != null)
+        {
+            SnowDogLayer.IsVisible = false;
         }
         UpdateAnimationSuspension();
     }

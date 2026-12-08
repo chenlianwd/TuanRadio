@@ -8,11 +8,21 @@ using Avalonia.Threading;
 
 namespace AIRadio.Desktop.Views;
 
+/// <summary>雪地小狗在舞台 2D 雪面坐标系下的实时位置与姿态快照。</summary>
+public readonly record struct SnowDogPose(
+    double X,
+    double GroundY,
+    bool FacingRight,
+    SnowDogAction Action,
+    int AnimFrame,
+    double HopOffsetY);
+
 /// <summary>
 /// 舞台背景粒子自绘控件：
 /// - 星空模式（默认 4 套主题）：55 颗上升星光随音频频谱脉动；
-/// - 飘雪模式（冬日圣诞主题）：三层景深斜落雪花 + 音频低频微风联动 + 舞台底沿柔和薄雪线
-///   + 角落小圣诞树点击触发的短暂阵雪（TriggerSnowGust）。
+/// - 飘雪模式（冬日圣诞主题）：三层景深斜落雪花（近景缓转六角冰晶）+ 音频低频微风联动
+///   + 随落雪真实增厚并按切歌/满载平滑回落的起伏双层雪坡 + 雪地小狗跑动踩雪脚印
+///   + 角落小圣诞树点击触发的树冠抖雪爆发与全舞台阵雪。
 /// 纯 DrawingContext 绘制且预分配粒子与画刷桶，热路径零 UIElement 变更与低分配；
 /// 受 IsVisible 与 IsAnimationSuspended（最小化/隐藏/简洁模式）双重门控停帧。
 /// </summary>
@@ -24,16 +34,33 @@ public partial class StarfieldView : UserControl
     public static readonly StyledProperty<bool> IsAnimationSuspendedProperty =
         AvaloniaProperty.Register<StarfieldView, bool>(nameof(IsAnimationSuspended), false);
 
+    public static readonly StyledProperty<bool> IsTrackPlayingProperty =
+        AvaloniaProperty.Register<StarfieldView, bool>(nameof(IsTrackPlaying), false);
+
     private const int StarCount = 55;
-    private const int SnowCount = 65;
-    private const int GustCapacity = 20;
+    private const int SnowCount = 68;
+    private const int GustCapacity = 40;
+    private const int TreeBurstCapacity = 48;
+    private const int FootprintCapacity = 64;
     private const int OpacityBucketCount = 16;
-    private const double WeatherSafeRightWidth = 168.0;
+    private const int SnowGroundSamples = 84;
+    private const double WeatherSafeRightWidth = 176.0;
+    private const double MaxMainSnowDepth = 27.0;
+    private const double MaxWeatherSnowDepth = 7.0;
+    private const double SaturationResetDelaySeconds = 24.0;
+    private const double DogMinX = 54.0;
+    private const double DogMinDepthRatio = 0.16;
+    private const double DogMaxDepthRatio = 0.88;
 
     private readonly StarParticle[] _stars = new StarParticle[StarCount];
     private readonly SnowFlake[] _snow = new SnowFlake[SnowCount];
     private readonly SnowFlake[] _gustFlakes = new SnowFlake[GustCapacity];
+    private readonly TreeBurstParticle[] _treeBurst = new TreeBurstParticle[TreeBurstCapacity];
+    private readonly SnowFootprint[] _footprints = new SnowFootprint[FootprintCapacity];
+    private readonly double[] _snowDepth = new double[SnowGroundSamples];
+    private readonly double[] _snowDepthScratch = new double[SnowGroundSamples];
     private readonly SolidColorBrush[] _particleBrushes = new SolidColorBrush[OpacityBucketCount];
+    private readonly Pen[] _crystalPens = new Pen[OpacityBucketCount];
     private readonly Random _rng = new(20261225);
 
     private DispatcherTimer? _timer;
@@ -43,6 +70,28 @@ public partial class StarfieldView : UserControl
     private double _elapsedSeconds;
     private double _smoothedBass;
     private double _gustRemainingSeconds;
+    private bool _isMeltingReset;
+    private double _saturatedSeconds;
+
+    // 雪地小狗 2D 位置与连续行为状态机（严禁运行期瞬移）
+    private double _dogX = 160.0;
+    private double _dogDepthRatio = 0.52;
+    private double _dogTargetX = 240.0;
+    private double _dogTargetDepthRatio = 0.45;
+    private bool _dogFacingRight = true;
+    private SnowDogAction _dogAction = SnowDogAction.Standing;
+    private SnowDogAction _dogPostureGoal = SnowDogAction.Running;
+    private double _dogStateTimer = 0.8;
+    private double _dogAnimAccum;
+    private int _dogAnimFrame;
+    private int _dogRollStep;
+    private int _dogRunsSinceRoll;
+    private double _dogDistanceSincePrint;
+    private bool _dogNextLeftStep;
+    private double _dogHopY;
+    private double _dogHopVel;
+    private bool _dogHasExplicitTarget;
+
     private bool _starsInitialized;
     private bool _snowInitialized;
     private bool _isAttached;
@@ -51,8 +100,12 @@ public partial class StarfieldView : UserControl
     private Color _cachedBaseColor;
     private bool _cachedIsLight;
     private SolidColorBrush? _snowHaloBrush;
+    private SolidColorBrush? _snowBackHillBrush;
     private SolidColorBrush? _snowRidgeFillBrush;
+    private SolidColorBrush? _footprintBrush;
     private Pen? _snowRidgeEdgePen;
+
+    public event Action<SnowDogPose>? DogPoseUpdated;
 
     static StarfieldView()
     {
@@ -80,12 +133,22 @@ public partial class StarfieldView : UserControl
                 {
                     if (!_snowInitialized)
                         InitSnow(_canvasW, _canvasH);
+                    PublishDogPose();
                 }
                 else
                 {
-                    // 切出冬日主题时清空未播完的阵雪状态，避免再切回时重放旧阵雪
+                    // 切出冬日主题时清空未播完的阵雪、树冠抖雪、脚印与积雪增长，避免再切回时残留旧状态
                     _gustRemainingSeconds = 0;
+                    _isMeltingReset = false;
+                    _saturatedSeconds = 0;
                     Array.Clear(_gustFlakes);
+                    Array.Clear(_treeBurst);
+                    Array.Clear(_footprints);
+                    if (_snowInitialized)
+                    {
+                        InitSnowGround(_canvasW);
+                        ResetDogPosition(_canvasW);
+                    }
                     if (!_starsInitialized)
                         InitStars(_canvasW, _canvasH);
                 }
@@ -106,9 +169,33 @@ public partial class StarfieldView : UserControl
         set => SetValue(IsAnimationSuspendedProperty, value);
     }
 
+    public bool IsTrackPlaying
+    {
+        get => GetValue(IsTrackPlayingProperty);
+        set => SetValue(IsTrackPlayingProperty, value);
+    }
+
     internal bool IsTimerRunning => _timer?.IsEnabled == true;
     internal double GustRemainingSeconds => _gustRemainingSeconds;
+    internal bool IsMeltingReset => _isMeltingReset;
+    internal double DogX => _dogX;
+    internal double DogDepthRatio => _dogDepthRatio;
+    internal SnowDogAction DogAction => _dogAction;
     internal Color ResolvedParticleColor => _brushCacheValid ? _cachedBaseColor : ResolveStarColor();
+
+    internal int ActiveFootprintCount
+    {
+        get
+        {
+            var count = 0;
+            for (var i = 0; i < _footprints.Length; i++)
+            {
+                if (_footprints[i].Active)
+                    count++;
+            }
+            return count;
+        }
+    }
 
     internal double MaxSnowX
     {
@@ -135,6 +222,54 @@ public partial class StarfieldView : UserControl
         }
     }
 
+    internal int ActiveTreeBurstCount
+    {
+        get
+        {
+            var count = 0;
+            for (var i = 0; i < _treeBurst.Length; i++)
+            {
+                if (_treeBurst[i].Active)
+                    count++;
+            }
+            return count;
+        }
+    }
+
+    internal double AverageMainSnowDepth
+    {
+        get
+        {
+            EnsureParticlesInitialized();
+            var mainEnd = Math.Max(1, (int)(SnowGroundSamples * 0.72));
+            double sum = 0;
+            for (var i = 0; i < mainEnd; i++)
+                sum += _snowDepth[i];
+            return sum / mainEnd;
+        }
+    }
+
+    internal double MaxGroundSnowDepth
+    {
+        get
+        {
+            EnsureParticlesInitialized();
+            double max = 0;
+            for (var i = 0; i < _snowDepth.Length; i++)
+                max = Math.Max(max, _snowDepth[i]);
+            return max;
+        }
+    }
+
+    internal double WeatherZoneSnowDepth
+    {
+        get
+        {
+            EnsureParticlesInitialized();
+            return _snowDepth[SnowGroundSamples - 2];
+        }
+    }
+
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnAttachedToVisualTree(e);
@@ -147,6 +282,8 @@ public partial class StarfieldView : UserControl
         EnsureParticlesInitialized();
         EnsureTimer();
         SyncTimerState();
+        if (IsSnowMode)
+            PublishDogPose();
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
@@ -205,10 +342,26 @@ public partial class StarfieldView : UserControl
                 if (_gustFlakes[i].Active)
                     _gustFlakes[i].X = Math.Clamp(_gustFlakes[i].X * scaleX, 0, width);
             }
+            for (var i = 0; i < _treeBurst.Length; i++)
+            {
+                if (_treeBurst[i].Active)
+                    _treeBurst[i].X = Math.Clamp(_treeBurst[i].X * scaleX, 0, width);
+            }
+            for (var i = 0; i < _footprints.Length; i++)
+            {
+                if (_footprints[i].Active)
+                    _footprints[i].X = Math.Clamp(_footprints[i].X * scaleX, 0, width);
+            }
+            var (minX, maxX) = GetDogBounds(width);
+            _dogX = Math.Clamp(_dogX * scaleX, minX, maxX);
+            _dogTargetX = Math.Clamp(_dogTargetX * scaleX, minX, maxX);
+            ClampSnowGroundToCaps(width);
         }
 
         _canvasW = width;
         _canvasH = height;
+        if (IsSnowMode)
+            PublishDogPose();
     }
 
     private void OnAccentPaletteChanged(string _)
@@ -226,8 +379,15 @@ public partial class StarfieldView : UserControl
             _spectrum = data;
     }
 
-    /// <summary>角落小圣诞树彩蛋：注入持续约 2.5s 的微风阵雪，播完自动衰减回收。</summary>
+    /// <summary>角落小圣诞树彩蛋（默认左下角树冠位置）：树冠抖雪爆发 + 全舞台微风阵雪。</summary>
     public void TriggerSnowGust()
+    {
+        var h = Bounds.Height > 10 ? Bounds.Height : _canvasH;
+        TriggerTreeSnowBurst(28.0, Math.Max(20.0, h - 18.0));
+    }
+
+    /// <summary>以指定小圣诞树中心为原点立刻抖落一簇蓬松雪粒，并掀起全舞台阵雪。</summary>
+    public void TriggerTreeSnowBurst(double originX, double originY)
     {
         if (!IsSnowMode || !IsVisible)
             return;
@@ -235,30 +395,135 @@ public partial class StarfieldView : UserControl
         EnsureParticlesInitialized();
         var w = Bounds.Width > 10 ? Bounds.Width : _canvasW;
         var h = Bounds.Height > 10 ? Bounds.Height : _canvasH;
-        _gustRemainingSeconds = 2.6;
+        _gustRemainingSeconds = Math.Min(4.5, Math.Max(_gustRemainingSeconds, 0) + 3.2);
 
-        for (var i = 0; i < _gustFlakes.Length; i++)
+        // 1. 树冠即时抖雪爆发（点下去首帧立刻在树周围炸开可见，落回地面顺带增厚树脚雪丘）
+        var spawned = 0;
+        for (var i = 0; i < _treeBurst.Length && spawned < 26; i++)
         {
-            if (i >= 18)
-                break;
+            if (_treeBurst[i].Active)
+                continue;
+            _treeBurst[i] = CreateTreeBurstParticle(originX, originY);
+            spawned++;
+        }
+        // 连续狂点时覆盖最老槽位保证每次点击都有干脆爆发
+        for (var i = 0; spawned < 26 && i < _treeBurst.Length; i++)
+        {
+            _treeBurst[i] = CreateTreeBurstParticle(originX, originY);
+            spawned++;
+        }
+
+        // 2. 全舞台大颗粒风雪阵（部分直接生成在舞台上缘可见区，不等屏幕外慢慢飘入）
+        for (var i = 0; i < 36 && i < _gustFlakes.Length; i++)
+        {
+            var startVisible = i < 18;
             _gustFlakes[i] = new SnowFlake
             {
                 Active = true,
-                X = _rng.NextDouble() * w * 0.85,
-                Y = -4 - _rng.NextDouble() * (h * 0.45),
-                Radius = 1.2 + _rng.NextDouble() * 1.8,
-                SpeedY = 1.05 + _rng.NextDouble() * 0.85,
-                DriftX = 0.55 + _rng.NextDouble() * 0.55,
-                SwayAmp = 0.25 + _rng.NextDouble() * 0.30,
-                SwayFreq = 1.1 + _rng.NextDouble() * 1.1,
+                X = _rng.NextDouble() * w * 0.92,
+                Y = startVisible ? _rng.NextDouble() * (h * 0.42) : -4 - _rng.NextDouble() * (h * 0.35),
+                Radius = 1.6 + _rng.NextDouble() * 1.9,
+                SpeedY = 1.25 + _rng.NextDouble() * 0.95,
+                DriftX = 0.85 + _rng.NextDouble() * 0.75,
+                SwayAmp = 0.30 + _rng.NextDouble() * 0.35,
+                SwayFreq = 1.2 + _rng.NextDouble() * 1.1,
                 Phase = _rng.NextDouble() * Math.PI * 2,
-                BaseOpacity = 0.45 + _rng.NextDouble() * 0.42,
-                HasHalo = i % 3 == 0,
+                BaseOpacity = 0.58 + _rng.NextDouble() * 0.36,
+                HasHalo = i % 2 == 0,
+                IsCrystal = i % 3 == 0,
+                Rotation = _rng.NextDouble() * Math.PI,
+                SpinSpeed = (_rng.NextDouble() - 0.5) * 0.055,
             };
         }
 
+        // 给树脚雪丘立刻轻垫一点落雪感，并吸引雪地小狗开心蹦跳跑过去看雪（若正在坐/躺则先顺滑起身再跑，绝不瞬移）
+        DepositSnow(originX + 6.0, w, 0.35);
+        _dogHopVel = Math.Max(_dogHopVel, 2.7);
+        var (minX, maxX) = GetDogBounds(w);
+        _dogTargetX = Math.Clamp(minX + 10.0 + _rng.NextDouble() * 54.0, minX, maxX);
+        _dogTargetDepthRatio = DogMinDepthRatio + _rng.NextDouble() * (DogMaxDepthRatio - DogMinDepthRatio);
+        _dogHasExplicitTarget = true;
+        _dogFacingRight = _dogTargetX >= _dogX;
+        _dogPostureGoal = SnowDogAction.Running;
+        if (_dogAction == SnowDogAction.Running)
+        {
+            _dogStateTimer = 3.2;
+        }
+        else if (_dogAction == SnowDogAction.Standing)
+        {
+            _dogAction = SnowDogAction.Running;
+            _dogStateTimer = 3.2;
+        }
+        else
+        {
+            // 正在坐/躺/打滚时缩短当前过渡等待，顺滑一步步起身再跑向树下
+            _dogStateTimer = Math.Min(_dogStateTimer, 0.28);
+        }
+
         SyncTimerState();
+        PublishDogPose();
         InvalidateVisual();
+    }
+
+    /// <summary>
+    /// 切歌或歌曲结束时重置雪地与脚印：
+    /// smooth=true 时用 ~2s 柔和融雪平复并淡出旧脚印，**严禁瞬移小狗位置**（保持当前 2D 坐标自然衔接下一首）。
+    /// </summary>
+    public void ResetSnowScene(bool smooth = true)
+    {
+        EnsureParticlesInitialized();
+        var w = Bounds.Width > 10 ? Bounds.Width : _canvasW;
+        _saturatedSeconds = 0;
+        if (smooth)
+        {
+            _isMeltingReset = true;
+            _dogDistanceSincePrint = 0;
+        }
+        else
+        {
+            _isMeltingReset = false;
+            Array.Clear(_footprints);
+            InitSnowGround(w);
+            ResetDogPosition(w);
+        }
+        if (IsSnowMode)
+            PublishDogPose();
+        InvalidateVisual();
+    }
+
+    /// <summary>点击小狗切换雪橇犬品种时的欢快蹦跳与碎雪反馈。</summary>
+    public void TriggerDogHappyHop()
+    {
+        if (!IsSnowMode || !IsVisible)
+            return;
+
+        EnsureParticlesInitialized();
+        var w = Bounds.Width > 10 ? Bounds.Width : _canvasW;
+        var h = Bounds.Height > 10 ? Bounds.Height : _canvasH;
+        _dogHopVel = 3.1;
+        var groundY = ComputeDogGroundY(_dogX, _dogDepthRatio, w, h);
+        SpawnPawSnowKick(_dogX, groundY, count: 6, speedScale: 1.35);
+        PublishDogPose();
+        InvalidateVisual();
+    }
+
+    private TreeBurstParticle CreateTreeBurstParticle(double originX, double originY)
+    {
+        var angle = -Math.PI * (0.14 + _rng.NextDouble() * 0.72); // 斜向上扇形散开（偏右扬入舞台）
+        var speed = 1.6 + _rng.NextDouble() * 2.8;
+        return new TreeBurstParticle
+        {
+            Active = true,
+            X = originX + (_rng.NextDouble() - 0.5) * 18.0,
+            Y = originY - 2.0 - _rng.NextDouble() * 12.0,
+            Vx = Math.Cos(angle) * speed + 0.55,
+            Vy = Math.Sin(angle) * speed - 0.65,
+            Radius = 1.3 + _rng.NextDouble() * 1.7,
+            BaseOpacity = 0.75 + _rng.NextDouble() * 0.23,
+            Age = 0,
+            MaxAge = 44 + _rng.Next(26),
+            HasHalo = _rng.Next(3) == 0,
+        };
     }
 
     private void EnsureTimer()
@@ -323,13 +588,75 @@ public partial class StarfieldView : UserControl
         for (var i = 0; i < _snow.Length; i++)
             _snow[i] = CreateSnowFlake(i, w, h, randomY: true);
         Array.Clear(_gustFlakes);
+        Array.Clear(_treeBurst);
+        Array.Clear(_footprints);
+        _isMeltingReset = false;
+        _saturatedSeconds = 0;
+        InitSnowGround(w);
+        ResetDogPosition(w);
         _snowInitialized = true;
+    }
+
+    private static (double MinX, double MaxX) GetDogBounds(double width)
+    {
+        var maxX = Math.Max(DogMinX + 24.0, width - WeatherSafeRightWidth - 18.0);
+        return (DogMinX, maxX);
+    }
+
+    private void ResetDogPosition(double width)
+    {
+        var (minX, maxX) = GetDogBounds(width);
+        _dogX = minX + _rng.NextDouble() * Math.Max(1.0, (maxX - minX) * 0.72);
+        _dogDepthRatio = DogMinDepthRatio + _rng.NextDouble() * (DogMaxDepthRatio - DogMinDepthRatio);
+        _dogTargetX = _dogX;
+        _dogTargetDepthRatio = _dogDepthRatio;
+        _dogHasExplicitTarget = false;
+        _dogFacingRight = _rng.Next(2) == 0;
+        _dogAction = SnowDogAction.Standing;
+        _dogPostureGoal = IsTrackPlaying ? SnowDogAction.Running : SnowDogAction.Lying;
+        _dogStateTimer = 0.65;
+        _dogAnimFrame = 0;
+        _dogRollStep = 0;
+        _dogRunsSinceRoll = 0;
+        _dogDistanceSincePrint = 0;
+        _dogHopY = 0;
+        _dogHopVel = 0;
+    }
+
+    private double ComputeDogGroundY(double x, double depthRatio, double width, double height)
+    {
+        var localDepth = SampleSnowDepthAt(x, width);
+        var topY = height - Math.Max(8.0, localDepth) + 2.0;
+        var bottomY = height - 2.2;
+        return topY + Math.Clamp(depthRatio, 0.0, 1.0) * Math.Max(2.0, bottomY - topY);
+    }
+
+    private void InitSnowGround(double w)
+    {
+        var width = Math.Max(100.0, w);
+        for (var i = 0; i < SnowGroundSamples; i++)
+        {
+            var x = width * i / (SnowGroundSamples - 1);
+            _snowDepth[i] = ComputeBottomRidgeHeight(x, width);
+        }
+    }
+
+    private void ClampSnowGroundToCaps(double w)
+    {
+        var width = Math.Max(100.0, w);
+        for (var i = 0; i < SnowGroundSamples; i++)
+        {
+            var x = width * i / (SnowGroundSamples - 1);
+            var cap = ComputeSnowDepthCap(x, width);
+            if (_snowDepth[i] > cap)
+                _snowDepth[i] = cap;
+        }
     }
 
     private SnowFlake CreateSnowFlake(int index, double w, double h, bool randomY)
     {
-        // 三层景深：45% 远景 / 38% 中景 / 17% 近景软光晕
-        var tier = index < 29 ? 0 : index < 54 ? 1 : 2;
+        // 三层景深：44% 远景 / 38% 中景 / 18% 近景软光晕
+        var tier = index < 30 ? 0 : index < 56 ? 1 : 2;
         return tier switch
         {
             0 => new SnowFlake
@@ -338,12 +665,12 @@ public partial class StarfieldView : UserControl
                 X = _rng.NextDouble() * w,
                 Y = randomY ? _rng.NextDouble() * h : -3 - _rng.NextDouble() * 12,
                 Radius = 0.8 + _rng.NextDouble() * 0.5,
-                SpeedY = 0.25 + _rng.NextDouble() * 0.20,
+                SpeedY = 0.28 + _rng.NextDouble() * 0.22,
                 DriftX = 0.06 + _rng.NextDouble() * 0.08,
-                SwayAmp = 0.10 + _rng.NextDouble() * 0.12,
+                SwayAmp = 0.12 + _rng.NextDouble() * 0.12,
                 SwayFreq = 0.65 + _rng.NextDouble() * 0.55,
                 Phase = _rng.NextDouble() * Math.PI * 2,
-                BaseOpacity = 0.24 + _rng.NextDouble() * 0.16,
+                BaseOpacity = 0.26 + _rng.NextDouble() * 0.16,
                 HasHalo = false,
             },
             1 => new SnowFlake
@@ -352,12 +679,12 @@ public partial class StarfieldView : UserControl
                 X = _rng.NextDouble() * w,
                 Y = randomY ? _rng.NextDouble() * h : -4 - _rng.NextDouble() * 14,
                 Radius = 1.35 + _rng.NextDouble() * 0.70,
-                SpeedY = 0.50 + _rng.NextDouble() * 0.35,
+                SpeedY = 0.52 + _rng.NextDouble() * 0.36,
                 DriftX = 0.12 + _rng.NextDouble() * 0.12,
-                SwayAmp = 0.20 + _rng.NextDouble() * 0.18,
+                SwayAmp = 0.22 + _rng.NextDouble() * 0.18,
                 SwayFreq = 0.85 + _rng.NextDouble() * 0.65,
                 Phase = _rng.NextDouble() * Math.PI * 2,
-                BaseOpacity = 0.42 + _rng.NextDouble() * 0.23,
+                BaseOpacity = 0.44 + _rng.NextDouble() * 0.24,
                 HasHalo = false,
             },
             _ => new SnowFlake
@@ -365,14 +692,17 @@ public partial class StarfieldView : UserControl
                 Active = true,
                 X = _rng.NextDouble() * w,
                 Y = randomY ? _rng.NextDouble() * h : -6 - _rng.NextDouble() * 16,
-                Radius = 2.0 + _rng.NextDouble() * 0.90,
-                SpeedY = 0.88 + _rng.NextDouble() * 0.45,
-                DriftX = 0.18 + _rng.NextDouble() * 0.15,
-                SwayAmp = 0.30 + _rng.NextDouble() * 0.22,
+                Radius = 2.2 + _rng.NextDouble() * 1.0,
+                SpeedY = 0.90 + _rng.NextDouble() * 0.46,
+                DriftX = 0.18 + _rng.NextDouble() * 0.16,
+                SwayAmp = 0.32 + _rng.NextDouble() * 0.22,
                 SwayFreq = 1.05 + _rng.NextDouble() * 0.65,
                 Phase = _rng.NextDouble() * Math.PI * 2,
-                BaseOpacity = 0.62 + _rng.NextDouble() * 0.26,
+                BaseOpacity = 0.66 + _rng.NextDouble() * 0.26,
                 HasHalo = true,
+                IsCrystal = true,
+                Rotation = _rng.NextDouble() * Math.PI,
+                SpinSpeed = (_rng.NextDouble() - 0.5) * 0.038,
             },
         };
     }
@@ -436,11 +766,11 @@ public partial class StarfieldView : UserControl
         if (_gustRemainingSeconds > 0)
         {
             _gustRemainingSeconds = Math.Max(0, _gustRemainingSeconds - dtSeconds);
-            gustFactor = Math.Min(1.0, _gustRemainingSeconds / 1.2);
+            gustFactor = Math.Min(1.0, _gustRemainingSeconds / 1.4);
         }
 
-        var windX = _smoothedBass * 0.42 + gustFactor * 0.55;
-        var speedBoost = 1.0 + _smoothedBass * 0.18 + gustFactor * 0.25;
+        var windX = _smoothedBass * 0.42 + gustFactor * 1.05;
+        var speedBoost = 1.0 + _smoothedBass * 0.18 + gustFactor * 0.38;
         var time = _elapsedSeconds;
 
         for (var i = 0; i < _snow.Length; i++)
@@ -449,9 +779,14 @@ public partial class StarfieldView : UserControl
             var sway = Math.Sin(time * flake.SwayFreq + flake.Phase) * flake.SwayAmp;
             flake.X += (flake.DriftX + sway + windX) * frameScale;
             flake.Y += flake.SpeedY * speedBoost * frameScale;
+            if (flake.IsCrystal)
+                flake.Rotation += flake.SpinSpeed * frameScale;
 
-            if (flake.Y > h - 1.5)
+            var groundY = h - SampleSnowDepthAt(flake.X, w);
+            if (flake.Y >= groundY)
             {
+                // 每颗落地雪花按体积让落点附近积雪真实生长一点点
+                DepositSnow(flake.X, w, 0.09 + flake.Radius * 0.06);
                 flake.Y = -4 - _rng.NextDouble() * 12;
                 flake.X = _rng.NextDouble() * w;
             }
@@ -465,15 +800,21 @@ public partial class StarfieldView : UserControl
             if (!flake.Active)
                 continue;
             var sway = Math.Sin(time * flake.SwayFreq + flake.Phase) * flake.SwayAmp;
-            flake.X += (flake.DriftX + sway + gustFactor * 0.45) * frameScale;
+            flake.X += (flake.DriftX + sway + gustFactor * 0.85) * frameScale;
             flake.Y += flake.SpeedY * frameScale;
+            if (flake.IsCrystal)
+                flake.Rotation += flake.SpinSpeed * frameScale;
 
-            if (flake.Y > h - 1.5 || flake.X > w + 10)
+            var groundY = h - SampleSnowDepthAt(flake.X, w);
+            if (flake.Y >= groundY || flake.X > w + 10)
             {
-                if (_gustRemainingSeconds > 0.6)
+                if (flake.Y >= groundY)
+                    DepositSnow(flake.X, w, 0.14 + flake.Radius * 0.06);
+
+                if (_gustRemainingSeconds > 0.7)
                 {
                     flake.Y = -4 - _rng.NextDouble() * 16;
-                    flake.X = _rng.NextDouble() * w * 0.85;
+                    flake.X = _rng.NextDouble() * w * 0.90;
                 }
                 else
                 {
@@ -481,6 +822,566 @@ public partial class StarfieldView : UserControl
                 }
             }
         }
+
+        // 树冠抖落雪粒抛物线推进：落回雪面直接增厚树周雪堆
+        for (var i = 0; i < _treeBurst.Length; i++)
+        {
+            ref var p = ref _treeBurst[i];
+            if (!p.Active)
+                continue;
+
+            p.X += p.Vx * frameScale;
+            p.Y += p.Vy * frameScale;
+            p.Vx *= Math.Pow(0.982, frameScale);
+            p.Vy += 0.13 * frameScale;
+            p.Age += frameScale;
+
+            var groundY = h - SampleSnowDepthAt(p.X, w);
+            if (p.Y >= groundY && p.Vy > 0)
+            {
+                DepositSnow(p.X, w, 0.16);
+                p.Active = false;
+                continue;
+            }
+            if (p.Age > p.MaxAge || p.X < -8 || p.X > w + 8)
+                p.Active = false;
+        }
+
+        RelaxSnowGround(w);
+        StepSnowRecovery(dtSeconds, w);
+        StepFootprints(dtSeconds);
+        StepSnowDog(dtSeconds, frameScale, w, h);
+    }
+
+    private void StepSnowRecovery(double dtSeconds, double width)
+    {
+        if (_isMeltingReset)
+        {
+            var maxDelta = 0.0;
+            var factor = Math.Clamp(dtSeconds * 2.1, 0.02, 0.35);
+            for (var i = 0; i < SnowGroundSamples; i++)
+            {
+                var x = width * i / (SnowGroundSamples - 1);
+                var baseline = ComputeBottomRidgeHeight(x, width);
+                var delta = _snowDepth[i] - baseline;
+                if (delta > 0.05)
+                {
+                    _snowDepth[i] -= delta * factor;
+                    maxDelta = Math.Max(maxDelta, _snowDepth[i] - baseline);
+                }
+                else
+                {
+                    _snowDepth[i] = baseline;
+                }
+            }
+            if (maxDelta <= 0.25)
+                _isMeltingReset = false;
+            return;
+        }
+
+        // 长曲/单曲循环兜底：主区积雪接近饱和并保持一段时间后，自动柔和吹平回落再重新缓慢积雪
+        var mainEnd = Math.Max(1, (int)(SnowGroundSamples * 0.72));
+        double depthSum = 0;
+        double capSum = 0;
+        for (var i = 0; i < mainEnd; i++)
+        {
+            var x = width * i / (SnowGroundSamples - 1);
+            depthSum += _snowDepth[i];
+            capSum += ComputeSnowDepthCap(x, width);
+        }
+
+        if (capSum > 0 && depthSum / capSum >= 0.92)
+        {
+            _saturatedSeconds += dtSeconds;
+            if (_saturatedSeconds >= SaturationResetDelaySeconds)
+            {
+                _saturatedSeconds = 0;
+                _isMeltingReset = true;
+            }
+        }
+        else
+        {
+            _saturatedSeconds = Math.Max(0, _saturatedSeconds - dtSeconds * 0.5);
+        }
+    }
+
+    private void StepFootprints(double dtSeconds)
+    {
+        var ageRate = _isMeltingReset ? 16.0 : 1.0;
+        for (var i = 0; i < _footprints.Length; i++)
+        {
+            ref var fp = ref _footprints[i];
+            if (!fp.Active)
+                continue;
+            fp.Age += dtSeconds * ageRate;
+            if (fp.Age >= fp.MaxAge)
+                fp.Active = false;
+        }
+    }
+
+    private void StepSnowDog(double dtSeconds, double frameScale, double width, double height)
+    {
+        var (minX, maxX) = GetDogBounds(width);
+        _dogX = Math.Clamp(_dogX, minX, maxX);
+        _dogDepthRatio = Math.Clamp(_dogDepthRatio, DogMinDepthRatio, DogMaxDepthRatio);
+
+        // 蹦跳物理（切品种/摇树触发）
+        if (_dogHopY > 0 || _dogHopVel > 0)
+        {
+            _dogHopY += _dogHopVel * frameScale;
+            _dogHopVel -= 0.42 * frameScale;
+            if (_dogHopY <= 0)
+            {
+                _dogHopY = 0;
+                _dogHopVel = 0;
+            }
+        }
+
+        // 播放暂停时温柔引导小狗逐步 跑→站→坐→躺 歇息；重新播放后逐步 躺→坐→站→跑 起身或先打个滚
+        if (!IsTrackPlaying)
+        {
+            _dogPostureGoal = SnowDogAction.Lying;
+            if (_dogAction == SnowDogAction.Running)
+            {
+                _dogAction = SnowDogAction.Standing;
+                _dogStateTimer = 0.7;
+                _dogAnimFrame = 0;
+            }
+        }
+
+        _dogStateTimer -= dtSeconds;
+
+        switch (_dogAction)
+        {
+            case SnowDogAction.Running:
+                StepDogRunning(dtSeconds, minX, maxX, width, height);
+                break;
+
+            case SnowDogAction.Standing:
+                StepDogSimpleAnim(dtSeconds, 0.34);
+                if (_dogStateTimer <= 0)
+                {
+                    if (_dogPostureGoal == SnowDogAction.Running && IsTrackPlaying)
+                    {
+                        BeginDogRun(minX, maxX);
+                    }
+                    else
+                    {
+                        // 连续过渡：站 → 坐
+                        _dogAction = SnowDogAction.Sitting;
+                        _dogAnimFrame = 0;
+                        if (_dogPostureGoal == SnowDogAction.Sitting)
+                        {
+                            // 抵达「坐下」目标：安坐片刻后顺滑起身继续跑
+                            _dogPostureGoal = SnowDogAction.Running;
+                            _dogStateTimer = 1.8 + _rng.NextDouble() * 1.6;
+                        }
+                        else
+                        {
+                            // 途经坐姿去躺/打滚，停顿更轻快自然
+                            _dogStateTimer = IsTrackPlaying ? 0.65 : 1.0;
+                        }
+                    }
+                }
+                break;
+
+            case SnowDogAction.Sitting:
+                StepDogSimpleAnim(dtSeconds, 0.40);
+                if (_dogStateTimer <= 0)
+                {
+                    if (_dogPostureGoal == SnowDogAction.Running && IsTrackPlaying)
+                    {
+                        // 连续过渡：坐 → 站（下一拍再跑）
+                        _dogAction = SnowDogAction.Standing;
+                        _dogAnimFrame = 0;
+                        _dogStateTimer = 0.45;
+                    }
+                    else
+                    {
+                        // 连续过渡：坐 → 躺
+                        _dogAction = SnowDogAction.Lying;
+                        _dogAnimFrame = 0;
+                        if (_dogPostureGoal == SnowDogAction.Lying && IsTrackPlaying)
+                        {
+                            // 抵达「趴躺」目标：惬意休息后经由坐→站顺滑起身
+                            _dogPostureGoal = SnowDogAction.Running;
+                            _dogStateTimer = 1.8 + _rng.NextDouble() * 1.6;
+                        }
+                        else if (_dogPostureGoal == SnowDogAction.Rolling && IsTrackPlaying)
+                        {
+                            // 途经趴躺准备翻身打滚
+                            _dogStateTimer = 0.75 + _rng.NextDouble() * 0.45;
+                        }
+                        else
+                        {
+                            _dogStateTimer = 2.5;
+                        }
+                    }
+                }
+                break;
+
+            case SnowDogAction.Lying:
+                StepDogSimpleAnim(dtSeconds, 0.52);
+                if (_dogStateTimer <= 0)
+                {
+                    if (!IsTrackPlaying)
+                    {
+                        // 暂停态保持惬意趴在雪地里休息
+                        _dogStateTimer = 2.5;
+                    }
+                    else if (_dogPostureGoal == SnowDogAction.Lying)
+                    {
+                        // 刚从暂停恢复播放：直接决定翻身打滚或顺滑起身（避免 躺→坐→躺 折返）
+                        if (_rng.NextDouble() < 0.42)
+                        {
+                            _dogPostureGoal = SnowDogAction.Rolling;
+                            _dogAction = SnowDogAction.Rolling;
+                            _dogRollStep = 0;
+                            _dogRunsSinceRoll = 0;
+                            _dogAnimFrame = 0;
+                            _dogAnimAccum = 0;
+                            _dogStateTimer = 2.2;
+                            StampSnowRollMark(_dogX, _dogDepthRatio, width, height);
+                        }
+                        else
+                        {
+                            _dogPostureGoal = SnowDogAction.Running;
+                            _dogAction = SnowDogAction.Sitting;
+                            _dogAnimFrame = 0;
+                            _dogStateTimer = 0.55;
+                        }
+                    }
+                    else if (_dogPostureGoal == SnowDogAction.Rolling)
+                    {
+                        // 连续过渡：躺 → 雪地翻身打滚（连续 6 拍：侧倾→仰躺A→仰躺B→仰躺A→仰躺B→回侧倾）
+                        _dogAction = SnowDogAction.Rolling;
+                        _dogRollStep = 0;
+                        _dogRunsSinceRoll = 0;
+                        _dogAnimFrame = 0;
+                        _dogAnimAccum = 0;
+                        _dogStateTimer = 2.2;
+                        StampSnowRollMark(_dogX, _dogDepthRatio, width, height);
+                    }
+                    else
+                    {
+                        // 连续过渡：躺 → 坐（再逐步起身）
+                        _dogAction = SnowDogAction.Sitting;
+                        _dogAnimFrame = 0;
+                        _dogStateTimer = 0.55;
+                    }
+                }
+                break;
+
+            case SnowDogAction.Rolling:
+                StepDogRolling(dtSeconds, width, height);
+                break;
+        }
+
+        PublishDogPose(width, height);
+    }
+
+    private void StepDogSimpleAnim(double dtSeconds, double interval)
+    {
+        _dogAnimAccum += dtSeconds;
+        if (_dogAnimAccum >= interval)
+        {
+            _dogAnimAccum = 0;
+            _dogAnimFrame ^= 1;
+        }
+    }
+
+    private void StepDogRunning(double dtSeconds, double minX, double maxX, double width, double height)
+    {
+        // 在 2D 雪地平面（X 左右 + DepthRatio 上下坡）平滑斜向奔跑，单帧步长受限绝不瞬移
+        var localSpanY = Math.Max(6.0, SampleSnowDepthAt(_dogX, width) - 4.0);
+        var dx = _dogTargetX - _dogX;
+        var dyPx = (_dogTargetDepthRatio - _dogDepthRatio) * localSpanY;
+        var distPx = Math.Sqrt(dx * dx + dyPx * dyPx);
+
+        var speedPxPerSec = 28.0 + _smoothedBass * 10.0;
+        var maxStep = speedPxPerSec * dtSeconds;
+
+        if (Math.Abs(dx) > 1.0)
+            _dogFacingRight = dx > 0;
+
+        if (distPx <= maxStep + 1.5 || _dogStateTimer <= 0)
+        {
+            if (distPx <= maxStep + 1.5)
+            {
+                _dogX = Math.Clamp(_dogTargetX, minX, maxX);
+                _dogDepthRatio = Math.Clamp(_dogTargetDepthRatio, DogMinDepthRatio, DogMaxDepthRatio);
+            }
+            _dogHasExplicitTarget = false;
+            _dogAction = SnowDogAction.Standing;
+            _dogAnimFrame = 0;
+            _dogStateTimer = 0.9 + _rng.NextDouble() * 1.1;
+
+            // 决定接下来是继续撒欢、坐下歇会、躺着还是雪地打滚（全部经由站→坐→躺连续过渡，连续多次未打滚时保底来一次）
+            if (_dogRunsSinceRoll >= 3)
+            {
+                _dogPostureGoal = SnowDogAction.Rolling;
+            }
+            else
+            {
+                var roll = _rng.NextDouble();
+                _dogPostureGoal = roll switch
+                {
+                    < 0.30 => SnowDogAction.Running,
+                    < 0.52 => SnowDogAction.Sitting,
+                    < 0.70 => SnowDogAction.Lying,
+                    _ => SnowDogAction.Rolling,
+                };
+            }
+            if (_dogPostureGoal != SnowDogAction.Rolling)
+                _dogRunsSinceRoll++;
+            return;
+        }
+
+        var moveRatio = maxStep / distPx;
+        _dogX = Math.Clamp(_dogX + dx * moveRatio, minX, maxX);
+        _dogDepthRatio = Math.Clamp(_dogDepthRatio + (_dogTargetDepthRatio - _dogDepthRatio) * moveRatio, DogMinDepthRatio, DogMaxDepthRatio);
+
+        _dogDistanceSincePrint += maxStep;
+        if (_dogDistanceSincePrint >= 12.0)
+        {
+            _dogDistanceSincePrint = 0;
+            LeaveDogFootprint(_dogX, _dogDepthRatio, width, height);
+        }
+
+        StepDogSimpleAnim(dtSeconds, 0.14);
+    }
+
+    private void StepDogRolling(double dtSeconds, double width, double height)
+    {
+        // 连续 6 拍打滚序列：0(侧倾) → 1(四脚朝天A) → 2(四脚朝天B) → 1(A) → 2(B) → 3(侧倾回正) → 回到 Lying
+        ReadOnlySpan<int> rollFrames = [0, 1, 2, 1, 2, 3];
+        _dogAnimAccum += dtSeconds;
+        if (_dogAnimAccum >= 0.30)
+        {
+            _dogAnimAccum = 0;
+            _dogRollStep++;
+            if (_dogRollStep >= rollFrames.Length)
+            {
+                // 打滚结束：先落回趴躺缓一口气，再经由坐→站顺滑起身跑动
+                _dogAction = SnowDogAction.Lying;
+                _dogPostureGoal = SnowDogAction.Running;
+                _dogAnimFrame = 0;
+                _dogStateTimer = 0.75;
+                return;
+            }
+            _dogAnimFrame = rollFrames[_dogRollStep];
+            if (_dogAnimFrame is 1 or 2)
+            {
+                // 每次四脚朝天扭动都在雪地里扬起一簇蓬松碎雪
+                var gy = ComputeDogGroundY(_dogX, _dogDepthRatio, width, height);
+                SpawnPawSnowKick(_dogX, gy, count: 4, speedScale: 1.05);
+            }
+        }
+    }
+
+    private void BeginDogRun(double minX, double maxX)
+    {
+        if (!_dogHasExplicitTarget)
+        {
+            var span = Math.Max(24.0, maxX - minX);
+            var candidateX = minX + _rng.NextDouble() * span;
+            if (Math.Abs(candidateX - _dogX) < Math.Min(65.0, span * 0.30))
+                candidateX = _dogX > (minX + maxX) * 0.5 ? minX + span * 0.22 : maxX - span * 0.22;
+            _dogTargetX = Math.Clamp(candidateX, minX, maxX);
+
+            // 上下纵深也随机变化（偏向与当前深浅拉开距离，呈现明显的 2D 斜向跑动）
+            var candidateDepth = DogMinDepthRatio + _rng.NextDouble() * (DogMaxDepthRatio - DogMinDepthRatio);
+            if (Math.Abs(candidateDepth - _dogDepthRatio) < 0.22)
+                candidateDepth = _dogDepthRatio > 0.5 ? DogMinDepthRatio + 0.08 : DogMaxDepthRatio - 0.08;
+            _dogTargetDepthRatio = Math.Clamp(candidateDepth, DogMinDepthRatio, DogMaxDepthRatio);
+        }
+
+        _dogHasExplicitTarget = false;
+        _dogFacingRight = _dogTargetX >= _dogX;
+        _dogAction = SnowDogAction.Running;
+        _dogAnimFrame = 0;
+        _dogStateTimer = 2.8 + _rng.NextDouble() * 2.8;
+    }
+
+    private void LeaveDogFootprint(double dogX, double depthRatio, double width, double height)
+    {
+        var pawX = dogX + (_dogFacingRight ? -4.5 : 4.5);
+        var slot = AcquireFootprintSlot();
+        _dogNextLeftStep = !_dogNextLeftStep;
+        var jitterDepth = Math.Clamp(depthRatio + (_dogNextLeftStep ? -0.05 : 0.05), 0.10, 0.94);
+
+        _footprints[slot] = new SnowFootprint
+        {
+            Active = true,
+            X = Math.Clamp(pawX, 12.0, Math.Max(12.0, width - 12.0)),
+            DepthRatio = jitterDepth,
+            IsRollMark = false,
+            Age = 0,
+            MaxAge = 34.0,
+        };
+
+        // 真实踩雪微压痕 + 后脚跟溅起两颗细碎雪粒
+        IndentSnow(pawX, width, 0.24);
+        var groundY = ComputeDogGroundY(pawX, jitterDepth, width, height);
+        SpawnPawSnowKick(pawX, groundY, count: 2, speedScale: 0.72);
+    }
+
+    private void StampSnowRollMark(double dogX, double depthRatio, double width, double height)
+    {
+        var slot = AcquireFootprintSlot();
+        _footprints[slot] = new SnowFootprint
+        {
+            Active = true,
+            X = Math.Clamp(dogX, 16.0, Math.Max(16.0, width - 16.0)),
+            DepthRatio = Math.Clamp(depthRatio, 0.14, 0.90),
+            IsRollMark = true,
+            Age = 0,
+            MaxAge = 38.0,
+        };
+        IndentSnow(dogX, width, 0.45);
+        var groundY = ComputeDogGroundY(dogX, depthRatio, width, height);
+        SpawnPawSnowKick(dogX, groundY, count: 5, speedScale: 1.15);
+    }
+
+    private int AcquireFootprintSlot()
+    {
+        var oldestIdx = 0;
+        var oldestAge = -1.0;
+        for (var i = 0; i < _footprints.Length; i++)
+        {
+            if (!_footprints[i].Active)
+                return i;
+            if (_footprints[i].Age > oldestAge)
+            {
+                oldestAge = _footprints[i].Age;
+                oldestIdx = i;
+            }
+        }
+        return oldestIdx;
+    }
+
+    private void IndentSnow(double x, double width, double amount)
+    {
+        if (width <= 1)
+            return;
+        var idx = (int)Math.Round(Math.Clamp(x / width, 0.0, 1.0) * (SnowGroundSamples - 1));
+        for (var d = -1; d <= 1; d++)
+        {
+            var i = idx + d;
+            if (i < 0 || i >= SnowGroundSamples)
+                continue;
+            var factor = d == 0 ? 1.0 : 0.45;
+            _snowDepth[i] = Math.Max(2.2, _snowDepth[i] - amount * factor);
+        }
+    }
+
+    private void SpawnPawSnowKick(double x, double y, int count, double speedScale)
+    {
+        var dirBack = _dogFacingRight ? -1.0 : 1.0;
+        for (var k = 0; k < count; k++)
+        {
+            var slot = -1;
+            for (var i = 0; i < _treeBurst.Length; i++)
+            {
+                if (!_treeBurst[i].Active)
+                {
+                    slot = i;
+                    break;
+                }
+            }
+            if (slot < 0)
+                return;
+
+            _treeBurst[slot] = new TreeBurstParticle
+            {
+                Active = true,
+                X = x + (_rng.NextDouble() - 0.5) * 4.0,
+                Y = y - 1.0,
+                Vx = (dirBack * (0.45 + _rng.NextDouble() * 0.95) + (_rng.NextDouble() - 0.5) * 0.5) * speedScale,
+                Vy = -(1.1 + _rng.NextDouble() * 1.3) * speedScale,
+                Radius = 0.9 + _rng.NextDouble() * 0.85,
+                BaseOpacity = 0.72 + _rng.NextDouble() * 0.24,
+                Age = 0,
+                MaxAge = 18 + _rng.Next(12),
+                HasHalo = false,
+            };
+        }
+    }
+
+    private void PublishDogPose()
+    {
+        var w = Bounds.Width > 10 ? Bounds.Width : _canvasW;
+        var h = Bounds.Height > 10 ? Bounds.Height : _canvasH;
+        PublishDogPose(w, h);
+    }
+
+    private void PublishDogPose(double width, double height)
+    {
+        if (DogPoseUpdated == null)
+            return;
+        var groundY = ComputeDogGroundY(_dogX, _dogDepthRatio, width, height);
+        DogPoseUpdated.Invoke(new SnowDogPose(
+            _dogX,
+            groundY,
+            _dogFacingRight,
+            _dogAction,
+            _dogAnimFrame,
+            _dogHopY));
+    }
+
+    private void DepositSnow(double x, double width, double amount)
+    {
+        if (width <= 1 || amount <= 0 || _isMeltingReset)
+            return;
+        var norm = Math.Clamp(x / width, 0.0, 1.0);
+        var center = (int)Math.Round(norm * (SnowGroundSamples - 1));
+
+        // 高斯扩散核（半径 3 格）模拟蓬松雪丘自然隆起，绝不形成锯齿尖刺
+        for (var d = -3; d <= 3; d++)
+        {
+            var idx = center + d;
+            if (idx < 0 || idx >= SnowGroundSamples)
+                continue;
+            var weight = d switch
+            {
+                0 => 1.0,
+                -1 or 1 => 0.72,
+                -2 or 2 => 0.36,
+                _ => 0.14,
+            };
+            var sampleX = width * idx / (SnowGroundSamples - 1);
+            var baseline = ComputeBottomRidgeHeight(sampleX, width);
+            var cap = ComputeSnowDepthCap(sampleX, width);
+            // 按可生长区间归一化余量：新雪阶段保持鲜明生长，接近封顶时柔和趋平
+            var headroom = Math.Clamp((cap - _snowDepth[idx]) / Math.Max(1.0, cap - baseline), 0.0, 1.0);
+            _snowDepth[idx] = Math.Min(cap, _snowDepth[idx] + amount * weight * (0.25 + 0.75 * headroom));
+        }
+    }
+
+    private void RelaxSnowGround(double width)
+    {
+        // 每帧极轻微安息角平滑扩散，使积雪始终维持自然蓬松的柔美雪坡曲线
+        _snowDepthScratch[0] = _snowDepth[0];
+        _snowDepthScratch[SnowGroundSamples - 1] = _snowDepth[SnowGroundSamples - 1];
+        for (var i = 1; i < SnowGroundSamples - 1; i++)
+        {
+            var avg = 0.25 * _snowDepth[i - 1] + 0.50 * _snowDepth[i] + 0.25 * _snowDepth[i + 1];
+            var sampleX = width * i / (SnowGroundSamples - 1);
+            var cap = ComputeSnowDepthCap(sampleX, width);
+            _snowDepthScratch[i] = Math.Min(cap, _snowDepth[i] + (avg - _snowDepth[i]) * 0.06);
+        }
+        Array.Copy(_snowDepthScratch, _snowDepth, SnowGroundSamples);
+    }
+
+    private double SampleSnowDepthAt(double x, double width)
+    {
+        if (width <= 1)
+            return 4.0;
+        var pos = Math.Clamp(x / width, 0.0, 1.0) * (SnowGroundSamples - 1);
+        var lo = (int)Math.Floor(pos);
+        var hi = Math.Min(SnowGroundSamples - 1, lo + 1);
+        var frac = pos - lo;
+        return _snowDepth[lo] + (_snowDepth[hi] - _snowDepth[lo]) * frac;
     }
 
     public override void Render(DrawingContext context)
@@ -499,6 +1400,7 @@ public partial class StarfieldView : UserControl
         {
             RenderSnow(context, w, h);
             RenderBottomSnowRidge(context, w, h);
+            RenderFootprints(context, w, h);
         }
         else
         {
@@ -522,6 +1424,7 @@ public partial class StarfieldView : UserControl
     {
         DrawSnowArray(context, _snow, w, h);
         DrawSnowArray(context, _gustFlakes, w, h);
+        DrawTreeBurst(context, w, h);
     }
 
     private void DrawSnowArray(DrawingContext context, SnowFlake[] array, double w, double h)
@@ -532,17 +1435,78 @@ public partial class StarfieldView : UserControl
             if (!flake.Active || flake.Y < -8 || flake.Y > h + 4 || flake.X < -8 || flake.X > w + 8)
                 continue;
 
-            // 临近底沿 12px 内柔和淡出融雪
-            var bottomFade = flake.Y > h - 14 ? Math.Clamp((h - flake.Y) / 14.0, 0.0, 1.0) : 1.0;
+            var groundY = h - SampleSnowDepthAt(flake.X, w);
+            var bottomFade = flake.Y > groundY - 10 ? Math.Clamp((groundY - flake.Y + 4.0) / 14.0, 0.0, 1.0) : 1.0;
             var opacity = flake.BaseOpacity * bottomFade;
             var center = new Point(flake.X, flake.Y);
 
             if (flake.HasHalo && _snowHaloBrush != null && opacity > 0.25)
                 context.DrawEllipse(_snowHaloBrush, null, center, flake.Radius * 1.9, flake.Radius * 1.9);
 
+            if (flake.IsCrystal)
+            {
+                var pen = PickCrystalPen(opacity);
+                if (pen != null)
+                    DrawCrystalFlake(context, pen, center, flake.Radius * 1.55, flake.Rotation);
+            }
+            else
+            {
+                var brush = PickBrush(opacity);
+                if (brush != null)
+                    context.DrawEllipse(brush, null, center, flake.Radius, flake.Radius);
+            }
+        }
+    }
+
+    private static void DrawCrystalFlake(DrawingContext context, Pen pen, Point center, double armLen, double rotation)
+    {
+        // 三条 60° 交叉主轴 + 六个极简冰晶分叉，前景缓转呈现精致雪花结晶
+        for (var k = 0; k < 3; k++)
+        {
+            var angle = rotation + k * (Math.PI / 3.0);
+            var cos = Math.Cos(angle);
+            var sin = Math.Sin(angle);
+            var p1 = new Point(center.X - cos * armLen, center.Y - sin * armLen);
+            var p2 = new Point(center.X + cos * armLen, center.Y + sin * armLen);
+            context.DrawLine(pen, p1, p2);
+
+            // 仅在较大晶粒上画极小短叉保持清晰不糊
+            if (armLen >= 3.4)
+            {
+                var branchDist = armLen * 0.56;
+                var branchLen = armLen * 0.34;
+                for (var dir = -1; dir <= 1; dir += 2)
+                {
+                    var bx = center.X + dir * cos * branchDist;
+                    var by = center.Y + dir * sin * branchDist;
+                    var bOrigin = new Point(bx, by);
+                    var aLeft = angle + (dir > 0 ? 0.65 : Math.PI + 0.65);
+                    var aRight = angle + (dir > 0 ? -0.65 : Math.PI - 0.65);
+                    context.DrawLine(pen, bOrigin, new Point(bx + Math.Cos(aLeft) * branchLen, by + Math.Sin(aLeft) * branchLen));
+                    context.DrawLine(pen, bOrigin, new Point(bx + Math.Cos(aRight) * branchLen, by + Math.Sin(aRight) * branchLen));
+                }
+            }
+        }
+    }
+
+    private void DrawTreeBurst(DrawingContext context, double w, double h)
+    {
+        for (var i = 0; i < _treeBurst.Length; i++)
+        {
+            ref readonly var p = ref _treeBurst[i];
+            if (!p.Active || p.X < -8 || p.X > w + 8 || p.Y < -8 || p.Y > h + 4)
+                continue;
+
+            var lifeFade = Math.Clamp(1.0 - p.Age / p.MaxAge, 0.0, 1.0);
+            var opacity = p.BaseOpacity * lifeFade;
+            var center = new Point(p.X, p.Y);
+
+            if (p.HasHalo && _snowHaloBrush != null && opacity > 0.25)
+                context.DrawEllipse(_snowHaloBrush, null, center, p.Radius * 2.0, p.Radius * 2.0);
+
             var brush = PickBrush(opacity);
             if (brush != null)
-                context.DrawEllipse(brush, null, center, flake.Radius, flake.Radius);
+                context.DrawEllipse(brush, null, center, p.Radius, p.Radius);
         }
     }
 
@@ -551,53 +1515,169 @@ public partial class StarfieldView : UserControl
         if (_snowRidgeFillBrush == null)
             return;
 
-        const double step = 12.0;
+        // 1. 远景淡雾雪坡（略高且相位错开，营造有景深的冬夜雪丘而非扁平直线）
+        if (_snowBackHillBrush != null)
+        {
+            var backGeo = new StreamGeometry();
+            using (var ctx = backGeo.Open())
+            {
+                ctx.BeginFigure(new Point(0, h), isFilled: true);
+                ctx.LineTo(new Point(0, h - ComputeBackHillHeight(0, w)));
+                for (var i = 1; i < SnowGroundSamples; i++)
+                {
+                    var prevX = w * (i - 1) / (SnowGroundSamples - 1);
+                    var prevY = h - ComputeBackHillHeight(prevX, w);
+                    var currX = w * i / (SnowGroundSamples - 1);
+                    var currY = h - ComputeBackHillHeight(currX, w);
+                    ctx.QuadraticBezierTo(
+                        new Point(prevX, prevY),
+                        new Point((prevX + currX) * 0.5, (prevY + currY) * 0.5));
+                }
+                ctx.LineTo(new Point(w, h - ComputeBackHillHeight(w, w)));
+                ctx.LineTo(new Point(w, h));
+                ctx.EndFigure(isClosed: true);
+            }
+            context.DrawGeometry(_snowBackHillBrush, null, backGeo);
+        }
+
+        // 2. 前景真实动态积雪层（随飘雪落点平滑增厚）
         var fillGeometry = new StreamGeometry();
         using (var ctx = fillGeometry.Open())
         {
             ctx.BeginFigure(new Point(0, h), isFilled: true);
-            ctx.LineTo(new Point(0, h - ComputeBottomRidgeHeight(0, w)));
-            for (var x = step; x < w; x += step)
-                ctx.LineTo(new Point(x, h - ComputeBottomRidgeHeight(x, w)));
-            ctx.LineTo(new Point(w, h - ComputeBottomRidgeHeight(w, w)));
+            ctx.LineTo(new Point(0, h - _snowDepth[0]));
+            for (var i = 1; i < SnowGroundSamples; i++)
+            {
+                var prevX = w * (i - 1) / (SnowGroundSamples - 1);
+                var prevY = h - _snowDepth[i - 1];
+                var currX = w * i / (SnowGroundSamples - 1);
+                var currY = h - _snowDepth[i];
+                ctx.QuadraticBezierTo(
+                    new Point(prevX, prevY),
+                    new Point((prevX + currX) * 0.5, (prevY + currY) * 0.5));
+            }
+            ctx.LineTo(new Point(w, h - _snowDepth[SnowGroundSamples - 1]));
             ctx.LineTo(new Point(w, h));
             ctx.EndFigure(isClosed: true);
         }
         context.DrawGeometry(_snowRidgeFillBrush, null, fillGeometry);
 
-        // 仅沿上缘雪脊描边，避免闭合几何在舞台底缘与两侧画出多余硬边线
+        // 3. 仅沿上缘雪脊描柔光高光边，不在底边与两侧画多余硬线
         if (_snowRidgeEdgePen != null)
         {
             var crestGeometry = new StreamGeometry();
             using (var ctx = crestGeometry.Open())
             {
-                ctx.BeginFigure(new Point(0, h - ComputeBottomRidgeHeight(0, w)), isFilled: false);
-                for (var x = step; x < w; x += step)
-                    ctx.LineTo(new Point(x, h - ComputeBottomRidgeHeight(x, w)));
-                ctx.LineTo(new Point(w, h - ComputeBottomRidgeHeight(w, w)));
+                ctx.BeginFigure(new Point(0, h - _snowDepth[0]), isFilled: false);
+                for (var i = 1; i < SnowGroundSamples; i++)
+                {
+                    var prevX = w * (i - 1) / (SnowGroundSamples - 1);
+                    var prevY = h - _snowDepth[i - 1];
+                    var currX = w * i / (SnowGroundSamples - 1);
+                    var currY = h - _snowDepth[i];
+                    ctx.QuadraticBezierTo(
+                        new Point(prevX, prevY),
+                        new Point((prevX + currX) * 0.5, (prevY + currY) * 0.5));
+                }
+                ctx.LineTo(new Point(w, h - _snowDepth[SnowGroundSamples - 1]));
                 ctx.EndFigure(isClosed: false);
             }
             context.DrawGeometry(null, _snowRidgeEdgePen, crestGeometry);
         }
     }
 
-    internal static double ComputeBottomRidgeHeight(double x, double width)
+    private void RenderFootprints(DrawingContext context, double w, double h)
+    {
+        if (_footprintBrush == null)
+            return;
+
+        for (var i = 0; i < _footprints.Length; i++)
+        {
+            ref readonly var fp = ref _footprints[i];
+            if (!fp.Active || fp.X < 4 || fp.X > w - 4)
+                continue;
+
+            var depth = SampleSnowDepthAt(fp.X, w);
+            if (depth < 2.2)
+                continue;
+
+            var py = Math.Min(h - 1.4, ComputeDogGroundY(fp.X, fp.DepthRatio, w, h));
+            var fade = Math.Clamp(1.0 - fp.Age / fp.MaxAge, 0.0, 1.0);
+            var alpha = fade * 0.85;
+            if (alpha <= 0.04)
+                continue;
+
+            using (context.PushOpacity(alpha))
+            {
+                if (fp.IsRollMark)
+                {
+                    // 打滚留下的雪窝浅印
+                    context.DrawEllipse(_footprintBrush, null, new Point(fp.X, py), 5.6, 2.2);
+                }
+                else
+                {
+                    // 迷你小狗梅花脚印（掌垫 + 两枚小趾点），分布在 2D 雪面各处
+                    context.DrawEllipse(_footprintBrush, null, new Point(fp.X, py), 1.8, 1.05);
+                    context.DrawEllipse(_footprintBrush, null, new Point(fp.X - 1.2, py - 1.1), 0.65, 0.55);
+                    context.DrawEllipse(_footprintBrush, null, new Point(fp.X + 1.2, py - 1.1), 0.65, 0.55);
+                }
+            }
+        }
+    }
+
+    private double ComputeBackHillHeight(double x, double width)
     {
         if (width <= 1)
-            return 2.0;
+            return 6.0;
         var u = x / width;
-        var baseHeight = 2.4
-            + 0.85 * Math.Sin(u * Math.PI * 3.0 + 0.6)
-            + 0.55 * Math.Sin(u * Math.PI * 7.0 + 1.8);
-        // 右侧天气指示器区域平滑压低，避免遮挡天气文字
+        var currentFront = SampleSnowDepthAt(x, width);
+        var wave = 3.2
+            + 2.4 * Math.Sin(u * Math.PI * 2.5 + 1.4)
+            + 1.4 * Math.Sin(u * Math.PI * 5.2 + 0.3);
+        var target = currentFront + Math.Max(1.0, wave);
+        var cap = ComputeSnowDepthCap(x, width) + 3.5;
+        return Math.Clamp(target, 2.2, cap);
+    }
+
+    internal static double ComputeSnowDepthCap(double x, double width)
+    {
+        if (width <= 1)
+            return MaxMainSnowDepth;
+        var u = Math.Clamp(x / width, 0.0, 1.0);
+        // 封顶本身呈自然山丘轮廓（22..27px），为 2D 雪地平面提供充足纵深空间
+        var mainCap = 24.2
+            + 2.0 * Math.Sin(u * Math.PI * 2.6 + 0.5)
+            + 0.9 * Math.Sin(u * Math.PI * 6.2 + 2.1);
+
+        // 右侧天气指示器下方平滑压低，绝不遮挡天气文本
         var distFromRight = width - x;
         if (distFromRight < WeatherSafeRightWidth)
         {
             var t = Math.Clamp(distFromRight / WeatherSafeRightWidth, 0.0, 1.0);
             var smooth = t * t * (3.0 - 2.0 * t);
-            baseHeight = 1.3 + (baseHeight - 1.3) * smooth;
+            return MaxWeatherSnowDepth + (mainCap - MaxWeatherSnowDepth) * smooth;
         }
-        return Math.Clamp(baseHeight, 1.2, 4.2);
+        return Math.Clamp(mainCap, 19.0, MaxMainSnowDepth);
+    }
+
+    /// <summary>初始初雪坡高度：开场即具可上下漫步的 2D 雪地纵深，随后随飘雪继续堆高。</summary>
+    internal static double ComputeBottomRidgeHeight(double x, double width)
+    {
+        if (width <= 1)
+            return 12.0;
+        var u = Math.Clamp(x / width, 0.0, 1.0);
+        var baseHeight = 14.2
+            + 2.4 * Math.Sin(u * Math.PI * 2.8 + 0.35)
+            + 1.1 * Math.Sin(u * Math.PI * 6.4 + 1.9);
+
+        var distFromRight = width - x;
+        if (distFromRight < WeatherSafeRightWidth)
+        {
+            var t = Math.Clamp(distFromRight / WeatherSafeRightWidth, 0.0, 1.0);
+            var smooth = t * t * (3.0 - 2.0 * t);
+            baseHeight = 3.5 + (baseHeight - 3.5) * smooth;
+        }
+        return Math.Clamp(baseHeight, 3.2, 18.0);
     }
 
     private SolidColorBrush? PickBrush(double opacity)
@@ -605,6 +1685,13 @@ public partial class StarfieldView : UserControl
         var clamped = Math.Clamp(opacity, 0.0, 0.96);
         var bucket = (int)Math.Round(clamped * (OpacityBucketCount - 1));
         return bucket <= 0 ? null : _particleBrushes[Math.Clamp(bucket, 1, OpacityBucketCount - 1)];
+    }
+
+    private Pen? PickCrystalPen(double opacity)
+    {
+        var clamped = Math.Clamp(opacity, 0.0, 0.96);
+        var bucket = (int)Math.Round(clamped * (OpacityBucketCount - 1));
+        return bucket <= 0 ? null : _crystalPens[Math.Clamp(bucket, 1, OpacityBucketCount - 1)];
     }
 
     private Color ResolveStarColor()
@@ -634,16 +1721,24 @@ public partial class StarfieldView : UserControl
         for (var i = 0; i < OpacityBucketCount; i++)
         {
             var alpha = (byte)Math.Clamp(Math.Round(255.0 * i / (OpacityBucketCount - 1)), 0, 255);
-            _particleBrushes[i] = new SolidColorBrush(Color.FromArgb(alpha, baseColor.R, baseColor.G, baseColor.B));
+            var brush = new SolidColorBrush(Color.FromArgb(alpha, baseColor.R, baseColor.G, baseColor.B));
+            _particleBrushes[i] = brush;
+            _crystalPens[i] = new Pen(brush, 0.95, lineCap: PenLineCap.Round);
         }
 
-        _snowHaloBrush = new SolidColorBrush(Color.FromArgb(isLight ? (byte)36 : (byte)48, baseColor.R, baseColor.G, baseColor.B));
+        _snowHaloBrush = new SolidColorBrush(Color.FromArgb(isLight ? (byte)42 : (byte)56, baseColor.R, baseColor.G, baseColor.B));
+        _snowBackHillBrush = isLight
+            ? new SolidColorBrush(Color.Parse("#669CB5C7"))
+            : new SolidColorBrush(Color.Parse("#44D4E8FA"));
         _snowRidgeFillBrush = isLight
-            ? new SolidColorBrush(Color.Parse("#F2FFFFFF"))
-            : new SolidColorBrush(Color.Parse("#CCF2F8FF"));
+            ? new SolidColorBrush(Color.Parse("#F5FFFFFF"))
+            : new SolidColorBrush(Color.Parse("#D8EEF7FF"));
+        _footprintBrush = isLight
+            ? new SolidColorBrush(Color.Parse("#995C788C"))
+            : new SolidColorBrush(Color.Parse("#946E90A8"));
         _snowRidgeEdgePen = isLight
-            ? new Pen(new SolidColorBrush(Color.Parse("#556C8A9E")), 1.0)
-            : new Pen(new SolidColorBrush(Color.Parse("#88FFFFFF")), 0.8);
+            ? new Pen(new SolidColorBrush(Color.Parse("#6E6C8A9E")), 1.0)
+            : new Pen(new SolidColorBrush(Color.Parse("#B2FFFFFF")), 1.0);
         _brushCacheValid = true;
     }
 
@@ -670,5 +1765,30 @@ public partial class StarfieldView : UserControl
         public double Phase;
         public double BaseOpacity;
         public bool HasHalo;
+        public bool IsCrystal;
+        public double Rotation;
+        public double SpinSpeed;
+    }
+
+    private struct TreeBurstParticle
+    {
+        public bool Active;
+        public double X, Y;
+        public double Vx, Vy;
+        public double Radius;
+        public double BaseOpacity;
+        public double Age;
+        public double MaxAge;
+        public bool HasHalo;
+    }
+
+    private struct SnowFootprint
+    {
+        public bool Active;
+        public double X;
+        public double DepthRatio;
+        public bool IsRollMark;
+        public double Age;
+        public double MaxAge;
     }
 }

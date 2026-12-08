@@ -16,8 +16,10 @@ public partial class PlayerDeck : UserControl
     private MainWindowViewModel? _boundVm;
     private IDisposable? _playingSub;
     private IDisposable? _scrubberModeSub;
+    private IDisposable? _sleighProgressSub;
     private IDisposable? _trackChangeSub;
     private IDisposable? _compactModeSub;
+    private Window? _hostWindow;
     private readonly double[] _meterLevels = [1.0, 1.0, 1.0];
     private bool _meterAtBaseline = true;
     private bool _isScrubberHovered;
@@ -34,9 +36,15 @@ public partial class PlayerDeck : UserControl
         InitializeComponent();
 
         DataContextChanged += (_, _) => AttachViewModel(DataContext as MainWindowViewModel);
-        AttachedToVisualTree += (_, _) => AttachViewModel(DataContext as MainWindowViewModel);
+        AttachedToVisualTree += (_, _) =>
+        {
+            AttachHostWindow(TopLevel.GetTopLevel(this) as Window);
+            AttachViewModel(DataContext as MainWindowViewModel);
+            UpdateSleighSuspension();
+        };
         DetachedFromVisualTree += (_, _) =>
         {
+            AttachHostWindow(null);
             ResetScrubberInteractionState(cancelSeek: true);
             ResetVolumeInteractionState();
             AttachViewModel(null);
@@ -44,10 +52,14 @@ public partial class PlayerDeck : UserControl
         PropertyChanged += (_, e) =>
         {
             // 切入简洁模式等隐藏宿主时复位悬停/拖拽态，避免切回后残留展开态
-            if (e.Property == IsVisibleProperty && !IsVisible)
+            if (e.Property == IsVisibleProperty)
             {
-                ResetScrubberInteractionState(cancelSeek: true);
-                ResetVolumeInteractionState();
+                if (!IsVisible)
+                {
+                    ResetScrubberInteractionState(cancelSeek: true);
+                    ResetVolumeInteractionState();
+                }
+                UpdateSleighSuspension();
             }
         };
 
@@ -146,6 +158,8 @@ public partial class PlayerDeck : UserControl
         _playingSub = null;
         _scrubberModeSub?.Dispose();
         _scrubberModeSub = null;
+        _sleighProgressSub?.Dispose();
+        _sleighProgressSub = null;
         _trackChangeSub?.Dispose();
         _trackChangeSub = null;
         _compactModeSub?.Dispose();
@@ -171,7 +185,19 @@ public partial class PlayerDeck : UserControl
                 .Subscribe(state =>
                 {
                     var (isLive, totalSeconds) = state;
-                    DeckRoot.Classes.Set("scrubber-live", isLive || totalSeconds <= 0);
+                    var seekable = !isLive && totalSeconds > 0;
+                    DeckRoot.Classes.Set("scrubber-live", !seekable);
+                    if (WinterSleighOverlay != null)
+                        WinterSleighOverlay.IsTrackSeekable = seekable;
+                });
+            // 驯鹿雪橇进度跟随当前播放秒数与总时长实时滑行
+            _sleighProgressSub = _boundVm.PlayerVM
+                .WhenAnyValue(x => x.CurrentSeconds, x => x.TotalSeconds)
+                .ObserveOn(RxApp.MainThreadScheduler)
+                .Subscribe(pos =>
+                {
+                    if (!_isScrubberDragging && WinterSleighOverlay != null)
+                        WinterSleighOverlay.Progress = pos.Item2 > 0 ? pos.Item1 / pos.Item2 : 0;
                 });
             // 拖拽中途发生切歌时立即取消当前拖拽态，避免松手把旧曲进度误 Seek 到新曲
             _trackChangeSub = _boundVm.PlayerVM.AudioService.TrackChanged
@@ -188,18 +214,54 @@ public partial class PlayerDeck : UserControl
                         ResetScrubberInteractionState(cancelSeek: true);
                         ResetVolumeInteractionState();
                     }
+                    UpdateSleighSuspension();
                 });
         }
         else
         {
             DeckRoot.Classes.Set("scrubber-live", true);
+            if (WinterSleighOverlay != null)
+            {
+                WinterSleighOverlay.IsTrackSeekable = false;
+                WinterSleighOverlay.Progress = 0;
+            }
         }
+        UpdateSleighSuspension();
+    }
+
+    private void AttachHostWindow(Window? window)
+    {
+        if (ReferenceEquals(_hostWindow, window))
+            return;
+        if (_hostWindow != null)
+            _hostWindow.PropertyChanged -= OnHostWindowPropertyChanged;
+        _hostWindow = window;
+        if (_hostWindow != null)
+            _hostWindow.PropertyChanged += OnHostWindowPropertyChanged;
+    }
+
+    private void OnHostWindowPropertyChanged(object? sender, Avalonia.AvaloniaPropertyChangedEventArgs e)
+    {
+        if (e.Property == Window.IsVisibleProperty || e.Property == Window.WindowStateProperty)
+            UpdateSleighSuspension();
+    }
+
+    private void UpdateSleighSuspension()
+    {
+        if (WinterSleighOverlay == null)
+            return;
+        var compact = _boundVm?.IsCompactMode == true;
+        var hostHidden = _hostWindow != null
+            && (!_hostWindow.IsVisible || _hostWindow.WindowState == WindowState.Minimized);
+        WinterSleighOverlay.IsAnimationSuspended = compact || hostHidden;
     }
 
     private void UpdateScrubberVisualState()
     {
-        DeckRoot.Classes.Set("scrubber-active",
-            _isScrubberHovered || _isScrubberFocused || _isScrubberDragging);
+        var active = _isScrubberHovered || _isScrubberFocused || _isScrubberDragging;
+        DeckRoot.Classes.Set("scrubber-active", active);
+        if (WinterSleighOverlay != null)
+            WinterSleighOverlay.IsScrubberActive = active;
     }
 
     private void CancelActiveScrubberDrag(bool notifyVm)
@@ -312,7 +374,11 @@ public partial class PlayerDeck : UserControl
     private void OnProgressSliderValueChanged(object? sender, RangeBaseValueChangedEventArgs e)
     {
         if (_isScrubberDragging && DataContext is MainWindowViewModel vm)
+        {
             vm.PlayerVM.UpdateSeekPreview(e.NewValue);
+            if (WinterSleighOverlay != null && ProgressSlider.Maximum > 0)
+                WinterSleighOverlay.Progress = e.NewValue / ProgressSlider.Maximum;
+        }
     }
 
     private void OnProgressSliderKeyUp(object? sender, KeyEventArgs e)

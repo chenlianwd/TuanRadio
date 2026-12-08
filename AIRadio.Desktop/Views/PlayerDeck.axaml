@@ -1,6 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:AIRadio.Desktop.ViewModels"
+             xmlns:local="using:AIRadio.Desktop.Views"
              xmlns:conv="using:AIRadio.Desktop.Converters"
              x:Class="AIRadio.Desktop.Views.PlayerDeck"
              x:DataType="vm:MainWindowViewModel">
@@ -429,6 +430,15 @@
                        FontFamily="Consolas" Foreground="{DynamicResource C_FF9A9AA6}"
                        HorizontalAlignment="Right"/>
         </Grid>
+
+        <!-- 冬日圣诞主题进度条上方像素驯鹿拉雪橇（沿播放进度滑行，不占布局高度、零点击干扰） -->
+        <local:SleighProgressOverlay x:Name="WinterSleighOverlay"
+                                     VerticalAlignment="Bottom"
+                                     Height="24"
+                                     Margin="0,0,0,2"
+                                     IsVisible="{Binding IsWinterTheme}"
+                                     IsPlaying="{Binding PlayerVM.IsPlaying}"
+                                     IsMotionEnabled="{Binding SettingsVM.EnableStarfield}"/>
 
         <!-- 底部通栏边缝光带热区（Edge Scrubber）：高 14px 透明命中带，紧贴控制舱最底沿 -->
         <Grid x:Name="ProgressScrubberHost"

@@ -60,7 +60,13 @@
                    TextWrapping="Wrap"/>
         <local:StarfieldView x:Name="Starfield"
                              IsSnowMode="{Binding IsWinterTheme}"
+                             IsTrackPlaying="{Binding PlayerVM.IsPlaying}"
                              IsHitTestVisible="False"/>
+        <!-- 冬日圣诞主题舞台顶沿暖光小灯串（落在频谱/时钟上方 0..22px 净空带，零遮挡零点击干扰） -->
+        <local:FairyLightsOverlay x:Name="WinterFairyLights"
+                                  VerticalAlignment="Top" Height="22"
+                                  IsVisible="{Binding IsWinterTheme}"
+                                  IsMotionEnabled="{Binding SettingsVM.EnableStarfield}"/>
         <Grid x:Name="ClockLayer" ColumnDefinitions="*,Auto,*" Margin="24,10" IsVisible="{Binding !IsLyricsMode}">
             <local:SpectrumView x:Name="ClockSpectrumLeft" Grid.Column="0" DataContext="{Binding SpectrumVM}"
                                 HorizontalAlignment="Stretch" Cursor="Hand"
@@ -152,5 +158,10 @@
                                   IsMotionEnabled="{Binding SettingsVM.EnableStarfield}"
                                   ToolTip.Tip="{DynamicResource S_ChristmasTreeTip}"
                                   AutomationProperties.Name="{DynamicResource S_ChristmasTreeTip}"/>
+
+        <!-- 冬日雪地雪橇犬层（Background=null 全穿透，仅小狗自身 26×22 可点切品种，绝不干扰频谱/时钟/小树点击） -->
+        <Canvas x:Name="SnowDogLayer" Background="{x:Null}" IsVisible="False">
+            <local:SnowDogBadge x:Name="WinterSnowDog" Canvas.Left="140" Canvas.Top="142"/>
+        </Canvas>
     </Grid>
 </UserControl>
