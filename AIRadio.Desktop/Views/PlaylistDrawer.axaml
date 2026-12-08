@@ -189,9 +189,25 @@
                             IsVisible="{Binding PlaylistVM.HasSyncedPlaylists}"
                             Command="{Binding PlaylistVM.ShowAllLibraryTracksCommand}"/>
                 </Grid>
-                <TextBox Grid.Row="2" Text="{Binding PlaylistVM.KugouFilterText, Mode=TwoWay}"
-                         Watermark="{DynamicResource S_SearchKugouPlaylist}"
-                         IsVisible="{Binding PlaylistVM.TabIndex, Converter={StaticResource TabVisibleConverter}, ConverterParameter=4}"/>
+                <Grid Grid.Row="2" ColumnDefinitions="*,Auto" ColumnSpacing="6"
+                      IsVisible="{Binding PlaylistVM.TabIndex, Converter={StaticResource TabVisibleConverter}, ConverterParameter=4}">
+                    <TextBox x:Name="KugouFilterTextBox"
+                             Text="{Binding PlaylistVM.KugouFilterText, Mode=TwoWay}"
+                             Height="32" Padding="10,0" VerticalAlignment="Center" VerticalContentAlignment="Center"
+                             Watermark="{DynamicResource S_SearchKugouPlaylist}"/>
+                    <ComboBox x:Name="KugouSortComboBox" Grid.Column="1"
+                              ItemsSource="{Binding PlaylistVM.KugouSortOptions}"
+                              SelectedItem="{Binding PlaylistVM.SelectedKugouSortOption, Mode=TwoWay}"
+                              Width="124" Height="32" VerticalAlignment="Center"
+                              ToolTip.Tip="{DynamicResource S_SortKugouPlaylist}"
+                              AutomationProperties.Name="{DynamicResource S_SortKugouPlaylist}">
+                        <ComboBox.ItemTemplate>
+                            <DataTemplate DataType="vm:KugouSortOption">
+                                <TextBlock Text="{Binding DisplayName}" VerticalAlignment="Center"/>
+                            </DataTemplate>
+                        </ComboBox.ItemTemplate>
+                    </ComboBox>
+                </Grid>
                 <Grid Grid.Row="1" ColumnDefinitions="*,Auto,Auto,Auto,Auto" ColumnSpacing="6"
                       IsVisible="{Binding PlaylistVM.TabIndex, Converter={StaticResource TabVisibleConverter}, ConverterParameter=4}">
                     <ComboBox ItemsSource="{Binding PlaylistVM.KugouPlaylists}"

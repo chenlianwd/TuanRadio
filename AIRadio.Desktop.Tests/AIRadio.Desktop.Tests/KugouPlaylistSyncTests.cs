@@ -531,6 +531,171 @@ public class KugouPlaylistViewModelTests
         Assert.DoesNotContain("按歌单顺序", vm.KugouStatusMessage);
     }
 
+    [Fact]
+    public async Task KugouPlaylistSort_AppliesDefaultReverseTitleAndArtist_AndPreservesSelectionAcrossLanguageSwitch()
+    {
+        AppLanguage.Apply("zh");
+        var audio = new Mock<IAudioService>();
+        audio.Setup(x => x.TrackEnded).Returns(new System.Reactive.Subjects.Subject<Track?>());
+        audio.Setup(x => x.TrackChanged).Returns(new System.Reactive.Subjects.Subject<Track?>());
+        audio.Setup(x => x.StateChanged).Returns(new System.Reactive.Subjects.Subject<PlaybackState>());
+        audio.Setup(x => x.Playlist).Returns(new List<Track>().AsReadOnly());
+        var search = new Mock<IMusicSearchService>();
+        var kugou = new Mock<IKugouPlaylistService>();
+        kugou.SetupGet(x => x.IsLoggedIn).Returns(true);
+        kugou.Setup(x => x.GetUserPlaylistsAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                new KugouPlaylistInfo { Id = "11", Name = "排序测试", TrackCount = 3 },
+                new KugouPlaylistInfo { Id = "11b", Name = "第二歌单", TrackCount = 2 }
+            });
+        kugou.Setup(x => x.GetPlaylistTracksAsync("11", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                new OnlineTrack { Id = "kugou:1", Title = "Banana", Artist = "Zoe", Source = "酷狗" },
+                new OnlineTrack { Id = "kugou:2", Title = "Apple", Artist = "Amy", Source = "酷狗" },
+                new OnlineTrack { Id = "kugou:3", Title = "Cherry", Artist = "Bob", Source = "酷狗" }
+            });
+        kugou.Setup(x => x.GetPlaylistTracksAsync("11b", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                new OnlineTrack { Id = "kugou:4", Title = "First", Artist = "Singer1", Source = "酷狗" },
+                new OnlineTrack { Id = "kugou:5", Title = "Second", Artist = "Singer2", Source = "酷狗" }
+            });
+
+        using var vm = new PlaylistViewModel(
+            audio.Object,
+            search.Object,
+            CreateTempPlaylistFile(),
+            kugouPlaylistService: kugou.Object);
+
+        try
+        {
+            await vm.LoadKugouPlaylistsAsync();
+            await WaitUntilAsync(() => vm.KugouPlaylistTracks.Count == 3);
+
+            // 默认顺序
+            Assert.Equal(KugouSortKind.DefaultOrder, vm.SelectedKugouSortOption?.Kind);
+            Assert.Equal(new[] { "Banana", "Apple", "Cherry" }, vm.FilteredKugouPlaylistTracks.Select(t => t.Title));
+
+            // 倒序
+            vm.SelectedKugouSortOption = vm.KugouSortOptions.First(o => o.Kind == KugouSortKind.ReverseOrder);
+            Assert.Equal(new[] { "Cherry", "Apple", "Banana" }, vm.FilteredKugouPlaylistTracks.Select(t => t.Title));
+
+            // 歌曲名 (A-Z)
+            vm.SelectedKugouSortOption = vm.KugouSortOptions.First(o => o.Kind == KugouSortKind.TitleAsc);
+            Assert.Equal(new[] { "Apple", "Banana", "Cherry" }, vm.FilteredKugouPlaylistTracks.Select(t => t.Title));
+
+            // 歌手名 (A-Z)
+            vm.SelectedKugouSortOption = vm.KugouSortOptions.First(o => o.Kind == KugouSortKind.ArtistAsc);
+            Assert.Equal(new[] { "Amy", "Bob", "Zoe" }, vm.FilteredKugouPlaylistTracks.Select(t => t.Artist));
+
+            // 与搜索过滤叠加：倒序 + 过滤含 "a" 的曲目（Banana / Apple）
+            vm.SelectedKugouSortOption = vm.KugouSortOptions.First(o => o.Kind == KugouSortKind.ReverseOrder);
+            vm.KugouFilterText = "a";
+            vm.ApplyKugouFilterAndSort();
+            Assert.Equal(new[] { "Apple", "Banana" }, vm.FilteredKugouPlaylistTracks.Select(t => t.Title));
+
+            // 切换界面语言：选项文案同步更新、保留当前排序维度，且仅触发一次列表重建
+            var resetCount = 0;
+            vm.FilteredKugouPlaylistTracks.CollectionChanged += (_, args) =>
+            {
+                if (args.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Reset)
+                    resetCount++;
+            };
+            AppLanguage.Apply("en");
+            Assert.Equal(1, resetCount);
+            Assert.Equal(KugouSortKind.ReverseOrder, vm.SelectedKugouSortOption?.Kind);
+            Assert.Equal("Reverse Order", vm.SelectedKugouSortOption?.DisplayName);
+            Assert.Equal(new[] { "Apple", "Banana" }, vm.FilteredKugouPlaylistTracks.Select(t => t.Title));
+
+            // 空值过滤词不抛异常；保持倒序切换另一张酷狗歌单后，新歌单立即按倒序展示
+            vm.KugouFilterText = null!;
+            vm.ApplyKugouFilterAndSort();
+            vm.SelectedKugouPlaylist = vm.KugouPlaylists[1];
+            await WaitUntilAsync(() => vm.KugouPlaylistTracks.Count == 2);
+            Assert.Equal(new[] { "Second", "First" }, vm.FilteredKugouPlaylistTracks.Select(t => t.Title));
+
+            // 切回默认顺序，恢复原始顺序
+            vm.SelectedKugouSortOption = vm.KugouSortOptions.First(o => o.Kind == KugouSortKind.DefaultOrder);
+            Assert.Equal(new[] { "First", "Second" }, vm.FilteredKugouPlaylistTracks.Select(t => t.Title));
+        }
+        finally
+        {
+            AppLanguage.Apply("zh");
+        }
+    }
+
+    [Fact]
+    public async Task KugouPlaylistPlayback_FollowsCurrentSortOrder_ForPlayAllAndSingleTrack()
+    {
+        AppLanguage.Apply("zh");
+        var audio = new Mock<IAudioService>();
+        audio.SetupGet(x => x.IsShuffled).Returns(false);
+        audio.Setup(x => x.TrackEnded).Returns(new System.Reactive.Subjects.Subject<Track?>());
+        audio.Setup(x => x.TrackChanged).Returns(new System.Reactive.Subjects.Subject<Track?>());
+        audio.Setup(x => x.StateChanged).Returns(new System.Reactive.Subjects.Subject<PlaybackState>());
+        audio.Setup(x => x.Playlist).Returns(new List<Track>().AsReadOnly());
+        var search = new Mock<IMusicSearchService>();
+        var kugou = new Mock<IKugouPlaylistService>();
+        kugou.SetupGet(x => x.IsLoggedIn).Returns(true);
+        kugou.Setup(x => x.GetUserPlaylistsAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { new KugouPlaylistInfo { Id = "12", Name = "排序连播", TrackCount = 3 } });
+        kugou.Setup(x => x.GetPlaylistTracksAsync("12", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                new OnlineTrack { Id = "kugou:1", Title = "Banana", Artist = "Zoe", Source = "酷狗" },
+                new OnlineTrack { Id = "kugou:2", Title = "Apple", Artist = "Amy", Source = "酷狗" },
+                new OnlineTrack { Id = "kugou:3", Title = "Cherry", Artist = "Bob", Source = "酷狗" }
+            });
+
+        using var vm = new PlaylistViewModel(
+            audio.Object,
+            search.Object,
+            CreateTempPlaylistFile(),
+            kugouPlaylistService: kugou.Object);
+
+        await vm.LoadKugouPlaylistsAsync();
+        await WaitUntilAsync(() => vm.KugouPlaylistTracks.Count == 3);
+
+        // 倒序下点「播放全部」：上下文为 [3, 2, 1]，从 0（Cherry）起播
+        vm.SelectedKugouSortOption = vm.KugouSortOptions.First(o => o.Kind == KugouSortKind.ReverseOrder);
+        vm.PlayKugouPlaylistCommand.Execute().Subscribe();
+        audio.Verify(x => x.StartPlaybackContext(
+            It.Is<IEnumerable<Track>>(tracks => tracks.Select(t => t.SourceId).SequenceEqual(new[] { "kugou:3", "kugou:2", "kugou:1" })),
+            0,
+            false,
+            "酷狗 · 排序连播"), Times.Once);
+
+        // 倒序下点单曲 Apple（kugou:2）：在倒序中位于 index 1
+        var apple = vm.KugouPlaylistTracks.Single(t => t.Id == "kugou:2");
+        vm.PlayKugouTrackCommand.Execute(apple).Subscribe();
+        audio.Verify(x => x.StartPlaybackContext(
+            It.Is<IEnumerable<Track>>(tracks => tracks.Select(t => t.SourceId).SequenceEqual(new[] { "kugou:3", "kugou:2", "kugou:1" })),
+            1,
+            false,
+            "酷狗 · 排序连播"), Times.Once);
+
+        // 按歌曲名排序后点单曲 Banana（kugou:1）：在 [Apple, Banana, Cherry] 中位于 index 1
+        vm.SelectedKugouSortOption = vm.KugouSortOptions.First(o => o.Kind == KugouSortKind.TitleAsc);
+        var banana = vm.KugouPlaylistTracks.Single(t => t.Id == "kugou:1");
+        vm.PlayKugouTrackCommand.Execute(banana).Subscribe();
+        audio.Verify(x => x.StartPlaybackContext(
+            It.Is<IEnumerable<Track>>(tracks => tracks.Select(t => t.SourceId).SequenceEqual(new[] { "kugou:2", "kugou:1", "kugou:3" })),
+            1,
+            false,
+            "酷狗 · 排序连播"), Times.Once);
+
+        // 按歌手名排序后点「播放全部」：上下文为 [Amy(2), Bob(3), Zoe(1)]，从 0 起播
+        vm.SelectedKugouSortOption = vm.KugouSortOptions.First(o => o.Kind == KugouSortKind.ArtistAsc);
+        vm.PlayKugouPlaylistCommand.Execute().Subscribe();
+        audio.Verify(x => x.StartPlaybackContext(
+            It.Is<IEnumerable<Track>>(tracks => tracks.Select(t => t.SourceId).SequenceEqual(new[] { "kugou:2", "kugou:3", "kugou:1" })),
+            0,
+            false,
+            "酷狗 · 排序连播"), Times.Once);
+    }
+
     private static string CreateTempPlaylistFile()
     {
         var directory = Path.Combine(Path.GetTempPath(), "AIRadio.Tests", Guid.NewGuid().ToString("N"));

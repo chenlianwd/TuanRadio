@@ -64,6 +64,8 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
     private Func<string>? _radioStatusFactory;
     private readonly IDisposable _selectedKugouPlaylistSub;
     private readonly IDisposable _kugouFilterSub;
+    private readonly IDisposable _kugouSortSub;
+    private bool _suppressKugouSortApply;
     private readonly IDisposable _selectedSyncedPlaylistSub;
     private readonly IDisposable _favoriteFilterSub;
     private readonly IDisposable _favoriteSortSub;
@@ -87,6 +89,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
     public ObservableCollection<KugouPlaylistInfo> KugouPlaylists { get; } = new();
     public ObservableCollection<OnlineTrack> KugouPlaylistTracks { get; } = new();
     public ObservableCollection<OnlineTrack> FilteredKugouPlaylistTracks { get; } = new();
+    public ObservableCollection<KugouSortOption> KugouSortOptions { get; } = new();
     public ObservableCollection<SyncedPlaylistInfo> SyncedPlaylists { get; } = new();
     public ObservableCollection<RadioCategoryItem> RadioCategories { get; } = new();
     public ObservableCollection<RadioStation> RadioStations { get; } = new();
@@ -127,6 +130,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
     [Reactive] public partial OnlineTrack? SelectedKugouTrack { get; set; }
     [Reactive] public partial int KugouImportedCount { get; set; }
     [Reactive] public partial string KugouFilterText { get; set; } = string.Empty;
+    [Reactive] public partial KugouSortOption? SelectedKugouSortOption { get; set; }
     [Reactive] public partial SyncedPlaylistInfo? SelectedSyncedPlaylist { get; set; }
     [Reactive] public partial bool HasSyncedPlaylists { get; set; }
     [Reactive] public partial int TabIndex { get; set; } // 0=列表, 1=收藏, 3=节目单, 4=酷狗歌单, 5=网络电台, 6=播客
@@ -348,15 +352,21 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
         ImportKugouPlaylistCommand = ReactiveCommand.CreateFromTask(ImportSelectedKugouPlaylistAsync);
         PlayKugouPlaylistCommand = ReactiveCommand.Create(() =>
         {
-            if (KugouPlaylistTracks.Count == 0) return;
-            var startIndex = _audioService.IsShuffled ? Random.Shared.Next(KugouPlaylistTracks.Count) : 0;
-            StartKugouPlayback(startIndex, shuffle: false);
+            var ordered = GetOrderedKugouPlaylistTracks();
+            if (ordered.Count == 0) return;
+            var startIndex = _audioService.IsShuffled ? Random.Shared.Next(ordered.Count) : 0;
+            StartKugouPlayback(ordered, startIndex, shuffle: false);
         });
-        ShuffleKugouPlaylistCommand = ReactiveCommand.Create(() => StartKugouPlayback(0, shuffle: true));
+        ShuffleKugouPlaylistCommand = ReactiveCommand.Create(() =>
+        {
+            var ordered = GetOrderedKugouPlaylistTracks();
+            StartKugouPlayback(ordered, 0, shuffle: true);
+        });
         PlayKugouTrackCommand = ReactiveCommand.Create<OnlineTrack>(track =>
         {
-            var index = KugouPlaylistTracks.IndexOf(track);
-            if (index >= 0) StartKugouPlayback(index, shuffle: false);
+            var ordered = GetOrderedKugouPlaylistTracks();
+            var index = ordered.IndexOf(track);
+            if (index >= 0) StartKugouPlayback(ordered, index, shuffle: false);
         });
         PlayKugouNextCommand = ReactiveCommand.Create<OnlineTrack>(track =>
         {
@@ -531,9 +541,17 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
             .Switch()
             .Subscribe(_ => { }, ex => Log.Warning(ex, "Kugou playlist selection stream failed"));
 
+        RebuildKugouSortOptions();
+
         _kugouFilterSub = this.WhenAnyValue(x => x.KugouFilterText)
             .Throttle(TimeSpan.FromMilliseconds(120), RxApp.MainThreadScheduler)
-            .Subscribe(_ => ApplyKugouFilter());
+            .Subscribe(_ => ApplyKugouFilterAndSort());
+        _kugouSortSub = this.WhenAnyValue(x => x.SelectedKugouSortOption)
+            .Subscribe(_ =>
+            {
+                if (!_suppressKugouSortApply)
+                    ApplyKugouFilterAndSort();
+            });
         _selectedSyncedPlaylistSub = this.WhenAnyValue(x => x.SelectedSyncedPlaylist)
             .Subscribe(_ => ApplyLibraryPlaylistFilter());
 
@@ -629,9 +647,8 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
                 track.RefreshLocalization();
             foreach (var track in Favorites)
                 track.RefreshLocalization();
-            // OnlineTrack 无 INPC：搜索结果与酷狗曲目列表按新语言重绑（语言切换是低频操作）
+            // OnlineTrack 无 INPC：搜索结果按新语言重绑（酷狗曲目列表由下方 ApplyKugouFilterAndSort 重建）
             RebindOnlineTracks(SearchResults);
-            RebindOnlineTracks(FilteredKugouPlaylistTracks);
             // 搜索进行中保留"搜索中..."文案，结束后由 finally 按新语言复位
             if (!IsSearching)
                 SearchButtonText = AppLanguage.T("搜索", "Search");
@@ -651,6 +668,8 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
             foreach (var episode in _allPodcastEpisodes)
                 episode.RefreshLocalization();
             PopulateRadioCategories();
+            RebuildKugouSortOptions();
+            ApplyKugouFilterAndSort();
             RebuildFavoriteSortOptions();
             ApplyFavoriteFilterAndSort();
         };
@@ -1257,7 +1276,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
             KugouPlaylistTracks.Clear();
             foreach (var track in tracks)
                 KugouPlaylistTracks.Add(track);
-            ApplyKugouFilter();
+            ApplyKugouFilterAndSort();
             RefreshKugouImportedCount();
             HasKugouPlaylistTracks = KugouPlaylistTracks.Count > 0;
             var unavailable = Math.Max(0, playlist.TrackCount - KugouPlaylistTracks.Count);
@@ -1398,14 +1417,14 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
         }
     }
 
-    private void StartKugouPlayback(int startIndex, bool shuffle)
+    private void StartKugouPlayback(IReadOnlyList<OnlineTrack> orderedTracks, int startIndex, bool shuffle)
     {
         var playlist = SelectedKugouPlaylist;
-        if (playlist == null || KugouPlaylistTracks.Count == 0) return;
+        if (playlist == null || orderedTracks.Count == 0) return;
 
-        var tracks = KugouPlaylistTracks.Select(track => track.ToTrack(string.Empty)).ToList();
+        var tracks = orderedTracks.Select(track => track.ToTrack(string.Empty)).ToList();
         _audioService.StartPlaybackContext(tracks, startIndex, shuffle, $"酷狗 · {playlist.Name}");
-        var current = shuffle ? null : KugouPlaylistTracks[Math.Clamp(startIndex, 0, KugouPlaylistTracks.Count - 1)];
+        var current = shuffle ? null : orderedTracks[Math.Clamp(startIndex, 0, orderedTracks.Count - 1)];
         var continueShuffled = !shuffle && _audioService.IsShuffled;
         SetKugouStatus(() => shuffle
             ? AppLanguage.T($"正在随机播放《{playlist.Name}》。", $"Shuffling \"{playlist.Name}\".")
@@ -1580,16 +1599,51 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
     internal static string FormatTrackInfo(string title, string? artist)
         => string.IsNullOrWhiteSpace(artist) ? title : $"{title} - {artist}";
 
-    private void ApplyKugouFilter()
+    private void RebuildKugouSortOptions()
     {
-        var keyword = KugouFilterText.Trim();
+        var currentKind = SelectedKugouSortOption?.Kind ?? KugouSortKind.DefaultOrder;
+        _suppressKugouSortApply = true;
+        try
+        {
+            KugouSortOptions.Clear();
+            KugouSortOptions.Add(new KugouSortOption(KugouSortKind.DefaultOrder, AppLanguage.T("默认顺序", "Default Order")));
+            KugouSortOptions.Add(new KugouSortOption(KugouSortKind.ReverseOrder, AppLanguage.T("倒序", "Reverse Order")));
+            KugouSortOptions.Add(new KugouSortOption(KugouSortKind.TitleAsc, AppLanguage.T("歌曲名 (A-Z)", "Title (A-Z)")));
+            KugouSortOptions.Add(new KugouSortOption(KugouSortKind.ArtistAsc, AppLanguage.T("歌手名 (A-Z)", "Artist (A-Z)")));
+
+            SelectedKugouSortOption = KugouSortOptions.FirstOrDefault(o => o.Kind == currentKind)
+                                      ?? KugouSortOptions[0];
+        }
+        finally
+        {
+            _suppressKugouSortApply = false;
+        }
+    }
+
+    private List<OnlineTrack> GetOrderedKugouPlaylistTracks()
+    {
+        var sortKind = SelectedKugouSortOption?.Kind ?? KugouSortKind.DefaultOrder;
+        IEnumerable<OnlineTrack> ordered = sortKind switch
+        {
+            KugouSortKind.ReverseOrder => KugouPlaylistTracks.Reverse(),
+            KugouSortKind.TitleAsc => KugouPlaylistTracks.OrderBy(t => t.Title, StringComparer.CurrentCultureIgnoreCase),
+            KugouSortKind.ArtistAsc => KugouPlaylistTracks.OrderBy(t => t.DisplayArtist, StringComparer.CurrentCultureIgnoreCase),
+            _ => KugouPlaylistTracks
+        };
+        return ordered.ToList();
+    }
+
+    public void ApplyKugouFilterAndSort()
+    {
+        var keyword = (KugouFilterText ?? string.Empty).Trim();
+        var ordered = GetOrderedKugouPlaylistTracks();
         FilteredKugouPlaylistTracks.Clear();
-        foreach (var track in KugouPlaylistTracks)
+        foreach (var track in ordered)
         {
             if (keyword.Length == 0 ||
-                track.Title.Contains(keyword, StringComparison.OrdinalIgnoreCase) ||
-                track.Artist.Contains(keyword, StringComparison.OrdinalIgnoreCase) ||
-                track.Album.Contains(keyword, StringComparison.OrdinalIgnoreCase))
+                (!string.IsNullOrEmpty(track.Title) && track.Title.Contains(keyword, StringComparison.OrdinalIgnoreCase)) ||
+                (!string.IsNullOrEmpty(track.Artist) && track.Artist.Contains(keyword, StringComparison.OrdinalIgnoreCase)) ||
+                (!string.IsNullOrEmpty(track.Album) && track.Album.Contains(keyword, StringComparison.OrdinalIgnoreCase)))
                 FilteredKugouPlaylistTracks.Add(track);
         }
     }
@@ -1986,6 +2040,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
         _nowPlayingSub.Dispose();
         _selectedKugouPlaylistSub.Dispose();
         _kugouFilterSub.Dispose();
+        _kugouSortSub?.Dispose();
         _selectedSyncedPlaylistSub.Dispose();
         _searchTextSub.Dispose();
         _favoriteFilterSub?.Dispose();
@@ -3166,6 +3221,26 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
             _ = LoadRadioStationsByCategoryAsync("favorites");
         }
     }
+}
+
+public enum KugouSortKind
+{
+    DefaultOrder,
+    ReverseOrder,
+    TitleAsc,
+    ArtistAsc
+}
+
+public sealed class KugouSortOption
+{
+    public KugouSortKind Kind { get; }
+    public string DisplayName { get; }
+    public KugouSortOption(KugouSortKind kind, string displayName)
+    {
+        Kind = kind;
+        DisplayName = displayName;
+    }
+    public override string ToString() => DisplayName;
 }
 
 public enum FavoriteSortKind

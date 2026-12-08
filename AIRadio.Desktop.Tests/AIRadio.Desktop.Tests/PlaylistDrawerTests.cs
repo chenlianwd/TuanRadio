@@ -483,4 +483,57 @@ public class PlaylistDrawerTests
         // 空行集合（虚拟化未实现任何行）：回落末尾
         Assert.Equal(2, PlaylistDrawer.ComputeDropInsertIndex(Array.Empty<(int, double, double)>(), y: 5, fallbackIndex: 2));
     }
+
+    [AvaloniaFact]
+    public void KugouTab_SortComboBox_WiredAndUpdatesSelectedOption()
+    {
+        var originalScheduler = RxApp.MainThreadScheduler;
+        RxApp.MainThreadScheduler = CurrentThreadScheduler.Instance;
+        var vm = ChatAreaMicButtonTests.CreateViewModel(out _);
+        Window? window = null;
+        var theme = new FluentTheme();
+        var app = Avalonia.Application.Current!;
+        app.Styles.Add(theme);
+        try
+        {
+            window = new MainWindow { DataContext = vm };
+            window.Show();
+            vm.IsLibraryOpen = true;
+            vm.PlaylistVM.TabIndex = 4; // 酷狗歌单页
+            Dispatcher.UIThread.RunJobs();
+
+            var drawer = window.FindDescendantOfType<PlaylistDrawer>()
+                ?? throw new InvalidOperationException("PlaylistDrawer not found");
+            var sortCombo = drawer.FindControl<ComboBox>("KugouSortComboBox")
+                ?? throw new InvalidOperationException("KugouSortComboBox not found");
+
+            Assert.True(sortCombo.IsEffectivelyVisible);
+            Assert.Same(vm.PlaylistVM.KugouSortOptions, sortCombo.ItemsSource);
+            Assert.Equal(4, vm.PlaylistVM.KugouSortOptions.Count);
+            Assert.Equal(ViewModels.KugouSortKind.DefaultOrder,
+                Assert.IsType<ViewModels.KugouSortOption>(sortCombo.SelectedItem).Kind);
+
+            var reverseOption = vm.PlaylistVM.KugouSortOptions.First(o => o.Kind == ViewModels.KugouSortKind.ReverseOrder);
+            sortCombo.SelectedItem = reverseOption;
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.Equal(ViewModels.KugouSortKind.ReverseOrder, vm.PlaylistVM.SelectedKugouSortOption?.Kind);
+
+            // 下拉框绑定态下切换语言：选中项文案切为英文且保持倒序，不退回 null 或默认顺序
+            AppLanguage.Apply("en");
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(ViewModels.KugouSortKind.ReverseOrder, vm.PlaylistVM.SelectedKugouSortOption?.Kind);
+            var rebound = Assert.IsType<ViewModels.KugouSortOption>(sortCombo.SelectedItem);
+            Assert.Equal(ViewModels.KugouSortKind.ReverseOrder, rebound.Kind);
+            Assert.Equal("Reverse Order", rebound.DisplayName);
+        }
+        finally
+        {
+            AppLanguage.Apply("zh");
+            window?.Close();
+            app.Styles.Remove(theme);
+            vm.Dispose();
+            RxApp.MainThreadScheduler = originalScheduler;
+        }
+    }
 }
