@@ -42,6 +42,8 @@ public class AccentPaletteTests
     [InlineData("amber", AccentPalettes.AmberId)]
     [InlineData("synthwave", AccentPalettes.SynthwaveId)]
     [InlineData("ice", AccentPalettes.IceId)]
+    [InlineData("winter", AccentPalettes.WinterId)]
+    [InlineData("WINTER", AccentPalettes.MintId)]
     public void Normalize_FallsBackToMint_ForUnknownValues(string? input, string expected)
         => Assert.Equal(expected, AccentPalettes.Normalize(input));
 
@@ -101,7 +103,7 @@ public class AccentPaletteTests
     {
         var baseKeys = VariantKeys(LoadBaseColors(), ThemeVariant.Dark);
 
-        foreach (var id in new[] { AccentPalettes.AmberId, AccentPalettes.SynthwaveId, AccentPalettes.IceId })
+        foreach (var id in AccentPalettes.AllIds.Where(id => id != AccentPalettes.MintId))
         {
             var palette = AccentPalettes.LoadPalette(id);
             Assert.True(palette.ThemeDictionaries.ContainsKey(ThemeVariant.Dark), $"{id} 缺 Dark 变体");
@@ -281,11 +283,13 @@ public class AccentPaletteTests
         try
         {
             using var vm = new SettingsViewModel(mockLlm.Object, mockStorage.Object, settingsFile);
-            Assert.Equal(new[] { "mint", "amber", "synthwave", "ice" }, vm.AccentPaletteOptions.Select(o => o.Id));
+            Assert.Equal(new[] { "mint", "amber", "synthwave", "ice", "winter" }, vm.AccentPaletteOptions.Select(o => o.Id));
             Assert.Equal("薄荷绿", vm.AccentPaletteOptions[0].DisplayName);
+            Assert.Equal("冬日圣诞", vm.AccentPaletteOptions[4].DisplayName);
 
             AppLanguage.Apply("en");
             Assert.Equal("Ice Blue", vm.AccentPaletteOptions[3].DisplayName);
+            Assert.Equal("Winter Christmas", vm.AccentPaletteOptions[4].DisplayName);
         }
         finally
         {

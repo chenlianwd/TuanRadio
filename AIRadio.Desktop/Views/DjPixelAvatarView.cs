@@ -56,6 +56,10 @@ public sealed class DjPixelAvatarView : Control
     public static readonly StyledProperty<bool?> PixelateCustomImageProperty =
         AvaloniaProperty.Register<DjPixelAvatarView, bool?>(nameof(PixelateCustomImage));
 
+    /// <summary>可选：是否叠加冬日圣诞迷你像素帽（null 时自动跟随当前主题特性）。</summary>
+    public static readonly StyledProperty<bool?> ShowFestiveHatProperty =
+        AvaloniaProperty.Register<DjPixelAvatarView, bool?>(nameof(ShowFestiveHat));
+
     private sealed class PixelCharacterSpec
     {
         public required string[] BaseRows { get; init; }
@@ -73,9 +77,16 @@ public sealed class DjPixelAvatarView : Control
     private static readonly Dictionary<BitmapCacheKey, Bitmap?> BitmapCache = new();
     private static readonly Queue<BitmapCacheKey> BitmapCacheOrder = new();
 
+    private static readonly ImmutableSolidColorBrush SantaHatRedBrush = new(Color.Parse("#FFD93848"));
+    private static readonly ImmutableSolidColorBrush SantaHatHighlightBrush = new(Color.Parse("#FFFF6B73"));
+    private static readonly ImmutableSolidColorBrush SantaHatShadowBrush = new(Color.Parse("#FFA61F2E"));
+    private static readonly ImmutableSolidColorBrush SantaHatTrimBrush = new(Color.Parse("#FFFFF9F2"));
+    private static readonly ImmutableSolidColorBrush SantaHatTrimShadowBrush = new(Color.Parse("#FFE0D6D0"));
+
     // 复用实例渲染缓冲，避免 30fps 口型说话期间每帧重复分配 16×16 矩阵
     private readonly char[,] _renderBuffer = new char[GridSize, GridSize];
     private bool _subscribedRegistry;
+    private bool _subscribedPalette;
 
     static DjPixelAvatarView()
     {
@@ -88,7 +99,8 @@ public sealed class DjPixelAvatarView : Control
             CustomImagePathProperty,
             SpeakingImagePathProperty,
             BlinkImagePathProperty,
-            PixelateCustomImageProperty);
+            PixelateCustomImageProperty,
+            ShowFestiveHatProperty);
     }
 
     public DjPixelAvatarView()
@@ -150,6 +162,15 @@ public sealed class DjPixelAvatarView : Control
         set => SetValue(PixelateCustomImageProperty, value);
     }
 
+    public bool? ShowFestiveHat
+    {
+        get => GetValue(ShowFestiveHatProperty);
+        set => SetValue(ShowFestiveHatProperty, value);
+    }
+
+    internal bool ResolveShowFestiveHat()
+        => ShowFestiveHat ?? AccentPalettes.CurrentProfile.HasChristmasDecor;
+
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnAttachedToVisualTree(e);
@@ -157,6 +178,11 @@ public sealed class DjPixelAvatarView : Control
         {
             CustomCharacterVisualRegistry.Changed += OnCustomVisualRegistryChanged;
             _subscribedRegistry = true;
+        }
+        if (!_subscribedPalette)
+        {
+            AccentPalettes.Changed += OnAccentPaletteChanged;
+            _subscribedPalette = true;
         }
     }
 
@@ -168,7 +194,14 @@ public sealed class DjPixelAvatarView : Control
             CustomCharacterVisualRegistry.Changed -= OnCustomVisualRegistryChanged;
             _subscribedRegistry = false;
         }
+        if (_subscribedPalette)
+        {
+            AccentPalettes.Changed -= OnAccentPaletteChanged;
+            _subscribedPalette = false;
+        }
     }
+
+    private void OnAccentPaletteChanged(string _) => OnCustomVisualRegistryChanged();
 
     private void OnCustomVisualRegistryChanged()
     {
@@ -597,6 +630,53 @@ public sealed class DjPixelAvatarView : Control
                 var pw = offsetX + x * cell - px;
                 context.DrawRectangle(brush, null, new Rect(px, py, pw, ph));
             }
+        }
+
+        // 冬日圣诞主题迷你像素圣诞帽非破坏式叠绘（不改 6 套基础网格契约，兜底麦克风与自定义头像不戴）
+        if (!spec.IsFallbackMic && ResolveShowFestiveHat())
+            RenderFestiveHatOverlay(context, offsetX, offsetY, cell, IsSpeaking && MouthOpenLevel >= 2);
+    }
+
+    private static void RenderFestiveHatOverlay(
+        DrawingContext context,
+        double offsetX,
+        double offsetY,
+        double cell,
+        bool bouncePom)
+    {
+        void DrawRun(int row, int xStart, int xEndExclusive, ImmutableSolidColorBrush brush)
+        {
+            var px = offsetX + xStart * cell;
+            var py = offsetY + row * cell;
+            var pw = offsetX + xEndExclusive * cell - px;
+            var ph = offsetY + (row + 1) * cell - py;
+            context.DrawRectangle(brush, null, new Rect(px, py, pw, ph));
+        }
+
+        // 帽顶（y=0）：向右轻歪，留出双侧耳机
+        DrawRun(0, 6, 7, SantaHatHighlightBrush);
+        DrawRun(0, 7, 10, SantaHatRedBrush);
+        DrawRun(0, 10, 11, SantaHatShadowBrush);
+
+        // 帽身（y=1）
+        DrawRun(1, 5, 6, SantaHatHighlightBrush);
+        DrawRun(1, 6, 10, SantaHatRedBrush);
+        DrawRun(1, 10, 11, SantaHatShadowBrush);
+
+        // 白色毛绒帽檐（y=2）
+        DrawRun(2, 4, 10, SantaHatTrimBrush);
+        DrawRun(2, 10, 11, SantaHatTrimShadowBrush);
+
+        // 右侧垂落毛球：说话张嘴档位 >= 2 时上抬 1 格轻晃
+        if (bouncePom)
+        {
+            DrawRun(0, 11, 13, SantaHatTrimBrush);
+            DrawRun(1, 11, 12, SantaHatTrimShadowBrush);
+        }
+        else
+        {
+            DrawRun(1, 11, 13, SantaHatTrimBrush);
+            DrawRun(2, 11, 12, SantaHatTrimShadowBrush);
         }
     }
 

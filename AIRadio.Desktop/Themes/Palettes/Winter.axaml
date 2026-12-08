@@ -1,0 +1,86 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!-- 冬日圣诞（冷杉深夜 + 暖炉香槟金 + 冬青浆果红点缀 / 浅色雪霁白 + 深松针绿 + 蔓越莓红）：
+         叠加层只声明与基座（Themes/Colors.axaml）不同的键，Dark/Light 键集严格一致，
+         键名沿用薄荷绿时期的字面值命名（C_FF56F5C4 为主强调色、C_FFA783FF 为副色），
+         经 Services/AccentPalettes 重映射；对比度由 AccentPaletteTests 程序化门禁。 -->
+    <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Dark">
+            <!-- 底色 tint：冷杉松针黑绿 -->
+            <Color x:Key="WindowBg">#FF070C0A</Color>
+            <Color x:Key="SurfaceRoot">#FF040705</Color>
+            <Color x:Key="SurfaceTitleBar">#FF060A08</Color>
+            <Color x:Key="SurfaceShell">#F0101B16</Color>
+            <Color x:Key="SurfaceHeader">#CC17261F</Color>
+            <Color x:Key="SurfaceFooter">#F014211B</Color>
+            <Color x:Key="BorderShell">#33486657</Color>
+            <Color x:Key="StarColor">#FFF2F8FF</Color>
+            <Color x:Key="C_FF262632">#FF1F3027</Color>
+            <Color x:Key="C_11121620">#11131E18</Color>
+            <Color x:Key="C_24212632">#241D2D25</Color>
+            <Color x:Key="C_33262835">#3324362D</Color>
+            <Color x:Key="C_E91B1B2A">#E91C2B23</Color>
+            <Color x:Key="C_E9161623">#E918261F</Color>
+            <Color x:Key="C_CC202126">#CC192720</Color>
+            <Color x:Key="C_FC0E0E15">#FC0E1713</Color>
+            <Color x:Key="C_F008080D">#F0070E0B</Color>
+            <Color x:Key="C_EE050507">#EE060B09</Color>
+            <!-- 强调色家族：暖炉香槟金 -->
+            <Color x:Key="AccentGreen">#FFF5CE7E</Color>
+            <Color x:Key="C_FF56F5C4">#FFF5CE7E</Color>
+            <Color x:Key="C_3356F5C4">#33F5CE7E</Color>
+            <Color x:Key="C_6656F5C4">#66F5CE7E</Color>
+            <Color x:Key="C_2221ED76">#22F5CE7E</Color>
+            <Color x:Key="C_FFB9FFE8">#FFFFE8B8</Color>
+            <Color x:Key="StatePlayingColor">#FFF5CE7E</Color>
+            <Color x:Key="StateSpeakingColor">#FFFFE8B8</Color>
+            <Color x:Key="StateCuratingColor">#FF7CE3B5</Color>
+            <!-- 副色族（频谱副色/聊天发送者名/冬日收藏红心）：冬青浆果红 -->
+            <Color x:Key="C_FFA783FF">#FFFF8A8F</Color>
+            <Color x:Key="C_66A783FF">#66FF8A8F</Color>
+            <Color x:Key="C_FFE4D9FF">#FFFFD4D6</Color>
+            <!-- 复古电台视觉语义色 -->
+            <Color x:Key="StudioOnAirColor">#FFFF6369</Color>
+            <Color x:Key="VfdPeakColor">#FFFF6E73</Color>
+            <Color x:Key="StageGlassHighlightColor">#0CF2FAFF</Color>
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="Light">
+            <!-- 底色 tint：冬日雪霁霜白 -->
+            <Color x:Key="WindowBg">#FFEEF4F1</Color>
+            <Color x:Key="SurfaceRoot">#FFF5F9F7</Color>
+            <Color x:Key="SurfaceTitleBar">#FFE4EEE8</Color>
+            <Color x:Key="SurfaceShell">#FFFCFFFD</Color>
+            <Color x:Key="SurfaceHeader">#FFECF4EF</Color>
+            <Color x:Key="SurfaceFooter">#FFECF3EF</Color>
+            <Color x:Key="BorderShell">#FFBDD0C5</Color>
+            <Color x:Key="StarColor">#FF6C8A9E</Color>
+            <Color x:Key="C_FF262632">#FFDCE9E1</Color>
+            <Color x:Key="C_11121620">#FFEBF3EE</Color>
+            <Color x:Key="C_24212632">#FFE2ECE6</Color>
+            <Color x:Key="C_33262835">#FFE6F0EA</Color>
+            <Color x:Key="C_E91B1B2A">#FFE8F1EC</Color>
+            <Color x:Key="C_E9161623">#FFE6EFEA</Color>
+            <Color x:Key="C_CC202126">#FFE7F0EB</Color>
+            <Color x:Key="C_FC0E0E15">#FFFAFDFA</Color>
+            <Color x:Key="C_F008080D">#FFF1F7F4</Color>
+            <Color x:Key="C_EE050507">#FFF8FCFA</Color>
+            <!-- 强调色家族：深冷杉松针绿（雪白底上 ≥4.5:1） -->
+            <Color x:Key="AccentGreen">#FF1B6B46</Color>
+            <Color x:Key="C_FF56F5C4">#FF1B6B46</Color>
+            <Color x:Key="C_3356F5C4">#4D1B6B46</Color>
+            <Color x:Key="C_6656F5C4">#661B6B46</Color>
+            <Color x:Key="C_2221ED76">#241B6B46</Color>
+            <Color x:Key="C_FFB9FFE8">#FF175C3C</Color>
+            <Color x:Key="StatePlayingColor">#FF1B6B46</Color>
+            <Color x:Key="StateSpeakingColor">#FF175C3C</Color>
+            <Color x:Key="StateCuratingColor">#FF8A5A00</Color>
+            <!-- 副色族：蔓越莓红 -->
+            <Color x:Key="C_FFA783FF">#FFB52638</Color>
+            <Color x:Key="C_66A783FF">#66B52638</Color>
+            <Color x:Key="C_FFE4D9FF">#FF961E2E</Color>
+            <!-- 复古电台视觉语义色 -->
+            <Color x:Key="StudioOnAirColor">#FFC41E2A</Color>
+            <Color x:Key="VfdPeakColor">#FFC82A36</Color>
+            <Color x:Key="StageGlassHighlightColor">#16FFFFFF</Color>
+        </ResourceDictionary>
+    </ResourceDictionary.ThemeDictionaries>
+</ResourceDictionary>

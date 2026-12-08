@@ -39,6 +39,10 @@ public partial class ChatArea : UserControl
         MicButton.AddHandler(InputElement.PointerReleasedEvent, OnMicPointerReleased, RoutingStrategies.Bubble, handledEventsToo: true);
         MicButton.AddHandler(InputElement.KeyDownEvent, OnMicKeyDown, RoutingStrategies.Bubble, handledEventsToo: true);
         ChatScrollViewer.AddHandler(Control.ContextRequestedEvent, OnChatContextRequested, RoutingStrategies.Bubble, handledEventsToo: true);
+        // 必须以 handledEventsToo:true 订阅击键事件，才能在 TextBox 内部吞掉普通字符键与 Windows IME 组合键后仍实时触发雪花溅起
+        ChatInputBox.AddHandler(InputElement.KeyDownEvent, OnChatInputSnowKeyDown, RoutingStrategies.Bubble, handledEventsToo: true);
+        // 鼠标点按发送键（Avalonia Button.OnClick 先触发 Click 再执行 Command）同样触发雪雾
+        SendButton.Click += OnSendButtonClicked;
         FillRoomDots();
         DataContextChanged += OnDataContextChanged;
         ActualThemeVariantChanged += (_, _) => RefreshAssistantAccentBars();
@@ -173,7 +177,32 @@ public partial class ChatArea : UserControl
     private void OnChatInputKeyDown(object? sender, KeyEventArgs e)
     {
         if (e.Key == Key.Enter && DataContext is MainWindowViewModel vm)
+        {
+            // 在发送命令清空 InputText 之前触发整条雪线的发送雪雾
+            if (!string.IsNullOrWhiteSpace(vm.ChatVM.InputText) || !string.IsNullOrWhiteSpace(ChatInputBox.Text))
+                InputSnowLine?.TriggerSendBurst();
             vm.ChatVM.SendMessageCommand.Execute(Unit.Default).Subscribe();
+        }
+    }
+
+    private void OnChatInputSnowKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (InputSnowLine is not { IsVisible: true, IsMotionEnabled: true })
+            return;
+        if (!SnowLineOverlay.ShouldTriggerTypingSplash(e.Key, e.KeyModifiers))
+            return;
+        var caretX = SnowLineOverlay.EstimateCaretX(ChatInputBox.Text, ChatInputBox.CaretIndex, ChatInputBox.Bounds.Width);
+        InputSnowLine.TriggerTypingSplash(caretX);
+    }
+
+    private void OnSendButtonClicked(object? sender, RoutedEventArgs e)
+    {
+        if (InputSnowLine is not { IsVisible: true, IsMotionEnabled: true })
+            return;
+        var hasText = !string.IsNullOrWhiteSpace(ChatInputBox.Text)
+            || (DataContext is MainWindowViewModel vm && !string.IsNullOrWhiteSpace(vm.ChatVM.InputText));
+        if (hasText)
+            InputSnowLine.TriggerSendBurst();
     }
 
     private const double MicCancelInflatePx = 16;

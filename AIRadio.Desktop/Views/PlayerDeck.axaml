@@ -90,6 +90,13 @@
         <Style Selector="Button.deck-key:pressed">
             <Setter Property="RenderTransform" Value="translateY(1px)"/>
         </Style>
+        <!-- 收藏点亮心形：基础样式走主题主强调色，冬日圣诞主题覆写为冬青浆果红（避免本地值压死样式类） -->
+        <Style Selector="PathIcon.fav-lit">
+            <Setter Property="Foreground" Value="{DynamicResource C_FF56F5C4}"/>
+        </Style>
+        <Style Selector="Button#FavoriteButton.winter PathIcon.fav-lit">
+            <Setter Property="Foreground" Value="{DynamicResource C_FFA783FF}"/>
+        </Style>
         <!-- 电台切歌等待指示：仅在 .active 时启动旋转动画，空闲时零动画开销 -->
         <Style Selector="Path.next-waiting-spinner.active">
             <Style.Animations>
@@ -218,12 +225,13 @@
                                    IsVisible="{Binding PlayerVM.IsRepeatSingle}"/>
                     </StackPanel>
                 </Button>
-                <Button x:Name="FavoriteButton" Classes="deck-key" Width="34" Height="34" Padding="0" Command="{Binding ToggleCurrentFavoriteCommand}"
+                <Button x:Name="FavoriteButton" Classes="deck-key" Classes.winter="{Binding IsWinterTheme}"
+                        Width="34" Height="34" Padding="0" Command="{Binding ToggleCurrentFavoriteCommand}"
                         ToolTip.Tip="{DynamicResource S_FavCurrent}" AutomationProperties.Name="{DynamicResource S_FavCurrent}">
                     <Grid>
                         <PathIcon Width="17" Height="17" IsVisible="{Binding IsCurrentFavorite, Converter={StaticResource InverseBoolConverter}}"
                                   Data="M20.8,4.6 C18.9,2.9 16,3.1 14.3,5 L12,7.3 L9.7,5 C8,3.1 5.1,2.9 3.2,4.6 C1.1,6.5 1,9.8 3,11.8 L12,21 L21,11.8 C23,9.8 22.9,6.5 20.8,4.6 Z"/>
-                        <PathIcon Width="17" Height="17" Foreground="{DynamicResource C_FF56F5C4}" IsVisible="{Binding IsCurrentFavorite}"
+                        <PathIcon Classes="fav-lit" Width="17" Height="17" IsVisible="{Binding IsCurrentFavorite}"
                                   Data="M20.8,4.6 C18.9,2.9 16,3.1 14.3,5 L12,7.3 L9.7,5 C8,3.1 5.1,2.9 3.2,4.6 C1.1,6.5 1,9.8 3,11.8 L12,21 L21,11.8 C23,9.8 22.9,6.5 20.8,4.6 Z"/>
                     </Grid>
                 </Button>

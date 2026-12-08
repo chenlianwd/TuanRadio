@@ -24,16 +24,63 @@ public partial class ClockStage : UserControl
     private const double LyricsPanelWidthRatio = 0.55;
 
     private IDisposable? _starfieldVisSub;
+    private IDisposable? _compactModeSub;
     private Action<float[]>? _spectrumHandler;
     private SpectrumViewModel? _spectrumSource;
+    private Window? _hostWindow;
 
     public ClockStage()
     {
         InitializeComponent();
         FillClockDots();
         DataContextChanged += OnDataContextChanged;
+        AttachedToVisualTree += OnAttachedToVisualTree;
+        DetachedFromVisualTree += OnDetachedFromVisualTree;
         AddHandler(Gestures.TappedEvent, OnStageTapped, RoutingStrategies.Bubble);
         StageRoot.SizeChanged += OnStageSizeChanged;
+        if (WinterTreeBadge != null)
+            WinterTreeBadge.TreeClicked += () => Starfield?.TriggerSnowGust();
+    }
+
+    private void OnAttachedToVisualTree(object? sender, VisualTreeAttachmentEventArgs e)
+    {
+        AttachHostWindow(TopLevel.GetTopLevel(this) as Window);
+        UpdateAnimationSuspension();
+    }
+
+    private void OnDetachedFromVisualTree(object? sender, VisualTreeAttachmentEventArgs e)
+    {
+        AttachHostWindow(null);
+        UpdateAnimationSuspension();
+    }
+
+    private void AttachHostWindow(Window? window)
+    {
+        if (ReferenceEquals(_hostWindow, window))
+            return;
+        if (_hostWindow != null)
+            _hostWindow.PropertyChanged -= OnHostWindowPropertyChanged;
+        _hostWindow = window;
+        if (_hostWindow != null)
+            _hostWindow.PropertyChanged += OnHostWindowPropertyChanged;
+    }
+
+    private void OnHostWindowPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+    {
+        if (e.Property == Window.IsVisibleProperty || e.Property == Window.WindowStateProperty)
+            UpdateAnimationSuspension();
+    }
+
+    internal void UpdateAnimationSuspension()
+    {
+        var isCompact = DataContext is MainWindowViewModel vm && vm.IsCompactMode;
+        var hostHiddenOrMinimized = _hostWindow != null
+            && (!_hostWindow.IsVisible || _hostWindow.WindowState == WindowState.Minimized);
+        var suspended = isCompact || hostHiddenOrMinimized;
+        if (Starfield != null)
+            Starfield.IsAnimationSuspended = suspended;
+        if (WinterTreeBadge != null)
+            WinterTreeBadge.IsAnimationSuspended = suspended;
     }
 
     private void OnStageSizeChanged(object? sender, SizeChangedEventArgs e)
@@ -54,6 +101,9 @@ public partial class ClockStage : UserControl
     private void OnDataContextChanged(object? sender, EventArgs e)
     {
         _starfieldVisSub?.Dispose();
+        _starfieldVisSub = null;
+        _compactModeSub?.Dispose();
+        _compactModeSub = null;
         if (_spectrumSource != null && _spectrumHandler != null)
             _spectrumSource.SpectrumReceived -= _spectrumHandler;
 
@@ -68,7 +118,10 @@ public partial class ClockStage : UserControl
 
             _starfieldVisSub = vm.SettingsVM.WhenAnyValue(x => x.EnableStarfield)
                 .Subscribe(v => { if (Starfield != null) Starfield.IsVisible = v; });
+            _compactModeSub = vm.WhenAnyValue(x => x.IsCompactMode)
+                .Subscribe(_ => UpdateAnimationSuspension());
         }
+        UpdateAnimationSuspension();
     }
 
     /// <summary>

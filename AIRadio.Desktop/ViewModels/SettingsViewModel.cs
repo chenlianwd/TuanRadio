@@ -1244,6 +1244,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                 AccentPalettes.AmberId => AppLanguage.T("暖琥珀", "Amber"),
                 AccentPalettes.SynthwaveId => AppLanguage.T("蒸汽波紫", "Synthwave"),
                 AccentPalettes.IceId => AppLanguage.T("冰蓝", "Ice Blue"),
+                AccentPalettes.WinterId => AppLanguage.T("冬日圣诞", "Winter Christmas"),
                 _ => AppLanguage.T("薄荷绿", "Mint"),
             },
         }).ToList();

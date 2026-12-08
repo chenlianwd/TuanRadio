@@ -216,8 +216,15 @@
             <!-- 麦克风+SEND 同簇按键组（簇内 4px、与输入框 9px）：等宽 Grid 列下两按钮
                  中心距被列距+按钮内边距放大，观感间隔过开（用户反馈）；收窄为贴内容宽度的紧凑簇 -->
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="9">
-                <TextBox Grid.Column="0" Text="{Binding ChatVM.InputText, Mode=TwoWay}"
-                         Watermark="{DynamicResource S_ChatWatermark}" KeyDown="OnChatInputKeyDown" TabIndex="10"/>
+                <Panel Grid.Column="0" ClipToBounds="False">
+                    <TextBox x:Name="ChatInputBox" Text="{Binding ChatVM.InputText, Mode=TwoWay}"
+                             Watermark="{DynamicResource S_ChatWatermark}" KeyDown="OnChatInputKeyDown" TabIndex="10"/>
+                    <!-- 冬日圣诞主题白色积雪线 + 打字溅雪叠层（贴合输入框圆角顶边，向上延展 28px 零布局占位） -->
+                    <local:SnowLineOverlay x:Name="InputSnowLine"
+                                           VerticalAlignment="Top" Height="32" Margin="0,-28,0,0"
+                                           IsVisible="{Binding IsWinterTheme}"
+                                           IsMotionEnabled="{Binding SettingsVM.EnableStarfield}"/>
+                </Panel>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4">
                     <Button x:Name="MicButton" FontSize="10"
                             Classes.listening="{Binding ChatVM.IsListening}"

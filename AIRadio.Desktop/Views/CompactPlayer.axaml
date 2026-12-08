@@ -37,6 +37,12 @@
         <Style Selector="ToggleButton:checked:pointerover /template/ ContentPresenter#PART_ContentPresenter">
             <Setter Property="Background" Value="{DynamicResource C_6656F5C4}"/>
         </Style>
+        <Style Selector="PathIcon.fav-lit">
+            <Setter Property="Foreground" Value="{DynamicResource C_FF56F5C4}"/>
+        </Style>
+        <Style Selector="Button#CompactFavoriteButton.winter PathIcon.fav-lit">
+            <Setter Property="Foreground" Value="{DynamicResource C_FFA783FF}"/>
+        </Style>
         <Style Selector="Path.next-waiting-spinner.active">
             <Style.Animations>
                 <Animation Duration="0:0:0.9" IterationCount="INFINITE">
@@ -114,12 +120,13 @@
                     </DockPanel>
                 </Panel>
 
-                <Button Grid.Column="2" Width="26" Height="24" Padding="0"
+                <Button x:Name="CompactFavoriteButton" Grid.Column="2" Width="26" Height="24" Padding="0"
+                        Classes.winter="{Binding IsWinterTheme}"
                         Command="{Binding ToggleCurrentFavoriteCommand}" ToolTip.Tip="{DynamicResource S_Favorite}" AutomationProperties.Name="{DynamicResource S_Favorite}">
                     <Grid>
                         <PathIcon Width="14" Height="14" IsVisible="{Binding IsCurrentFavorite, Converter={StaticResource InverseBoolConverter}}"
                                   Data="M20.8,4.6 C18.9,2.9 16,3.1 14.3,5 L12,7.3 L9.7,5 C8,3.1 5.1,2.9 3.2,4.6 C1.1,6.5 1,9.8 3,11.8 L12,21 L21,11.8 C23,9.8 22.9,6.5 20.8,4.6 Z"/>
-                        <PathIcon Width="14" Height="14" Foreground="{DynamicResource C_FF56F5C4}" IsVisible="{Binding IsCurrentFavorite}"
+                        <PathIcon Classes="fav-lit" Width="14" Height="14" IsVisible="{Binding IsCurrentFavorite}"
                                   Data="M20.8,4.6 C18.9,2.9 16,3.1 14.3,5 L12,7.3 L9.7,5 C8,3.1 5.1,2.9 3.2,4.6 C1.1,6.5 1,9.8 3,11.8 L12,21 L21,11.8 C23,9.8 22.9,6.5 20.8,4.6 Z"/>
                     </Grid>
                 </Button>

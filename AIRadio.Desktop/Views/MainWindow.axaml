@@ -220,8 +220,14 @@
                             <Button x:Name="SleepTimerButton" Width="32" Height="30" Padding="0" Background="{DynamicResource C_10000000}"
                                     Classes.active="{Binding IsSleepTimerActive}"
                                     ToolTip.Tip="{Binding SleepTimerTooltip}" AutomationProperties.Name="{DynamicResource S_SleepTimer}">
-                                <Path Width="14" Height="14" Stretch="Uniform"
-                                      Data="M12.3,2 A10,10 0 0,0 10.4,21.8 A10,10 0 0,0 19.9,15 A8,8 0 0,1 12.3,2 Z"/>
+                                <Grid>
+                                    <Path Width="14" Height="14" Stretch="Uniform"
+                                          IsVisible="{Binding !IsWinterTheme, FallbackValue=True}"
+                                          Data="M12.3,2 A10,10 0 0,0 10.4,21.8 A10,10 0 0,0 19.9,15 A8,8 0 0,1 12.3,2 Z"/>
+                                    <Path x:Name="WinterSleepMoonPath" Width="14" Height="14" Stretch="Uniform"
+                                          IsVisible="{Binding IsWinterTheme, FallbackValue=False}"
+                                          Data="M12.3,2 A10,10 0 0,0 10.4,21.8 A10,10 0 0,0 19.9,15 A8,8 0 0,1 12.3,2 Z M17.8,2.8 L18.6,5.4 L21.2,6.2 L18.6,7.0 L17.8,9.6 L17.0,7.0 L14.4,6.2 L17.0,5.4 Z"/>
+                                </Grid>
                                 <Button.Flyout>
                                     <Flyout Placement="BottomEdgeAlignedRight" ShowMode="Standard" FlyoutPresenterClasses="sleep-timer-flyout">
                                         <StackPanel Width="196" Spacing="6">

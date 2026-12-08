@@ -7,7 +7,15 @@
     <Border Background="{DynamicResource SurfaceTitleBar}" PointerPressed="OnTitleBarPointerPressed" DoubleTapped="OnTitleBarDoubleTapped">
         <Grid ColumnDefinitions="Auto,*,Auto" Margin="12,0">
             <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                <Border Width="10" Height="10" CornerRadius="5" Background="{DynamicResource AccentGreen}"/>
+                <Grid Width="12" Height="12" VerticalAlignment="Center">
+                    <!-- 保留 10x10 原圆点（DataContext 为空时默认可见，兼容 AccentPaletteTests 真实视图消费断言） -->
+                    <Border Width="10" Height="10" CornerRadius="5" Background="{DynamicResource AccentGreen}"
+                            IsVisible="{Binding !IsWinterTheme, FallbackValue=True}"/>
+                    <Path x:Name="WinterTitleSnowflake" Width="12" Height="12" Stretch="Uniform"
+                          Stroke="{DynamicResource AccentGreen}" StrokeThickness="1.7" StrokeLineCap="Round" StrokeJoin="Round"
+                          IsVisible="{Binding IsWinterTheme, FallbackValue=False}"
+                          Data="M12,2 L12,22 M9.5,4.5 L12,7 L14.5,4.5 M9.5,19.5 L12,17 L14.5,19.5 M3.3,7 L20.7,17 M4.5,10.2 L7.6,9.5 L6.7,6.3 M19.5,13.8 L16.4,14.5 L17.3,17.7 M20.7,7 L3.3,17 M17.3,6.3 L16.4,9.5 L19.5,10.2 M6.7,17.7 L7.6,14.5 L4.5,13.8"/>
+                </Grid>
                 <TextBlock Text="TuanRadio FM" FontSize="12" FontFamily="Consolas"
                            Foreground="{DynamicResource TitleText}" VerticalAlignment="Center"/>
             </StackPanel>

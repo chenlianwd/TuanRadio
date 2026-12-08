@@ -73,6 +73,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     private readonly EventHandler? _onProviderConfigChanged;
     private readonly IDisposable _showKugouPromptSub;
     private readonly IDisposable _showAiSetupPromptSub;
+    private readonly IDisposable _winterThemeSub;
     private int _kugouLoginPromptShownThisSession;
     private int _autoRadioAdvancing;
     private int _disposed;
@@ -123,6 +124,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     public ReactiveCommand<Unit, Unit> CancelCloseDialogCommand { get; }
     [Reactive] public partial CharacterProfile SelectedCharacter { get; set; }
     [Reactive] public partial bool IsDarkMode { get; set; } = true;
+    /// <summary>冬日圣诞主题态：派生自 SettingsVM.SelectedAccentPalette，驱动飘雪/雪线/微标显隐。</summary>
+    [Reactive] public partial bool IsWinterTheme { get; private set; }
     [Reactive] public partial bool IsCurrentFavorite { get; set; }
     [Reactive] public partial bool IsCompactMode { get; set; }
     [Reactive] public partial bool IsLyricsMode { get; set; }
@@ -872,6 +875,11 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
                 (state, listening) => state == RadioState.Speaking || listening)
             .ObserveOn(RxApp.MainThreadScheduler)
             .Subscribe(live => IsStudioLive = live);
+
+        _winterThemeSub = SettingsVM.WhenAnyValue(x => x.SelectedAccentPalette)
+            .Select(id => AccentPalettes.GetProfile(id).HasChristmasDecor)
+            .DistinctUntilChanged()
+            .Subscribe(isWinter => IsWinterTheme = isWinter);
 
         // 1s 时钟推进（spec §5.5）
         _clockSub = Observable.Interval(TimeSpan.FromSeconds(1))
@@ -2745,6 +2753,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         _speechMixSub?.Dispose();
         _spectrumStyleSub?.Dispose();
         _studioLiveSub?.Dispose();
+        _winterThemeSub?.Dispose();
         AppLanguage.Changed -= _onLanguageChanged;
         _clockSub?.Dispose();
         _weatherCitySub.Dispose();

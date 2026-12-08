@@ -59,6 +59,7 @@
                    Foreground="{DynamicResource C_FF44465C}"
                    TextWrapping="Wrap"/>
         <local:StarfieldView x:Name="Starfield"
+                             IsSnowMode="{Binding IsWinterTheme}"
                              IsHitTestVisible="False"/>
         <Grid x:Name="ClockLayer" ColumnDefinitions="*,Auto,*" Margin="24,10" IsVisible="{Binding !IsLyricsMode}">
             <local:SpectrumView x:Name="ClockSpectrumLeft" Grid.Column="0" DataContext="{Binding SpectrumVM}"
@@ -141,5 +142,15 @@
                            TextTrimming="CharacterEllipsis"/>
             </StackPanel>
         </StackPanel>
+
+        <!-- 冬日圣诞主题左下角极简小圣诞树（与右侧天气镜像对称，落在频谱底缘 25px 留白带内；
+             点击摇落一阵微雪并吞掉事件，绝不误触频谱切样式或中栏切歌词） -->
+        <local:ChristmasTreeBadge x:Name="WinterTreeBadge"
+                                  HorizontalAlignment="Left" VerticalAlignment="Bottom"
+                                  Margin="16,0,0,4"
+                                  IsVisible="{Binding IsWinterTheme}"
+                                  IsMotionEnabled="{Binding SettingsVM.EnableStarfield}"
+                                  ToolTip.Tip="{DynamicResource S_ChristmasTreeTip}"
+                                  AutomationProperties.Name="{DynamicResource S_ChristmasTreeTip}"/>
     </Grid>
 </UserControl>

@@ -878,6 +878,7 @@
                                                                          SpeakingImagePath="{Binding CustomAvatarSpeakingPath}"
                                                                          BlinkImagePath="{Binding CustomAvatarBlinkPath}"
                                                                          PixelateCustomImage="{Binding CustomAvatarPixelate}"
+                                                                         ShowFestiveHat="False"
                                                                          MouthOpenLevel="{Binding PreviewAvatarMouthLevel}"
                                                                          IsBlinking="{Binding PreviewAvatarIsBlinking}"
                                                                          IsSpeaking="{Binding PreviewAvatarIsSpeaking}"/>

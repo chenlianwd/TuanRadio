@@ -9,6 +9,17 @@ using Avalonia.Themes.Fluent;
 
 namespace AIRadio.Desktop.Services;
 
+public enum AccentBackdropMode
+{
+    Starfield,
+    Snowfall,
+}
+
+public readonly record struct AccentThemeProfile(
+    string Id,
+    AccentBackdropMode BackdropMode,
+    bool HasChristmasDecor);
+
 /// <summary>
 /// 配色主题（accent palette）运行时切换。薄荷绿是基座（Themes/Colors.axaml 本体），
 /// 其余主题以叠加字典遮蔽：常驻 ResourceDictionary 挂在 app.Resources.MergedDictionaries
@@ -22,16 +33,41 @@ public static class AccentPalettes
     public const string AmberId = "amber";
     public const string SynthwaveId = "synthwave";
     public const string IceId = "ice";
+    public const string WinterId = "winter";
 
     /// <summary>全部主题 Id（含基座薄荷绿）；设置页选项表顺序即此表顺序。</summary>
-    public static readonly IReadOnlyList<string> AllIds = new[] { MintId, AmberId, SynthwaveId, IceId };
+    public static readonly IReadOnlyList<string> AllIds = new[] { MintId, AmberId, SynthwaveId, IceId, WinterId };
 
     private static readonly Dictionary<string, ResourceDictionary> PaletteCache = new();
     private static ResourceDictionary? _overlay;
+    private static Application? _appliedApp;
+    private static string _currentId = MintId;
+
+    /// <summary>主题成功切换后广播给自绘视觉控件（如像素头像圣诞帽、舞台背景画刷）。</summary>
+    public static event Action<string>? Changed;
+
+    /// <summary>
+    /// 当前 Application 实例生效的主题 Id；若 headless 测试新建了尚未 Apply 过的
+    /// Application 实例，则回落 MintId 防止跨用例静态残留。
+    /// </summary>
+    public static string CurrentId
+        => ReferenceEquals(Application.Current, _appliedApp) ? _currentId : MintId;
+
+    /// <summary>当前生效主题的外观特性描述符。</summary>
+    public static AccentThemeProfile CurrentProfile => GetProfile(CurrentId);
+
+    /// <summary>纯函数查询指定主题 Id 的外观特性（供 VM 派生与单测直驱）。</summary>
+    public static AccentThemeProfile GetProfile(string? id)
+    {
+        var normalized = Normalize(id);
+        return normalized == WinterId
+            ? new AccentThemeProfile(WinterId, AccentBackdropMode.Snowfall, HasChristmasDecor: true)
+            : new AccentThemeProfile(normalized, AccentBackdropMode.Starfield, HasChristmasDecor: false);
+    }
 
     /// <summary>未知/空值一律回落薄荷绿（设置文件手改坏值、旧版本升级场景）。</summary>
     public static string Normalize(string? id)
-        => id is AmberId or SynthwaveId or IceId ? id : MintId;
+        => id is AmberId or SynthwaveId or IceId or WinterId ? id : MintId;
 
     /// <summary>
     /// 切换主题：薄荷绿=清空叠加层回落基座，其余主题=加载 Themes/Palettes/{Name}.axaml
@@ -59,6 +95,9 @@ public static class AccentPalettes
             CopyVariant(palette, ThemeVariant.Light, light);
         }
         SyncFluentAccents(app);
+        _appliedApp = app;
+        _currentId = id;
+        Changed?.Invoke(id);
     }
 
     /// <summary>加载并缓存调色板定义（只读源，Apply 只从中复制条目）。</summary>
@@ -71,6 +110,7 @@ public static class AccentPalettes
             AmberId => "Amber",
             SynthwaveId => "Synthwave",
             IceId => "Ice",
+            WinterId => "Winter",
             _ => throw new InvalidOperationException($"No palette file for id '{id}'"),
         };
         var palette = (ResourceDictionary)AvaloniaXamlLoader.Load(new Uri($"avares://AIRadio/Themes/Palettes/{name}.axaml"));
