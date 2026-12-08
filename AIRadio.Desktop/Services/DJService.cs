@@ -20,6 +20,8 @@ public class DJService : IDJService
     private DJProfile _profile = new();
     private volatile WeatherInfo? _weatherSnapshot;
     private volatile RadioSceneMode _sceneMode = RadioSceneMode.Default;
+    private volatile Func<string?>? _settingsSummaryProvider;
+    private volatile Func<int>? _curatedSetSizeProvider;
     private int _fallbackVariantCounter;
     private string _currentEmotion = "neutral";
     private readonly List<ChatMessage> _chatHistory = new();
@@ -71,6 +73,20 @@ public class DJService : IDJService
     public RadioSceneMode CurrentSceneMode => _sceneMode;
     public void UpdateSceneMode(RadioSceneMode mode) => _sceneMode = mode;
 
+    public void SetTtsEnabled(bool enabled) => _profile.TtsEnabled = enabled;
+
+    public void UpdateVoiceProsody(int edgePitchHz, int edgeRatePct)
+    {
+        _profile.EdgePitchHz = CharacterTtsConfig.ClampEdgePitch(edgePitchHz);
+        _profile.EdgeRatePct = CharacterTtsConfig.ClampEdgeRate(edgeRatePct);
+    }
+
+    public void SetSettingsContextProvider(Func<string?>? summaryProvider, Func<int>? curatedSetSizeProvider = null)
+    {
+        _settingsSummaryProvider = summaryProvider;
+        _curatedSetSizeProvider = curatedSetSizeProvider;
+    }
+
     /// <summary>更新聊天链的电台现场快照：当前在播曲目与会话播放历史（换曲经 TrackChanged 在 UI 线程、
     /// 进入播放态经 StateChanged 在 LibVLC 事件线程推送，_memoryGate 保证双字段一致性；
     /// nowPlaying 传 null 表示电台空闲）。串场提示词的 current/next 由调用方逐次传入，不经此快照。</summary>
@@ -121,16 +137,22 @@ At the END of every response, append exactly ONE emotion tag in square brackets 
 [happy] [sad] [calm] [neutral] [angry] [surprised]
 
 Command rules:
-Append ONE JSON control block after the emotion tag ONLY when the listener explicitly asks to change playback (play a song or artist, curate/queue a set of songs, skip, pause, resume, want a recommendation, or set the mood):
+Append a JSON control block after the emotion tag ONLY when the listener explicitly asks to change playback or adjust supported station settings:
 <cmd>{"action":"play","query":"artist song"}</cmd>
-<cmd>{"action":"play_set","title":"set title","query":"artist or theme","queries":["artist song 1","artist song 2","artist song 3","artist song 4","artist song 5"],"count":5}</cmd>
+<cmd>{"action":"play_set","title":"set title","query":"artist or theme","queries":["artist song 1","artist song 2","artist song 3"],"count":5}</cmd>
 <cmd>{"action":"next"}</cmd>
 <cmd>{"action":"pause"}</cmd>
 <cmd>{"action":"resume"}</cmd>
 <cmd>{"action":"recommend_more"}</cmd>
 <cmd>{"action":"change_mood","mood":"calmer"}</cmd>
-Use "play" for a single song request. Use "play_set" whenever the listener asks to curate, queue, or play multiple songs, a set, or an artist marathon: provide 3-8 specific "artist song" entries in "queries" when you know matching tracks, and include "query" as the artist/theme fallback plus "count".
+<cmd>{"action":"set_pref","changes":[{"key":"setting_key","value":new_value}]}</cmd>
+Use "play" for a single song request. Use "play_set" whenever the listener asks to curate, queue, or play multiple songs, a set, or an artist marathon: unless they ask for a specific count, use the current default curated_set_size from station settings (2-10), provide matching "artist song" entries in "queries", and include "query" as the artist/theme fallback plus "count".
 Never claim you queued multiple songs unless you actually emit "play_set".
+Settings rules ("set_pref", up to 3 items per turn; ONLY when listener explicitly asks to change a setting, NEVER when merely asking what a setting currently is):
+- Instant low-risk keys: volume (0-100 or "+15"/"-15"/"mute"), repeat_mode (radio|list|single|none), is_shuffled (bool), curated_set_size (2-10), podcast_playback_rate (0.75|1.0|1.25|1.5|1.75|2.0), sleep_timer (1-180 minutes|"end_of_track"|"off"), scene_mode (default|focus), favorite_current (bool), tts_enabled (bool), speech_mix_mode (duck|pause), radio_sound_fx_enabled (bool), dj_transition_interval (0=off,1-10), theme_mode (dark|light|system), accent_palette (mint|amber|synthwave|ice|winter), spectrum_style (bars|mirror|wave|particles|vfd|vu|crt), enable_starfield (bool), show_lyrics_in_stage (bool), compact_mode (bool), compact_mode_topmost (bool), compact_show_lyrics (bool), weather_city (city name or "" for auto).
+- Confirm-required keys (tell the listener to click Confirm below before it takes effect): character_id (host id or name), character_edge_prosody ({"rate_pct":-25..25,"pitch_hz":-10..10}), language (zh|en), sleep_timer_close_app (bool), close_action (tray|exit|ask), listener_profile_enabled (bool), music_source_policy (coverage|stability|quality), music_provider_enabled ({"provider":"id","enabled":bool}), open_subsonic_quality (auto|original|data-saver).
+- Forbidden (NEVER emit set_pref; politely direct the listener to Settings): API keys, LLM provider/model/URL, proxy, Ollama runtime, music accounts/cookies, web remote/port/token, clearing playlist/profile, editing host prompt, updates.
+You may emit at most one "set_pref" block AND at most one playback block in the same reply if the listener asks for both.
 The spoken text must not mention the control block.
 For questions, small talk, or anything else, reply conversationally WITHOUT any control block.
 When just chatting, answer what the listener actually asked, keep it short and natural (1-3 sentences), and don't steer the topic back to music or push songs unless they ask for music.
@@ -1322,6 +1344,25 @@ Requirements:
                 : "下面这些是你自己最近在电台里说过的话（串场/开场白，不在聊天记录里）——记得自己说过、别一问三不知，也别原样复读：");
             foreach (var line in ownLines.Skip(Math.Max(0, ownLines.Count - StationContextOwnLineCount)))
                 lines.Add($"- {line}");
+        }
+
+        var settingsSummary = _settingsSummaryProvider?.Invoke();
+        if (!string.IsNullOrWhiteSpace(settingsSummary))
+        {
+            var sanitizedSettings = PromptHygiene.StripControlMarkers(settingsSummary).Trim();
+            if (sanitizedSettings.Length > 0)
+            {
+                lines.Add(isEn
+                    ? $"Current station settings (truth source when asked; default play_set count is curated_set_size): {sanitizedSettings}"
+                    : $"当前电台真实设置（被问起设置时以此为准；未指定首数编排歌单时默认按 curated_set_size 首）：{sanitizedSettings}");
+            }
+        }
+        else if (_curatedSetSizeProvider != null)
+        {
+            var setSize = Math.Clamp(_curatedSetSizeProvider(), 2, 10);
+            lines.Add(isEn
+                ? $"Current default curated_set_size: {setSize} tracks (range 2-10)."
+                : $"当前默认编排歌单首数 curated_set_size：{setSize} 首（范围 2~10 首）。");
         }
 
         var header = isEn

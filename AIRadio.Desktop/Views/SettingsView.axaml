@@ -1273,6 +1273,20 @@
                                       SelectedValueBinding="{Binding Id}"
                                       DisplayMemberBinding="{Binding DisplayName}"
                                       HorizontalAlignment="Stretch"/>
+                            <TextBlock Text="{DynamicResource S_DjTransitionInterval}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="12" Margin="0,6,0,0"/>
+                            <ComboBox x:Name="DjTransitionIntervalCombo"
+                                      SelectedValue="{Binding DjTransitionIntervalId, Mode=TwoWay}"
+                                      ItemsSource="{Binding DjTransitionIntervalOptions}"
+                                      SelectedValueBinding="{Binding Id}"
+                                      DisplayMemberBinding="{Binding DisplayName}"
+                                      HorizontalAlignment="Stretch"/>
+                            <TextBlock Text="{DynamicResource S_CuratedSetSize}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="12" Margin="0,6,0,0"/>
+                            <ComboBox x:Name="CuratedSetSizeCombo"
+                                      SelectedValue="{Binding CuratedSetSizeId, Mode=TwoWay}"
+                                      ItemsSource="{Binding CuratedSetSizeOptions}"
+                                      SelectedValueBinding="{Binding Id}"
+                                      DisplayMemberBinding="{Binding DisplayName}"
+                                      HorizontalAlignment="Stretch"/>
                         </StackPanel>
                     </StackPanel>
 

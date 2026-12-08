@@ -49,6 +49,12 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
     internal Func<IWaveIn>? RecordingDeviceFactory { get; set; }
     // 「未配置」首次撞上闲聊时请求主窗口打开向导（主窗口赋值；会话内只触发一次）
     internal Action? AiSetupRequested { get; set; }
+    // AI DJ 对话式设置控制器（由 MainWindowViewModel 注入；null 时仅解析不执行）
+    internal IDjSettingController? SettingController { get; set; }
+    private int EffectiveDefaultCuratedSetSize => Math.Clamp(
+        SettingController?.CuratedSetSize ?? DefaultCuratedSetSize,
+        MinCuratedSetSize,
+        MaxCuratedSetSize);
     private int _aiSetupPromptShownThisSession;
     // 最短录音时长与有效音量门限（internal 供测试覆盖，默认防误触点击与静音幻觉）
     internal TimeSpan MinRecordingDuration { get; set; } = TimeSpan.FromMilliseconds(300);
@@ -118,6 +124,9 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
     public ReactiveCommand<Unit, Unit> ToggleConversationModeCommand { get; }
     public ReactiveCommand<Unit, Unit> DismissStatusNoticeCommand { get; }
     public ReactiveCommand<Unit, Unit> RestoreStatusNoticeCommand { get; }
+    public ReactiveCommand<ChatSettingActionGroup, Unit> ConfirmSettingGroupCommand { get; }
+    public ReactiveCommand<ChatSettingActionGroup, Unit> CancelSettingGroupCommand { get; }
+    public ReactiveCommand<ChatSettingActionGroup, Unit> RevertSettingGroupCommand { get; }
 
     public ChatViewModel(IDJService djService, IAudioService audioService, IMusicSearchService musicSearchService, ISttService sttService, IRecommendationService? recommendationService = null, IListeningProfileService? listeningProfile = null)
     {
@@ -138,6 +147,21 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
         ToggleConversationModeCommand = ReactiveCommand.Create(ToggleConversationMode);
         DismissStatusNoticeCommand = ReactiveCommand.Create(DismissStatusNotice);
         RestoreStatusNoticeCommand = ReactiveCommand.Create(RestoreStatusNotice);
+        ConfirmSettingGroupCommand = ReactiveCommand.CreateFromTask<ChatSettingActionGroup>(async group =>
+        {
+            if (group != null && SettingController != null)
+                await SettingController.ConfirmGroupAsync(group, _lifetimeCts.Token);
+        });
+        CancelSettingGroupCommand = ReactiveCommand.Create<ChatSettingActionGroup>(group =>
+        {
+            if (group != null)
+                SettingController?.CancelGroup(group);
+        });
+        RevertSettingGroupCommand = ReactiveCommand.CreateFromTask<ChatSettingActionGroup>(async group =>
+        {
+            if (group != null && SettingController != null)
+                await SettingController.RevertGroupAsync(group, _lifetimeCts.Token);
+        });
 
         // Listen for TTS completion to play song AFTER TTS finishes
         _ttsSub = _audioService.TtsStateChanged
@@ -897,7 +921,7 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
                     return;
                 }
 
-                if (TryParseSetRequest(text, out var localSet, out var localSetIsArtist))
+                if (TryParseSetRequest(text, out var localSet, out var localSetIsArtist, EffectiveDefaultCuratedSetSize))
                 {
                     var displayText = FormatLocalSetRequestDisplayText(localSet, localSetIsArtist);
                     await RespondWithCommandAsync(displayText, EncodePlaySetCommand(localSet), "happy");
@@ -935,7 +959,7 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
                     }
                 }
 
-                if (TryParseSetRequest(text, out var fallbackSet, out var fallbackSetIsArtist))
+                if (TryParseSetRequest(text, out var fallbackSet, out var fallbackSetIsArtist, EffectiveDefaultCuratedSetSize))
                 {
                     Log.Warning("LLM chat failed, falling back to local set request: {Query}", fallbackSet.Query);
                     var fallbackText = FormatLocalSetRequestDisplayText(fallbackSet, fallbackSetIsArtist);
@@ -987,17 +1011,30 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
                 return;
             }
 
-            var parsed = ParseDjResponse(response);
+            var defaultSetSize = EffectiveDefaultCuratedSetSize;
+            var parsed = ParseDjResponse(response, defaultSetSize);
             var command = parsed.Command;
+            var hasSettingChanges = parsed.ResolvedSettingChanges.Count > 0;
+
+            // 先于 TTS 决策执行低风险设置变更（中风险封装为待确认卡片不立即改动）：
+            // 确保如 "闭嘴/关语音" 当轮立即静默、"开语音" 当轮立刻开口、主题/音量/定时即说即生效
+            DjSettingExecutionOutcome? settingOutcome = null;
+            if (hasSettingChanges && SettingController != null)
+            {
+                settingOutcome = await SettingController.ProcessRequestsAsync(
+                    parsed.ResolvedSettingChanges,
+                    _lifetimeCts.Token);
+            }
 
             // 虚假承诺自愈：大模型若在台词中答应播放/编排/推歌但漏带 <cmd> 控制块，或对明确“编排一组”诉求只发了单曲 play，
             // 从明确意图自愈补齐/升级为 play_set。双门槛防误触：点歌仅认显式动词命中（bare title 弱命中不自愈），
-            // 泛推荐仅认全句白名单命中，且台词不得含拒绝语义（LLM 已明确说"找不到/无法"时不得推翻其判断强制切歌）
+            // 泛推荐仅认全句白名单命中，且台词不得含拒绝语义（LLM 已明确说"找不到/无法"时不得推翻其判断强制切歌）；
+            // 若本轮模型明确发出了 set_pref 且未发播放指令，不得再以点歌/编排正则劫持（例如“把默认编排首数改成 8 首”）。
             if (!LooksLikeRefusal(parsed.DisplayText))
             {
-                if (string.IsNullOrWhiteSpace(command))
+                if (string.IsNullOrWhiteSpace(command) && !hasSettingChanges)
                 {
-                    if (TryParseSetRequest(text, out var impliedSet, out _))
+                    if (TryParseSetRequest(text, out var impliedSet, out _, EffectiveDefaultCuratedSetSize))
                     {
                         command = EncodePlaySetCommand(impliedSet);
                         Log.Information("Heuristically patched omitted play_set command for user request: {Query}", impliedSet.Query);
@@ -1015,8 +1052,9 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
                         Log.Information("Heuristically patched omitted recommend_more command for user request");
                     }
                 }
-                else if (TryExtractSinglePlayQuery(command, out var singlePlayQuery) &&
-                         TryParseSetRequest(text, out var requestedSet, out _))
+                else if (!string.IsNullOrWhiteSpace(command) &&
+                         TryExtractSinglePlayQuery(command, out var singlePlayQuery) &&
+                         TryParseSetRequest(text, out var requestedSet, out _, EffectiveDefaultCuratedSetSize))
                 {
                     command = EncodePlaySetCommand(UpgradeSinglePlayToSet(singlePlayQuery, requestedSet));
                     Log.Information("Upgraded single play command to play_set for multi-track request: {Query}", requestedSet.Query);
@@ -1034,18 +1072,21 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
                         Role = MessageRole.Assistant,
                         Content = AppLanguage.T(
                             "暂时没找到新的可播放推荐。你可以给我一个风格或歌手关键词，我继续帮你找。",
-                            "No new playable recommendations right now. Give me a genre or artist keyword and I'll keep looking.")
+                            "No new playable recommendations right now. Give me a genre or artist keyword and I'll keep looking."),
+                        AppliedSettings = settingOutcome?.AppliedGroup,
+                        PendingSettings = settingOutcome?.PendingConfirmGroup,
+                        SettingNotices = settingOutcome is { Notices.Count: > 0 } ? settingOutcome.Notices : null
                     });
                     return;
                 }
 
                 _pendingRecommendedTrack = recommended;
                 var displayText = FormatLlmRecommendationDisplayText(parsed.DisplayText, recommended);
-                await RespondWithCommandAsync(displayText, "play_recommended", parsed.Emotion);
+                await RespondWithCommandAsync(displayText, "play_recommended", parsed.Emotion, settingOutcome);
                 return;
             }
 
-            await RespondWithCommandAsync(parsed.DisplayText, command, parsed.Emotion);
+            await RespondWithCommandAsync(parsed.DisplayText, command, parsed.Emotion, settingOutcome);
         }
         catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested)
         {
@@ -1071,12 +1112,19 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
         }
     }
 
-    private async Task RespondWithCommandAsync(string displayText, string? command, string emotion)
+    private async Task RespondWithCommandAsync(
+        string displayText,
+        string? command,
+        string emotion,
+        DjSettingExecutionOutcome? settingOutcome = null)
     {
         AddMessage(new ChatMessage
         {
             Role = MessageRole.Assistant,
-            Content = displayText
+            Content = displayText,
+            AppliedSettings = settingOutcome?.AppliedGroup,
+            PendingSettings = settingOutcome?.PendingConfirmGroup,
+            SettingNotices = settingOutcome is { Notices.Count: > 0 } ? settingOutcome.Notices : null
         });
         DjEmotion = emotion;
         DjVisualCue?.Invoke(MapExpression(DjEmotion), MapMotion(DjEmotion));
@@ -1206,7 +1254,11 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
     }
 
     public static DjResponse ParseDjResponse(string response)
+        => ParseDjResponse(response, DefaultCuratedSetSize);
+
+    public static DjResponse ParseDjResponse(string response, int defaultCuratedSetSize)
     {
+        var clampedDefaultSetSize = Math.Clamp(defaultCuratedSetSize, MinCuratedSetSize, MaxCuratedSetSize);
         var emotion = "neutral";
         var emotionMatch = Regex.Match(response, @"\[(happy|sad|calm|neutral|angry|surprised)\]", RegexOptions.IgnoreCase);
         if (emotionMatch.Success)
@@ -1215,28 +1267,29 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
         var displayText = Regex.Replace(response, @"\[(happy|sad|calm|neutral|angry|surprised)\]", "", RegexOptions.IgnoreCase);
         string? command = null;
 
-        // 系统提示词要求"恰好一个控制块"，但模型偶发违规输出多块：全部移除防后续块
-        // 原样泄漏进气泡。默认首块生效；唯一例外是模型连续输出多条单曲 play 块想表达
-        // “编排一组”时（全部块均为 play:），合并为一条 play_set 保留队列语义。
-        // 控制体按 <cmd>…</cmd> 标记切取而非正则花括号配对（值内含 "</cmd>" 字面量的
-        // 极端形态由 PromptHygiene 元数据消毒前置斩断）。MatchEvaluator 由 Regex.Replace
-        // 同步按序调用，顺序可靠。
-        var parsedCommands = new List<string?>();
+        // 剥离所有 <cmd>...</cmd> 防泄漏进气泡；按「设置控制块 (set_pref)」与「播放控制块」分流，
+        // 允许同轮至多 1 组设置变更（≤3 项）与 1 条播放指令协同生效。
+        // 播放侧保持既有规则：默认首块生效，多条纯 play 合并为 play_set。
+        var parsedPlaybackCommands = new List<string?>();
+        var settingChanges = new List<DjSettingChangeRequest>();
         displayText = Regex.Replace(
             displayText,
             @"<cmd>([\s\S]*?)</cmd>",
             match =>
             {
-                parsedCommands.Add(ParseJsonCommand(match.Groups[1].Value.Trim()));
+                var rawJson = match.Groups[1].Value.Trim();
+                if (TryParseSetPrefJsonCommand(rawJson, settingChanges))
+                    return string.Empty;
+                parsedPlaybackCommands.Add(ParseJsonCommand(rawJson, clampedDefaultSetSize));
                 return string.Empty;
             },
             RegexOptions.IgnoreCase);
-        if (parsedCommands.Count > 0)
+        if (parsedPlaybackCommands.Count > 0)
         {
-            if (parsedCommands.Count >= 2 &&
-                parsedCommands.All(c => c != null && c.StartsWith("play:", StringComparison.Ordinal)))
+            if (parsedPlaybackCommands.Count >= 2 &&
+                parsedPlaybackCommands.All(c => c != null && c.StartsWith("play:", StringComparison.Ordinal)))
             {
-                var mergedQueries = parsedCommands
+                var mergedQueries = parsedPlaybackCommands
                     .Select(c => c!["play:".Length..].Trim())
                     .Where(q => !string.IsNullOrWhiteSpace(q))
                     .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -1244,20 +1297,75 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
                     .ToList();
                 command = mergedQueries.Count >= 2
                     ? EncodePlaySetCommand(new CuratedSetCommand(null, null, mergedQueries, mergedQueries.Count))
-                    : parsedCommands[0];
+                    : parsedPlaybackCommands[0];
             }
             else
             {
-                command = parsedCommands[0];
+                command = parsedPlaybackCommands[0];
             }
         }
         // 旧文本尾标格式（【play:…】/【next】等）已按计划移除：协议只认 JSON 控制块，
         // 系统提示词自始只教学 JSON 格式，遗留解析分支不再保留
 
-        return new DjResponse(displayText.Trim(), command, emotion);
+        return new DjResponse(
+            displayText.Trim(),
+            command,
+            emotion,
+            settingChanges.Count > 0 ? settingChanges : null);
     }
 
-    private static string? ParseJsonCommand(string json)
+    private static bool TryParseSetPrefJsonCommand(string json, List<DjSettingChangeRequest> sink)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+                return false;
+            if (!root.TryGetProperty("action", out var actionEl) || actionEl.ValueKind != JsonValueKind.String)
+                return false;
+
+            var action = actionEl.GetString()?.Trim().ToLowerInvariant();
+            if (action is not ("set_pref" or "set_setting" or "update_setting"))
+                return false;
+
+            if (root.TryGetProperty("changes", out var changesEl) && changesEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in changesEl.EnumerateArray())
+                {
+                    if (sink.Count >= DjSettingController.MaxChangesPerTurn)
+                        break;
+                    if (item.ValueKind != JsonValueKind.Object)
+                        continue;
+                    if (TryGetTrimmedString(item, "key", out var key) &&
+                        item.TryGetProperty("value", out var valEl))
+                    {
+                        sink.Add(new DjSettingChangeRequest(key, valEl.Clone()));
+                    }
+                }
+                return true;
+            }
+
+            // 小模型简写容错：{"action":"set_pref","key":"volume","value":50}
+            if (sink.Count < DjSettingController.MaxChangesPerTurn &&
+                TryGetTrimmedString(root, "key", out var singleKey) &&
+                root.TryGetProperty("value", out var singleVal))
+            {
+                sink.Add(new DjSettingChangeRequest(singleKey, singleVal.Clone()));
+            }
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    private static string? ParseJsonCommand(string json, int defaultCuratedSetSize = DefaultCuratedSetSize)
     {
         try
         {
@@ -1273,7 +1381,7 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
             return action switch
             {
                 "play" when TryGetTrimmedString(root, "query", out var query) => $"play:{query}",
-                "play_set" => ParsePlaySetJsonCommand(root),
+                "play_set" => ParsePlaySetJsonCommand(root, defaultCuratedSetSize),
                 "next" => "next",
                 "pause" => "pause",
                 "resume" => "resume",
@@ -1293,7 +1401,7 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
         }
     }
 
-    private static string? ParsePlaySetJsonCommand(JsonElement root)
+    private static string? ParsePlaySetJsonCommand(JsonElement root, int defaultCuratedSetSize = DefaultCuratedSetSize)
     {
         TryGetTrimmedString(root, "title", out var title);
         var hasQuery = TryGetTrimmedString(root, "query", out var query)
@@ -1349,7 +1457,7 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
 
         var defaultCount = queries.Count >= MinCuratedSetSize
             ? Math.Clamp(queries.Count, MinCuratedSetSize, MaxCuratedSetSize)
-            : DefaultCuratedSetSize;
+            : Math.Clamp(defaultCuratedSetSize, MinCuratedSetSize, MaxCuratedSetSize);
         var count = defaultCount;
         if (root.TryGetProperty("count", out var countEl) &&
             countEl.ValueKind == JsonValueKind.Number &&
@@ -1698,7 +1806,8 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
     internal static bool TryParseSetRequest(
         string text,
         out CuratedSetCommand setCommand,
-        out bool isArtistRequest)
+        out bool isArtistRequest,
+        int defaultCount = DefaultCuratedSetSize)
     {
         setCommand = default!;
         isArtistRequest = false;
@@ -1775,7 +1884,7 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
             Regex.IsMatch(subject, @"^(?:什么|哪些|哪个|哪首|谁|随便|几首|一组)"))
             return false;
 
-        var count = ParseRequestedSetCount(match.Groups["num"].Value);
+        var count = ParseRequestedSetCount(match.Groups["num"].Value, defaultCount);
         setCommand = new CuratedSetCommand(
             Title: subject,
             Query: subject,
@@ -1784,10 +1893,11 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
         return true;
     }
 
-    private static int ParseRequestedSetCount(string? token)
+    private static int ParseRequestedSetCount(string? token, int defaultCount = DefaultCuratedSetSize)
     {
+        var fallback = Math.Clamp(defaultCount, MinCuratedSetSize, MaxCuratedSetSize);
         if (string.IsNullOrWhiteSpace(token))
-            return DefaultCuratedSetSize;
+            return fallback;
 
         var trimmed = token.Trim();
         if (int.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out var numeric))
@@ -1804,7 +1914,7 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
             "八" => 8,
             "九" => 9,
             "十" => 10,
-            _ => DefaultCuratedSetSize
+            _ => fallback
         };
     }
 
@@ -2820,7 +2930,15 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
     }
 }
 
-public sealed record DjResponse(string DisplayText, string? Command, string Emotion);
+public sealed record DjResponse(
+    string DisplayText,
+    string? Command,
+    string Emotion,
+    IReadOnlyList<DjSettingChangeRequest>? SettingChanges = null)
+{
+    public IReadOnlyList<DjSettingChangeRequest> ResolvedSettingChanges =>
+        SettingChanges ?? Array.Empty<DjSettingChangeRequest>();
+}
 
 internal sealed record CuratedSetCommand(
     string? Title,

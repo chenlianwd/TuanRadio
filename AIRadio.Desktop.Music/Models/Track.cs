@@ -374,12 +374,35 @@ public class ChatMessage : System.ComponentModel.INotifyPropertyChanged
         ? TimeText
         : $"{SenderName} · {TimeText}";
 
+    /// <summary>低风险设置变更已执行回执组（纯会话内存态，不序列化、不进入 LLM 对话历史）。</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public ChatSettingActionGroup? AppliedSettings { get; set; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool HasAppliedSettings => AppliedSettings is { Items.Count: > 0 };
+
+    /// <summary>中风险设置变更待确认提案组（纯会话内存态，用户点击确认后才生效）。</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public ChatSettingActionGroup? PendingSettings { get; set; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool HasPendingSettings => PendingSettings is { Items.Count: > 0 };
+
+    /// <summary>单条设置执行/校验失败时的温和提示行（如未找到天气城市）。</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyList<string>? SettingNotices { get; set; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool HasSettingNotices => SettingNotices is { Count: > 0 };
+
     public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
 
     public void RefreshLocalization()
     {
         PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(SenderName)));
         PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(HeaderText)));
+        AppliedSettings?.RefreshLocalization();
+        PendingSettings?.RefreshLocalization();
     }
 }
 

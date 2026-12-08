@@ -251,8 +251,19 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
     private readonly IDisposable _accentPaletteSub;
     private bool _ytdlpCookieNoticeShown;
     private readonly IDisposable _selectedLanguageSub;
+    public const int DefaultCuratedSetSize = 5;
+    public const int MinCuratedSetSize = 2;
+    public const int MaxCuratedSetSize = 10;
+    public const int DefaultDjTransitionInterval = 4;
+    public const int MinDjTransitionInterval = 0;
+    public const int MaxDjTransitionInterval = 10;
+
     private bool _loadingCloseAction;
     private readonly IDisposable _closeActionSub;
+    private bool _loadingCuratedSetSize;
+    private readonly IDisposable _curatedSetSizeSub;
+    private bool _loadingDjTransitionInterval;
+    private readonly IDisposable _djTransitionIntervalSub;
     private bool _loadingWebRemote;
     private readonly IDisposable _webRemoteToggleSub;
     private readonly IDisposable _webRemoteTokenSub;
@@ -376,6 +387,10 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
     /// </summary>
     [Reactive] public partial bool OllamaManagedRuntime { get; set; }
     [Reactive] public partial bool RadioSoundFxEnabled { get; set; } = true;
+    /// <summary>DJ 默认编排歌单首数（2..10，默认 5）：供聊天多曲编排与设置页双向同步。</summary>
+    [Reactive] public partial int CuratedSetSize { get; set; } = DefaultCuratedSetSize;
+    /// <summary>DJ 自动串场频率（0=关闭自动串场，1..10=每 N 首自动串场一次，默认 4）。</summary>
+    [Reactive] public partial int DjTransitionInterval { get; set; } = DefaultDjTransitionInterval;
     [Reactive] public partial bool SleepTimerCloseApp { get; set; }
     [Reactive] public partial float PodcastPlaybackRate { get; set; } = 1.0f;
     [Reactive] public partial string RepeatMode { get; set; } = "radio";
@@ -517,6 +532,28 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
     [Reactive] public partial List<VoiceOption> LlmProviders { get; set; } = new();
 
     [Reactive] public partial List<VoiceOption> SpeechMixModes { get; set; } = new();
+    [Reactive] public partial List<VoiceOption> CuratedSetSizeOptions { get; set; } = new();
+    [Reactive] public partial List<VoiceOption> DjTransitionIntervalOptions { get; set; } = new();
+
+    public string CuratedSetSizeId
+    {
+        get => NormalizeCuratedSetSize(CuratedSetSize).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        set
+        {
+            if (int.TryParse(value, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var parsed))
+                CuratedSetSize = NormalizeCuratedSetSize(parsed);
+        }
+    }
+
+    public string DjTransitionIntervalId
+    {
+        get => NormalizeDjTransitionInterval(DjTransitionInterval).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        set
+        {
+            if (int.TryParse(value, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var parsed))
+                DjTransitionInterval = NormalizeDjTransitionInterval(parsed);
+        }
+    }
 
     [Reactive] public partial List<VoiceOption> SpectrumStyles { get; set; } = new();
 
@@ -893,6 +930,36 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                     RequestUiStateSave();
             });
 
+        _curatedSetSizeSub = this.WhenAnyValue(x => x.CuratedSetSize)
+            .Skip(1)
+            .Subscribe(size =>
+            {
+                var normalized = NormalizeCuratedSetSize(size);
+                if (normalized != size)
+                {
+                    CuratedSetSize = normalized;
+                    return;
+                }
+                this.RaisePropertyChanged(nameof(CuratedSetSizeId));
+                if (!_loadingCuratedSetSize)
+                    RequestUiStateSave();
+            });
+
+        _djTransitionIntervalSub = this.WhenAnyValue(x => x.DjTransitionInterval)
+            .Skip(1)
+            .Subscribe(interval =>
+            {
+                var normalized = NormalizeDjTransitionInterval(interval);
+                if (normalized != interval)
+                {
+                    DjTransitionInterval = normalized;
+                    return;
+                }
+                this.RaisePropertyChanged(nameof(DjTransitionIntervalId));
+                if (!_loadingDjTransitionInterval)
+                    RequestUiStateSave();
+            });
+
         // 语言切换时刷新常驻文案与选项列表显示名（静态事件，Dispose 退订）
         _onLanguageChanged = () =>
         {
@@ -1207,6 +1274,32 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
             new() { Id = "pause", DisplayName = AppLanguage.T("说话时暂停音乐", "Pause music while speaking") },
         };
 
+        CuratedSetSizeOptions = Enumerable.Range(MinCuratedSetSize, MaxCuratedSetSize - MinCuratedSetSize + 1)
+            .Select(n => new VoiceOption
+            {
+                Id = n.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                DisplayName = n == DefaultCuratedSetSize
+                    ? AppLanguage.T($"{n} 首（默认）", $"{n} tracks (default)")
+                    : AppLanguage.T($"{n} 首", $"{n} tracks")
+            })
+            .ToList();
+        this.RaisePropertyChanged(nameof(CuratedSetSizeId));
+
+        DjTransitionIntervalOptions = Enumerable.Range(MinDjTransitionInterval, MaxDjTransitionInterval - MinDjTransitionInterval + 1)
+            .Select(n => new VoiceOption
+            {
+                Id = n.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                DisplayName = n switch
+                {
+                    0 => AppLanguage.T("关闭自动串场（仅聊天/点歌说话）", "Off (speak only in chat/requests)"),
+                    1 => AppLanguage.T("每首都串场", "Every track"),
+                    DefaultDjTransitionInterval => AppLanguage.T($"每 {n} 首串场（默认）", $"Every {n} tracks (default)"),
+                    _ => AppLanguage.T($"每 {n} 首串场", $"Every {n} tracks")
+                }
+            })
+            .ToList();
+        this.RaisePropertyChanged(nameof(DjTransitionIntervalId));
+
         SpectrumStyles = new List<VoiceOption>
         {
             new() { Id = "bars", DisplayName = AppLanguage.T("经典柱状", "Classic bars") },
@@ -1500,6 +1593,26 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
 
                 if (root.TryGetProperty("radio_sound_fx_enabled", out var radioFx))
                     RadioSoundFxEnabled = radioFx.GetBoolean();
+
+                if (root.TryGetProperty("curated_set_size", out var curatedSetEl) &&
+                    curatedSetEl.ValueKind == JsonValueKind.Number &&
+                    curatedSetEl.TryGetInt32(out var parsedSetSize))
+                {
+                    _loadingCuratedSetSize = true;
+                    CuratedSetSize = NormalizeCuratedSetSize(parsedSetSize);
+                    _loadingCuratedSetSize = false;
+                    this.RaisePropertyChanged(nameof(CuratedSetSizeId));
+                }
+
+                if (root.TryGetProperty("dj_transition_interval", out var transitionIntervalEl) &&
+                    transitionIntervalEl.ValueKind == JsonValueKind.Number &&
+                    transitionIntervalEl.TryGetInt32(out var parsedInterval))
+                {
+                    _loadingDjTransitionInterval = true;
+                    DjTransitionInterval = NormalizeDjTransitionInterval(parsedInterval);
+                    _loadingDjTransitionInterval = false;
+                    this.RaisePropertyChanged(nameof(DjTransitionIntervalId));
+                }
 
                 if (root.TryGetProperty("sleep_timer_close_app", out var sleepTimerCloseApp))
                     SleepTimerCloseApp = sleepTimerCloseApp.GetBoolean();
@@ -2930,7 +3043,6 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         => JsonSerializer.Serialize(new
         {
             language = SelectedLanguage,
-            tts = TtsEnabled,
             fallbackToEdge = ExternalTtsFallbackToEdge,
             overrides = _overrides
                 .OrderBy(kv => kv.Key)
@@ -4030,6 +4142,8 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                 ai_setup_prompt_dismissed = AiSetupPromptDismissed,
                 ollama_managed_runtime = managedRuntimeToWrite,
                 radio_sound_fx_enabled = RadioSoundFxEnabled,
+                curated_set_size = NormalizeCuratedSetSize(CuratedSetSize),
+                dj_transition_interval = NormalizeDjTransitionInterval(DjTransitionInterval),
                 sleep_timer_close_app = SleepTimerCloseApp,
                 podcast_playback_rate = AudioService.NormalizePlaybackRate(PodcastPlaybackRate),
                 repeat_mode = AudioService.NormalizeRepeatMode(RepeatMode),
@@ -4298,6 +4412,8 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         _weatherCitySearchSub.Dispose();
         _selectedLanguageSub.Dispose();
         _closeActionSub.Dispose();
+        _curatedSetSizeSub.Dispose();
+        _djTransitionIntervalSub.Dispose();
         _webRemoteToggleSub.Dispose();
         _webRemoteTokenSub.Dispose();
         _listenerProfileToggleSub.Dispose();
@@ -5135,6 +5251,112 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         "crt" => "crt",
         _ => "bars"
     };
+
+    internal static int NormalizeCuratedSetSize(int value)
+        => Math.Clamp(value, MinCuratedSetSize, MaxCuratedSetSize);
+
+    internal static int NormalizeDjTransitionInterval(int value)
+        => Math.Clamp(value, MinDjTransitionInterval, MaxDjTransitionInterval);
+
+    /// <summary>供 DJ 设置控制器异步校验并解析城市名（走既有 IWeatherService 地理编码）。</summary>
+    internal async Task<GeoPlace?> ResolveWeatherCityForDjAsync(string city, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(city))
+            return null;
+        var places = await _weather.SearchPlacesAsync(city.Trim(), cancellationToken);
+        return places is { Count: > 0 } ? places[0] : null;
+    }
+
+    /// <summary>供 DJ 设置控制器应用已确认地点，或还原历史 (city, lat, lon) 快照（清空即恢复 IP 自动定位）。</summary>
+    internal void ApplyWeatherLocationFromDj(string? city, double? latitude, double? longitude)
+    {
+        _ = Interlocked.Increment(ref _weatherRelocalizeEpoch);
+        _suppressedWeatherSearchText = null;
+        var normalizedCity = string.IsNullOrWhiteSpace(city) ? string.Empty : city.Trim();
+        WeatherCity = normalizedCity;
+        _selectedWeatherPlaceName = normalizedCity;
+        WeatherLatitude = normalizedCity.Length == 0 ? null : latitude;
+        WeatherLongitude = normalizedCity.Length == 0 ? null : longitude;
+        WeatherCitySuggestions = Array.Empty<GeoPlace>();
+        WeatherCityNoMatch = false;
+        WeatherCitySearchFailed = false;
+        RequestUiStateSave();
+    }
+
+    /// <summary>供 DJ 设置控制器切换单个音源启停（至少保留 1 个启用源，防搜歌全瘫痪）。</summary>
+    internal async Task<(bool Applied, bool PreviousEnabled, string? ErrorMessage)> SetMusicProviderEnabledFromDjAsync(
+        string providerId,
+        bool enabled)
+    {
+        var option = MusicProviders.FirstOrDefault(p =>
+            string.Equals(p.Id, providerId, StringComparison.OrdinalIgnoreCase));
+        if (option == null)
+        {
+            return (false, false, AppLanguage.T(
+                $"未找到音源「{providerId}」",
+                $"Music source \"{providerId}\" was not found"));
+        }
+
+        var previous = option.Enabled;
+        if (previous == enabled)
+            return (false, previous, null);
+
+        if (!enabled && MusicProviders.Count(p => p.Enabled) <= 1)
+        {
+            return (false, previous, AppLanguage.T(
+                "至少需要保留一个启用的音源，未能关闭最后一个音源。",
+                "At least one music source must remain enabled."));
+        }
+
+        option.Enabled = enabled;
+        await ApplyMusicProviderOptionsAsync();
+        return (true, previous, null);
+    }
+
+    /// <summary>
+    /// 供 DJ 设置控制器调整指定主播的内置 Edge 语速/音调并轻量持久化（不触发 CharacterSettingsChanged 重置对话历史）。
+    /// </summary>
+    internal bool SetVoiceProsodyFromDj(CharacterProfile character, int pitchHz, int ratePct)
+    {
+        if (character == null)
+            return false;
+
+        var clampedPitch = CharacterTtsConfig.ClampEdgePitch(pitchHz);
+        var clampedRate = CharacterTtsConfig.ClampEdgeRate(ratePct);
+
+        if (character.IsCustom)
+        {
+            character.TtsConfig ??= new CharacterTtsConfig
+            {
+                Engine = TtsEngineKinds.Edge,
+                ApiKeySlot = CustomCharacterStore.GetTtsApiKeySlot(character.Id)
+            };
+            character.TtsConfig.EdgePitchHz = clampedPitch;
+            character.TtsConfig.EdgeRatePct = clampedRate;
+            PersistCustomCharacters();
+        }
+        else
+        {
+            if (!_overrides.ContainsKey(character.Id))
+                _overrides[character.Id] = (character.VoiceId, character.PersonalityPrompt);
+            if (clampedPitch != 0 || clampedRate != 0)
+                _voiceProsodyOverrides[character.Id] = (clampedPitch, clampedRate);
+            else
+                _voiceProsodyOverrides.Remove(character.Id);
+        }
+
+        if (SelectedCharacter != null &&
+            string.Equals(SelectedCharacter.Id, character.Id, StringComparison.OrdinalIgnoreCase))
+        {
+            CharacterEdgePitchHz = clampedPitch;
+            CharacterEdgeRatePct = clampedRate;
+        }
+
+        // 对齐签名，避免轻量持久化时触发 CharacterSettingsChanged 进而清空当前 DJ 聊天历史
+        _lastCharacterSignature = BuildCharacterSignature();
+        RequestUiStateSave();
+        return true;
+    }
 
     internal static string NormalizeCloseAction(string? action) => action?.ToLowerInvariant() switch
     {

@@ -15,6 +15,12 @@ public interface IDJService
     /// <summary>更新电台场景模式（如伴眠模式、日常模式），影响串场台词语气、情绪标签与兜底脚本。</summary>
     void UpdateSceneMode(RadioSceneMode mode);
     RadioSceneMode CurrentSceneMode { get; }
+    /// <summary>仅同步语音播报开关而不重置聊天上下文（供设置切换与 DJ 对话式改设置调用）。</summary>
+    void SetTtsEnabled(bool enabled) { }
+    /// <summary>仅同步当前主播内置 Edge 语速/音调微调而不重置聊天上下文。</summary>
+    void UpdateVoiceProsody(int edgePitchHz, int edgeRatePct) { }
+    /// <summary>注册当前电台设置快照提供器（供聊天链注入最新设置状态与默认编排首数，零耦合 VM 层）。</summary>
+    void SetSettingsContextProvider(System.Func<string?>? summaryProvider, System.Func<int>? curatedSetSizeProvider = null) { }
     /// <summary>更新聊天链的电台现场快照：当前在播曲目与会话播放历史（换曲在 UI 线程、进入播放态在
     /// 播放器事件线程推送，服务内加锁保证一致；nowPlaying 传 null 表示电台空闲）。
     /// 聊天凭它接住"这首歌 / X 的版本"类指代。</summary>

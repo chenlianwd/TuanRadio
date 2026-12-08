@@ -54,7 +54,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     private readonly IDisposable? _themeModeSub;
     private readonly IDisposable _compactLyricsSub;
     private readonly IDisposable _radioFxSub;
-    private readonly IDisposable _languageTtsSub;
+    private readonly IDisposable _languageSub;
+    private readonly IDisposable _ttsEnabledSub;
     private readonly IDisposable _speechMixSub;
     private readonly IDisposable _spectrumStyleSub;
     private IDisposable? _studioLiveSub;
@@ -101,6 +102,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     public SpectrumViewModel SpectrumVM { get; }
     public WeatherViewModel WeatherVM { get; }
     public LyricsViewModel LyricsVM { get; }
+    internal IDjSettingController SettingController { get; }
 
     public System.Collections.ObjectModel.ObservableCollection<CharacterProfile> Characters => SettingsVM.Characters;
 
@@ -516,6 +518,19 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         _sleepTimerService = sleepTimerService ?? new SleepTimerService(_audioService);
         _sceneModeService = sceneModeService ?? new SceneModeService(_sleepTimerService);
 
+        SettingController = new DjSettingController(
+            this,
+            SettingsVM,
+            PlayerVM,
+            _audioService,
+            _sleepTimerService,
+            _sceneModeService,
+            _djService);
+        ChatVM.SettingController = SettingController;
+        _djService.SetSettingsContextProvider(
+            () => SettingController.BuildContextSummary(),
+            () => SettingController.CuratedSetSize);
+
         _sceneModeSub = _sceneModeService.ModeChanged
             .ObserveOn(RxApp.MainThreadScheduler)
             .Subscribe(mode =>
@@ -695,9 +710,12 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             SwitchCharacter(target);
         };
         SettingsVM.CharacterSettingsChanged += _characterSettingsHandler;
-        _languageTtsSub = SettingsVM.WhenAnyValue(x => x.SelectedLanguage, x => x.TtsEnabled)
+        _languageSub = SettingsVM.WhenAnyValue(x => x.SelectedLanguage)
             .Skip(1)
             .Subscribe(_ => SwitchCharacter(SelectedCharacter));
+        _ttsEnabledSub = SettingsVM.WhenAnyValue(x => x.TtsEnabled)
+            .Skip(1)
+            .Subscribe(enabled => _djService.SetTtsEnabled(enabled));
         _speechMixSub = SettingsVM.WhenAnyValue(x => x.SpeechMixMode)
             .Subscribe(mode => _audioService.SetSpeechMixMode(mode));
         _spectrumStyleSub = SettingsVM.WhenAnyValue(x => x.SelectedSpectrumStyle)
@@ -1069,6 +1087,49 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         });
         // 收藏不再刷聊天气泡（2026-10-22 用户反馈：模板文案每点必现、非 DJ 台词）——
         // 心形点亮/熄灭（强调绿）即即时反馈，与 NOPE 切歌/SIM 重排这类"结果不可见"的动作不同
+    }
+
+    internal void SetCurrentFavoriteFromDj(bool targetFavorite)
+    {
+        var current = _audioService.CurrentTrack;
+        if (current == null || current.IsPodcastEpisode) return;
+        if (IsCurrentFavorite == targetFavorite) return;
+        ToggleCurrentFavorite();
+    }
+
+    internal void SetTrackFavoriteFromDj(Track track, bool targetFavorite)
+    {
+        if (track == null || track.IsPodcastEpisode) return;
+        if (_audioService.CurrentTrack != null && TrackComparer.IsSameTrack(_audioService.CurrentTrack, track))
+        {
+            SetCurrentFavoriteFromDj(targetFavorite);
+            return;
+        }
+        var matched = PlaylistVM.FindMatchingTrack(track) ?? track;
+        if (matched.IsFavorite == targetFavorite) return;
+        if (targetFavorite && !matched.IsLiveStream && !PlaylistVM.Tracks.Contains(matched))
+            PlaylistVM.AddExternalTrack(matched);
+        PlaylistVM.ToggleFavoriteCommand.Execute(matched).Subscribe();
+    }
+
+    internal void SetLyricsModeFromDj(bool show)
+    {
+        if (IsLyricsMode != show)
+            IsLyricsMode = show;
+        if (SettingsVM.ShowLyricsInStage != show)
+            SettingsVM.ShowLyricsInStage = show;
+        SettingsVM.RequestUiStateSave();
+    }
+
+    internal void SetCompactModeFromDj(bool compact)
+    {
+        if (IsCompactMode != compact)
+            ToggleCompactMode();
+    }
+
+    internal void SwitchCharacterFromDj(CharacterProfile character)
+    {
+        SwitchCharacter(character, persist: true);
     }
 
     private void OpenLibraryTab(int tabIndex)
@@ -2092,9 +2153,13 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         bool isSleepMode = false,
         TimeSpan remainingTime = default,
         TimeSpan targetDuration = default,
-        RadioSceneMode sceneMode = RadioSceneMode.Default)
+        RadioSceneMode sceneMode = RadioSceneMode.Default,
+        int transitionInterval = TransitionSpeechInterval)
     {
         if (sceneMode == RadioSceneMode.Focus)
+            return stationOpening;
+
+        if (transitionInterval <= 0)
             return stationOpening;
 
         if (isSleepMode)
@@ -2107,8 +2172,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
                     return false;
             }
 
-            // 伴眠模式降低开口频次（每 5 首开口一次）
-            const int sleepTransitionInterval = 5;
+            // 伴眠模式至少保持每 5 首一次的克制节奏；若用户调得更安静（如每 8 首），尊重用户偏好
+            var sleepTransitionInterval = Math.Max(5, transitionInterval);
             return stationOpening
                    || (lastSpokenTimeBand is { } band && band != currentTimeBand)
                    || transitionsSinceLastSpeech >= sleepTransitionInterval;
@@ -2116,7 +2181,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
 
         return stationOpening
                || (lastSpokenTimeBand is { } prevBand && prevBand != currentTimeBand)
-               || transitionsSinceLastSpeech >= TransitionSpeechInterval;
+               || transitionsSinceLastSpeech >= transitionInterval;
     }
 
     /// <summary>记录"本次开口"：清零静默计数并以当前时间带刷新跨时段判定基准。</summary>
@@ -2167,7 +2232,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             IsSleepRadioMode,
             _sleepTimerService.RemainingTime,
             _sleepTimerService.TargetDuration,
-            sceneMode: CurrentSceneMode);
+            sceneMode: CurrentSceneMode,
+            transitionInterval: SettingsVM.DjTransitionInterval);
         DJScript? script = speak
             ? await GenerateTrackIntroductionAsync(stationOpening ? null : current, announceTarget, _lifetimeCts.Token)
             : null;
@@ -2233,7 +2299,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             IsSleepRadioMode,
             _sleepTimerService.RemainingTime,
             _sleepTimerService.TargetDuration,
-            sceneMode: CurrentSceneMode);
+            sceneMode: CurrentSceneMode,
+            transitionInterval: SettingsVM.DjTransitionInterval);
         DJScript? script = speak
             ? await GenerateTrackIntroductionAsync(stationOpening ? null : current, next, _lifetimeCts.Token)
             : null;
@@ -2749,7 +2816,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         }
         _compactLyricsSub?.Dispose();
         _radioFxSub?.Dispose();
-        _languageTtsSub?.Dispose();
+        _languageSub?.Dispose();
+        _ttsEnabledSub?.Dispose();
         _speechMixSub?.Dispose();
         _spectrumStyleSub?.Dispose();
         _studioLiveSub?.Dispose();
