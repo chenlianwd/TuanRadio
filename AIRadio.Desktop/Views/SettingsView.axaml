@@ -140,6 +140,30 @@
             <Setter Property="Foreground" Value="{DynamicResource C_FFEDEDF5}"/>
         </Style>
 
+        <!-- API Key 旁的外链快捷入口：透明底强调绿，悬停与按下锁底锁前景色并轻降不透明度 -->
+        <Style Selector="Button.key-page-link">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Foreground" Value="{DynamicResource AccentGreen}"/>
+            <Setter Property="Padding" Value="4,0"/>
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="Cursor" Value="Hand"/>
+        </Style>
+        <Style Selector="Button.key-page-link:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{DynamicResource AccentGreen}"/>
+        </Style>
+        <Style Selector="Button.key-page-link:pressed /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{DynamicResource AccentGreen}"/>
+        </Style>
+        <Style Selector="Button.key-page-link:pointerover">
+            <Setter Property="Opacity" Value="0.82"/>
+        </Style>
+        <Style Selector="Button.key-page-link:pressed">
+            <Setter Property="Opacity" Value="0.72"/>
+        </Style>
+
         <!-- 「免费开启」向导卡片：主按钮强调底，字色随主题成对（深色主题近黑、浅色主题纯白）；
              状态文字失败时切语义错误色 -->
         <Style Selector="Button.ai-setup-primary">
@@ -392,7 +416,8 @@
                                                     Command="{Binding $parent[ItemsControl].((vm:SettingsViewModel)DataContext).ApplyLlmPresetCommand}"
                                                     CommandParameter="{Binding Id}"
                                                     Margin="0,0,6,6"
-                                                    AutomationProperties.Name="{Binding DisplayName}">
+                                                    AutomationProperties.Name="{Binding DisplayName}"
+                                                    ToolTip.Tip="{Binding FreeBadgeTooltip}">
                                                 <!-- 内容是面板时自动化名称会退化成类型名，所以在按钮上显式指定（模型芯片同理） -->
                                                 <StackPanel Orientation="Horizontal" Spacing="6">
                                                     <TextBlock Text="{Binding DisplayName}" VerticalAlignment="Center"/>
@@ -432,7 +457,20 @@
                                           HorizontalAlignment="Stretch"/>
                             </StackPanel>
                             <StackPanel Spacing="4" IsVisible="{Binding LlmNeedsApiKey}">
-                                <TextBlock Text="{DynamicResource S_LlmApiKeyLabel}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="12"/>
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                    <TextBlock Grid.Column="0"
+                                               Text="{DynamicResource S_LlmApiKeyLabel}"
+                                               Foreground="{DynamicResource C_FFB3B3B3}"
+                                               FontSize="12"
+                                               VerticalAlignment="Center"/>
+                                    <Button x:Name="OpenKeyPageButton"
+                                            Grid.Column="1"
+                                            Classes="key-page-link"
+                                            Content="{Binding KeyPageLinkText}"
+                                            Command="{Binding OpenActiveKeyPageCommand}"
+                                            IsVisible="{Binding HasActiveKeyPageUrl}"
+                                            VerticalAlignment="Center"/>
+                                </Grid>
                                 <TextBox Text="{Binding ApiKey, Mode=TwoWay}"
                                          Watermark="{DynamicResource S_ApiKeyWatermark}"
                                          PasswordChar="•"/>

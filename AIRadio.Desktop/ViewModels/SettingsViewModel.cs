@@ -24,6 +24,7 @@ namespace AIRadio.Desktop.ViewModels;
 public sealed class LlmPresetOption : ReactiveObject
 {
     private bool _isSelected;
+    private readonly IReadOnlyList<string>? _freeModelIds;
 
     public string Id { get; }
     public string DisplayName { get; }
@@ -34,6 +35,12 @@ public sealed class LlmPresetOption : ReactiveObject
     public bool HasFreeModel { get; }
     // 服务商芯片标注「含免费」而非「免费」，避免付费/套餐用户误以为整个服务商仅剩免费版
     public string FreeBadgeText => HasFreeModel ? AppLanguage.T("含免费", "Free tier") : string.Empty;
+    /// <summary>悬停提示明确指明具体免费模型名与所在端点，无免费模型时为 null（不弹出空白 ToolTip）。</summary>
+    public string? FreeBadgeTooltip => HasFreeModel && _freeModelIds is { Count: > 0 }
+        ? AppLanguage.T(
+            $"包含免费模型：{string.Join("、", _freeModelIds)}（在通用端点下可选）",
+            $"Includes free model(s): {string.Join(", ", _freeModelIds)} (available under the Standard endpoint)")
+        : null;
 
     public bool IsSelected
     {
@@ -48,7 +55,8 @@ public sealed class LlmPresetOption : ReactiveObject
         string baseUrl,
         string defaultModel,
         bool isSelected = false,
-        bool hasFreeModel = false)
+        bool hasFreeModel = false,
+        IReadOnlyList<string>? freeModelIds = null)
     {
         Id = id;
         DisplayName = displayName;
@@ -56,6 +64,7 @@ public sealed class LlmPresetOption : ReactiveObject
         BaseUrl = baseUrl;
         DefaultModel = defaultModel;
         HasFreeModel = hasFreeModel;
+        _freeModelIds = freeModelIds;
         _isSelected = isSelected;
     }
 }
@@ -329,6 +338,9 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
     [Reactive] public partial bool HasMultiplePresetEndpoints { get; private set; }
     [Reactive] public partial string EndpointHint { get; private set; } = string.Empty;
     [Reactive] public partial bool HasEndpointHint { get; private set; }
+    [Reactive] public partial string ActiveKeyPageUrl { get; private set; } = string.Empty;
+    [Reactive] public partial bool HasActiveKeyPageUrl { get; private set; }
+    [Reactive] public partial string KeyPageLinkText { get; private set; } = string.Empty;
 
     /// <summary>远端/本机拉取到的模型列表（保留兼容既有调用方与单测）。</summary>
     [Reactive] public partial List<string> LocalModels { get; set; } = new();
@@ -526,6 +538,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
     [Reactive] public partial UpdateActionPhase UpdatePhase { get; private set; } = UpdateActionPhase.Check;
 
     public ReactiveCommand<Unit, Unit> TestConnectionCommand { get; }
+    public ReactiveCommand<Unit, Unit> OpenActiveKeyPageCommand { get; }
     public ReactiveCommand<Unit, Unit> UpdateActionCommand { get; }
     // 音色试听：合成走与 DJ 开口同链的风格 Id 映射，播放走真实 TTS 通道（听到即所得）
     public ReactiveCommand<Unit, Unit> PreviewVoiceCommand { get; }
@@ -616,6 +629,11 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         _accounts.KugouCredentialChanged += _onKugouCredentialChanged;
 
         TestConnectionCommand = ReactiveCommand.CreateFromTask(TestConnectionAsync);
+        OpenActiveKeyPageCommand = ReactiveCommand.Create(() =>
+        {
+            if (!string.IsNullOrWhiteSpace(ActiveKeyPageUrl))
+                OpenExternalUrl(ActiveKeyPageUrl);
+        });
         UpdateActionCommand = ReactiveCommand.CreateFromTask(
             ExecuteUpdateActionAsync,
             this.WhenAnyValue(x => x.IsUpdateBusy).Select(busy => !busy));
@@ -1077,6 +1095,15 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         var hint = endpoint?.Hint ?? string.Empty;
         EndpointHint = hint;
         HasEndpointHint = !string.IsNullOrEmpty(hint);
+
+        var keyUrl = endpoint?.KeyPageUrl ?? string.Empty;
+        ActiveKeyPageUrl = keyUrl;
+        HasActiveKeyPageUrl = !string.IsNullOrEmpty(keyUrl);
+        KeyPageLinkText = !HasActiveKeyPageUrl
+            ? string.Empty
+            : endpoint?.FreeModels is { Count: > 0 }
+                ? AppLanguage.T("免费获取 API Key ↗", "Get free API key ↗")
+                : AppLanguage.T("前往获取 API Key ↗", "Get API key ↗");
     }
 
     /// <summary>
@@ -1132,7 +1159,8 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                     firstEndpoint?.BaseUrl ?? string.Empty,
                     firstEndpoint?.Models.FirstOrDefault() ?? string.Empty,
                     isSelected: string.Equals(spec.Id, ActivePresetId, StringComparison.OrdinalIgnoreCase),
-                    hasFreeModel: spec.HasFreeModel);
+                    hasFreeModel: spec.HasFreeModel,
+                    freeModelIds: spec.FreeModelIds);
             }).ToList();
 
             var activeSpec = LlmProviderCatalog.FindPreset(ActivePresetId);

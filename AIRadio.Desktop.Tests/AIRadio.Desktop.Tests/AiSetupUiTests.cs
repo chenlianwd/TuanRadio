@@ -162,19 +162,55 @@ public class AiSetupUiTests
             Assert.Equal(zhipuOption.DisplayName, ChipAutomationName(zhipuChip));
             Assert.Equal(deepseekOption.DisplayName, ChipAutomationName(deepseekChip));
 
-            // 选中智谱通用端点后，具体免费模型芯片本身仍标「免费」，服务商芯片标「含免费」以区分付费入口
+            // 选中智谱通用端点后，两款免费模型芯片均标「免费」，服务商芯片标「含免费」并带免费模型悬停说明
+            Assert.NotNull(zhipuOption.FreeBadgeTooltip);
+            Assert.Contains("glm-4-flash", zhipuOption.FreeBadgeTooltip);
+            Assert.Contains("glm-4.7-flash", zhipuOption.FreeBadgeTooltip);
+            Assert.Null(deepseekOption.FreeBadgeTooltip);
+
+            var openedUrls = new List<string>();
+            vm.SettingsVM.OpenExternalUrl = openedUrls.Add;
             vm.SettingsVM.ApplyLlmPresetCommand.Execute("zhipu").Subscribe();
             Dispatcher.UIThread.RunJobs();
+            Assert.Equal("免费", vm.SettingsVM.QuickModelOptions.Single(m => m.ModelId == "glm-4-flash").FreeBadgeText);
             Assert.Equal("免费", vm.SettingsVM.QuickModelOptions.Single(m => m.ModelId == "glm-4.7-flash").FreeBadgeText);
 
-            // 切换英文后服务商角标同步切为 "Free tier"
+            var openKeyPageBtn = view.FindControl<Button>("OpenKeyPageButton")
+                ?? throw new InvalidOperationException("OpenKeyPageButton not found");
+            Assert.True(openKeyPageBtn.IsVisible);
+            Assert.Contains("免费获取", vm.SettingsVM.KeyPageLinkText);
+            vm.SettingsVM.OpenActiveKeyPageCommand.Execute().Subscribe();
+            Assert.Equal(new[] { AIRadio.Desktop.Services.LlmProviderCatalog.FreeCloudKeyPageUrl }, openedUrls);
+
+            // 切到 Anthropic 兼容端点时，提示文案仍指明免费模型位置且获取 Key 链接切换为通用文案
+            vm.SettingsVM.SelectedEndpointId = "anthropic";
+            Dispatcher.UIThread.RunJobs();
+            Assert.Contains("glm-4-flash", vm.SettingsVM.EndpointHint);
+            Assert.Contains("glm-4.7-flash", vm.SettingsVM.EndpointHint);
+            Assert.True(openKeyPageBtn.IsVisible);
+            Assert.Contains("前往获取", vm.SettingsVM.KeyPageLinkText);
+
+            // 切到 DeepSeek 时（未配置 Key 页快捷入口）链接隐藏
+            vm.SettingsVM.ApplyLlmPresetCommand.Execute("deepseek").Subscribe();
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(openKeyPageBtn.IsVisible);
+
+            // 切回智谱并切换英文后服务商角标、悬停提示与链接文案同步切换
+            vm.SettingsVM.ApplyLlmPresetCommand.Execute("zhipu").Subscribe();
+            vm.SettingsVM.SelectedEndpointId = "openai";
+            Dispatcher.UIThread.RunJobs();
             var originalLang = AIRadio.Desktop.Services.AppLanguage.Current;
             try
             {
                 AIRadio.Desktop.Services.AppLanguage.Apply("en");
                 Dispatcher.UIThread.RunJobs();
-                Assert.Equal("Free tier", vm.SettingsVM.LlmPresets.Single(p => p.Id == "zhipu").FreeBadgeText);
+                var enZhipu = vm.SettingsVM.LlmPresets.Single(p => p.Id == "zhipu");
+                Assert.Equal("Free tier", enZhipu.FreeBadgeText);
+                Assert.Contains("glm-4-flash", enZhipu.FreeBadgeTooltip);
+                Assert.Contains("glm-4.7-flash", enZhipu.FreeBadgeTooltip);
+                Assert.Equal("Free", vm.SettingsVM.QuickModelOptions.Single(m => m.ModelId == "glm-4-flash").FreeBadgeText);
                 Assert.Equal("Free", vm.SettingsVM.QuickModelOptions.Single(m => m.ModelId == "glm-4.7-flash").FreeBadgeText);
+                Assert.Contains("Get free API key", vm.SettingsVM.KeyPageLinkText);
             }
             finally
             {

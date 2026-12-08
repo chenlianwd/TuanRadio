@@ -16,7 +16,8 @@ public sealed record LlmEndpointSpec(
     string? HintEn = null,
     // 必须留在末尾：12 个预设全按位置参数构造，中段插入会整体错位
     IReadOnlyList<string>? FreeModels = null,
-    string? CredentialDomainOverride = null)
+    string? CredentialDomainOverride = null,
+    string? KeyPageUrl = null)
 {
     public string DisplayName => AppLanguage.T(NameZh, NameEn);
 
@@ -25,8 +26,7 @@ public sealed record LlmEndpointSpec(
         : AppLanguage.T(HintZh ?? string.Empty, HintEn ?? string.Empty);
 
     /// <summary>
-    /// 指定模型是否在免费清单内。清单只收官方定价页核实免费的模型；它同时用作请求体
-    /// 注入关思考参数的白名单，所以未经实测确认可关闭思考的模型不得加入。
+    /// 指定模型是否在免费清单内（仅收已核实免费的型号，供界面标注「免费」角标）。
     /// </summary>
     public bool IsFreeModel(string? modelId) =>
         FreeModels is { Count: > 0 } &&
@@ -54,6 +54,12 @@ public sealed record LlmPresetSpec(
     public string DisplayName => AppLanguage.T(NameZh, NameEn);
 
     public bool HasFreeModel => Endpoints.Any(e => e.FreeModels is { Count: > 0 });
+
+    public IReadOnlyList<string> FreeModelIds => Endpoints
+        .Where(e => e.FreeModels is { Count: > 0 })
+        .SelectMany(e => e.FreeModels!)
+        .Distinct(StringComparer.OrdinalIgnoreCase)
+        .ToList();
 }
 
 /// <summary>内置大模型服务商目录、端点匹配与历史配置反推工具。</summary>
@@ -68,23 +74,33 @@ public static class LlmProviderCatalog
     /// </summary>
     public const string FreeCloudPresetId = "zhipu";
     public const string FreeCloudEndpointId = "openai";
-    public const string FreeCloudModelId = "glm-4.7-flash";
     /// <summary>
-    /// 首选免费模型平台过载时，向导改用它验证 Key 是否可用。同样免费，实测当时稳定但慢
-    /// （3.6 至 14 秒），所以只用于验证，不作为保存的型号。
+    /// 云端免费默认模型：实测 glm-4-flash 响应快（0.4~0.6s）且稳定；glm-4.7-flash 白天平台过载（1305）频繁，
+    /// 保留在第二位并同样标注「免费」，供用户按需切换或作向导过载备选。
     /// </summary>
-    public const string FreeCloudFallbackModelId = "glm-4-flash-250414";
+    public const string FreeCloudModelId = "glm-4-flash";
+    /// <summary>智谱 API Keys 管理页；未登录会先跳到登录/注册。</summary>
+    public const string FreeCloudKeyPageUrl = "https://bigmodel.cn/usercenter/proj-mgmt/apikeys";
+    /// <summary>
+    /// 首选免费模型平台过载时，向导改用它验证 Key 是否可用。只用于验证，不作为保存的型号。
+    /// </summary>
+    public const string FreeCloudFallbackModelId = "glm-4.7-flash";
+
+    // 仅收「默认开启思考且已实测可关闭」的智谱通用端点型号，与界面免费清单解耦：
+    // glm-4-flash 非思考型模型，不得向其注入多余的 thinking 字段
+    private static readonly string[] ThinkingDisableModels = ["glm-4.7-flash"];
 
     /// <summary>
-    /// 聊天请求体是否应显式关闭思考。仅对智谱通用端点免费清单内的模型生效（清单即「已实测可关闭」的
-    /// 白名单），且接口地址须与官方端点一致：同名模型走 Coding Plan 端点或自建中转时不在范围内。
+    /// 聊天请求体是否应显式关闭思考。仅对智谱通用端点白名单内且接口地址与官方一致的思考型免费模型生效：
+    /// 同名模型走 Coding Plan 端点或自建中转时不在范围内。
     /// </summary>
     public static bool ShouldDisableThinking(string? baseUrl, string? model)
     {
         var endpoint = FindEndpoint(FindPreset(FreeCloudPresetId)!, FreeCloudEndpointId)!;
         var normalized = (baseUrl ?? string.Empty).Trim().TrimEnd('/');
         return normalized.Equals(endpoint.BaseUrl.TrimEnd('/'), StringComparison.OrdinalIgnoreCase) &&
-               endpoint.IsFreeModel(model);
+               !string.IsNullOrWhiteSpace(model) &&
+               ThinkingDisableModels.Contains(model.Trim(), StringComparer.OrdinalIgnoreCase);
     }
 
     public static IReadOnlyList<LlmPresetSpec> All { get; } = new List<LlmPresetSpec>
@@ -118,14 +134,17 @@ public static class LlmProviderCatalog
             {
                 new(
                     "openai",
-                    "OpenAI 兼容（通用）",
-                    "OpenAI-compatible (Standard)",
+                    "OpenAI 兼容（通用 · 含免费模型）",
+                    "OpenAI-compatible (Standard · includes free models)",
                     "openai",
                     "https://open.bigmodel.cn/api/paas/v4",
-                    // 首位即套用预设时的默认模型。glm-4.5-flash 官方已安排下线（请求自动路由到
-                    // glm-4.7-flash），保留在列只为已选中它的老用户芯片选中态不失配
-                    new[] { "glm-4.7-flash", "glm-4.5-flash", "glm-4.5-air", "glm-4.5", "glm-4.6", "glm-4.7", "glm-4-flash", "glm-4-plus" },
-                    FreeModels: new[] { FreeCloudModelId }),
+                    // 首位即套用预设时的默认模型：glm-4-flash 实测最稳；glm-4.7-flash 紧随其后同样标「免费」。
+                    // glm-4.5-flash 官方已安排下线（自动路由到 glm-4.7-flash），保留在列只为老用户芯片选中态不失配
+                    new[] { "glm-4-flash", "glm-4.7-flash", "glm-4.5-flash", "glm-4.5-air", "glm-4.5", "glm-4.6", "glm-4.7", "glm-4-plus" },
+                    "含免费模型 glm-4-flash（推荐，较稳定）、glm-4.7-flash（免费调用仍需智谱「模型标准 API」Key，Coding Plan 套餐 Key 不通用）",
+                    "Includes free models glm-4-flash (recommended, steadier) and glm-4.7-flash (still requires a Zhipu “standard model API” key; Coding Plan keys don't work here)",
+                    FreeModels: new[] { "glm-4-flash", "glm-4.7-flash" },
+                    KeyPageUrl: FreeCloudKeyPageUrl),
                 new(
                     "anthropic",
                     "Anthropic 兼容",
@@ -133,10 +152,11 @@ public static class LlmProviderCatalog
                     "anthropic",
                     "https://open.bigmodel.cn/api/anthropic",
                     new[] { "glm-4.7", "glm-4.6", "glm-4.5", "glm-4.5-air" },
-                    "与通用端点独立保存 API Key；若使用 Coding Plan，请填写套餐专属 API Key",
-                    "Stores its API key separately from the standard endpoint; for Coding Plan, use your dedicated Coding Plan API key",
+                    "与通用端点独立保存 API Key；若使用 Coding Plan，请填写套餐专属 Key（免费模型 glm-4-flash / glm-4.7-flash 请切到「OpenAI 兼容（通用）」）",
+                    "Stores its API key separately from the standard endpoint; use your Coding Plan key if subscribed (for free glm-4-flash / glm-4.7-flash, switch to OpenAI-compatible Standard)",
                     // 智谱的 Anthropic 兼容入口常用于 Coding Plan 套餐 Key，必须与通用 OpenAI 端点（免费/标准 Key）分槽保存
-                    CredentialDomainOverride: "anthropic"),
+                    CredentialDomainOverride: "anthropic",
+                    KeyPageUrl: FreeCloudKeyPageUrl),
                 new(
                     "coding-openai",
                     "OpenAI 兼容（Coding Plan）",
@@ -144,8 +164,9 @@ public static class LlmProviderCatalog
                     "openai",
                     "https://open.bigmodel.cn/api/coding/paas/v4",
                     new[] { "glm-4.7", "glm-4.6", "glm-4.5" },
-                    "需使用智谱 GLM Coding Plan 专属 API Key",
-                    "Requires a dedicated Zhipu GLM Coding Plan API key")
+                    "需使用智谱 GLM Coding Plan 专属 API Key（免费模型 glm-4-flash / glm-4.7-flash 请切到「OpenAI 兼容（通用）」）",
+                    "Requires a dedicated Zhipu GLM Coding Plan API key (for free glm-4-flash / glm-4.7-flash, switch to OpenAI-compatible Standard)",
+                    KeyPageUrl: FreeCloudKeyPageUrl)
             }),
         new(
             "kimi",

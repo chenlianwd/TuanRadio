@@ -32,7 +32,7 @@ public enum AiCloudSetupPhase
 public partial class SettingsViewModel
 {
     /// <summary>智谱 API Keys 管理页；未登录会先跳到登录/注册。</summary>
-    internal const string FreeCloudKeyPageUrl = "https://bigmodel.cn/usercenter/proj-mgmt/apikeys";
+    internal const string FreeCloudKeyPageUrl = LlmProviderCatalog.FreeCloudKeyPageUrl;
 
     // 验证预算：一句问候在正常网络下几秒即回；挂起型失败底层会重试到约 93 秒，
     // 不能让用户对着「正在验证」等那么久。internal 非只读：单测缩短它来覆盖超时分支

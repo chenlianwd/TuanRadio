@@ -105,11 +105,15 @@ public class AiSetupCloudTests : IDisposable
         var zhipu = LlmProviderCatalog.FindPreset(LlmProviderCatalog.FreeCloudPresetId)!;
         var openAi = LlmProviderCatalog.FindEndpoint(zhipu, LlmProviderCatalog.FreeCloudEndpointId)!;
 
-        Assert.Equal("glm-4.7-flash", openAi.Models[0]);
+        Assert.Equal("glm-4-flash", openAi.Models[0]);
+        Assert.Equal("glm-4.7-flash", openAi.Models[1]);
+        Assert.True(openAi.IsFreeModel("glm-4-flash"));
         Assert.True(openAi.IsFreeModel("glm-4.7-flash"));
-        // 强制思考的付费型号不得进白名单：请求体靠它决定是否注入关思考参数
+        // 非免费/下线型号不在免费清单内；关思考白名单也与免费清单解耦（glm-4-flash 不注入 thinking）
         Assert.False(openAi.IsFreeModel("glm-4.7"));
         Assert.False(openAi.IsFreeModel("glm-4.5-flash"));
+        Assert.False(LlmProviderCatalog.ShouldDisableThinking(FreeBaseUrl, "glm-4-flash"));
+        Assert.True(LlmProviderCatalog.ShouldDisableThinking(FreeBaseUrl, "glm-4.7-flash"));
         // 免费 Key 不能走 Coding Plan 端点：向导钉的端点属于默认计费域
         Assert.Equal("", LlmProviderCatalog.ResolveCredentialDomain(LlmProviderCatalog.FreeCloudEndpointId));
         Assert.True(zhipu.HasFreeModel);
@@ -148,7 +152,7 @@ public class AiSetupCloudTests : IDisposable
         Assert.Equal("openai", vm.SelectedEndpointId);
         Assert.Equal("openai", vm.SelectedProvider);
         Assert.Equal(FreeBaseUrl, vm.BaseUrl);
-        Assert.Equal("glm-4.7-flash", vm.Model);
+        Assert.Equal("glm-4-flash", vm.Model);
         Assert.Equal(string.Empty, vm.ApiKey);
         // 静默：引导由向导卡片承担，不占页底状态条
         Assert.Equal(string.Empty, vm.StatusMessage);
@@ -168,7 +172,7 @@ public class AiSetupCloudTests : IDisposable
         await vm.LoadAsync();
 
         Assert.Equal("zhipu", vm.ActivePresetId);
-        Assert.Equal("glm-4.7-flash", vm.Model);
+        Assert.Equal("glm-4-flash", vm.Model);
         Assert.Equal("dark", vm.SelectedThemeMode);
     }
 
@@ -282,7 +286,7 @@ public class AiSetupCloudTests : IDisposable
         Assert.Equal("openai", vm.SelectedEndpointId);
         Assert.Equal("openai", vm.SelectedProvider);
         Assert.Equal(FreeBaseUrl, vm.BaseUrl);
-        Assert.Equal("glm-4.7-flash", vm.Model);
+        Assert.Equal("glm-4-flash", vm.Model);
         Assert.Equal(FakeKey, vm.ApiKey);
 
         // 凭据：落智谱通用端点的专槽，并镜像到旧单槽
@@ -294,7 +298,7 @@ public class AiSetupCloudTests : IDisposable
         Assert.Equal("openai", running.Provider);
         Assert.Equal(FakeKey, running.ApiKey);
         Assert.Equal(FreeBaseUrl, running.BaseUrl);
-        Assert.Equal("glm-4.7-flash", running.Model);
+        Assert.Equal("glm-4-flash", running.Model);
 
         // 状态：已配置、卡片隐藏、忽略标记清除、Key 不留在输入框
         Assert.True(vm.IsAiConfigured);
@@ -308,7 +312,7 @@ public class AiSetupCloudTests : IDisposable
         // 落盘：配置与清除后的忽略标记在同一次写入里
         var json = await File.ReadAllTextAsync(file);
         Assert.Contains("\"llm_active_preset\": \"zhipu\"", json);
-        Assert.Contains("\"llm_model\": \"glm-4.7-flash\"", json);
+        Assert.Contains("\"llm_model\": \"glm-4-flash\"", json);
         Assert.Contains("\"ai_setup_prompt_dismissed\": false", json);
     }
 
@@ -343,7 +347,7 @@ public class AiSetupCloudTests : IDisposable
             var running = LastConfigure();
             Assert.Equal(FreeBaseUrl, running.BaseUrl);
             Assert.Equal(FakeKey, running.ApiKey);
-            Assert.Equal("glm-4.7-flash", running.Model);
+            Assert.Equal("glm-4-flash", running.Model);
 
             // 新 Key 只进通用端点的槽；旧的编程套餐 Key 原样保留
             Assert.Equal(FakeKey, _slots["llm.preset.zhipu"]);

@@ -2372,7 +2372,7 @@ public class SettingsViewModelTests
 
     [Theory]
     [InlineData("deepseek", "openai", "https://api.deepseek.com/v1", "deepseek-chat")]
-    [InlineData("zhipu", "openai", "https://open.bigmodel.cn/api/paas/v4", "glm-4.7-flash")]
+    [InlineData("zhipu", "openai", "https://open.bigmodel.cn/api/paas/v4", "glm-4-flash")]
     [InlineData("kimi", "openai", "https://api.moonshot.cn/v1", "kimi-k2.5")]
     [InlineData("qwen", "openai", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus")]
     [InlineData("minimax", "openai", "https://api.minimaxi.com/v1", "MiniMax-M2.5")]
@@ -2413,9 +2413,9 @@ public class SettingsViewModelTests
         Assert.Equal("zhipu", vm.ActivePresetId);
         Assert.Equal("openai", vm.SelectedProvider);
         Assert.Equal("https://open.bigmodel.cn/api/paas/v4", vm.BaseUrl);
-        // 首位即默认模型：免费的 glm-4.7-flash；官方已安排下线的 glm-4.5-flash 保留在列，
-        // 已选中它的老用户芯片选中态才不失配
-        Assert.Equal("glm-4.7-flash", vm.Model);
+        // 首位即默认模型：稳且快的免费 glm-4-flash；glm-4.7-flash 紧随其后同样标「免费」；
+        // 官方已安排下线的 glm-4.5-flash 保留在列，已选中它的老用户芯片选中态才不失配
+        Assert.Equal("glm-4-flash", vm.Model);
         Assert.Contains("glm-4.5-flash", vm.QuickModelOptions.Select(option => option.ModelId));
         Assert.Equal(string.Empty, vm.ApiKey);
         Assert.True(vm.LlmNeedsApiKey);

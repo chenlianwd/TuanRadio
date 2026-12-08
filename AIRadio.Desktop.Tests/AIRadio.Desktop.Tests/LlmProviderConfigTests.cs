@@ -78,7 +78,18 @@ public class LlmProviderConfigTests
         }
 
         // Coding Plan 专属端点覆盖
-        Assert.Contains(LlmProviderCatalog.FindPreset("zhipu")!.Endpoints, e => e.Id == "coding-openai");
+        var zhipu = LlmProviderCatalog.FindPreset("zhipu")!;
+        Assert.Contains(zhipu.Endpoints, e => e.Id == "coding-openai");
+        // 智谱三个端点都应在提示中指明免费模型名称，通用端点名称直接标出含免费模型，避免停在付费端点时找不到免费款
+        Assert.Contains("含免费", zhipu.Endpoints.Single(e => e.Id == "openai").NameZh);
+        Assert.All(zhipu.Endpoints, e =>
+        {
+            Assert.Contains("glm-4-flash", e.HintZh);
+            Assert.Contains("glm-4.7-flash", e.HintZh);
+            Assert.Contains("glm-4-flash", e.HintEn);
+            Assert.Contains("glm-4.7-flash", e.HintEn);
+            Assert.Equal(LlmProviderCatalog.FreeCloudKeyPageUrl, e.KeyPageUrl);
+        });
         Assert.Contains(LlmProviderCatalog.FindPreset("kimi")!.Endpoints, e => e.Id == "coding-anthropic");
         var qwen = LlmProviderCatalog.FindPreset("qwen")!;
         Assert.Contains(qwen.Endpoints, e => e.Id == "coding-openai" && !string.IsNullOrEmpty(e.HintZh));

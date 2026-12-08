@@ -409,9 +409,11 @@ public class LLMServiceTests
     }
 
     [Theory]
-    // 智谱标准端点 + 免费清单内的模型：注入关闭思考。该模型默认开启思考，一两句话也要先推理两三百 token
+    // 智谱标准端点 + 思考型免费白名单内的模型：注入关闭思考。该模型默认开启思考，一两句话也要先推理两三百 token
     [InlineData("https://open.bigmodel.cn/api/paas/v4", "glm-4.7-flash", true)]
     [InlineData("https://open.bigmodel.cn/api/paas/v4/", "GLM-4.7-FLASH", true)]
+    // glm-4-flash 虽在免费清单内，但非思考型模型，不得注入 thinking 字段
+    [InlineData("https://open.bigmodel.cn/api/paas/v4", "glm-4-flash", false)]
     // 不在清单内的型号可能是强制思考，不能注入
     [InlineData("https://open.bigmodel.cn/api/paas/v4", "glm-4.5-flash", false)]
     [InlineData("https://open.bigmodel.cn/api/paas/v4", "glm-5.4", false)]
