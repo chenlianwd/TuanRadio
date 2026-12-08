@@ -210,13 +210,16 @@
                         <Path Width="14" Height="14" Stretch="Uniform" Fill="{DynamicResource AccentGreen}"
                               Data="M3,9 L7,9 L12,5 L12,19 L7,15 L3,15 Z M15,9 C16.6,10.7 16.6,13.3 15,15 L16.8,16.8 C19.4,14.1 19.4,9.9 16.8,7.2 Z"/>
                     </ToggleButton>
-                    <Popup IsOpen="{Binding #CompactVolumeButton.IsChecked, Mode=TwoWay}"
+                    <Popup x:Name="CompactVolumePopup"
+                           IsOpen="{Binding #CompactVolumeButton.IsChecked, Mode=TwoWay}"
                            PlacementTarget="{Binding #CompactVolumeButton}"
                            Placement="Top" IsLightDismissEnabled="True" VerticalOffset="-6">
-                        <Border Background="{DynamicResource SurfaceShell}" BorderBrush="{DynamicResource BorderShell}"
+                        <Border x:Name="CompactVolumePopupContent"
+                                Background="{DynamicResource SurfaceShell}" BorderBrush="{DynamicResource BorderShell}"
                                 BorderThickness="1" CornerRadius="8" Padding="10,8">
                             <StackPanel Orientation="Horizontal" Spacing="8">
-                                <Slider Width="130" Minimum="0" Maximum="1"
+                                <Slider x:Name="CompactVolumeSlider" Width="130" Minimum="0" Maximum="1"
+                                        SmallChange="0.05" LargeChange="0.1"
                                         Foreground="{DynamicResource AccentGreen}"
                                         Value="{Binding PlayerVM.Volume}"/>
                                 <TextBlock Width="34" Text="{Binding PlayerVM.Volume, StringFormat={}{0:P0}}"

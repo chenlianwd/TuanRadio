@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Reactive.Concurrency;
 using AIRadio.Desktop.ViewModels;
 using AIRadio.Desktop.Views;
@@ -11,9 +12,11 @@ using Avalonia.Data;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Input;
+using Avalonia.Input.Raw;
 using Avalonia.Markup.Xaml;
 using Avalonia.Media;
 using Avalonia.Styling;
+using Avalonia.Themes.Fluent;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using ReactiveUI;
@@ -137,4 +140,192 @@ public class CompactPlayerVolumeButtonTests
         var solid = Assert.IsAssignableFrom<ISolidColorBrush>(brush);
         Assert.Equal(Color.Parse(expected), solid.Color);
     }
+
+    [Theory]
+    [InlineData(0.80f, 0.0, 1.0, 0.85f)]
+    [InlineData(0.80f, 0.0, -1.0, 0.75f)]
+    [InlineData(0.80f, 0.0, 2.0, 0.90f)]
+    [InlineData(0.80f, 0.0, 0.2, 0.81f)]
+    [InlineData(0.98f, 0.0, 1.0, 1.00f)]
+    [InlineData(0.02f, 0.0, -1.0, 0.00f)]
+    [InlineData(0.50f, 1.0, 0.0, 0.55f)]
+    [InlineData(0.50f, -1.0, 0.0, 0.45f)]
+    public void TryComputeWheelVolume_AppliesStepAndClamps(
+        float current, double deltaX, double deltaY, float expected)
+    {
+        var ok = CompactPlayer.TryComputeWheelVolume(current, new Vector(deltaX, deltaY), out var next);
+
+        Assert.True(ok);
+        Assert.Equal(expected, next, precision: 4);
+    }
+
+    [Fact]
+    public void TryComputeWheelVolume_IgnoresZeroAndNonFiniteDelta_AndAvoidsDriftOverTwentySteps()
+    {
+        Assert.False(CompactPlayer.TryComputeWheelVolume(0.5f, new Vector(0, 0), out var unchanged));
+        Assert.Equal(0.5f, unchanged);
+        Assert.False(CompactPlayer.TryComputeWheelVolume(0.5f, new Vector(0, double.NaN), out unchanged));
+        Assert.Equal(0.5f, unchanged);
+        Assert.False(CompactPlayer.TryComputeWheelVolume(0.5f, new Vector(1.0, double.NaN), out unchanged));
+        Assert.Equal(0.5f, unchanged);
+        Assert.False(CompactPlayer.TryComputeWheelVolume(0.5f, new Vector(double.NaN, 1.0), out unchanged));
+        Assert.Equal(0.5f, unchanged);
+        Assert.False(CompactPlayer.TryComputeWheelVolume(0.5f, new Vector(0, double.PositiveInfinity), out unchanged));
+        Assert.Equal(0.5f, unchanged);
+
+        var volume = 0f;
+        for (var i = 0; i < 20; i++)
+        {
+            Assert.True(CompactPlayer.TryComputeWheelVolume(volume, new Vector(0, 1), out volume));
+        }
+        Assert.Equal(1f, volume, precision: 4);
+
+        for (var i = 0; i < 20; i++)
+        {
+            Assert.True(CompactPlayer.TryComputeWheelVolume(volume, new Vector(0, -1), out volume));
+        }
+        Assert.Equal(0f, volume, precision: 4);
+    }
+
+    [AvaloniaFact]
+    public void VolumeWheel_AdjustsVolumeOnlyWhenPopupIsOpen_AndDoesNotDoubleStep()
+    {
+        var originalScheduler = RxApp.MainThreadScheduler;
+        RxApp.MainThreadScheduler = CurrentThreadScheduler.Instance;
+        var vm = ChatAreaMicButtonTests.CreateViewModel();
+        var theme = new FluentTheme();
+        Avalonia.Application.Current!.Styles.Add(theme);
+        Window? window = null;
+        try
+        {
+            vm.IsCompactMode = true;
+            vm.PlayerVM.Volume = 0.50f;
+
+            window = new MainWindow
+            {
+                DataContext = vm,
+                Width = 460,
+                Height = 120,
+                RequestedThemeVariant = ThemeVariant.Dark,
+            };
+            window.Resources.MergedDictionaries.Add((ResourceDictionary)AvaloniaXamlLoader.Load(
+                new Uri("avares://AIRadio/Themes/Colors.axaml")));
+            window.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var view = window.FindDescendantOfType<CompactPlayer>()
+                ?? throw new InvalidOperationException("CompactPlayer not found in MainWindow");
+            var button = view.FindNameScope()?.Find<ToggleButton>("CompactVolumeButton")
+                ?? throw new InvalidOperationException("CompactVolumeButton not found");
+            var popup = view.FindNameScope()?.Find<Popup>("CompactVolumePopup")
+                ?? throw new InvalidOperationException("CompactVolumePopup not found");
+            var popupContent = view.FindNameScope()?.Find<Border>("CompactVolumePopupContent")
+                ?? throw new InvalidOperationException("CompactVolumePopupContent not found");
+            var slider = view.FindNameScope()?.Find<Slider>("CompactVolumeSlider")
+                ?? throw new InvalidOperationException("CompactVolumeSlider not found");
+
+            Assert.Equal(0.05, slider.SmallChange);
+            Assert.Equal(0.1, slider.LargeChange);
+
+            var pointer = new Pointer(1, PointerType.Mouse, true);
+
+            // 1. 音量弹层未点开：在音量按钮上滚轮不应误改音量，也不应吞掉事件
+            var closedWheel = CreateWheelEvent(button, pointer, new Vector(0, 1));
+            button.RaiseEvent(closedWheel);
+            Assert.False(closedWheel.Handled);
+            Assert.Equal(0.50f, vm.PlayerVM.Volume, precision: 4);
+
+            // 2. 点开音量按钮，弹出真实 Popup
+            var buttonCenter = button.TranslatePoint(
+                new Point(button.Bounds.Width / 2, button.Bounds.Height / 2), window)!.Value;
+            window.MouseDown(buttonCenter, MouseButton.Left);
+            window.MouseUp(buttonCenter, MouseButton.Left);
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(button.IsChecked);
+            Assert.True(popup.IsOpen);
+
+            // 3. 在弹层滑块上向上滚轮 1 格：精确 +5%（验证不经 Popup 冒泡到宿主造成 +10% 双倍步进）
+            var sliderUp = CreateWheelEvent(slider, pointer, new Vector(0, 1));
+            slider.RaiseEvent(sliderUp);
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(sliderUp.Handled);
+            Assert.Equal(0.55f, vm.PlayerVM.Volume, precision: 4);
+            Assert.Equal(0.55, slider.Value, precision: 4);
+            Assert.True(popup.IsOpen);
+
+            // 4. 在弹层内容边框上向下滚轮 2 格：精确 -10%
+            var borderDown = CreateWheelEvent(popupContent, pointer, new Vector(0, -2));
+            popupContent.RaiseEvent(borderDown);
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(borderDown.Handled);
+            Assert.Equal(0.45f, vm.PlayerVM.Volume, precision: 4);
+            Assert.Equal(0.45, slider.Value, precision: 4);
+
+            // 5. 鼠标仍停在音量按钮上经真实窗口输入管线直接向上滚轮 1 格：同样精确 +5%
+            window.MouseWheel(buttonCenter, new Vector(0, 1));
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(0.50f, vm.PlayerVM.Volume, precision: 4);
+            Assert.Equal(0.50, slider.Value, precision: 4);
+
+            // 5b. 经真实窗口输入管线直接滚在弹层内滑块坐标上：验证 OverlayLayer 模式下单次精确 +5%，不与 TopLevel 双倍叠加
+            var sliderCenter = slider.TranslatePoint(
+                new Point(slider.Bounds.Width / 2, slider.Bounds.Height / 2), window);
+            Assert.NotNull(sliderCenter);
+            window.MouseWheel(sliderCenter.Value, new Vector(0, 1));
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(0.55f, vm.PlayerVM.Volume, precision: 4);
+            Assert.Equal(0.55, slider.Value, precision: 4);
+
+            // 6. 顶边钳制到 100% 仍消费事件；关闭弹层后不再响应滚轮
+            vm.PlayerVM.Volume = 0.98f;
+            var clampUp = CreateWheelEvent(slider, pointer, new Vector(0, 1));
+            slider.RaiseEvent(clampUp);
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(clampUp.Handled);
+            Assert.Equal(1.00f, vm.PlayerVM.Volume, precision: 4);
+
+            // 6b. 音量弹层处于打开态时切回标准模式：不误改音量、也不吞掉标准模式的滚轮事件
+            vm.IsCompactMode = false;
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(view.IsVisible);
+            var standardWheel = CreateWheelEvent(window, pointer, new Vector(0, -1));
+            window.RaiseEvent(standardWheel);
+            Assert.False(standardWheel.Handled);
+            Assert.Equal(1.00f, vm.PlayerVM.Volume, precision: 4);
+
+            // 切回简洁模式并关闭弹层后，再滚轮不再响应
+            vm.IsCompactMode = true;
+            Dispatcher.UIThread.RunJobs();
+            button.IsChecked = false;
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(popup.IsOpen);
+
+            window.MouseWheel(buttonCenter, new Vector(0, -1));
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(1.00f, vm.PlayerVM.Volume, precision: 4);
+
+            var afterClose = CreateWheelEvent(button, pointer, new Vector(0, -1));
+            button.RaiseEvent(afterClose);
+            Assert.False(afterClose.Handled);
+            Assert.Equal(1.00f, vm.PlayerVM.Volume, precision: 4);
+        }
+        finally
+        {
+            window?.Close();
+            Avalonia.Application.Current!.Styles.Remove(theme);
+            vm.Dispose();
+            RxApp.MainThreadScheduler = originalScheduler;
+        }
+    }
+
+    private static PointerWheelEventArgs CreateWheelEvent(InputElement source, Pointer pointer, Vector delta)
+        => new(
+            source,
+            pointer,
+            source,
+            new Point(5, 5),
+            0,
+            new PointerPointProperties(RawInputModifiers.None, PointerUpdateKind.Other),
+            KeyModifiers.None,
+            delta);
 }

@@ -14,12 +14,14 @@ namespace AIRadio.Desktop.Views;
 public partial class CompactPlayer : UserControl
 {
     private const int MiniBandCount = 8;
+    internal const double VolumeWheelStep = 0.05;
     private readonly float[] _miniBands = new float[MiniBandCount];
     private MainWindowViewModel? _currentVm;
     private Point? _infoPressPos;
     private bool _infoPressed;
     private bool _lastInfoTappedToggle;
     private PointerPressedEventArgs? _lastPressedEventArgs;
+    private TopLevel? _volumeWheelTopLevel;
 
     public CompactPlayer()
     {
@@ -41,6 +43,23 @@ public partial class CompactPlayer : UserControl
         CompactProgressSlider.AddHandler(
             InputElement.PointerCaptureLostEvent,
             OnProgressSliderCaptureLost);
+
+        // 音量弹层展开时支持滚轮调音量：
+        // - 弹层内容（独立 PopupRoot / OverlayLayer）隧道期拦截，避免 Slider 子元素抢占或冒泡回主树双倍步进；
+        // - Popup 展开时 LightDismissOverlayLayer 会盖在主窗口之上，鼠标仍停在音量按钮或简洁卡上滚轮
+        //   会绕过 CompactPlayer 直达 TopLevel，因此在弹层打开期间挂接宿主 TopLevel 冒泡期兜底，
+        //   关闭或脱离视觉树时立即卸载。
+        CompactVolumePopupContent.AddHandler(
+            InputElement.PointerWheelChangedEvent,
+            OnVolumePopupPointerWheelChanged,
+            RoutingStrategies.Tunnel);
+        AddHandler(
+            InputElement.PointerWheelChangedEvent,
+            OnHostVolumePointerWheelChanged,
+            RoutingStrategies.Bubble);
+        CompactVolumePopup.Opened += OnVolumePopupOpened;
+        CompactVolumePopup.Closed += OnVolumePopupClosed;
+        DetachedFromVisualTree += (_, _) => DetachVolumeWheelTopLevel();
     }
 
     private void OnDataContextChanged(object? sender, EventArgs e)
@@ -91,6 +110,93 @@ public partial class CompactPlayer : UserControl
         // 与主舞台频谱列同一手势语义：点击循环样式（CycleSpectrumStyleCommand 内含持久化）
         if (DataContext is MainWindowViewModel vm)
             vm.CycleSpectrumStyleCommand.Execute(Unit.Default).Subscribe();
+    }
+
+    private bool IsVolumePopupOpen =>
+        CompactVolumePopup.IsOpen || CompactVolumeButton.IsChecked == true;
+
+    private void OnVolumePopupOpened(object? sender, EventArgs e)
+    {
+        AttachVolumeWheelTopLevel();
+    }
+
+    private void OnVolumePopupClosed(object? sender, EventArgs e)
+    {
+        DetachVolumeWheelTopLevel();
+    }
+
+    private void AttachVolumeWheelTopLevel()
+    {
+        var topLevel = TopLevel.GetTopLevel(this);
+        if (ReferenceEquals(_volumeWheelTopLevel, topLevel))
+            return;
+        DetachVolumeWheelTopLevel();
+        if (topLevel == null)
+            return;
+        topLevel.AddHandler(
+            InputElement.PointerWheelChangedEvent,
+            OnHostVolumePointerWheelChanged,
+            RoutingStrategies.Bubble);
+        _volumeWheelTopLevel = topLevel;
+    }
+
+    private void DetachVolumeWheelTopLevel()
+    {
+        if (_volumeWheelTopLevel == null)
+            return;
+        _volumeWheelTopLevel.RemoveHandler(
+            InputElement.PointerWheelChangedEvent,
+            OnHostVolumePointerWheelChanged);
+        _volumeWheelTopLevel = null;
+    }
+
+    private void OnVolumePopupPointerWheelChanged(object? sender, PointerWheelEventArgs e)
+    {
+        if (e.Handled || !IsVolumePopupOpen)
+            return;
+        if (TryAdjustVolumeByWheel(e.Delta))
+            e.Handled = true;
+    }
+
+    private void OnHostVolumePointerWheelChanged(object? sender, PointerWheelEventArgs e)
+    {
+        if (e.Handled || !IsVisible || !IsVolumePopupOpen)
+            return;
+        if (TryAdjustVolumeByWheel(e.Delta))
+            e.Handled = true;
+    }
+
+    private bool TryAdjustVolumeByWheel(Vector delta)
+    {
+        if (DataContext is not MainWindowViewModel vm)
+            return false;
+        if (!TryComputeWheelVolume(vm.PlayerVM.Volume, delta, out var nextVolume))
+            return false;
+        vm.PlayerVM.Volume = nextVolume;
+        return true;
+    }
+
+    /// <summary>按滚轮增量计算目标音量（每格 5%，钳制在 [0, 1]）。internal static 供测试直驱。</summary>
+    internal static bool TryComputeWheelVolume(float currentVolume, Vector delta, out float nextVolume)
+    {
+        if (!double.IsFinite(delta.X) || !double.IsFinite(delta.Y))
+        {
+            nextVolume = currentVolume;
+            return false;
+        }
+
+        var wheelDelta = delta.Y != 0 ? delta.Y : delta.X;
+        if (wheelDelta == 0)
+        {
+            nextVolume = currentVolume;
+            return false;
+        }
+
+        var clampedCurrent = Math.Clamp((double)currentVolume, 0.0, 1.0);
+        var rawNext = clampedCurrent + wheelDelta * VolumeWheelStep;
+        var rounded = Math.Round(rawNext, 4, MidpointRounding.AwayFromZero);
+        nextVolume = (float)Math.Clamp(rounded, 0.0, 1.0);
+        return true;
     }
 
     private void OnProgressSliderPressed(object? sender, PointerPressedEventArgs e)
