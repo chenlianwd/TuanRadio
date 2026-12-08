@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Http;
 using System.Net.WebSockets;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 
 namespace AIRadio.Desktop.Services;
@@ -37,6 +38,12 @@ public sealed record ApiFailureInfo(
     /// 避免退化成通用的「请求过于频繁」。
     /// </summary>
     public bool IsPlanExpired { get; init; }
+
+    /// <summary>
+    /// 从服务端 JSON 错误体里提取并清洗后的原始错误摘要（如额度上限恢复时间、模型不存在等），
+    /// 供设置页测试连接与向导在通用标题之外透出具体原因。
+    /// </summary>
+    public string? ServerMessage { get; init; }
 
     public static ApiFailureInfo FromException(Exception ex)
     {
@@ -99,6 +106,11 @@ public sealed record ApiFailureInfo(
     public static ApiFailureInfo FromStatusCode(HttpStatusCode statusCode, string responseBody)
     {
         var body = string.IsNullOrWhiteSpace(responseBody) ? "无响应内容" : responseBody.Trim();
+        var hasServerMessage = TryReadServerMessage(body, out var rawServerMessage);
+        if (statusCode == (HttpStatusCode)429)
+            return FromRateLimit(hasServerMessage, rawServerMessage);
+
+        var serverMessage = hasServerMessage ? SanitizeServerMessage(rawServerMessage) : null;
         return statusCode switch
         {
             HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden => new ApiFailureInfo(
@@ -106,18 +118,26 @@ public sealed record ApiFailureInfo(
                 "API Key 无效或未授权",
                 "AI 服务拒绝了请求，通常是 API Key 缺失、填错、过期，或账号没有对应接口权限。",
                 // 「测试连接」通过即自动保存：不能提示「先保存再测试」，那等于教人把没验证过的 Key 存进去
-                "打开设置页检查 API Key 是否完整有效，重新填写后点击测试连接，验证通过会自动保存。"),
-            (HttpStatusCode)429 => FromRateLimit(body),
+                "打开设置页检查 API Key 是否完整有效，重新填写后点击测试连接，验证通过会自动保存。")
+            {
+                ServerMessage = serverMessage
+            },
             var code when (int)code >= 500 => new ApiFailureInfo(
                 ApiFailureKind.Server,
                 "AI 服务暂时不可用",
                 $"AI 服务返回 {(int)statusCode}，服务端没有正常处理请求。",
-                "稍后重试。"),
+                "稍后重试。")
+            {
+                ServerMessage = serverMessage
+            },
             _ => new ApiFailureInfo(
                 ApiFailureKind.InvalidResponse,
                 $"AI 请求失败 ({(int)statusCode})",
                 $"服务返回错误：{body}",
                 "检查设置和日志后重试。")
+            {
+                ServerMessage = serverMessage
+            }
         };
     }
 
@@ -125,9 +145,8 @@ public sealed record ApiFailureInfo(
     // 过载与套餐到期靠「等一会儿」「检查账号额度」都解决不了，按服务端原话分开提示；认不出的保留限流口径。
     // 按原话认而不按错误码认：数字码在不同服务商之间会重复。分类仍是限流，但平台过载带专门标记：
     // 它逐次随机、紧接着重试通常就成功，重试策略据此重试；鉴权、账户限流等其余 4xx 不重试
-    private static ApiFailureInfo FromRateLimit(string responseBody)
+    private static ApiFailureInfo FromRateLimit(bool hasMessage, string serverMessage)
     {
-        var hasMessage = TryReadServerMessage(responseBody, out var serverMessage);
         if (hasMessage && serverMessage.Contains("访问量过大", StringComparison.Ordinal))
             return PlatformOverload();
 
@@ -138,7 +157,10 @@ public sealed record ApiFailureInfo(
             ApiFailureKind.RateLimited,
             "AI 服务请求过于频繁",
             hasMessage ? $"AI 服务返回限流：{serverMessage}" : "AI 服务返回限流，短时间内请求太多或额度不足。",
-            "稍等一会儿再试，或检查账号额度。");
+            "稍等一会儿再试，或检查账号额度。")
+        {
+            ServerMessage = hasMessage ? SanitizeServerMessage(serverMessage) : null
+        };
     }
 
     internal static ApiFailureInfo PlatformOverload() => new(
@@ -163,8 +185,40 @@ public sealed record ApiFailureInfo(
             "套餐 Key 与通用 Key 不通用：在通用接口上使用 Coding Plan 之类的套餐 Key 也会出现这个提示，请另建一把通用 Key；若套餐确实已到期，再前往控制台续订。",
             "Plan keys and standard keys aren't interchangeable: using a plan key (such as GLM Coding Plan) on the standard endpoint gives this error too. Create a standard key instead; renew only if the plan has really expired."))
     {
-        IsPlanExpired = true
+        IsPlanExpired = true,
+        ServerMessage = SanitizeServerMessage(serverMessage)
     };
+
+    private const int MaxServerMessageLength = 200;
+
+    // 防止第三方中转在 401/403 报错原文中回显明文 API Key（输入框本身掩码显示）
+    private static readonly Regex RedactBearerRegex = new(
+        @"\bBearer\s+[A-Za-z0-9._\-]{8,}",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled,
+        TimeSpan.FromMilliseconds(250));
+
+    private static readonly Regex RedactApiKeyRegex = new(
+        @"\bsk-[A-Za-z0-9_\-]{8,}\b|\b[A-Za-z0-9]{16,64}\.[A-Za-z0-9]{8,64}\b",
+        RegexOptions.Compiled,
+        TimeSpan.FromMilliseconds(250));
+
+    /// <summary>将服务端原始错误摘要折叠为单行、脱敏回显的密钥并截断上限，防止撑爆或泄露到设置页状态条。</summary>
+    internal static string? SanitizeServerMessage(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return null;
+
+        var collapsed = string.Join(' ', raw.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        if (collapsed.Length == 0)
+            return null;
+
+        collapsed = RedactBearerRegex.Replace(collapsed, "Bearer [redacted]");
+        collapsed = RedactApiKeyRegex.Replace(collapsed, "[redacted]");
+
+        return collapsed.Length <= MaxServerMessageLength
+            ? collapsed
+            : collapsed[..MaxServerMessageLength] + "…";
+    }
 
     /// <summary>读取错误体里服务端原话的常见形态：error 为字符串、error.message、顶层 message。读不出返回假。</summary>
     private static bool TryReadServerMessage(string responseBody, out string message)

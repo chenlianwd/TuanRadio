@@ -297,6 +297,72 @@ public class ApiFailureInfoTests
             Assert.True(localizedExpired.IsPlanExpired);
             Assert.Equal("The AI plan has expired", localizedExpired.Title);
             Assert.Contains("aren't interchangeable", localizedExpired.RecoveryHint);
+            Assert.Equal("您的GLM Coding Plan套餐已到期", localizedExpired.ServerMessage);
+        }
+        finally
+        {
+            AppLanguage.Apply(original);
+        }
+    }
+
+    [Fact]
+    public void FromStatusCode_ExtractsServerMessage_AndIgnoresNonJsonHtml()
+    {
+        var quotaBody = "{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"code\":\"1308\",\"message\":\"[1308][已达到 5 小时使用上限，2026-12-07 18:36:04 后可继续使用。]\"}}";
+        var rateLimited = ApiFailureInfo.FromStatusCode((HttpStatusCode)429, quotaBody);
+        Assert.Equal("[1308][已达到 5 小时使用上限，2026-12-07 18:36:04 后可继续使用。]", rateLimited.ServerMessage);
+
+        var badRequest = ApiFailureInfo.FromStatusCode(HttpStatusCode.BadRequest, "{\"error\":{\"message\":\"Model glm-5.4 does not exist\"}}");
+        Assert.Equal("Model glm-5.4 does not exist", badRequest.ServerMessage);
+
+        var htmlError = ApiFailureInfo.FromStatusCode(HttpStatusCode.BadGateway, "<html><body>502 Bad Gateway</body></html>");
+        Assert.Null(htmlError.ServerMessage);
+
+        var multilineAndLong = "{\"error\":{\"message\":\"" + "line1\\n\\tline2 " + new string('x', 240) + "\"}}";
+        var sanitized = ApiFailureInfo.FromStatusCode(HttpStatusCode.BadRequest, multilineAndLong).ServerMessage;
+        Assert.NotNull(sanitized);
+        Assert.DoesNotContain('\n', sanitized);
+        Assert.StartsWith("line1 line2 ", sanitized);
+        Assert.EndsWith("…", sanitized);
+        Assert.Equal(201, sanitized!.Length);
+
+        // 401/403 中转若回显明文 API Key，必须脱敏而不泄露到状态条；正常 URL/请求 ID 保持原样
+        var echoedSk = ApiFailureInfo.FromStatusCode(HttpStatusCode.Unauthorized,
+            "{\"error\":{\"message\":\"Invalid API key: sk-proj-SecretKey1234567890\"}}").ServerMessage;
+        Assert.Equal("Invalid API key: [redacted]", echoedSk);
+
+        var echoedZhipu = ApiFailureInfo.FromStatusCode(HttpStatusCode.Unauthorized,
+            "{\"error\":{\"message\":\"Rejected key 0123456789abcdef0123456789abcdef.Fedcba9876543210\"}}").ServerMessage;
+        Assert.Equal("Rejected key [redacted]", echoedZhipu);
+
+        var echoedBearer = ApiFailureInfo.FromStatusCode(HttpStatusCode.Unauthorized,
+            "{\"error\":{\"message\":\"Bad header Bearer tok_1234567890abcdef\"}}").ServerMessage;
+        Assert.Equal("Bad header Bearer [redacted]", echoedBearer);
+    }
+
+    [Fact]
+    public void FormatWithPrefix_IncludesServerMessageAcrossLanguages_AndOmitsParenthesesWhenAbsent()
+    {
+        var original = AppLanguage.Current;
+        try
+        {
+            AppLanguage.Apply("zh");
+            var quota = ApiFailureInfo.FromStatusCode((HttpStatusCode)429,
+                "{\"error\":{\"code\":\"1308\",\"message\":\"[1308][已达到 5 小时使用上限，18:36:04 后可继续使用]\"}}");
+
+            var zh = ApiFailureLocalization.FormatWithPrefix("连接失败", "Connection failed", quota);
+            Assert.Contains("连接失败：AI 服务请求过于频繁（[1308][已达到 5 小时使用上限，18:36:04 后可继续使用]）。", zh);
+            Assert.Contains("稍等一会儿再试", zh);
+
+            AppLanguage.Apply("en");
+            var en = ApiFailureLocalization.FormatWithPrefix("连接失败", "Connection failed", quota);
+            Assert.Contains("Connection failed: AI request rate limited ([1308][已达到 5 小时使用上限，18:36:04 后可继续使用]).", en);
+
+            // 无服务端原文（例如网络超时或非 JSON HTML 报错）时不出现空括号
+            var timeout = ApiFailureInfo.FromException(new TimeoutException());
+            var enTimeout = ApiFailureLocalization.FormatWithPrefix("连接失败", "Connection failed", timeout);
+            Assert.DoesNotContain("()", enTimeout);
+            Assert.StartsWith("Connection failed: AI response timed out.", enTimeout);
         }
         finally
         {

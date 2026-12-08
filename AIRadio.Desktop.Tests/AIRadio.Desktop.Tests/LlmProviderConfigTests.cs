@@ -514,4 +514,81 @@ public class LlmProviderConfigTests
             File.Delete(settingsFile + ".bak");
         }
     }
+
+    [Fact]
+    public async Task ZhipuEndpoints_IsolateKeysAcrossStandardAnthropicAndCodingSlots_AndMigrateLegacyAnthropicKey()
+    {
+        var settingsFile = CreateTempSettingsFile();
+        var storedKeys = new Dictionary<string, string>(StringComparer.Ordinal);
+        try
+        {
+            // 1. 模拟升级前老用户：激活在智谱 Anthropic 兼容端点，历史 Key 存在旧默认槽 llm.preset.zhipu
+            await File.WriteAllTextAsync(settingsFile, """
+                {
+                  "llm_provider": "anthropic",
+                  "llm_base_url": "https://open.bigmodel.cn/api/anthropic",
+                  "llm_model": "glm-4.7",
+                  "llm_active_preset": "zhipu",
+                  "llm_preset_profiles": {
+                    "zhipu": {
+                      "endpoint_id": "anthropic",
+                      "provider": "anthropic",
+                      "base_url": "https://open.bigmodel.cn/api/anthropic",
+                      "model": "glm-4.7"
+                    }
+                  }
+                }
+                """);
+            storedKeys["llm.preset.zhipu"] = "sk-zhipu-legacy-anthropic";
+
+            using (var vm = CreateVm(out _, out var storage, settingsFile))
+            {
+                storage.Setup(x => x.GetApiKeyAsync(It.IsAny<string>()))
+                    .ReturnsAsync((string slot) => storedKeys.GetValueOrDefault(slot));
+                storage.Setup(x => x.SaveApiKeyAsync(It.IsAny<string>(), It.IsAny<string>()))
+                    .Callback<string, string>((slot, key) => storedKeys[slot] = key)
+                    .Returns(Task.CompletedTask);
+                storage.Setup(x => x.DeleteApiKey(It.IsAny<string>()))
+                    .Callback<string>(slot => storedKeys.Remove(slot));
+
+                await vm.LoadAsync();
+
+                // 升级首次加载应自动迁移到独立槽 llm.preset.zhipu.anthropic，并清理默认槽旧副本
+                Assert.Equal("zhipu", vm.ActivePresetId);
+                Assert.Equal("anthropic", vm.SelectedEndpointId);
+                Assert.Equal("sk-zhipu-legacy-anthropic", vm.ApiKey);
+                Assert.Equal("sk-zhipu-legacy-anthropic", storedKeys["llm.preset.zhipu.anthropic"]);
+                Assert.False(storedKeys.ContainsKey("llm.preset.zhipu"));
+
+                // 切到通用 OpenAI 端点并等待异步回填：不应把刚迁走的 Anthropic 套餐 Key 回填到通用端点
+                vm.SelectedEndpointId = "openai";
+                await Task.Delay(50);
+                Assert.Equal(string.Empty, vm.ApiKey);
+
+                // 在通用 OpenAI 端点填写免费/标准 Key，再切到 Coding Plan OpenAI 填专属 Key
+                vm.ApiKey = "sk-zhipu-free-standard";
+                vm.SelectedEndpointId = "coding-openai";
+                vm.ApiKey = "sk-zhipu-coding-openai";
+
+                // 三个端点来回切换互不覆盖
+                vm.SelectedEndpointId = "anthropic";
+                Assert.Equal("sk-zhipu-legacy-anthropic", vm.ApiKey);
+                vm.SelectedEndpointId = "openai";
+                Assert.Equal("sk-zhipu-free-standard", vm.ApiKey);
+                vm.SelectedEndpointId = "coding-openai";
+                Assert.Equal("sk-zhipu-coding-openai", vm.ApiKey);
+
+                await vm.SaveCommand.Execute();
+            }
+
+            Assert.Equal("sk-zhipu-free-standard", storedKeys["llm.preset.zhipu"]);
+            Assert.Equal("sk-zhipu-legacy-anthropic", storedKeys["llm.preset.zhipu.anthropic"]);
+            Assert.Equal("sk-zhipu-coding-openai", storedKeys["llm.preset.zhipu.coding"]);
+        }
+        finally
+        {
+            File.Delete(settingsFile);
+            File.Delete(settingsFile + ".bak");
+        }
+    }
 }

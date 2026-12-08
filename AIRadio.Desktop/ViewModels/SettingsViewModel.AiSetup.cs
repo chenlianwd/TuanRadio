@@ -254,13 +254,7 @@ public partial class SettingsViewModel
             var failure = _lastConnectionTestFailure;
             if (failure != null)
             {
-                SetCloudSetupStatus(() =>
-                {
-                    var localized = ApiFailureLocalization.ForCurrentLanguage(failure);
-                    return AppLanguage.T(
-                        $"未能开启：{localized.Title}。{localized.RecoveryHint}",
-                        $"Couldn't enable: {localized.Title} {localized.RecoveryHint}");
-                });
+                SetCloudSetupStatus(() => ApiFailureLocalization.FormatWithPrefix("未能开启", "Couldn't enable", failure));
             }
             else
             {

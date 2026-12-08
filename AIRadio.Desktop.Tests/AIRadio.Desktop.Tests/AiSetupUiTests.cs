@@ -152,6 +152,8 @@ public class AiSetupUiTests
             // 模板对每个芯片都物化了角标，显隐由 HasFreeModel 驱动
             var zhipuBadge = zhipuChip.GetVisualDescendants().OfType<Border>().Single(b => b.Classes.Contains("free-badge"));
             Assert.True(zhipuBadge.IsVisible);
+            var zhipuBadgeText = zhipuBadge.GetVisualDescendants().OfType<TextBlock>().Single();
+            Assert.Equal("含免费", zhipuBadgeText.Text);
             var deepseekBadge = deepseekChip.GetVisualDescendants().OfType<Border>().Single(b => b.Classes.Contains("free-badge"));
             Assert.False(deepseekBadge.IsVisible);
 
@@ -159,6 +161,25 @@ public class AiSetupUiTests
             // 不显式指定时会退化成类型名（实测为 "Avalonia.Controls.StackPanel"），读屏与按名称定位都靠它
             Assert.Equal(zhipuOption.DisplayName, ChipAutomationName(zhipuChip));
             Assert.Equal(deepseekOption.DisplayName, ChipAutomationName(deepseekChip));
+
+            // 选中智谱通用端点后，具体免费模型芯片本身仍标「免费」，服务商芯片标「含免费」以区分付费入口
+            vm.SettingsVM.ApplyLlmPresetCommand.Execute("zhipu").Subscribe();
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal("免费", vm.SettingsVM.QuickModelOptions.Single(m => m.ModelId == "glm-4.7-flash").FreeBadgeText);
+
+            // 切换英文后服务商角标同步切为 "Free tier"
+            var originalLang = AIRadio.Desktop.Services.AppLanguage.Current;
+            try
+            {
+                AIRadio.Desktop.Services.AppLanguage.Apply("en");
+                Dispatcher.UIThread.RunJobs();
+                Assert.Equal("Free tier", vm.SettingsVM.LlmPresets.Single(p => p.Id == "zhipu").FreeBadgeText);
+                Assert.Equal("Free", vm.SettingsVM.QuickModelOptions.Single(m => m.ModelId == "glm-4.7-flash").FreeBadgeText);
+            }
+            finally
+            {
+                AIRadio.Desktop.Services.AppLanguage.Apply(originalLang);
+            }
         }
         finally
         {

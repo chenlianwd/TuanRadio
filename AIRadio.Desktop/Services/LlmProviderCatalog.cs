@@ -15,7 +15,8 @@ public sealed record LlmEndpointSpec(
     string? HintZh = null,
     string? HintEn = null,
     // 必须留在末尾：12 个预设全按位置参数构造，中段插入会整体错位
-    IReadOnlyList<string>? FreeModels = null)
+    IReadOnlyList<string>? FreeModels = null,
+    string? CredentialDomainOverride = null)
 {
     public string DisplayName => AppLanguage.T(NameZh, NameEn);
 
@@ -33,10 +34,13 @@ public sealed record LlmEndpointSpec(
         FreeModels.Contains(modelId, StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
-    /// 凭据计费域标识：同一服务商下通用 OpenAI/Anthropic 端点共享默认空域（""），
-    /// Coding Plan 专属套餐（"coding"）与国际站（"intl"）使用独立凭据域，防止不同套餐/站点的 API Key 互相覆盖。
+    /// 凭据计费域标识：默认同服务商下通用 OpenAI/Anthropic 端点共享默认空域（""），
+    /// Coding Plan 专属套餐（"coding"）、国际站（"intl"）或显式覆写的端点使用独立凭据域，
+    /// 防止不同套餐/站点的 API Key 互相覆盖。
     /// </summary>
-    public string CredentialDomain => LlmProviderCatalog.ResolveCredentialDomain(Id);
+    public string CredentialDomain => string.IsNullOrWhiteSpace(CredentialDomainOverride)
+        ? LlmProviderCatalog.ResolveCredentialDomain(Id)
+        : CredentialDomainOverride.Trim();
 }
 
 /// <summary>主流大模型服务商预设定义（含多个兼容端点与常用模型清单）。</summary>
@@ -129,8 +133,10 @@ public static class LlmProviderCatalog
                     "anthropic",
                     "https://open.bigmodel.cn/api/anthropic",
                     new[] { "glm-4.7", "glm-4.6", "glm-4.5", "glm-4.5-air" },
-                    "若使用 Coding Plan，请填写套餐专属 API Key",
-                    "For Coding Plan, use your dedicated Coding Plan API key"),
+                    "与通用端点独立保存 API Key；若使用 Coding Plan，请填写套餐专属 API Key",
+                    "Stores its API key separately from the standard endpoint; for Coding Plan, use your dedicated Coding Plan API key",
+                    // 智谱的 Anthropic 兼容入口常用于 Coding Plan 套餐 Key，必须与通用 OpenAI 端点（免费/标准 Key）分槽保存
+                    CredentialDomainOverride: "anthropic"),
                 new(
                     "coding-openai",
                     "OpenAI 兼容（Coding Plan）",
@@ -385,6 +391,21 @@ public static class LlmProviderCatalog
             return null;
         return preset.Endpoints.FirstOrDefault(e =>
             string.Equals(e.Id, endpointId.Trim(), StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// 根据服务商与端点 ID 解析凭据计费域：优先读取目录中该端点的显式覆写域，否则退回按端点 ID 规则推断。
+    /// </summary>
+    public static string ResolveCredentialDomain(string? presetId, string? endpointId)
+    {
+        if (!string.IsNullOrWhiteSpace(presetId) && !string.IsNullOrWhiteSpace(endpointId))
+        {
+            var preset = FindPreset(presetId);
+            var endpoint = preset != null ? FindEndpoint(preset, endpointId) : null;
+            if (endpoint != null)
+                return endpoint.CredentialDomain;
+        }
+        return ResolveCredentialDomain(endpointId);
     }
 
     /// <summary>

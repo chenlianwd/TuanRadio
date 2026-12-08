@@ -352,6 +352,69 @@ public class AiSetupCloudTests : IDisposable
     }
 
     [Fact]
+    public async Task CloudSetup_OldProfileParkedOnZhipuAnthropic_PreservesAnthropicKeySlot()
+    {
+        var file = SettingsFile();
+        using (var vm = CreateVm(file))
+        {
+            vm.ApplyLlmPresetCommand.Execute("zhipu").Subscribe();
+            vm.SelectedEndpointId = "anthropic";
+            vm.ApiKey = "zhipu-anthropic-coding-key";
+            vm.Model = "glm-4.7";
+            await vm.SaveCommand.Execute().FirstAsync();
+        }
+
+        SetupChatReply("你好");
+        using (var vm = CreateVm(file))
+        {
+            await vm.LoadAsync();
+            Assert.Equal("anthropic", vm.SelectedEndpointId);
+            Assert.Equal("zhipu-anthropic-coding-key", vm.ApiKey);
+
+            await vm.StartCloudSetupCommand.Execute().FirstAsync();
+            await vm.TryCompleteCloudSetupFromClipboardAsync(FakeKey);
+
+            // 云端免费向导写入通用槽，智谱 Anthropic 兼容端点的独立 Key 槽不被覆盖
+            Assert.Equal("openai", vm.SelectedEndpointId);
+            Assert.Equal(FakeKey, _slots["llm.preset.zhipu"]);
+            Assert.Equal("zhipu-anthropic-coding-key", _slots["llm.preset.zhipu.anthropic"]);
+        }
+    }
+
+    [Fact]
+    public async Task ManualConnectionTest_RateLimitWithServerMessage_SurfacesExactReasonAndSurvivesLanguageSwitch()
+    {
+        var file = SettingsFile();
+        var originalLang = AppLanguage.Current;
+        try
+        {
+            AppLanguage.Apply("zh");
+            var quotaException = new LlmApiException(ApiFailureInfo.FromStatusCode(
+                (System.Net.HttpStatusCode)429,
+                "{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"code\":\"1308\",\"message\":\"[1308][已达到 5 小时使用上限，2026-12-07 18:36:04 后可继续使用。]\"}}"));
+            _mockLlm.Setup(x => x.ChatAsync(It.IsAny<string>(), It.IsAny<List<ChatMessage>>(), It.IsAny<CancellationToken>()))
+                .ThrowsAsync(quotaException);
+
+            using var vm = CreateVm(file);
+            await vm.LoadAsync();
+            vm.ApiKey = FakeKey;
+
+            await vm.TestConnectionCommand.Execute().FirstAsync();
+
+            Assert.Contains("已达到 5 小时使用上限", vm.StatusMessage);
+            Assert.Contains("18:36:04", vm.StatusMessage);
+
+            vm.SelectedLanguage = "en";
+            Assert.Contains("Connection failed: AI request rate limited", vm.StatusMessage);
+            Assert.Contains("已达到 5 小时使用上限", vm.StatusMessage);
+        }
+        finally
+        {
+            AppLanguage.Apply(originalLang);
+        }
+    }
+
+    [Fact]
     public async Task CloudSetup_AuthFailure_DoesNotSave_RestoresRunningConfig_AndDoesNotRetrySameKey()
     {
         var file = SettingsFile();

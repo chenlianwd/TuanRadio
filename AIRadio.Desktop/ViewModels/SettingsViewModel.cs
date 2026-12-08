@@ -32,7 +32,8 @@ public sealed class LlmPresetOption : ReactiveObject
     public string DefaultModel { get; }
     /// <summary>该服务商预置下有官方定价页核实的免费模型。</summary>
     public bool HasFreeModel { get; }
-    public string FreeBadgeText => HasFreeModel ? AppLanguage.T("免费", "Free") : string.Empty;
+    // 服务商芯片标注「含免费」而非「免费」，避免付费/套餐用户误以为整个服务商仅剩免费版
+    public string FreeBadgeText => HasFreeModel ? AppLanguage.T("含免费", "Free tier") : string.Empty;
 
     public bool IsSelected
     {
@@ -1735,8 +1736,13 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                     if (string.IsNullOrEmpty(activeKey))
                     {
                         var migratedKey = string.Empty;
-                        if (!string.Equals(activeSlot, LlmPresetCredentialSlot(presetSpec.Id), StringComparison.OrdinalIgnoreCase))
-                            migratedKey = await _secureStorage.GetApiKeyAsync(LlmPresetCredentialSlot(presetSpec.Id));
+                        var defaultPresetSlot = LlmPresetCredentialSlot(presetSpec.Id);
+                        var migratedFromDefaultPresetSlot = false;
+                        if (!string.Equals(activeSlot, defaultPresetSlot, StringComparison.OrdinalIgnoreCase))
+                        {
+                            migratedKey = await _secureStorage.GetApiKeyAsync(defaultPresetSlot);
+                            migratedFromDefaultPresetSlot = !string.IsNullOrEmpty(migratedKey);
+                        }
                         if (string.IsNullOrEmpty(migratedKey))
                             migratedKey = await _secureStorage.GetApiKeyAsync(LlmCredentialSlot(diskActiveProvider));
                         if (string.IsNullOrEmpty(migratedKey))
@@ -1747,6 +1753,14 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                             try
                             {
                                 await _secureStorage.SaveApiKeyAsync(activeSlot, activeKey);
+                                // 端点显式从默认主槽拆出独立域（如智谱 Anthropic 兼容）时，迁走后清理默认槽里的旧副本，
+                                // 避免用户随后切去通用 OpenAI 端点时把套餐 Key 异步回填出来（回滚旧版仍可由 llm.{provider}/llm 槽兜底）
+                                var resolvedEndpoint = LlmProviderCatalog.FindEndpoint(presetSpec, resolvedEndpointId);
+                                if (migratedFromDefaultPresetSlot &&
+                                    !string.IsNullOrWhiteSpace(resolvedEndpoint?.CredentialDomainOverride))
+                                {
+                                    _secureStorage.DeleteApiKey(defaultPresetSlot);
+                                }
                             }
                             catch (Exception migrateEx)
                             {
@@ -3125,11 +3139,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
             var failure = ApiFailureInfo.FromException(ex);
             _lastConnectionTestFailure = failure;
             Log.Error(ex, "AI service API error");
-            SetStatusMessage(() =>
-            {
-                var localized = ApiFailureLocalization.ForCurrentLanguage(failure);
-                return AppLanguage.T($"连接失败：{localized.Title}。{localized.RecoveryHint}", $"Connection failed: {localized.Title}. {localized.RecoveryHint}");
-            });
+            SetStatusMessage(() => ApiFailureLocalization.FormatWithPrefix("连接失败", "Connection failed", failure));
             return false;
         }
         finally
@@ -4300,7 +4310,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
     private static string LlmPresetCredentialSlot(string presetId, string? endpointId = null)
     {
         var normalizedPreset = presetId.Trim().ToLowerInvariant();
-        var domain = LlmProviderCatalog.ResolveCredentialDomain(endpointId);
+        var domain = LlmProviderCatalog.ResolveCredentialDomain(presetId, endpointId);
         return string.IsNullOrEmpty(domain)
             ? $"{LlmCredentialService}.preset.{normalizedPreset}"
             : $"{LlmCredentialService}.preset.{normalizedPreset}.{domain}";
