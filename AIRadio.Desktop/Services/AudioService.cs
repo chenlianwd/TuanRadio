@@ -52,6 +52,9 @@ public class AudioService : IAudioService, IDisposable
     private readonly Subject<TrackMediaInfo> _trackMediaInfoSubject = new();
     private readonly Subject<string?> _liveMetadataSubject = new();
     private readonly Subject<float> _playbackRateSubject = new();
+    private readonly Subject<bool> _nextAdvancePendingSubject = new();
+    private int _nextAdvancePending;
+    private CancellationTokenSource? _activeNextCallbackCts;
     private float _podcastPlaybackRate = 1.0f;
     private float _effectivePlaybackRate = 1.0f;
     private readonly AutomaticSkipGuard _automaticSkipGuard = new();
@@ -147,6 +150,11 @@ public class AudioService : IAudioService, IDisposable
         get { lock (_contextGate) return _playbackQueue.ToArray(); }
     }
 
+    public int PlaybackQueueIndex
+    {
+        get { lock (_contextGate) return _playbackQueueIndex; }
+    }
+
     public string PlaybackContextName
     {
         get { lock (_contextGate) return _playbackContextName; }
@@ -226,6 +234,7 @@ public class AudioService : IAudioService, IDisposable
     public IObservable<TrackMediaInfo> TrackMediaInfo => _trackMediaInfoSubject.AsObservable();
     public IObservable<string?> LiveMetadataChanged => _liveMetadataSubject.AsObservable();
     public IObservable<float> PlaybackRateChanged => _playbackRateSubject.AsObservable();
+    public IObservable<bool> NextAdvancePending => _nextAdvancePendingSubject.AsObservable();
     public IObservable<bool> TtsStateChanged => _ttsStateSubject.AsObservable();
     public IObservable<string> TtsError => _ttsErrorSubject.AsObservable();
 
@@ -547,6 +556,7 @@ public class AudioService : IAudioService, IDisposable
         _trackMediaInfoSubject.Dispose();
         _liveMetadataSubject.Dispose();
         _playbackRateSubject.Dispose();
+        _nextAdvancePendingSubject.Dispose();
         _ttsStateSubject.Dispose();
         _ttsErrorSubject.Dispose();
         // 不释放 _lifetimeCts：后台延迟任务（重试/续播/旧 Media 释放）在 IsDisposed 检查
@@ -907,6 +917,7 @@ public class AudioService : IAudioService, IDisposable
 
         if (CurrentTrack == null)
         {
+            CancellationTokenSource? supersededNextCts = null;
             lock (_playbackIntentGate)
             {
                 Track? target;
@@ -919,9 +930,11 @@ public class AudioService : IAudioService, IDisposable
                     _sequentialShufflePlayed.Clear();
                 }
                 _playbackIntentVersion++;
+                supersededNextCts = DetachActiveNextCallbackUnsafe();
                 ClearPlaybackContextCore();
                 PlayTrackInstance(target, isContextTrack: false);
             }
+            CancelSupersededNextCallback(supersededNextCts);
             return;
         }
 
@@ -1142,51 +1155,37 @@ public class AudioService : IAudioService, IDisposable
                 // 上做 LibVLC 原生 Stop/Media/Play 同步调用。
                 // 超时令牌同时传给回调与 WaitAsync：回调方贯穿令牌即可真正取消底层
                 // LLM/搜索请求（不再白跑到自身预算），不贯穿则退化为只放弃等待
-                Track? track = null;
+                SetNextAdvancePending(true);
+                Track? track;
                 try
                 {
-                    using var callbackCts = new CancellationTokenSource(NextCallbackTimeout);
-                    track = await nextCallback(callbackCts.Token)
-                        .WaitAsync(callbackCts.Token)
+                    track = await InvokeNextCallbackAsync(nextCallback, intentVersion, isRetry: false)
                         .ConfigureAwait(false);
+
+                    if (IsDisposed || !IsCurrentPlaybackIntent(intentVersion)) return;
+
+                    if (track != null)
+                    {
+                        var currentSnapshot = CurrentTrack;
+                        if (currentSnapshot != null && currentSnapshot.FilePath == track.FilePath)
+                        {
+                            var retry = await InvokeNextCallbackAsync(nextCallback, intentVersion, isRetry: true)
+                                .ConfigureAwait(false);
+                            if (IsDisposed || !IsCurrentPlaybackIntent(intentVersion)) return;
+                            if (retry != null && retry.FilePath != track.FilePath)
+                                track = retry;
+                        }
+                    }
                 }
-                catch (OperationCanceledException)
+                finally
                 {
-                    // 超时令牌触发（回调贯穿令牌时其内部 OCE 也源于此）：按超时兜底列表轮换
-                    Serilog.Log.Warning("Radio next callback timed out after {Seconds}s; falling back to playlist rotation", NextCallbackTimeout.TotalSeconds);
-                }
-                catch (TimeoutException)
-                {
-                    Serilog.Log.Warning("Radio next callback timed out after {Seconds}s; falling back to playlist rotation", NextCallbackTimeout.TotalSeconds);
+                    SetNextAdvancePending(false);
                 }
 
                 if (IsDisposed || !IsCurrentPlaybackIntent(intentVersion)) return;
 
                 if (track != null)
                 {
-                    var currentSnapshot = CurrentTrack;
-                    if (currentSnapshot != null && currentSnapshot.FilePath == track.FilePath)
-                    {
-                        Track? retry = null;
-                        try
-                        {
-                            using var retryCts = new CancellationTokenSource(NextCallbackTimeout);
-                            retry = await nextCallback(retryCts.Token)
-                                .WaitAsync(retryCts.Token)
-                                .ConfigureAwait(false);
-                        }
-                        catch (OperationCanceledException)
-                        {
-                            Serilog.Log.Warning("Radio next callback retry timed out");
-                        }
-                        catch (TimeoutException)
-                        {
-                            Serilog.Log.Warning("Radio next callback retry timed out");
-                        }
-                        if (retry != null && retry.FilePath != track.FilePath)
-                            track = retry;
-                    }
-
                     lock (_playbackIntentGate)
                     {
                         if (IsDisposed || intentVersion != _playbackIntentVersion) return;
@@ -1238,44 +1237,53 @@ public class AudioService : IAudioService, IDisposable
             return;
 
         ResetAutomaticSkipGuard();
-        lock (_playbackIntentGate)
+        CancellationTokenSource? supersededNextCts = null;
+        try
         {
-            _playbackIntentVersion++;
-            try
+            lock (_playbackIntentGate)
             {
-                var (count, currentIndex) = SnapshotPlaylist();
-                if (count == 0) return;
-
-                if (GetLastKnownPositionMs() > 3000 && CurrentTrack?.IsLiveStream != true)
+                _playbackIntentVersion++;
+                supersededNextCts = DetachActiveNextCallbackUnsafe();
+                try
                 {
-                    if (_currentState == PlaybackState.Playing || _currentState == PlaybackState.Paused)
+                    var (count, currentIndex) = SnapshotPlaylist();
+                    if (count == 0) return;
+
+                    if (GetLastKnownPositionMs() > 3000 && CurrentTrack?.IsLiveStream != true)
                     {
-                        Seek(TimeSpan.Zero);
-                        return;
+                        if (_currentState == PlaybackState.Playing || _currentState == PlaybackState.Paused)
+                        {
+                            Seek(TimeSpan.Zero);
+                            return;
+                        }
+
+                        // Stopped/Ended 态下 Seek 的状态门禁不放行：退化为重播当前曲目，
+                        // 保证“上一首 >3s 回开头”在这两个状态（自然播完/停止后）仍然生效。
+                        if (TryMovePlaybackContext(0))
+                            return;
+
+                        var currentTrack = CurrentTrack;
+                        if (currentTrack != null)
+                        {
+                            PlayTrackInstance(currentTrack, isContextTrack: false);
+                            return;
+                        }
                     }
 
-                    // Stopped/Ended 态下 Seek 的状态门禁不放行：退化为重播当前曲目，
-                    // 保证“上一首 >3s 回开头”在这两个状态（自然播完/停止后）仍然生效。
-                    if (TryMovePlaybackContext(0))
+                    if (TryMovePlaybackContext(-1))
                         return;
 
-                    var currentTrack = CurrentTrack;
-                    if (currentTrack != null)
-                    {
-                        PlayTrackInstance(currentTrack, isContextTrack: false);
-                        return;
-                    }
+                    PlayPreviousCanonicalTrack();
                 }
-
-                if (TryMovePlaybackContext(-1))
-                    return;
-
-                PlayPreviousCanonicalTrack();
+                catch (Exception ex)
+                {
+                    Serilog.Log.Warning(ex, "Previous failed");
+                }
             }
-            catch (Exception ex)
-            {
-                Serilog.Log.Warning(ex, "Previous failed");
-            }
+        }
+        finally
+        {
+            CancelSupersededNextCallback(supersededNextCts);
         }
     }
 
@@ -1283,32 +1291,40 @@ public class AudioService : IAudioService, IDisposable
     {
         if (IsDisposed) return;
         ResetAutomaticSkipGuard();
+        CancellationTokenSource? supersededNextCts;
         lock (_playbackIntentGate)
         {
             _playbackIntentVersion++;
+            supersededNextCts = DetachActiveNextCallbackUnsafe();
             Track? target;
             lock (_playlistGate)
                 target = index >= 0 && index < _playlist.Count ? _playlist[index] : null;
-            if (target == null) return;
-            lock (_playlistGate)
-                _sequentialShufflePlayed.Clear();
-            ClearPlaybackContextCore();
-            PlayTrackInstance(target, isContextTrack: false);
+            if (target != null)
+            {
+                lock (_playlistGate)
+                    _sequentialShufflePlayed.Clear();
+                ClearPlaybackContextCore();
+                PlayTrackInstance(target, isContextTrack: false);
+            }
         }
+        CancelSupersededNextCallback(supersededNextCts);
     }
 
     public void PlayTrack(Track track)
     {
         if (IsDisposed || track == null) return;
         ResetAutomaticSkipGuard();
+        CancellationTokenSource? supersededNextCts;
         lock (_playbackIntentGate)
         {
             _playbackIntentVersion++;
+            supersededNextCts = DetachActiveNextCallbackUnsafe();
             lock (_playlistGate)
                 _sequentialShufflePlayed.Clear();
             ClearPlaybackContextCore();
             PlayTrackInstance(track, isContextTrack: false);
         }
+        CancelSupersededNextCallback(supersededNextCts);
     }
 
     public void StartPlaybackContext(IEnumerable<Track> tracks, int startIndex = 0, bool shuffle = false, string? contextName = null)
@@ -1325,9 +1341,11 @@ public class AudioService : IAudioService, IDisposable
             startIndex = 0;
         }
 
+        CancellationTokenSource? supersededNextCts;
         lock (_playbackIntentGate)
         {
             _playbackIntentVersion++;
+            supersededNextCts = DetachActiveNextCallbackUnsafe();
             ClearPlaybackContextCore();
             lock (_contextGate)
             {
@@ -1340,6 +1358,7 @@ public class AudioService : IAudioService, IDisposable
                 contextName ?? "<unnamed>", items.Count, startIndex, shuffle);
             PlayTrackInstance(items[startIndex], isContextTrack: true);
         }
+        CancelSupersededNextCallback(supersededNextCts);
     }
 
     public void PlayOneShot(Track track, string? contextName = null)
@@ -2519,6 +2538,81 @@ public class AudioService : IAudioService, IDisposable
         });
     }
 
+    private async Task<Track?> InvokeNextCallbackAsync(
+        Func<CancellationToken, Task<Track?>> nextCallback,
+        long intentVersion,
+        bool isRetry)
+    {
+        using var callbackCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token);
+        callbackCts.CancelAfter(NextCallbackTimeout);
+        lock (_playbackIntentGate)
+        {
+            if (IsDisposed || intentVersion != _playbackIntentVersion)
+                return null;
+            _activeNextCallbackCts = callbackCts;
+        }
+
+        try
+        {
+            return await nextCallback(callbackCts.Token)
+                .WaitAsync(callbackCts.Token)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            if (IsDisposed || !IsCurrentPlaybackIntent(intentVersion))
+            {
+                Serilog.Log.Debug("Radio next callback superseded by newer playback intent");
+                return null;
+            }
+            if (isRetry)
+                Serilog.Log.Warning("Radio next callback retry timed out");
+            else
+                Serilog.Log.Warning("Radio next callback timed out after {Seconds}s; falling back to playlist rotation", NextCallbackTimeout.TotalSeconds);
+            return null;
+        }
+        catch (TimeoutException)
+        {
+            if (isRetry)
+                Serilog.Log.Warning("Radio next callback retry timed out");
+            else
+                Serilog.Log.Warning("Radio next callback timed out after {Seconds}s; falling back to playlist rotation", NextCallbackTimeout.TotalSeconds);
+            return null;
+        }
+        finally
+        {
+            lock (_playbackIntentGate)
+            {
+                if (ReferenceEquals(_activeNextCallbackCts, callbackCts))
+                    _activeNextCallbackCts = null;
+            }
+        }
+    }
+
+    private CancellationTokenSource? DetachActiveNextCallbackUnsafe()
+    {
+        var cts = _activeNextCallbackCts;
+        _activeNextCallbackCts = null;
+        return cts;
+    }
+
+    private void CancelSupersededNextCallback(CancellationTokenSource? cts)
+    {
+        if (cts == null)
+            return;
+        SetNextAdvancePending(false);
+        try { cts.Cancel(); } catch (ObjectDisposedException) { }
+    }
+
+    private void SetNextAdvancePending(bool pending)
+    {
+        var next = pending ? 1 : 0;
+        if (Interlocked.Exchange(ref _nextAdvancePending, next) == next)
+            return;
+        if (!IsDisposed)
+            _nextAdvancePendingSubject.OnNext(pending);
+    }
+
     private void CancelPendingPlayback()
     {
         Interlocked.Increment(ref _playRequestId);
@@ -2528,10 +2622,13 @@ public class AudioService : IAudioService, IDisposable
         // 不校验 requestId（PlayTrackCore 入场会铸造新 requestId），不递增则停止后
         // 迟到的推荐仍会开播。切模式经 SetRepeatMode→ClearPlaybackContextCore 的
         // "不作废在途推荐"语义不受影响（该路径不经此处）
+        CancellationTokenSource? supersededNextCts;
         lock (_playbackIntentGate)
         {
             _playbackIntentVersion++;
+            supersededNextCts = DetachActiveNextCallbackUnsafe();
         }
+        CancelSupersededNextCallback(supersededNextCts);
     }
 
     private async Task DisposeMediaAfterDelayAsync(Media media, CancellationToken cancellationToken)

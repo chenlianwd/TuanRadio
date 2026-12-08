@@ -37,6 +37,18 @@
         <Style Selector="ToggleButton:checked:pointerover /template/ ContentPresenter#PART_ContentPresenter">
             <Setter Property="Background" Value="{DynamicResource C_6656F5C4}"/>
         </Style>
+        <Style Selector="Path.next-waiting-spinner.active">
+            <Style.Animations>
+                <Animation Duration="0:0:0.9" IterationCount="INFINITE">
+                    <KeyFrame Cue="0%">
+                        <Setter Property="RotateTransform.Angle" Value="0"/>
+                    </KeyFrame>
+                    <KeyFrame Cue="100%">
+                        <Setter Property="RotateTransform.Angle" Value="360"/>
+                    </KeyFrame>
+                </Animation>
+            </Style.Animations>
+        </Style>
     </UserControl.Styles>
 
     <Border Margin="6" Background="{DynamicResource SurfaceShell}"
@@ -156,9 +168,20 @@
                                   Data="M7,5 L10,5 L10,19 L7,19 Z M14,5 L17,5 L17,19 L14,19 Z"/>
                     </Grid>
                 </Button>
-                <Button Grid.Column="2" Width="28" Height="28" Padding="0" Command="{Binding PlayerVM.NextCommand}"
-                        ToolTip.Tip="{DynamicResource S_Next}" AutomationProperties.Name="{DynamicResource S_Next}">
-                    <PathIcon Width="14" Height="14" Data="M18,5 L18,19 M6,6 L15,12 L6,18 Z"/>
+                <Button x:Name="CompactNextButton" Grid.Column="2" Width="28" Height="28" Padding="0" Command="{Binding PlayerVM.NextCommand}"
+                        ToolTip.Tip="{Binding PlayerVM.NextTrackTip}" AutomationProperties.Name="{Binding PlayerVM.NextTrackTip}">
+                    <Grid>
+                        <PathIcon x:Name="CompactNextIcon" Width="14" Height="14"
+                                  IsVisible="{Binding PlayerVM.IsAdvancingNext, Converter={StaticResource InverseBoolConverter}}"
+                                  Data="M18,5 L18,19 M6,6 L15,12 L6,18 Z"/>
+                        <Path x:Name="CompactNextWaitingSpinner" Classes="next-waiting-spinner"
+                              Classes.active="{Binding PlayerVM.IsAdvancingNext}"
+                              Width="13" Height="13" Stretch="Uniform"
+                              Stroke="{DynamicResource C_FF56F5C4}" StrokeThickness="2" StrokeLineCap="Round"
+                              RenderTransformOrigin="0.5,0.5"
+                              IsVisible="{Binding PlayerVM.IsAdvancingNext}"
+                              Data="M12,3 A9,9 0 1 1 3,12"/>
+                    </Grid>
                 </Button>
                 <TextBlock Grid.Column="3" Text="{Binding PlayerVM.PositionText}" FontSize="10" FontFamily="Consolas"
                            Foreground="{DynamicResource C_FF9A9AA6}" VerticalAlignment="Center" Margin="6,0,0,0"/>

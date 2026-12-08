@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using AIRadio.Desktop.Models;
 
@@ -9,6 +10,14 @@ public interface IRecommendationService
     RadioProgram? CurrentProgram { get; }
     Task<RadioProgram> CreateProgramAsync(RecommendationRequest request);
     Task<Track?> GetNextTrackAsync(RecommendationRequest request);
+    /// <summary>
+    /// 低水位后台预编排：当当前节目单剩余可用候选 ≤ 1 且尚未有就绪/在途的下一组节目单时，
+    /// 在后台提前生成下一组存入缓冲（不覆盖当前节目单、不阻塞切歌）；已有足够余量或已就绪时直接返回 false。
+    /// </summary>
+    Task<bool> PrefetchNextProgramIfLowAsync(
+        RecommendationRequest request,
+        CancellationToken cancellationToken = default)
+        => Task.FromResult(false);
     void RecordFeedback(UserMusicFeedback feedback);
     /// <summary>撤销指定音乐身份的会话 Dislike，与长期画像黑名单移除同步；其它反馈保留。</summary>
     bool RemoveDislikeFeedback(string? title, string? artist);

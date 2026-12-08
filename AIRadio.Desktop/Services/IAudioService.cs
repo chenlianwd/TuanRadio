@@ -31,6 +31,8 @@ public interface IAudioService
     IObservable<TrackMediaInfo> TrackMediaInfo { get; }
     IObservable<string?> LiveMetadataChanged => System.Reactive.Linq.Observable.Empty<string?>();
     IObservable<float> PlaybackRateChanged => System.Reactive.Linq.Observable.Empty<float>();
+    /// <summary>电台模式手动/自动 Next 正在等待远端推荐回调时为 true，完成或被新意图取代时立即回 false。</summary>
+    IObservable<bool> NextAdvancePending => System.Reactive.Linq.Observable.Empty<bool>();
 
     void LoadTracks(IEnumerable<Track> tracks);
     /// <summary>加载主歌单曲目。selectFirst=false 时保持待机态（CurrentTrack=null），避免启动恢复时提前显示歌单第 1 首。</summary>
@@ -69,6 +71,8 @@ public interface IAudioService
     bool IsShuffled { get; }
     string RepeatMode { get; }
     IReadOnlyList<Track> PlaybackQueue { get; }
+    /// <summary>当前曲目在 PlaybackQueue 中的索引（无活动播放队列上下文时为 -1）。</summary>
+    int PlaybackQueueIndex => -1;
     string PlaybackContextName { get; }
 
     void AddTracks(IEnumerable<Track> tracks);

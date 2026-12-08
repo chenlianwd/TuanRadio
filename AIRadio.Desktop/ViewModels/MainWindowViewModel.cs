@@ -765,6 +765,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
                 }
                 _activePodcastEpisodeKey = nextPodcastKey;
                 PushStationContext();
+                if (track != null && (_audioService.IsPlaying || _audioService.PlaybackQueue is { Count: > 1 }))
+                    TriggerRadioProgramPrefetchIfLow(track);
             });
 
         // 跳过判定必须与 TrackChanged 发射同步评估：经 ObserveOn 派发到 UI 线程时，
@@ -794,6 +796,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
                     }
                     // 播放历史刚更新（RecordPlayedTrack），现场快照同步刷新
                     PushStationContext();
+                    if (current != null && !current.IsLiveStream && !current.IsPodcastEpisode)
+                        RunOnUiThread(() => TriggerRadioProgramPrefetchIfLow(current));
                 }
                 else if (state == PlaybackState.Paused || state == PlaybackState.Stopped)
                 {
@@ -1222,9 +1226,15 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         _audioService.PlayOneShot(item.Track, AppLanguage.T("节目单", "Program"));
     }
 
-    private RecommendationRequest CreateRecommendationRequest(Track? current, string? intentKey = null)
+    private RecommendationRequest CreateRecommendationRequest(
+        Track? current,
+        string? intentKey = null,
+        IReadOnlyList<Track>? additionalExcluded = null)
     {
         var recentlyPlayed = GetRecentlyPlayedSnapshot();
+        var excluded = additionalExcluded is { Count: > 0 }
+            ? recentlyPlayed.Concat(additionalExcluded).ToList()
+            : recentlyPlayed;
         intentKey ??= RecommendationIntentKeys.ContinueStation;
         return new RecommendationRequest
         {
@@ -1236,7 +1246,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             Favorites = PlaylistVM.Favorites.ToList(),
             Playlist = PlaylistVM.Tracks.ToList(),
             RecentlyPlayed = recentlyPlayed,
-            ExcludedTracks = recentlyPlayed
+            ExcludedTracks = excluded
         };
     }
 
@@ -2172,6 +2182,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         {
             // 插播瞬态播放：不写主歌单不落盘，曲终回归电台推荐链
             _audioService.PlayOneShot(playable, AppLanguage.T("电台", "Radio"));
+            TriggerRadioProgramPrefetchIfLow(playable);
             return true;
         }
         return false;
@@ -2379,6 +2390,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
                 var merged = PlaylistVM.FindMatchingTrack(recommended);
                 if (merged != null)
                     recommended = merged;
+                TriggerRadioProgramPrefetchIfLow(recommended);
             }
 
             return IsDisposed ? null : recommended;
@@ -2386,6 +2398,66 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         finally
         {
             _advanceGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// 电台模式低水位后台预编排：
+    /// - 正在播多曲编排队列（如 AI 对话编排）且还剩 2 首及以上时不触发；
+    /// - 播到编排队列或节目单的倒数第二首 / 最后一首时，提前在后台把下一组编排进双缓冲，
+    ///   避免切到末尾时才现场等待 LLM + 音源搜索。
+    /// </summary>
+    private void TriggerRadioProgramPrefetchIfLow(Track? currentOverride = null)
+    {
+        if (IsDisposed || _lifetimeCts.IsCancellationRequested)
+            return;
+        if (!string.Equals(_audioService.RepeatMode, "radio", StringComparison.OrdinalIgnoreCase))
+            return;
+
+        var current = currentOverride ?? _audioService.CurrentTrack;
+        if (current == null || current.IsLiveStream || current.IsPodcastEpisode)
+            return;
+
+        var queue = _audioService.PlaybackQueue;
+        List<Track>? upcomingQueueTracks = null;
+        if (queue is { Count: > 1 })
+        {
+            var queueIndex = _audioService.PlaybackQueueIndex;
+            if (queueIndex >= 0)
+            {
+                var remainingInQueue = queue.Count - 1 - queueIndex;
+                // 队列中至少还有 2 首未播时暂不预编排，留到倒数第二首再启动
+                if (remainingInQueue > 1)
+                    return;
+
+                if (remainingInQueue > 0)
+                {
+                    upcomingQueueTracks = new List<Track>(remainingInQueue);
+                    for (var i = queueIndex + 1; i < queue.Count; i++)
+                        upcomingQueueTracks.Add(queue[i]);
+                }
+            }
+        }
+
+        var request = CreateRecommendationRequest(current, additionalExcluded: upcomingQueueTracks);
+
+        _ = RunRadioProgramPrefetchAsync(request);
+    }
+
+    private async Task RunRadioProgramPrefetchAsync(RecommendationRequest request)
+    {
+        try
+        {
+            var task = _recommendationService.PrefetchNextProgramIfLowAsync(request, _lifetimeCts.Token);
+            if (task != null)
+                await task.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested || IsDisposed)
+        {
+        }
+        catch (Exception ex)
+        {
+            Log.Debug(ex, "Radio background program prefetch ignored after error");
         }
     }
 

@@ -27,6 +27,23 @@ public class RecommendationService : IRecommendationService
     // 其余候选顺延；全部词消费完仍不满时再全局回填
     private const int ProgramSize = 5;
     private const int PerQueryLimit = 2;
+    // 低水位预编排门槛：剩余可用候选 ≤ 1（播到倒数第二首或最后一首）即提前在后台编排下一组，
+    // 避免切到末尾时才现场等待 LLM + 音源搜索
+    private const int PrefetchLowWatermark = 1;
+    // 预编排失败或空单后的冷却窗口，避免离线/无音源时高频重复触发
+    private static readonly TimeSpan PrefetchFailureCooldown = TimeSpan.FromSeconds(30);
+    // 预编排缓冲存活期：缓冲里的播放链接是生成时刻解析的，暂停很久后再提升会拿到老链接，过期则丢弃改走现场生成
+    private static readonly TimeSpan PrefetchBufferTtl = TimeSpan.FromMinutes(15);
+    private DateTime _prefetchedAt;
+
+    private long _programGeneration;
+    private bool _isCreatingProgram;
+    private RadioProgram? _prefetchedProgram;
+    private Task<RadioProgram?>? _inFlightPrefetchTask;
+    private long _inFlightPrefetchGeneration;
+    private CancellationTokenSource? _prefetchCts;
+    private DateTime? _lastEmptyPrefetchAt;
+    private long _lastEmptyPrefetchGeneration;
 
     public RecommendationService(ILLMService llm, IMusicSearchService musicSearch)
         : this(llm, musicSearch, profile: null)
@@ -46,6 +63,17 @@ public class RecommendationService : IRecommendationService
     }
 
     public RadioProgram? CurrentProgram { get; private set; }
+    internal bool HasPrefetchedProgram
+    {
+        get
+        {
+            lock (_stateGate)
+            {
+                DropExpiredPrefetchUnsafe();
+                return _prefetchedProgram != null;
+            }
+        }
+    }
     public IReadOnlyCollection<UserMusicFeedback> FeedbackHistory
     {
         get
@@ -86,6 +114,38 @@ public class RecommendationService : IRecommendationService
         RecommendationRequest request,
         CancellationToken cancellationToken)
     {
+        CancellationTokenSource? stalePrefetchCts;
+        lock (_stateGate)
+        {
+            _isCreatingProgram = true;
+            stalePrefetchCts = InvalidatePrefetchUnsafe();
+        }
+        CancelQuietly(stalePrefetchCts);
+
+        try
+        {
+            var program = await BuildProgramSnapshotAsync(request, additionalExcluded: null, cancellationToken);
+            lock (_stateGate)
+            {
+                // 新节目单生成即清空已播记忆：记忆只防"同一节目单内反复返回同一首"，
+                // 跨节目单的重复由调用方的 ExcludedTracks 负责
+                _returnedTrackIds.Clear();
+                CurrentProgram = program;
+            }
+            return program;
+        }
+        finally
+        {
+            lock (_stateGate)
+                _isCreatingProgram = false;
+        }
+    }
+
+    private async Task<RadioProgram> BuildProgramSnapshotAsync(
+        RecommendationRequest request,
+        IReadOnlyList<Track>? additionalExcluded,
+        CancellationToken cancellationToken)
+    {
         string? moodBias;
         RadioSceneMode sceneMode;
         lock (_stateGate)
@@ -109,6 +169,8 @@ public class RecommendationService : IRecommendationService
         var profileSnapshot = GetUsableProfileSnapshot();
         var queries = await GenerateQueriesAsync(request, context, moodBias, sceneMode, profileSnapshot, currentTimeBand, cancellationToken);
         var excluded = BuildExcludedTracks(request);
+        if (additionalExcluded is { Count: > 0 })
+            excluded.AddRange(additionalExcluded);
 
         var tracks = new List<RecommendedTrack>();
         var playableCount = 0;
@@ -171,10 +233,6 @@ public class RecommendationService : IRecommendationService
             DjOpening = BuildProgramOpening(tracks)
         };
         ApplyLocalization(program);
-        // 新节目单生成即清空已播记忆：记忆只防"同一节目单内反复返回同一首"，
-        // 跨节目单的重复由调用方的 ExcludedTracks 负责
-        _returnedTrackIds.Clear();
-        CurrentProgram = program;
         return program;
     }
 
@@ -245,24 +303,59 @@ public class RecommendationService : IRecommendationService
         await _programGate.WaitAsync(cancellationToken);
         try
         {
-            var excluded = BuildExcludedTracks(request);
-            // 已播记忆：防止调用方未把已播曲目放进 ExcludedTracks 时，同一首被反复返回
-            var next = CurrentProgram?.Tracks.FirstOrDefault(x =>
-                x.IsPlayable &&
-                !IsExcluded(x.Track, excluded) &&
-                !IsAlreadyReturned(x.Track) &&
-                !IsDisliked(x.Track));
+            var blacklistSnapshot = GetBlacklistSnapshot();
+            var excluded = BuildExcludedTracks(request, blacklistSnapshot);
+            Task<RadioProgram?>? inFlightPrefetch = null;
 
-            if (next == null)
+            lock (_stateGate)
             {
-                var program = await CreateProgramCoreAsync(request, cancellationToken);
-                next = program.Tracks.FirstOrDefault(x => x.IsPlayable && !IsAlreadyReturned(x.Track));
+                // 已播记忆：防止调用方未把已播曲目放进 ExcludedTracks 时，同一首被反复返回
+                var next = CurrentProgram?.Tracks.FirstOrDefault(x =>
+                    x.IsPlayable &&
+                    !IsExcluded(x.Track, excluded) &&
+                    !IsAlreadyReturnedUnsafe(x.Track) &&
+                    !IsDislikedUnsafe(x.Track, blacklistSnapshot));
+
+                if (next != null)
+                {
+                    _returnedTrackIds.Add(next.Track.SourceId ?? next.Track.Id);
+                    return next.Track;
+                }
+
+                // 当前节目单已耗尽：优先零等待提升已就绪的预编排缓冲
+                if (TryPromotePrefetchedProgramUnsafe(excluded, blacklistSnapshot, out var promoted))
+                    return promoted;
+
+                // 若后台预编排刚好在途且代次仍有效，合并等待该任务，避免重复发起一轮 LLM + 搜索
+                if (_inFlightPrefetchTask != null &&
+                    !_inFlightPrefetchTask.IsCompleted &&
+                    _inFlightPrefetchGeneration == _programGeneration)
+                {
+                    inFlightPrefetch = _inFlightPrefetchTask;
+                }
             }
 
-            if (next != null)
-                _returnedTrackIds.Add(next.Track.SourceId ?? next.Track.Id);
+            if (inFlightPrefetch != null)
+            {
+                await inFlightPrefetch.WaitAsync(cancellationToken);
 
-            return next?.Track;
+                blacklistSnapshot = GetBlacklistSnapshot();
+                excluded = BuildExcludedTracks(request, blacklistSnapshot);
+                lock (_stateGate)
+                {
+                    if (TryPromotePrefetchedProgramUnsafe(excluded, blacklistSnapshot, out var promotedAfterWait))
+                        return promotedAfterWait;
+                }
+            }
+
+            var program = await CreateProgramCoreAsync(request, cancellationToken);
+            lock (_stateGate)
+            {
+                var next = program.Tracks.FirstOrDefault(x => x.IsPlayable && !IsAlreadyReturnedUnsafe(x.Track));
+                if (next != null)
+                    _returnedTrackIds.Add(next.Track.SourceId ?? next.Track.Id);
+                return next?.Track;
+            }
         }
         finally
         {
@@ -270,7 +363,222 @@ public class RecommendationService : IRecommendationService
         }
     }
 
-    private bool IsAlreadyReturned(Track track)
+    public async Task<bool> PrefetchNextProgramIfLowAsync(
+        RecommendationRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        if (cancellationToken.IsCancellationRequested)
+            return false;
+
+        var blacklistSnapshot = GetBlacklistSnapshot();
+        var excluded = BuildExcludedTracks(request, blacklistSnapshot);
+
+        Task<RadioProgram?>? existingTask = null;
+        TaskCompletionSource<RadioProgram?>? startedTcs = null;
+        long generation = 0;
+        List<Track>? additionalExcluded = null;
+        CancellationTokenSource? linkedCts = null;
+
+        lock (_stateGate)
+        {
+            // 显式生成节目单进行中，不并行叠加预编排
+            if (_isCreatingProgram)
+                return false;
+
+            // 还没出过任何一期节目单（刚启动/刚开播）时不预编排：首期按需生成，
+            // 避免开播瞬间无谓地触发 LLM + 多源搜索（对有风控的音源尤其不友好）
+            if (CurrentProgram == null)
+                return false;
+
+            DropExpiredPrefetchUnsafe();
+
+            var remainingPlayable = CurrentProgram.Tracks.Count(x =>
+                x.IsPlayable &&
+                !IsExcluded(x.Track, excluded) &&
+                !IsAlreadyReturnedUnsafe(x.Track) &&
+                !IsDislikedUnsafe(x.Track, blacklistSnapshot));
+
+            if (remainingPlayable > PrefetchLowWatermark)
+                return false;
+
+            // 预编排缓冲已存在且仍有可用曲目（未被刚点的 Dislike 全拉黑）
+            if (_prefetchedProgram != null &&
+                _prefetchedProgram.Tracks.Any(x =>
+                    x.IsPlayable &&
+                    !IsExcluded(x.Track, excluded) &&
+                    !IsDislikedUnsafe(x.Track, blacklistSnapshot)))
+            {
+                return false;
+            }
+
+            // 同代次预编排已在途：合并等待，不重复发起第二轮请求
+            if (_inFlightPrefetchTask != null &&
+                !_inFlightPrefetchTask.IsCompleted &&
+                _inFlightPrefetchGeneration == _programGeneration)
+            {
+                existingTask = _inFlightPrefetchTask;
+            }
+            else
+            {
+                // 同代次刚经历过空单/失败且仍在冷却期，暂不重试
+                if (_lastEmptyPrefetchAt is { } lastAttempt &&
+                    _lastEmptyPrefetchGeneration == _programGeneration &&
+                    _clock() - lastAttempt < PrefetchFailureCooldown)
+                {
+                    return false;
+                }
+
+                generation = _programGeneration;
+                additionalExcluded = new List<Track>();
+                if (CurrentProgram != null)
+                {
+                    foreach (var item in CurrentProgram.Tracks)
+                        additionalExcluded.Add(item.Track);
+                }
+                if (request.CurrentTrack != null)
+                    additionalExcluded.Add(request.CurrentTrack);
+
+                linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                startedTcs = new TaskCompletionSource<RadioProgram?>(TaskCreationOptions.RunContinuationsAsynchronously);
+                _prefetchCts = linkedCts;
+                _inFlightPrefetchTask = startedTcs.Task;
+                _inFlightPrefetchGeneration = generation;
+            }
+        }
+
+        if (existingTask != null)
+        {
+            var awaited = await existingTask.WaitAsync(cancellationToken);
+            return awaited != null;
+        }
+
+        var result = await RunPrefetchCoreAsync(request, additionalExcluded!, generation, linkedCts!, startedTcs!)
+            .WaitAsync(cancellationToken);
+        return result != null;
+    }
+
+    private async Task<RadioProgram?> RunPrefetchCoreAsync(
+        RecommendationRequest request,
+        IReadOnlyList<Track> additionalExcluded,
+        long generation,
+        CancellationTokenSource ownCts,
+        TaskCompletionSource<RadioProgram?> completion)
+    {
+        RadioProgram? committed = null;
+        try
+        {
+            var program = await BuildProgramSnapshotAsync(request, additionalExcluded, ownCts.Token);
+            var hasPlayable = program.Tracks.Any(x => x.IsPlayable);
+            lock (_stateGate)
+            {
+                if (generation == _programGeneration)
+                {
+                    if (hasPlayable)
+                    {
+                        _prefetchedProgram = program;
+                        _prefetchedAt = _clock();
+                        _lastEmptyPrefetchAt = null;
+                        _lastEmptyPrefetchGeneration = 0;
+                        committed = program;
+                    }
+                    else
+                    {
+                        _lastEmptyPrefetchAt = _clock();
+                        _lastEmptyPrefetchGeneration = generation;
+                    }
+                }
+            }
+            return committed;
+        }
+        catch (OperationCanceledException)
+        {
+            Log.Debug("Background program prefetch cancelled (generation={Generation})", generation);
+            return null;
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "Background program prefetch failed (generation={Generation})", generation);
+            lock (_stateGate)
+            {
+                if (generation == _programGeneration && !ownCts.IsCancellationRequested)
+                {
+                    _lastEmptyPrefetchAt = _clock();
+                    _lastEmptyPrefetchGeneration = generation;
+                }
+            }
+            return null;
+        }
+        finally
+        {
+            lock (_stateGate)
+            {
+                if (ReferenceEquals(_prefetchCts, ownCts))
+                    _prefetchCts = null;
+                if (_inFlightPrefetchGeneration == generation)
+                {
+                    _inFlightPrefetchTask = null;
+                    _inFlightPrefetchGeneration = 0;
+                }
+            }
+            completion.TrySetResult(committed);
+            try { ownCts.Dispose(); } catch (ObjectDisposedException) { }
+        }
+    }
+
+    private bool TryPromotePrefetchedProgramUnsafe(
+        IReadOnlyList<Track> excluded,
+        ListenerProfileSnapshot? blacklistSnapshot,
+        out Track? promotedTrack)
+    {
+        promotedTrack = null;
+        DropExpiredPrefetchUnsafe();
+        if (_prefetchedProgram == null)
+            return false;
+
+        var prefetched = _prefetchedProgram;
+        _prefetchedProgram = null;
+
+        var candidate = prefetched.Tracks.FirstOrDefault(x =>
+            x.IsPlayable &&
+            !IsExcluded(x.Track, excluded) &&
+            !IsDislikedUnsafe(x.Track, blacklistSnapshot));
+
+        if (candidate == null)
+            return false;
+
+        CurrentProgram = prefetched;
+        _returnedTrackIds.Clear();
+        _returnedTrackIds.Add(candidate.Track.SourceId ?? candidate.Track.Id);
+        promotedTrack = candidate.Track;
+        return true;
+    }
+
+    private void DropExpiredPrefetchUnsafe()
+    {
+        if (_prefetchedProgram != null && _clock() - _prefetchedAt > PrefetchBufferTtl)
+            _prefetchedProgram = null;
+    }
+
+    private CancellationTokenSource? InvalidatePrefetchUnsafe()
+    {
+        _programGeneration++;
+        _prefetchedProgram = null;
+        _inFlightPrefetchTask = null;
+        _inFlightPrefetchGeneration = 0;
+        _lastEmptyPrefetchAt = null;
+        _lastEmptyPrefetchGeneration = 0;
+        var cts = _prefetchCts;
+        _prefetchCts = null;
+        return cts;
+    }
+
+    private static void CancelQuietly(CancellationTokenSource? cts)
+    {
+        if (cts == null) return;
+        try { cts.Cancel(); } catch (ObjectDisposedException) { }
+    }
+
+    private bool IsAlreadyReturnedUnsafe(Track track)
         => _returnedTrackIds.Contains(track.SourceId ?? track.Id);
 
     public void RecordFeedback(UserMusicFeedback feedback)
@@ -325,13 +633,16 @@ public class RecommendationService : IRecommendationService
 
     public void UpdateSceneMode(RadioSceneMode mode)
     {
+        CancellationTokenSource? stalePrefetchCts;
         lock (_stateGate)
         {
             if (_sceneMode == mode)
                 return;
             _sceneMode = mode;
             CurrentProgram = null;
+            stalePrefetchCts = InvalidatePrefetchUnsafe();
         }
+        CancelQuietly(stalePrefetchCts);
     }
 
     public string? CurrentMoodBias
@@ -349,13 +660,16 @@ public class RecommendationService : IRecommendationService
     public string? SetMoodBias(string? mood)
     {
         string? normalized;
+        CancellationTokenSource? stalePrefetchCts;
         lock (_stateGate)
         {
             _moodBias = normalized = NormalizeMood(mood);
-            // 切换氛围偏好后立即作废旧节目单缓存：否则 GetNextTrackAsync 会先把旧氛围节目单里
-            // 剩余的候选曲消费完才按新 _moodBias 重新编排
+            // 切换氛围偏好后立即作废旧节目单与预编排缓冲：否则 GetNextTrackAsync 会先把旧氛围
+            // 候选消费完才按新 _moodBias 重新编排
             CurrentProgram = null;
+            stalePrefetchCts = InvalidatePrefetchUnsafe();
         }
+        CancelQuietly(stalePrefetchCts);
         // 返回值在锁内取局部快照：锁外读 _moodBias 在并发两次调用时可能拿到对方刚写入的值
         return normalized;
     }
@@ -422,19 +736,16 @@ public class RecommendationService : IRecommendationService
             .ToList();
     }
 
-    private bool IsDisliked(Track track)
+    private bool IsDislikedUnsafe(Track track, ListenerProfileSnapshot? profileSnapshot)
     {
-        lock (_stateGate)
+        if (_feedback.Any(f =>
+            f.Action == MusicFeedbackAction.Dislike &&
+            IsSameSource(f.TrackId, track.SourceId ?? track.Id)))
         {
-            if (_feedback.Any(f =>
-                f.Action == MusicFeedbackAction.Dislike &&
-                IsSameSource(f.TrackId, track.SourceId ?? track.Id)))
-            {
-                return true;
-            }
+            return true;
         }
 
-        var blacklist = GetBlacklistSnapshot()?.DislikeBlacklist;
+        var blacklist = profileSnapshot?.DislikeBlacklist;
         return blacklist != null && blacklist.Any(x =>
             IsSameMusicIdentity(x.Title, x.Artist, track.Title, track.Artist));
     }

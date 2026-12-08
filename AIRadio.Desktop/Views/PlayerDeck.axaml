@@ -90,6 +90,19 @@
         <Style Selector="Button.deck-key:pressed">
             <Setter Property="RenderTransform" Value="translateY(1px)"/>
         </Style>
+        <!-- 电台切歌等待指示：仅在 .active 时启动旋转动画，空闲时零动画开销 -->
+        <Style Selector="Path.next-waiting-spinner.active">
+            <Style.Animations>
+                <Animation Duration="0:0:0.9" IterationCount="INFINITE">
+                    <KeyFrame Cue="0%">
+                        <Setter Property="RotateTransform.Angle" Value="0"/>
+                    </KeyFrame>
+                    <KeyFrame Cue="100%">
+                        <Setter Property="RotateTransform.Angle" Value="360"/>
+                    </KeyFrame>
+                </Animation>
+            </Style.Animations>
+        </Style>
     </UserControl.Styles>
 
     <Border x:Name="DeckRoot" Background="{DynamicResource C_E91B1B2A}" BorderBrush="{DynamicResource C_223D3D4F}" BorderThickness="0,1,0,0" ClipToBounds="True">
@@ -172,9 +185,20 @@
                                   Data="M7,5 L10,5 L10,19 L7,19 Z M14,5 L17,5 L17,19 L14,19 Z"/>
                     </Grid>
                 </Button>
-                <Button Classes="deck-key" Width="34" Height="34" Padding="0" Command="{Binding PlayerVM.NextCommand}"
-                        ToolTip.Tip="{DynamicResource S_Next}" AutomationProperties.Name="{DynamicResource S_Next}">
-                    <PathIcon Width="16" Height="16" Data="M18,5 L18,19 M6,6 L15,12 L6,18 Z"/>
+                <Button x:Name="NextButton" Classes="deck-key" Width="34" Height="34" Padding="0" Command="{Binding PlayerVM.NextCommand}"
+                        ToolTip.Tip="{Binding PlayerVM.NextTrackTip}" AutomationProperties.Name="{Binding PlayerVM.NextTrackTip}">
+                    <Grid>
+                        <PathIcon x:Name="NextIcon" Width="16" Height="16"
+                                  IsVisible="{Binding PlayerVM.IsAdvancingNext, Converter={StaticResource InverseBoolConverter}}"
+                                  Data="M18,5 L18,19 M6,6 L15,12 L6,18 Z"/>
+                        <Path x:Name="NextWaitingSpinner" Classes="next-waiting-spinner"
+                              Classes.active="{Binding PlayerVM.IsAdvancingNext}"
+                              Width="15" Height="15" Stretch="Uniform"
+                              Stroke="{DynamicResource C_FF56F5C4}" StrokeThickness="2" StrokeLineCap="Round"
+                              RenderTransformOrigin="0.5,0.5"
+                              IsVisible="{Binding PlayerVM.IsAdvancingNext}"
+                              Data="M12,3 A9,9 0 1 1 3,12"/>
+                    </Grid>
                 </Button>
                 <Button x:Name="RepeatButton" Classes="deck-key" Width="58" Height="34" Padding="6,0" Command="{Binding PlayerVM.ToggleRepeatCommand}"
                         ToolTip.Tip="{Binding PlayerVM.RepeatModeTip}" AutomationProperties.Name="{Binding PlayerVM.RepeatModeTip}">
