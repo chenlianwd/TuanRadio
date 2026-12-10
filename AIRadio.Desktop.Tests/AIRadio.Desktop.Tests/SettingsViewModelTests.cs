@@ -2201,6 +2201,70 @@ public class SettingsViewModelTests
     }
 
     [Fact]
+    public async Task KugouQrLogin_CreateSessionConnectionRefused_ShowsServiceNotReady()
+    {
+        var handler = new RoutingHandler(_ => RefusedResponse());
+        using var vm = new SettingsViewModel(_mockLlm.Object, _mockStorage.Object,
+            CreateTempSettingsFile(), httpClient: new HttpClient(handler));
+
+        vm.KugouQrLoginCommand.Execute().Subscribe();
+        await WaitForStatusAsync(() =>
+            vm.KugouAccountStatus.Contains("本地酷狗服务未就绪") ||
+            vm.KugouAccountStatus.Contains("local Kugou service not ready"));
+    }
+
+    [Fact]
+    public async Task KugouQrLogin_CreateSessionUpstream502_ShowsUpstreamFailureInsteadOfServiceNotReady()
+    {
+        var handler = new RoutingHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadGateway)));
+        using var vm = new SettingsViewModel(_mockLlm.Object, _mockStorage.Object,
+            CreateTempSettingsFile(), httpClient: new HttpClient(handler));
+
+        vm.KugouQrLoginCommand.Execute().Subscribe();
+        await WaitForStatusAsync(() =>
+            vm.KugouAccountStatus.Contains("酷狗接口暂不可用") ||
+            vm.KugouAccountStatus.Contains("Kugou API unavailable"));
+
+        Assert.DoesNotContain("本地酷狗服务未就绪", vm.KugouAccountStatus);
+        Assert.DoesNotContain("local Kugou service not ready", vm.KugouAccountStatus);
+    }
+
+    [Fact]
+    public async Task KugouQrLogin_CreateSessionPending_ShowsFetchingStatusImmediately()
+    {
+        var gate = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new RoutingHandler(_ => gate.Task);
+        using var vm = new SettingsViewModel(_mockLlm.Object, _mockStorage.Object,
+            CreateTempSettingsFile(), httpClient: new HttpClient(handler));
+
+        vm.KugouQrLoginCommand.Execute().Subscribe();
+        await WaitForStatusAsync(() =>
+            vm.KugouAccountStatus.Contains("正在获取二维码") ||
+            vm.KugouAccountStatus.Contains("Fetching QR code"));
+
+        gate.TrySetResult(new HttpResponseMessage(HttpStatusCode.BadGateway));
+        await WaitForStatusAsync(() =>
+            vm.KugouAccountStatus.Contains("酷狗接口暂不可用") ||
+            vm.KugouAccountStatus.Contains("Kugou API unavailable"));
+    }
+
+    [Fact]
+    public async Task NeteaseQrLogin_CreateSessionUpstream500_ShowsUpstreamFailureInsteadOfServiceNotReady()
+    {
+        var handler = new RoutingHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.InternalServerError)));
+        using var vm = new SettingsViewModel(_mockLlm.Object, _mockStorage.Object,
+            CreateTempSettingsFile(), httpClient: new HttpClient(handler));
+
+        vm.NeteaseQrLoginCommand.Execute().Subscribe();
+        await WaitForStatusAsync(() =>
+            vm.NeteaseAccountStatus.Contains("网易云接口暂不可用") ||
+            vm.NeteaseAccountStatus.Contains("NetEase API unavailable"));
+
+        Assert.DoesNotContain("本地音乐服务未就绪", vm.NeteaseAccountStatus);
+        Assert.DoesNotContain("local music service not ready", vm.NeteaseAccountStatus);
+    }
+
+    [Fact]
     public async Task SelectingLocalProvider_EnumeratesModelsIntoDropdown()
     {
         var settingsFile = CreateTempSettingsFile();

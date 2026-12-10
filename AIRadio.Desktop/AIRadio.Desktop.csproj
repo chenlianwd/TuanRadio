@@ -72,16 +72,29 @@
     <Exec Command="$(TuanRadioNpm) ci --omit=dev --ignore-scripts" WorkingDirectory="server-kugou" />
   </Target>
 
+  <Target Name="IncludeNodeProviderModules" BeforeTargets="AssignTargetPaths" DependsOnTargets="NpmInstall;NpmInstallKugou" Condition="'$(TuanRadioEnableNodeProviders)' == 'true'">
+    <!-- 动态收集两个代理的 node_modules：顶层 ItemGroup 通配符在 MSBuild 评估期展开，
+         干净检出（CI 发布）首次构建时尚未执行 npm ci，会导致 node_modules 展开为空、发布包漏打依赖。 -->
+    <ItemGroup Condition="'$(TuanRadioEnableNodeProviders)' == 'true'">
+      <Content Include="server\node_modules\**" Exclude="server\node_modules\.package-lock.json;server\node_modules\**\README*;server\node_modules\**\test\**;server\node_modules\**\docs\**">
+        <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      </Content>
+      <Content Include="server-kugou\node_modules\**" Exclude="server-kugou\node_modules\.package-lock.json;server-kugou\node_modules\**\README*;server-kugou\node_modules\**\test\**;server-kugou\node_modules\**\docs\**">
+        <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      </Content>
+    </ItemGroup>
+  </Target>
+
   <Target Name="GenerateProviderManifest" AfterTargets="Build" Condition="'$(TuanRadioEnableNodeProviders)' == 'true'">
     <Exec Command="$(TuanRadioNode) &quot;$(MSBuildProjectDirectory)\scripts\generate-provider-manifest.js&quot; &quot;$(TargetDir)providers-manifest.json&quot;" />
   </Target>
 
   <ItemGroup Condition="'$(TuanRadioEnableNodeProviders)' == 'true'">
-    <Content Include="server\start.js;server\package.json;server\package-lock.json;server\node_modules\**" Exclude="server\node_modules\.package-lock.json;server\node_modules\**\README*;server\node_modules\**\test\**;server\node_modules\**\docs\**">
+    <Content Include="server\start.js;server\package.json;server\package-lock.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
     <!-- 桌面端实际请求的路由及其静态依赖；新增路由时须同步此清单并做包内启动检查。 -->
-    <Content Include="server-kugou\start.js;server-kugou\app.js;server-kugou\server.js;server-kugou\util\**;server-kugou\module\search.js;server-kugou\module\song_url.js;server-kugou\module\song_url_auth_merge.js;server-kugou\module\song_url_auth.js;server-kugou\module\song_auth.js;server-kugou\module\login_qr_key.js;server-kugou\module\login_qr_check.js;server-kugou\module\login_token.js;server-kugou\module\register_dev.js;server-kugou\module\user_verify.js;server-kugou\module\user_vip_detail.js;server-kugou\module\user_detail.js;server-kugou\module\user_playlist.js;server-kugou\module\playlist_track_all_new.js;server-kugou\module\verify_bridge_start.js;server-kugou\module\verify_bridge_info.js;server-kugou\module\verify_bridge_submit.js;server-kugou\module\get_verify_info.js;server-kugou\module\verify_user_info.js;server-kugou\public\verify_auto.html;server-kugou\package.json;server-kugou\package-lock.json;server-kugou\LICENSE;server-kugou\VENDOR.md;server-kugou\node_modules\**" Exclude="server-kugou\node_modules\.package-lock.json;server-kugou\node_modules\**\README*;server-kugou\node_modules\**\test\**;server-kugou\node_modules\**\docs\**">
+    <Content Include="server-kugou\start.js;server-kugou\app.js;server-kugou\server.js;server-kugou\util\**;server-kugou\module\search.js;server-kugou\module\song_url.js;server-kugou\module\song_url_auth_merge.js;server-kugou\module\song_url_auth.js;server-kugou\module\song_auth.js;server-kugou\module\login_qr_key.js;server-kugou\module\login_qr_check.js;server-kugou\module\login_token.js;server-kugou\module\register_dev.js;server-kugou\module\user_verify.js;server-kugou\module\user_vip_detail.js;server-kugou\module\user_detail.js;server-kugou\module\user_playlist.js;server-kugou\module\playlist_track_all_new.js;server-kugou\module\verify_bridge_start.js;server-kugou\module\verify_bridge_info.js;server-kugou\module\verify_bridge_submit.js;server-kugou\module\get_verify_info.js;server-kugou\module\verify_user_info.js;server-kugou\public\verify_auto.html;server-kugou\package.json;server-kugou\package-lock.json;server-kugou\LICENSE;server-kugou\VENDOR.md">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
   </ItemGroup>

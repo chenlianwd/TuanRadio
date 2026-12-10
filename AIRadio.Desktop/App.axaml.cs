@@ -290,10 +290,20 @@ public partial class App : Application
     }
 #endif
 
+    /// <summary>
+    /// 共享 HttpClient 的底层 Handler：保留外网系统代理能力，同时强制绕过 127.0.0.1/localhost，
+    /// 避免系统代理、PAC 或 HTTP_PROXY 环境变量拦截本地音乐代理请求（与 LLMService 同口径）。
+    /// </summary>
+    internal static System.Net.Http.SocketsHttpHandler CreateSharedHttpInnerHandler() => new()
+    {
+        UseProxy = true,
+        Proxy = new LLMService.LoopbackBypassWebProxy(() => System.Net.Http.HttpClient.DefaultProxy),
+    };
+
     private void ConfigureServices(IServiceCollection services)
     {
 #if TUANRADIO_SLIM_CORE
-        var http = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+        var http = new System.Net.Http.HttpClient(CreateSharedHttpInnerHandler()) { Timeout = TimeSpan.FromSeconds(30) };
 #else
         // 连接级自愈：本地音乐代理死亡时先重新拉起再重试一次（LocalProxyResilienceHandler）。
         // 两个服务器实例在本方法返回后才创建，闭包在请求时才读取字段。
@@ -306,7 +316,7 @@ public partial class App : Application
                 _ => Task.CompletedTask
             },
             _lifetimeCts.Token,
-            new System.Net.Http.HttpClientHandler());
+            CreateSharedHttpInnerHandler());
         var http = new System.Net.Http.HttpClient(resilienceHandler) { Timeout = TimeSpan.FromSeconds(30) };
 #endif
         services.AddSingleton(http);

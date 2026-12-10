@@ -141,4 +141,66 @@ public class AccountQrCheckTests
         Assert.Null(session);
         Assert.Equal(2, calls);
     }
+
+    [Fact]
+    public async Task Kugou_CreateQrSessionWithResult_ConnectionFailure_ReturnsServiceUnavailable()
+    {
+        var service = new KugouAccountService(new HttpClient(
+            new RoutingHandler(_ => ConnectionRefused())));
+
+        var result = await service.CreateQrSessionWithResultAsync();
+
+        Assert.Null(result.Session);
+        Assert.Equal(QrSessionCreateFailure.ServiceUnavailable, result.Failure);
+    }
+
+    [Fact]
+    public async Task Kugou_CreateQrSessionWithResult_Http502FromLiveProxy_ReturnsUpstreamFailed()
+    {
+        var service = new KugouAccountService(new HttpClient(
+            new RoutingHandler(_ => Task.FromResult(new HttpResponseMessage(
+                System.Net.HttpStatusCode.BadGateway)))));
+
+        var result = await service.CreateQrSessionWithResultAsync();
+
+        Assert.Null(result.Session);
+        Assert.Equal(QrSessionCreateFailure.UpstreamFailed, result.Failure);
+    }
+
+    [Fact]
+    public async Task Kugou_CreateQrSessionWithResult_MalformedJson_ReturnsUpstreamFailed()
+    {
+        var service = new KugouAccountService(new HttpClient(
+            new RoutingHandler(_ => Json("""{"status":0,"error_code":20001}"""))));
+
+        var result = await service.CreateQrSessionWithResultAsync();
+
+        Assert.Null(result.Session);
+        Assert.Equal(QrSessionCreateFailure.UpstreamFailed, result.Failure);
+    }
+
+    [Fact]
+    public async Task Netease_CreateQrSessionWithResult_ConnectionFailure_ReturnsServiceUnavailable()
+    {
+        var service = new NeteaseAccountService(new HttpClient(
+            new RoutingHandler(_ => ConnectionRefused())));
+
+        var result = await service.CreateQrSessionWithResultAsync();
+
+        Assert.Null(result.Session);
+        Assert.Equal(QrSessionCreateFailure.ServiceUnavailable, result.Failure);
+    }
+
+    [Fact]
+    public async Task Netease_CreateQrSessionWithResult_HttpErrorFromLiveProxy_ReturnsUpstreamFailed()
+    {
+        var service = new NeteaseAccountService(new HttpClient(
+            new RoutingHandler(_ => Task.FromResult(new HttpResponseMessage(
+                System.Net.HttpStatusCode.InternalServerError)))));
+
+        var result = await service.CreateQrSessionWithResultAsync();
+
+        Assert.Null(result.Session);
+        Assert.Equal(QrSessionCreateFailure.UpstreamFailed, result.Failure);
+    }
 }

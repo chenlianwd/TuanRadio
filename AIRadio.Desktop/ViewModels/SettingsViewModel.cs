@@ -3641,10 +3641,23 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         _neteaseQrRunning = true;
         try
         {
-            var session = await _neteaseAccount.CreateQrSessionAsync(_lifetimeCts.Token);
+            SetNeteaseAccountStatus(() => AppLanguage.T("正在获取二维码...", "Fetching QR code..."));
+            var createResult = await _neteaseAccount.CreateQrSessionWithResultAsync(_lifetimeCts.Token);
+            var session = createResult.Session;
             if (session == null)
             {
-                SetNeteaseAccountStatus(() => AppLanguage.T("二维码创建失败：本地音乐服务未就绪，请稍后重试", "Failed to create QR code: local music service not ready, try again later"));
+                if (createResult.Failure == QrSessionCreateFailure.ServiceUnavailable)
+                {
+                    SetNeteaseAccountStatus(() => AppLanguage.T(
+                        "二维码创建失败：本地音乐服务未就绪，请稍后重试",
+                        "Failed to create QR code: local music service not ready, try again later"));
+                }
+                else
+                {
+                    SetNeteaseAccountStatus(() => AppLanguage.T(
+                        "二维码创建失败：网易云接口暂不可用或网络超时，请稍后重试",
+                        "Failed to create QR code: NetEase API unavailable or timed out, try again later"));
+                }
                 return;
             }
 
@@ -3713,10 +3726,23 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         _kugouQrRunning = true;
         try
         {
-            var session = await _kugouAccount.CreateQrSessionAsync(_lifetimeCts.Token);
+            SetKugouAccountStatus(() => AppLanguage.T("正在获取二维码...", "Fetching QR code..."));
+            var createResult = await _kugouAccount.CreateQrSessionWithResultAsync(_lifetimeCts.Token);
+            var session = createResult.Session;
             if (session == null)
             {
-                SetKugouAccountStatus(() => AppLanguage.T("二维码创建失败：本地酷狗服务未就绪，请稍后重试", "Failed to create QR code: local Kugou service not ready, try again later"));
+                if (createResult.Failure == QrSessionCreateFailure.ServiceUnavailable)
+                {
+                    SetKugouAccountStatus(() => AppLanguage.T(
+                        "二维码创建失败：本地酷狗服务未就绪，请稍后重试",
+                        "Failed to create QR code: local Kugou service not ready, try again later"));
+                }
+                else
+                {
+                    SetKugouAccountStatus(() => AppLanguage.T(
+                        "二维码创建失败：酷狗接口暂不可用或网络超时，请稍后重试",
+                        "Failed to create QR code: Kugou API unavailable or timed out, try again later"));
+                }
                 return;
             }
 

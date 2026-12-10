@@ -151,4 +151,54 @@ public class MusicApiServerShutdownTests
         server.Dispose();
         server.Dispose();
     }
+
+    [Fact]
+    public void LoopbackHealthHandler_DisablesProxy()
+    {
+        using var handler = MusicApiServer.CreateLoopbackHealthHandler();
+        Assert.False(handler.UseProxy);
+    }
+
+    [Fact]
+    public void SharedHttpInnerHandler_UsesLoopbackBypassProxy()
+    {
+        using var handler = App.CreateSharedHttpInnerHandler();
+        Assert.True(handler.UseProxy);
+        Assert.IsType<LLMService.LoopbackBypassWebProxy>(handler.Proxy);
+
+        var kugouQr = new Uri("http://127.0.0.1:37251/login/qr/key");
+        Assert.True(handler.Proxy!.IsBypassed(kugouQr));
+        Assert.Equal(kugouQr, handler.Proxy.GetProxy(kugouQr));
+    }
+
+    [Fact]
+    public async Task StartAsync_PrematureProcessExit_FailsFastWithoutWaitingFifteenSeconds()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "airadio-fastfail-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            File.WriteAllText(Path.Combine(tempDir, "start.js"), "// stub");
+            // 传入带盘符的完整路径给 where.exe 会立即以非零码退出，模拟 node 缺模块秒退
+            using var server = new MusicApiServer(
+                port: 37298,
+                serverDir: tempDir,
+                healthQuery: "/tuanradio/identity",
+                healthResponseValidator: _ => false,
+                logTag: "FastFailTest",
+                nodePathResolver: _ => Task.FromResult("where.exe"));
+
+            var sw = Stopwatch.StartNew();
+            await server.StartAsync();
+            sw.Stop();
+
+            Assert.False(server.IsRunning);
+            Assert.True(sw.ElapsedMilliseconds < 5000,
+                $"StartAsync took {sw.ElapsedMilliseconds}ms; premature child exit must fail fast instead of polling 15s");
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
 }

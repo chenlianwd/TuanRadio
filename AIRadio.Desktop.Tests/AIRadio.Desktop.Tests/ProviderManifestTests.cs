@@ -246,6 +246,38 @@ public class ProviderManifestTests : IDisposable
         }
     }
 
+    [Fact]
+    public void DesktopProject_NodeModulesAreCollectedDynamicallyAfterNpmInstall()
+    {
+        var csprojPath = FindUpwards("AIRadio.Desktop", "AIRadio.Desktop.csproj");
+        Assert.NotNull(csprojPath);
+        var doc = XDocument.Load(csprojPath!);
+        var root = doc.Root!;
+
+        // 顶层 ItemGroup 在 MSBuild 评估期展开，干净检出 CI 发布时尚未执行 npm ci，
+        // 若 node_modules 通配符留在顶层会导致发布包漏打两个代理的全部依赖。
+        var topLevelNodeModuleItems = root.Elements("ItemGroup")
+            .Elements("Content")
+            .Where(c => ((string?)c.Attribute("Include") ?? string.Empty)
+                .Contains("node_modules", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        Assert.Empty(topLevelNodeModuleItems);
+
+        var target = root.Elements("Target")
+            .FirstOrDefault(t => string.Equals((string?)t.Attribute("Name"), "IncludeNodeProviderModules", StringComparison.Ordinal));
+        Assert.NotNull(target);
+        Assert.Contains("AssignTargetPaths", (string?)target!.Attribute("BeforeTargets") ?? string.Empty, StringComparison.Ordinal);
+        var dependsOn = (string?)target.Attribute("DependsOnTargets") ?? string.Empty;
+        Assert.Contains("NpmInstall", dependsOn, StringComparison.Ordinal);
+        Assert.Contains("NpmInstallKugou", dependsOn, StringComparison.Ordinal);
+
+        var dynamicIncludes = target.Descendants("Content")
+            .Select(c => (string?)c.Attribute("Include") ?? string.Empty)
+            .ToList();
+        Assert.Contains(dynamicIncludes, inc => inc.Contains("server\\node_modules\\**", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(dynamicIncludes, inc => inc.Contains("server-kugou\\node_modules\\**", StringComparison.OrdinalIgnoreCase));
+    }
+
     private static string? FindUpwards(params string[] relative)
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);

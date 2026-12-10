@@ -29,6 +29,9 @@ public sealed class KugouAccountService
     }
 
     public async Task<QrLoginSession?> CreateQrSessionAsync(CancellationToken cancellationToken = default)
+        => (await CreateQrSessionWithResultAsync(cancellationToken)).Session;
+
+    public async Task<QrSessionCreateResult> CreateQrSessionWithResultAsync(CancellationToken cancellationToken = default)
     {
         try
         {
@@ -37,24 +40,31 @@ public sealed class KugouAccountService
             if (!doc.RootElement.TryGetProperty("data", out var data) ||
                 !data.TryGetProperty("qrcode", out var qrcodeEl))
             {
-                return null;
+                return new QrSessionCreateResult(null, QrSessionCreateFailure.UpstreamFailed);
             }
 
             var key = qrcodeEl.GetString();
             if (string.IsNullOrEmpty(key) || !data.TryGetProperty("qrcode_img", out var imgEl))
-                return null;
+                return new QrSessionCreateResult(null, QrSessionCreateFailure.UpstreamFailed);
 
             var png = NeteaseAccountService.ParseDataUriImage(imgEl.GetString());
-            return png == null ? null : new QrLoginSession(key, png);
+            return png == null
+                ? new QrSessionCreateResult(null, QrSessionCreateFailure.UpstreamFailed)
+                : new QrSessionCreateResult(new QrLoginSession(key, png), QrSessionCreateFailure.None);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
+        catch (HttpRequestException ex) when (LocalProxyTransport.IsConnectFailure(ex))
+        {
+            Log.Warning(ex, "Kugou QR session creation failed: local proxy unreachable");
+            return new QrSessionCreateResult(null, QrSessionCreateFailure.ServiceUnavailable);
+        }
         catch (Exception ex)
         {
             Log.Warning(ex, "Kugou QR session creation failed");
-            return null;
+            return new QrSessionCreateResult(null, QrSessionCreateFailure.UpstreamFailed);
         }
     }
 

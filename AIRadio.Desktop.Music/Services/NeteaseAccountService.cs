@@ -10,6 +10,21 @@ namespace AIRadio.Desktop.Services;
 /// <summary>二维码登录会话：轮询键 + 二维码 PNG 位图。</summary>
 public sealed record QrLoginSession(string Key, byte[] QrPng);
 
+/// <summary>二维码会话创建失败分类：区分本地代理不可达与上游接口异常，避免 UI 误报。</summary>
+public enum QrSessionCreateFailure
+{
+    None,
+    /// <summary>本地代理不可达（未启动、端口未监听或进程异常退出）。</summary>
+    ServiceUnavailable,
+    /// <summary>本地代理已响应，但上游接口报错、超时或返回体不符合预期。</summary>
+    UpstreamFailed,
+}
+
+/// <summary>二维码创建结果：成功时携带会话，失败时标明原因分类。</summary>
+public sealed record QrSessionCreateResult(
+    QrLoginSession? Session,
+    QrSessionCreateFailure Failure = QrSessionCreateFailure.None);
+
 /// <summary>二维码轮询结果。Confirmed 时携带可用于后续请求的 cookie 字符串。</summary>
 public sealed record QrPollResult(QrState State, string? Cookie = null);
 
@@ -40,6 +55,9 @@ public sealed class NeteaseAccountService
     }
 
     public async Task<QrLoginSession?> CreateQrSessionAsync(CancellationToken cancellationToken = default)
+        => (await CreateQrSessionWithResultAsync(cancellationToken)).Session;
+
+    public async Task<QrSessionCreateResult> CreateQrSessionWithResultAsync(CancellationToken cancellationToken = default)
     {
         try
         {
@@ -50,11 +68,11 @@ public sealed class NeteaseAccountService
             using var keyDoc = JsonDocument.Parse(keyJson);
             if (!keyDoc.RootElement.TryGetProperty("data", out var data) ||
                 !data.TryGetProperty("unikey", out var unikeyEl))
-                return null;
+                return new QrSessionCreateResult(null, QrSessionCreateFailure.UpstreamFailed);
 
             var key = unikeyEl.GetString();
             if (string.IsNullOrEmpty(key))
-                return null;
+                return new QrSessionCreateResult(null, QrSessionCreateFailure.UpstreamFailed);
 
             var createJson = await _httpClient.GetStringAsync(
                 $"{_baseUrl}/login/qr/create?key={Uri.EscapeDataString(key)}&qrimg=1&timestamp={ClockStamp()}",
@@ -62,20 +80,27 @@ public sealed class NeteaseAccountService
             using var createDoc = JsonDocument.Parse(createJson);
             if (!createDoc.RootElement.TryGetProperty("data", out var createData) ||
                 !createData.TryGetProperty("qrimg", out var qrimgEl))
-                return null;
+                return new QrSessionCreateResult(null, QrSessionCreateFailure.UpstreamFailed);
 
             // qrimg 是 "data:image/png;base64,xxxx" 形式的 data URI
             var png = ParseDataUriImage(qrimgEl.GetString());
-            return png == null ? null : new QrLoginSession(key, png);
+            return png == null
+                ? new QrSessionCreateResult(null, QrSessionCreateFailure.UpstreamFailed)
+                : new QrSessionCreateResult(new QrLoginSession(key, png), QrSessionCreateFailure.None);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
+        catch (HttpRequestException ex) when (LocalProxyTransport.IsConnectFailure(ex))
+        {
+            Log.Warning(ex, "Netease QR session creation failed: local proxy unreachable");
+            return new QrSessionCreateResult(null, QrSessionCreateFailure.ServiceUnavailable);
+        }
         catch (Exception ex)
         {
             Log.Warning(ex, "Netease QR session creation failed");
-            return null;
+            return new QrSessionCreateResult(null, QrSessionCreateFailure.UpstreamFailed);
         }
     }
 

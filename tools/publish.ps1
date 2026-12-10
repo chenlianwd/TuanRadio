@@ -103,6 +103,46 @@ try {
 }
 Write-Host "==> bundled node.exe $nodeVersion"
 
+# Smoke-check bundled Node proxies before archiving: fail the release if node_modules
+# or any routed module was missed during clean-checkout publish.
+$bundledNodeExe = Join-Path $nodeOutDir 'node.exe'
+$requiredProxyPaths = @(
+    (Join-Path $publishDir 'server\start.js'),
+    (Join-Path $publishDir 'server\node_modules\NeteaseCloudMusicApi\server.js'),
+    (Join-Path $publishDir 'server-kugou\start.js'),
+    (Join-Path $publishDir 'server-kugou\node_modules\express\package.json'),
+    (Join-Path $publishDir 'server-kugou\module\login_qr_key.js')
+)
+foreach ($reqPath in $requiredProxyPaths) {
+    if (-not (Test-Path -LiteralPath $reqPath)) {
+        throw "Bundled proxy verification failed: missing required file $reqPath"
+    }
+}
+Write-Host "==> verifying bundled Netease & Kugou proxies with bundled node.exe"
+$smokeScript = @'
+const fs = require('node:fs');
+const path = require('node:path');
+const root = process.argv[1];
+const neteaseDir = path.join(root, 'server');
+require(path.join(neteaseDir, 'node_modules', 'NeteaseCloudMusicApi', 'generateConfig'));
+require(path.join(neteaseDir, 'node_modules', 'NeteaseCloudMusicApi', 'server'));
+const kugouDir = path.join(root, 'server-kugou');
+require(path.join(kugouDir, 'server.js'));
+const modDir = path.join(kugouDir, 'module');
+const mods = fs.readdirSync(modDir).filter((f) => f.endsWith('.js') && !f.startsWith('_'));
+if (!mods.includes('login_qr_key.js')) {
+  throw new Error('login_qr_key.js missing from bundled server-kugou/module');
+}
+for (const f of mods) {
+  require(path.join(modDir, f));
+}
+console.log('Proxy smoke check passed: netease + ' + mods.length + ' kugou modules');
+'@
+& $bundledNodeExe -e $smokeScript $publishDir
+if ($LASTEXITCODE -ne 0) {
+    throw "Bundled proxy smoke check failed with exit code $LASTEXITCODE"
+}
+
 # Ship license texts with the archive so offline users can read them.
 Copy-Item -LiteralPath (Join-Path $repoRoot 'LICENSE') -Destination $publishDir -Force
 Copy-Item -LiteralPath (Join-Path $repoRoot 'THIRD-PARTY-NOTICES.md') -Destination $publishDir -Force

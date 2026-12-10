@@ -28,6 +28,7 @@ public class MusicApiServer : IDisposable
     private readonly string _logTag;
     private readonly bool _requireSuccessStatusCode;
     private readonly Func<IReadOnlyDictionary<string, string>>? _environmentFactory;
+    private readonly Func<CancellationToken, Task<string>> _nodePathResolver;
     private readonly object _processGate = new();
     // 串行化整个“探测→拉起→就绪确认”启动序列，防并发启动泄漏 Node 进程
     private readonly SemaphoreSlim _startGate = new(1, 1);
@@ -107,15 +108,49 @@ public class MusicApiServer : IDisposable
         string? logTag = null,
         bool requireSuccessStatusCode = true,
         Func<IReadOnlyDictionary<string, string>>? environmentFactory = null)
+        : this(
+            port,
+            Path.Combine(AppDomain.CurrentDomain.BaseDirectory, serverDirName ?? "server"),
+            healthQuery,
+            healthResponseValidator,
+            logTag,
+            requireSuccessStatusCode,
+            environmentFactory,
+            nodePathResolver: null)
+    {
+    }
+
+    internal MusicApiServer(
+        int port,
+        string serverDir,
+        string? healthQuery = null,
+        Func<string, bool>? healthResponseValidator = null,
+        string? logTag = null,
+        bool requireSuccessStatusCode = true,
+        Func<IReadOnlyDictionary<string, string>>? environmentFactory = null,
+        Func<CancellationToken, Task<string>>? nodePathResolver = null)
     {
         _port = port;
-        _serverDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, serverDirName ?? "server");
+        _serverDir = serverDir;
         _healthQuery = healthQuery ?? "/search?keywords=test&limit=1";
         _healthValidator = healthResponseValidator ?? LooksLikeNeteaseSearchResponse;
         _logTag = logTag ?? "MusicApi";
         _requireSuccessStatusCode = requireSuccessStatusCode;
         _environmentFactory = environmentFactory;
+        _nodePathResolver = nodePathResolver ?? EnvironmentManager.EnsureNodeJsAsync;
     }
+
+    /// <summary>
+    /// 仅供本机回环健康检查使用的 Handler：强制禁用代理，避免系统代理、PAC 或
+    /// HTTP_PROXY 环境变量劫持 127.0.0.1 探测导致误杀健康的本地音乐代理进程。
+    /// </summary>
+    internal static SocketsHttpHandler CreateLoopbackHealthHandler() => new()
+    {
+        UseProxy = false,
+    };
+
+    private static HttpClient CreateLoopbackHealthClient(TimeSpan timeout)
+        => new(CreateLoopbackHealthHandler()) { Timeout = timeout };
 
     public async Task StartAsync(CancellationToken cancellationToken = default)
     {
@@ -152,10 +187,11 @@ public class MusicApiServer : IDisposable
             try
             {
                 // 确保 Node.js 可用（自动下载便携版）
-                var nodePath = await EnvironmentManager.EnsureNodeJsAsync(cancellationToken);
+                var nodePath = await _nodePathResolver(cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
                 Log.Information("Using Node.js at: {Path}", nodePath);
 
+                string? lastErrorLine = null;
                 Process process;
                 lock (_processGate)
                 {
@@ -200,7 +236,11 @@ public class MusicApiServer : IDisposable
                     process.ErrorDataReceived += (_, e) =>
                     {
                         if (!string.IsNullOrEmpty(e.Data))
-                            Log.Warning("{Tag} ERR: {Line}", _logTag, SensitiveDataSanitizer.Sanitize(e.Data));
+                        {
+                            var sanitized = SensitiveDataSanitizer.Sanitize(e.Data);
+                            Volatile.Write(ref lastErrorLine, sanitized);
+                            Log.Warning("{Tag} ERR: {Line}", _logTag, sanitized);
+                        }
                     };
 
                     cancellationToken.ThrowIfCancellationRequested();
@@ -217,10 +257,19 @@ public class MusicApiServer : IDisposable
                     process.BeginErrorReadLine();
                 }
 
-                // Short-lived HttpClient for startup health check only (called once)
-                using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
+                // Short-lived loopback-direct HttpClient for startup health check only (called once)
+                using var http = CreateLoopbackHealthClient(TimeSpan.FromSeconds(2));
                 for (int i = 0; i < MaxStartupRetries; i++)
                 {
+                    if (TryGetExitedCode(process, out var exitCodeBeforeProbe))
+                    {
+                        Stop();
+                        Log.Warning(
+                            "{Tag} server exited prematurely (exitCode={ExitCode}) before becoming ready on port {Port}. Last stderr: {Stderr}",
+                            _logTag, exitCodeBeforeProbe, _port, Volatile.Read(ref lastErrorLine) ?? "(none)");
+                        return;
+                    }
+
                     try
                     {
                         using var resp = await http.GetAsync(
@@ -237,6 +286,15 @@ public class MusicApiServer : IDisposable
                     {
                     }
 
+                    if (TryGetExitedCode(process, out var exitCodeAfterProbe))
+                    {
+                        Stop();
+                        Log.Warning(
+                            "{Tag} server exited prematurely (exitCode={ExitCode}) before becoming ready on port {Port}. Last stderr: {Stderr}",
+                            _logTag, exitCodeAfterProbe, _port, Volatile.Read(ref lastErrorLine) ?? "(none)");
+                        return;
+                    }
+
                     await Task.Delay(500, cancellationToken);
                     cancellationToken.ThrowIfCancellationRequested();
                     if (Volatile.Read(ref _disposed) != 0)
@@ -245,7 +303,9 @@ public class MusicApiServer : IDisposable
 
                 // 健康检查失败也要回收进程：留着只会占用端口并让后续启动复用判断复杂化
                 Stop();
-                Log.Warning("{Tag} server did not become ready within 15 seconds", _logTag);
+                Log.Warning(
+                    "{Tag} server did not become ready within 15 seconds. Last stderr: {Stderr}",
+                    _logTag, Volatile.Read(ref lastErrorLine) ?? "(none)");
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -337,7 +397,7 @@ public class MusicApiServer : IDisposable
 
     private async Task<bool> IsServerReadyAsync(CancellationToken cancellationToken)
     {
-        using var http = new HttpClient { Timeout = TimeSpan.FromMilliseconds(800) };
+        using var http = CreateLoopbackHealthClient(TimeSpan.FromMilliseconds(800));
         try
         {
             using var response = await http.GetAsync(
@@ -360,6 +420,27 @@ public class MusicApiServer : IDisposable
             Log.Debug(ex, "{Tag} readiness probe failed on port {Port}", _logTag, _port);
             return false;
         }
+    }
+
+    private static bool TryGetExitedCode(Process process, out int exitCode)
+    {
+        try
+        {
+            if (process.HasExited)
+            {
+                exitCode = process.ExitCode;
+                return true;
+            }
+        }
+        catch
+        {
+            // Process may already have been disposed concurrently during shutdown
+            exitCode = -1;
+            return true;
+        }
+
+        exitCode = 0;
+        return false;
     }
 
     private bool HealthResponseAccepted(HttpResponseMessage response)
