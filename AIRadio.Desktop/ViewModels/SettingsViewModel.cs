@@ -249,6 +249,14 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
     private readonly IDisposable? _isDarkModeSyncSub;
     private bool _loadingAccentPalette;
     private readonly IDisposable _accentPaletteSub;
+    private readonly IDisposable _spectrumStyleTrackSub;
+    private string _lastAppliedPaletteId = AccentPalettes.MintId;
+    private string _regularSpectrumStyle = DefaultRegularSpectrumStyle;
+    private string _winterSpectrumStyle = DefaultWinterSpectrumStyle;
+    private bool _syncingSpectrumStyle;
+    public const string DefaultRegularSpectrumStyle = "bars";
+    public const string DefaultWinterSpectrumStyle = "aurora";
+    public const string OffSpectrumStyle = "off";
     private bool _ytdlpCookieNoticeShown;
     private readonly IDisposable _selectedLanguageSub;
     public const int DefaultCuratedSetSize = 5;
@@ -906,15 +914,59 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                     SelectedThemeMode = target;
                 }
             });
+        // 频谱样式槽位同步：常规主题共享 _regularSpectrumStyle，冬日圣诞拥有独立偏好 _winterSpectrumStyle；
+        // 忽略 null/空值，防止切换界面语言重建 ComboBox 选项源时短暂回写 null 覆写槽位
+        _spectrumStyleTrackSub = this.WhenAnyValue(x => x.SelectedSpectrumStyle)
+            .Skip(1)
+            .Subscribe(style =>
+            {
+                if (_syncingSpectrumStyle || _loadingAccentPalette || string.IsNullOrWhiteSpace(style))
+                    return;
+                var normalized = NormalizeSpectrumStyle(style);
+                if (AccentPalettes.Normalize(SelectedAccentPalette) == AccentPalettes.WinterId)
+                    _winterSpectrumStyle = normalized;
+                else
+                    _regularSpectrumStyle = normalized;
+            });
         // 配色主题：切换即生效并跟随保存（加载期赋值由 _loadingAccentPalette 屏蔽，
-        // 启动恢复由 MainWindowViewModel.LoadLocalStateAsync 统一 Apply）
+        // 启动恢复由 MainWindowViewModel.LoadLocalStateAsync 统一 Apply）。
+        // 切入冬日圣诞自动切至其独立低干扰频谱偏好（默认极光微澜），切回其他主题自动还原常规频谱，互不冲掉。
         _accentPaletteSub = this.WhenAnyValue(x => x.SelectedAccentPalette)
             .Skip(1)
             .Subscribe(id =>
             {
-                if (_loadingAccentPalette)
+                if (_loadingAccentPalette || string.IsNullOrWhiteSpace(id))
                     return;
-                AccentPalettes.Apply(Avalonia.Application.Current, id);
+                var normalized = AccentPalettes.Normalize(id);
+                var wasWinter = _lastAppliedPaletteId == AccentPalettes.WinterId;
+                var isWinter = normalized == AccentPalettes.WinterId;
+                if (wasWinter != isWinter)
+                {
+                    if (isWinter)
+                        _regularSpectrumStyle = NormalizeSpectrumStyle(SelectedSpectrumStyle);
+                    else
+                        _winterSpectrumStyle = NormalizeSpectrumStyle(SelectedSpectrumStyle);
+
+                    _lastAppliedPaletteId = normalized;
+                    var targetStyle = isWinter ? _winterSpectrumStyle : _regularSpectrumStyle;
+                    if (!string.Equals(SelectedSpectrumStyle, targetStyle, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _syncingSpectrumStyle = true;
+                        try
+                        {
+                            SelectedSpectrumStyle = targetStyle;
+                        }
+                        finally
+                        {
+                            _syncingSpectrumStyle = false;
+                        }
+                    }
+                }
+                else
+                {
+                    _lastAppliedPaletteId = normalized;
+                }
+                AccentPalettes.Apply(Avalonia.Application.Current, normalized);
                 RequestUiStateSave();
             });
         // 界面显示语言严格跟随本选项：加载读到旧值与用户切换时都经 Apply 生效
@@ -1300,16 +1352,28 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
             .ToList();
         this.RaisePropertyChanged(nameof(DjTransitionIntervalId));
 
-        SpectrumStyles = new List<VoiceOption>
+        var savedSpectrumStyle = NormalizeSpectrumStyle(SelectedSpectrumStyle);
+        _syncingSpectrumStyle = true;
+        try
         {
-            new() { Id = "bars", DisplayName = AppLanguage.T("经典柱状", "Classic bars") },
-            new() { Id = "mirror", DisplayName = AppLanguage.T("镜像脉冲", "Mirrored pulse") },
-            new() { Id = "wave", DisplayName = AppLanguage.T("霓虹波形", "Neon wave") },
-            new() { Id = "particles", DisplayName = AppLanguage.T("星点粒子", "Star particles") },
-            new() { Id = "vfd", DisplayName = AppLanguage.T("复古荧光", "Retro VFD") },
-            new() { Id = "vu", DisplayName = AppLanguage.T("模拟 VU 表", "Analog VU") },
-            new() { Id = "crt", DisplayName = AppLanguage.T("CRT 示波器", "CRT scope") },
-        };
+            SpectrumStyles = new List<VoiceOption>
+            {
+                new() { Id = "bars", DisplayName = AppLanguage.T("经典柱状", "Classic bars") },
+                new() { Id = "mirror", DisplayName = AppLanguage.T("镜像脉冲", "Mirrored pulse") },
+                new() { Id = "wave", DisplayName = AppLanguage.T("霓虹波形", "Neon wave") },
+                new() { Id = "particles", DisplayName = AppLanguage.T("星点粒子", "Star particles") },
+                new() { Id = "vfd", DisplayName = AppLanguage.T("复古荧光", "Retro VFD") },
+                new() { Id = "vu", DisplayName = AppLanguage.T("模拟 VU 表", "Analog VU") },
+                new() { Id = "crt", DisplayName = AppLanguage.T("CRT 示波器", "CRT scope") },
+                new() { Id = "aurora", DisplayName = AppLanguage.T("极光微澜", "Aurora glow") },
+                new() { Id = "off", DisplayName = AppLanguage.T("关闭", "Off") },
+            };
+            SelectedSpectrumStyle = savedSpectrumStyle;
+        }
+        finally
+        {
+            _syncingSpectrumStyle = false;
+        }
 
         OpenSubsonicQualities = new List<VoiceOption>
         {
@@ -1329,18 +1393,28 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
             new() { Id = ThemeModes.Dark, DisplayName = AppLanguage.T("深色", "Dark") },
             new() { Id = ThemeModes.Light, DisplayName = AppLanguage.T("浅色", "Light") },
         };
-        AccentPaletteOptions = AccentPalettes.AllIds.Select(id => new VoiceOption
+        var savedAccentPalette = AccentPalettes.Normalize(SelectedAccentPalette);
+        _loadingAccentPalette = true;
+        try
         {
-            Id = id,
-            DisplayName = id switch
+            AccentPaletteOptions = AccentPalettes.AllIds.Select(id => new VoiceOption
             {
-                AccentPalettes.AmberId => AppLanguage.T("暖琥珀", "Amber"),
-                AccentPalettes.SynthwaveId => AppLanguage.T("蒸汽波紫", "Synthwave"),
-                AccentPalettes.IceId => AppLanguage.T("冰蓝", "Ice Blue"),
-                AccentPalettes.WinterId => AppLanguage.T("冬日圣诞", "Winter Christmas"),
-                _ => AppLanguage.T("薄荷绿", "Mint"),
-            },
-        }).ToList();
+                Id = id,
+                DisplayName = id switch
+                {
+                    AccentPalettes.AmberId => AppLanguage.T("暖琥珀", "Amber"),
+                    AccentPalettes.SynthwaveId => AppLanguage.T("蒸汽波紫", "Synthwave"),
+                    AccentPalettes.IceId => AppLanguage.T("冰蓝", "Ice Blue"),
+                    AccentPalettes.WinterId => AppLanguage.T("冬日圣诞", "Winter Christmas"),
+                    _ => AppLanguage.T("薄荷绿", "Mint"),
+                },
+            }).ToList();
+            SelectedAccentPalette = savedAccentPalette;
+        }
+        finally
+        {
+            _loadingAccentPalette = false;
+        }
 
         CloseActionOptions = new List<VoiceOption>
         {
@@ -1562,14 +1636,31 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                 if (root.TryGetProperty("enable_starfield", out var starfield))
                     EnableStarfield = starfield.GetBoolean();
 
-                if (root.TryGetProperty("spectrum_style", out var spectrumStyle))
-                    SelectedSpectrumStyle = NormalizeSpectrumStyle(spectrumStyle.GetString());
+                _regularSpectrumStyle = root.TryGetProperty("spectrum_style", out var spectrumStyle)
+                    ? NormalizeSpectrumStyle(spectrumStyle.GetString())
+                    : DefaultRegularSpectrumStyle;
+                _winterSpectrumStyle = root.TryGetProperty("winter_spectrum_style", out var winterSpectrumStyle)
+                    ? NormalizeSpectrumStyle(winterSpectrumStyle.GetString())
+                    : DefaultWinterSpectrumStyle;
 
                 if (root.TryGetProperty("accent_palette", out var accentPalette))
                 {
                     _loadingAccentPalette = true;
                     SelectedAccentPalette = AccentPalettes.Normalize(accentPalette.GetString());
                     _loadingAccentPalette = false;
+                }
+                _lastAppliedPaletteId = AccentPalettes.Normalize(SelectedAccentPalette);
+
+                _syncingSpectrumStyle = true;
+                try
+                {
+                    SelectedSpectrumStyle = _lastAppliedPaletteId == AccentPalettes.WinterId
+                        ? _winterSpectrumStyle
+                        : _regularSpectrumStyle;
+                }
+                finally
+                {
+                    _syncingSpectrumStyle = false;
                 }
 
                 if (root.TryGetProperty("compact_mode_topmost", out var compactTopmost))
@@ -4120,6 +4211,12 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                 _webRemoteTokenDirty = false;
             }
 
+            var activePaletteToWrite = AccentPalettes.Normalize(SelectedAccentPalette);
+            if (activePaletteToWrite == AccentPalettes.WinterId)
+                _winterSpectrumStyle = NormalizeSpectrumStyle(SelectedSpectrumStyle);
+            else
+                _regularSpectrumStyle = NormalizeSpectrumStyle(SelectedSpectrumStyle);
+
             var settingsData = new
             {
                 llm_provider = providerToWrite,
@@ -4133,8 +4230,9 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                 theme_mode = ThemeModes.Normalize(SelectedThemeMode),
                 is_dark_mode = IsDarkMode,
                 enable_starfield = EnableStarfield,
-                spectrum_style = NormalizeSpectrumStyle(SelectedSpectrumStyle),
-                accent_palette = AccentPalettes.Normalize(SelectedAccentPalette),
+                spectrum_style = NormalizeSpectrumStyle(_regularSpectrumStyle),
+                winter_spectrum_style = NormalizeSpectrumStyle(_winterSpectrumStyle),
+                accent_palette = activePaletteToWrite,
                 compact_mode_topmost = CompactModeTopmost,
                 compact_show_lyrics = CompactShowLyrics,
                 close_action = NormalizeCloseAction(CloseAction),
@@ -4409,6 +4507,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         _themeModeSub?.Dispose();
         _isDarkModeSyncSub?.Dispose();
         _accentPaletteSub.Dispose();
+        _spectrumStyleTrackSub.Dispose();
         _weatherCitySearchSub.Dispose();
         _selectedLanguageSub.Dispose();
         _closeActionSub.Dispose();
@@ -5249,6 +5348,8 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         "vfd" => "vfd",
         "vu" => "vu",
         "crt" => "crt",
+        "aurora" => "aurora",
+        "off" => "off",
         _ => "bars"
     };
 

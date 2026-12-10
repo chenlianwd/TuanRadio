@@ -686,4 +686,147 @@ public class WinterThemeTests
             CleanupTempDir(settingsFile);
         }
     }
+
+    [AvaloniaFact]
+    public void WinterTheme_InLightMode_LocksStageToDarkGlassScope_KeepsOuterLight_AndSwitchesDefaultSpectrum()
+    {
+        var app = Application.Current!;
+        app.Resources.MergedDictionaries.Add(LoadBaseColors());
+        var vm = CreateViewModel(out var settingsFile);
+        Window? window = null;
+        try
+        {
+            vm.SettingsVM.SelectedThemeMode = ThemeModes.Light;
+            vm.IsDarkMode = false;
+            vm.SettingsVM.SelectedSpectrumStyle = "vfd";
+
+            var stage = new ClockStage { DataContext = vm, Height = 168 };
+            var deck = new PlayerDeck { DataContext = vm };
+            var chat = new ChatArea { DataContext = vm, Height = 180 };
+            var host = new StackPanel();
+            host.Children.Add(stage);
+            host.Children.Add(deck);
+            host.Children.Add(chat);
+
+            window = new Window { Content = host, Width = 740, Height = 500, RequestedThemeVariant = ThemeVariant.Light };
+            window.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var stageScope = stage.FindControl<ThemeVariantScope>("StageThemeScope")!;
+            var stageRoot = stage.FindControl<Grid>("StageRoot")!;
+            var starfield = stage.FindControl<StarfieldView>("Starfield")!;
+            var clockTimeRow = stage.FindControl<StackPanel>("ClockTimeRow")!;
+            var snowLine = chat.FindControl<SnowLineOverlay>("InputSnowLine")!;
+            var sleigh = deck.FindControl<SleighProgressOverlay>("WinterSleighOverlay")!;
+
+            // 常规主题浅色模式：舞台继承浅色底、无暗光辉光、保持常规频谱 vfd
+            Assert.Equal(ThemeVariant.Default, stageScope.RequestedThemeVariant);
+            Assert.Equal(ThemeVariant.Light, starfield.ActualThemeVariant);
+            Assert.Equal(Color.Parse("#FFF4EFF8"), Assert.IsAssignableFrom<ISolidColorBrush>(stageRoot.Background).Color);
+            Assert.DoesNotContain("dark-glow", clockTimeRow.Classes);
+            Assert.Equal("vfd", vm.SpectrumVM.SelectedStyle);
+
+            // 切至冬日圣诞：外壳（雪线/雪橇）维持浅色，舞台表窗自动锁定深邃冬夜变体与纯白雪花，频谱自动切至 aurora
+            vm.SettingsVM.SelectedAccentPalette = AccentPalettes.WinterId;
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.Equal(ThemeVariant.Dark, stageScope.RequestedThemeVariant);
+            Assert.Equal(ThemeVariant.Dark, starfield.ActualThemeVariant);
+            Assert.Equal(Color.Parse("#F0070E0B"), Assert.IsAssignableFrom<ISolidColorBrush>(stageRoot.Background).Color);
+            Assert.Equal(Color.Parse("#FFF2F8FF"), starfield.ResolvedParticleColor);
+            Assert.Contains("dark-glow", clockTimeRow.Classes);
+            Assert.Equal(ThemeVariant.Light, snowLine.ActualThemeVariant);
+            Assert.Equal(ThemeVariant.Light, sleigh.ActualThemeVariant);
+            Assert.Equal(SettingsViewModel.DefaultWinterSpectrumStyle, vm.SpectrumVM.SelectedStyle);
+
+            // 浅色外壳下的雪线与雪橇动效均可干净渲染（带底影、渐变雪体与星尘）
+            snowLine.EmitSplashAt(120, count: 6, isSendBurst: false);
+            snowLine.StepFrame();
+            sleigh.IsTrackSeekable = true;
+            sleigh.IsPlaying = true;
+            sleigh.Progress = 0.45;
+            sleigh.StepFrame(0.09, 600, 24);
+            Dispatcher.UIThread.RunJobs();
+
+            // 在冬日圣诞下点击频谱列可切到关闭（off），再点一次回到 bars，不锁死
+            var leftSpectrum = stage.FindControl<SpectrumView>("ClockSpectrumLeft")!;
+            stage.RouteStageTap(leftSpectrum, vm);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(SettingsViewModel.OffSpectrumStyle, vm.SpectrumVM.SelectedStyle);
+
+            stage.RouteStageTap(leftSpectrum, vm);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal("bars", vm.SpectrumVM.SelectedStyle);
+
+            // 切回薄荷绿：舞台立刻回归浅色、关闭暗光辉光、常规频谱 vfd 完整还原
+            vm.SettingsVM.SelectedAccentPalette = AccentPalettes.MintId;
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.Equal(ThemeVariant.Default, stageScope.RequestedThemeVariant);
+            Assert.Equal(ThemeVariant.Light, starfield.ActualThemeVariant);
+            Assert.Equal(Color.Parse("#FFF4EFF8"), Assert.IsAssignableFrom<ISolidColorBrush>(stageRoot.Background).Color);
+            Assert.DoesNotContain("dark-glow", clockTimeRow.Classes);
+            Assert.Equal("vfd", vm.SpectrumVM.SelectedStyle);
+        }
+        finally
+        {
+            window?.Close();
+            Dispatcher.UIThread.RunJobs();
+            vm.Dispose();
+            AccentPalettes.Apply(app, AccentPalettes.MintId);
+            CleanupTempDir(settingsFile);
+        }
+    }
+
+    [AvaloniaFact]
+    public void WinterTheme_LanguageSwitchWithRealSettingsComboBoxes_PreservesWinterPaletteAndSpectrumSlots()
+    {
+        var app = Application.Current!;
+        app.Resources.MergedDictionaries.Add(LoadBaseColors());
+        var vm = CreateViewModel(out var settingsFile);
+        var prevLang = AppLanguage.Current;
+        Window? window = null;
+        try
+        {
+            vm.SettingsVM.SelectedSpectrumStyle = "wave";
+            vm.SettingsVM.SelectedAccentPalette = AccentPalettes.WinterId;
+            vm.SettingsVM.SelectedSpectrumStyle = SettingsViewModel.OffSpectrumStyle;
+
+            var settingsView = new SettingsView { DataContext = vm.SettingsVM };
+            window = new Window { Content = settingsView, Width = 740, Height = 640, RequestedThemeVariant = ThemeVariant.Dark };
+            window.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            // 连续切换中英文触发 RebuildLocalizedOptionLists 重建 ComboBox 数据源，
+            // 不得因 ComboBox 瞬时回写 null 退出冬日圣诞或覆写频谱双槽位
+            vm.SettingsVM.SelectedLanguage = "en";
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(AccentPalettes.WinterId, vm.SettingsVM.SelectedAccentPalette);
+            Assert.Equal(SettingsViewModel.OffSpectrumStyle, vm.SettingsVM.SelectedSpectrumStyle);
+            Assert.True(vm.IsWinterTheme);
+
+            vm.SettingsVM.SelectedLanguage = "zh";
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(AccentPalettes.WinterId, vm.SettingsVM.SelectedAccentPalette);
+            Assert.Equal(SettingsViewModel.OffSpectrumStyle, vm.SettingsVM.SelectedSpectrumStyle);
+
+            // 切回薄荷绿仍能准确还原常规槽位 wave，再切冬日仍保留 off
+            vm.SettingsVM.SelectedAccentPalette = AccentPalettes.MintId;
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal("wave", vm.SettingsVM.SelectedSpectrumStyle);
+
+            vm.SettingsVM.SelectedAccentPalette = AccentPalettes.WinterId;
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(SettingsViewModel.OffSpectrumStyle, vm.SettingsVM.SelectedSpectrumStyle);
+        }
+        finally
+        {
+            AppLanguage.Apply(prevLang);
+            window?.Close();
+            Dispatcher.UIThread.RunJobs();
+            vm.Dispose();
+            AccentPalettes.Apply(app, AccentPalettes.MintId);
+            CleanupTempDir(settingsFile);
+        }
+    }
 }

@@ -36,6 +36,9 @@
         </Style>
     </UserControl.Styles>
 
+    <!-- 局部主题作用域：常规主题继承全局深浅模式；冬日圣诞主题下舞台始终呈深邃冬夜玻璃表窗，
+         浅色模式下形成复古收音机「浅色机身 + 深色内嵌玻璃表盘」观感，纯白飘雪、雪坡、灯串与萨摩耶全天候清晰 -->
+    <ThemeVariantScope x:Name="StageThemeScope">
     <Grid x:Name="StageRoot" Background="{DynamicResource C_F008080D}">
         <!-- 内嵌玻璃表窗斜向高光与底缘高光线（IsHitTestVisible="False"，零命中干扰，不与 BrandHeader 底线重叠加粗） -->
         <Border x:Name="StageGlassBezel"
@@ -70,11 +73,12 @@
         <Grid x:Name="ClockLayer" ColumnDefinitions="*,Auto,*" Margin="24,10" IsVisible="{Binding !IsLyricsMode}">
             <local:SpectrumView x:Name="ClockSpectrumLeft" Grid.Column="0" DataContext="{Binding SpectrumVM}"
                                 HorizontalAlignment="Stretch" Cursor="Hand"
+                                ToolTip.Tip="{DynamicResource S_SpectrumClickTip}"
                                 Margin="0,0,18,0"/>
             <StackPanel x:Name="ClockPanel" Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="4"
                         Background="Transparent" Classes.clickable="{Binding HasCurrentTrack}">
                 <StackPanel x:Name="ClockTimeRow" Orientation="Horizontal" HorizontalAlignment="Center"
-                            Classes.dark-glow="{Binding IsDarkMode}">
+                            Classes.dark-glow="{Binding IsStageDark}">
                     <TextBlock Text="{Binding Now, StringFormat='HH'}" FontSize="56" FontWeight="700"
                                FontFamily="Consolas" Foreground="{DynamicResource C_FFFFFFFF}"/>
                     <TextBlock x:Name="ClockColon" Text=":" FontSize="56" FontWeight="700"
@@ -90,6 +94,7 @@
             </StackPanel>
             <local:SpectrumView x:Name="ClockSpectrumRight" Grid.Column="2" DataContext="{Binding SpectrumVM}"
                                 HorizontalAlignment="Stretch" Cursor="Hand"
+                                ToolTip.Tip="{DynamicResource S_SpectrumClickTip}"
                                 Margin="18,0,0,0"/>
         </Grid>
 
@@ -99,6 +104,7 @@
         <Grid x:Name="LyricsLayer" ColumnDefinitions="*,Auto,*" Margin="24,10" IsVisible="{Binding IsLyricsMode}">
             <local:SpectrumView x:Name="LyricsSpectrumLeft" Grid.Column="0" DataContext="{Binding SpectrumVM}"
                                 HorizontalAlignment="Stretch" Cursor="Hand"
+                                ToolTip.Tip="{DynamicResource S_SpectrumClickTip}"
                                 Margin="0,0,18,0"/>
             <StackPanel x:Name="LyricsPanel" Grid.Column="1" Background="Transparent"
                         Classes.clickable="{Binding HasCurrentTrack}"
@@ -118,6 +124,7 @@
             </StackPanel>
             <local:SpectrumView x:Name="LyricsSpectrumRight" Grid.Column="2" DataContext="{Binding SpectrumVM}"
                                 HorizontalAlignment="Stretch" Cursor="Hand"
+                                ToolTip.Tip="{DynamicResource S_SpectrumClickTip}"
                                 Margin="18,0,0,0"/>
         </Grid>
 
@@ -164,4 +171,5 @@
             <local:SnowDogBadge x:Name="WinterSnowDog" Canvas.Left="140" Canvas.Top="142"/>
         </Canvas>
     </Grid>
+    </ThemeVariantScope>
 </UserControl>

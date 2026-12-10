@@ -141,6 +141,17 @@ public sealed class DjSettingController : IDjSettingController
                 break;
         }
 
+        // 若同回合同时修改配色主题与频谱样式，保证先切主题再应用显式指定的频谱样式
+        // （避免切入/切出冬日圣诞时的独立频谱默认切换覆盖掉用户同句指定的频谱目标）
+        var spectrumIdx = uniqueRequests.FindIndex(r => string.Equals(r.Key, "spectrum_style", StringComparison.OrdinalIgnoreCase));
+        var paletteIdx = uniqueRequests.FindIndex(r => string.Equals(r.Key, "accent_palette", StringComparison.OrdinalIgnoreCase));
+        if (spectrumIdx >= 0 && paletteIdx > spectrumIdx)
+        {
+            var paletteReq = uniqueRequests[paletteIdx];
+            uniqueRequests.RemoveAt(paletteIdx);
+            uniqueRequests.Insert(spectrumIdx, paletteReq);
+        }
+
         var appliedItems = new List<ChatSettingActionItem>();
         var pendingItems = new List<ChatSettingActionItem>();
         var notices = new List<string>();
@@ -1830,6 +1841,10 @@ public sealed class DjSettingController : IDjSettingController
                 style = "vu"; return true;
             case "crt" or "scope" or "oscilloscope" or "示波器" or "crt示波器":
                 style = "crt"; return true;
+            case "aurora" or "glow" or "ribbon" or "winter" or "极光" or "极光微澜" or "微光" or "冬日微光":
+                style = "aurora"; return true;
+            case "off" or "none" or "close" or "hide" or "disable" or "关闭" or "关" or "隐藏":
+                style = "off"; return true;
             default:
                 return false;
         }
@@ -1981,7 +1996,7 @@ public sealed class DjSettingController : IDjSettingController
 
     private static string NormalizeSpectrumStyle(string? style) => style?.ToLowerInvariant() switch
     {
-        "mirror" or "wave" or "particles" or "vfd" or "vu" or "crt" => style.ToLowerInvariant(),
+        "mirror" or "wave" or "particles" or "vfd" or "vu" or "crt" or "aurora" or "off" => style.ToLowerInvariant(),
         _ => "bars"
     };
 
@@ -2056,6 +2071,8 @@ public sealed class DjSettingController : IDjSettingController
         "vfd" => AppLanguage.T("复古荧光", "Retro VFD"),
         "vu" => AppLanguage.T("模拟 VU 表", "Analog VU"),
         "crt" => AppLanguage.T("CRT 示波器", "CRT scope"),
+        "aurora" => AppLanguage.T("极光微澜", "Aurora glow"),
+        "off" => AppLanguage.T("关闭", "Off"),
         _ => AppLanguage.T("经典柱状", "Classic bars")
     };
 

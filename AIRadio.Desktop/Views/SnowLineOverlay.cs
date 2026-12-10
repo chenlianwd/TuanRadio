@@ -39,8 +39,10 @@ public sealed class SnowLineOverlay : Control
     private bool _brushCacheValid;
     private bool _cachedIsLight;
 
-    private SolidColorBrush? _snowBodyBrush;
+    private IBrush? _snowBodyBrush;
+    private SolidColorBrush? _snowShadowBrush;
     private Pen? _snowTopEdgePen;
+    private SolidColorBrush? _splashCoreLightBrush;
     private SolidColorBrush[] _splashBrushes = Array.Empty<SolidColorBrush>();
 
     static SnowLineOverlay()
@@ -420,6 +422,31 @@ public sealed class SnowLineOverlay : Control
         if (_snowBodyBrush == null || _nodes.Length < 2)
             return;
 
+        // 0. 浅色模式下先在雪线底部画一层极柔和的冷蓝微投影，让白色积雪在浅底输入框上立体浮起
+        if (_snowShadowBrush != null)
+        {
+            var shadowGeometry = new StreamGeometry();
+            using (var ctx = shadowGeometry.Open())
+            {
+                var bottomY = SnowBaseY + 2.1;
+                var last = _nodes.Length - 1;
+                ctx.BeginFigure(new Point(_nodes[0].X, NodeTopY(0) + 1.2), isFilled: true);
+                for (var i = 1; i < _nodes.Length; i++)
+                {
+                    var prevX = _nodes[i - 1].X;
+                    var prevY = NodeTopY(i - 1) + 1.2;
+                    var currX = _nodes[i].X;
+                    var currY = NodeTopY(i) + 1.2;
+                    ctx.QuadraticBezierTo(new Point(prevX, prevY), new Point((prevX + currX) * 0.5, (prevY + currY) * 0.5));
+                }
+                ctx.LineTo(new Point(_nodes[last].X, NodeTopY(last) + 1.2));
+                ctx.LineTo(new Point(_nodes[last].X - 1.5, bottomY));
+                ctx.LineTo(new Point(_nodes[0].X + 1.5, bottomY));
+                ctx.EndFigure(isClosed: true);
+            }
+            context.DrawGeometry(_snowShadowBrush, null, shadowGeometry);
+        }
+
         // 1. 绘制贴合输入框圆角顶沿的柔性白色积雪带（填充与上缘高光分离，两端收拢到零厚度贴合 CornerRadius=6）
         var fillGeometry = new StreamGeometry();
         using (var ctx = fillGeometry.Open())
@@ -469,7 +496,7 @@ public sealed class SnowLineOverlay : Control
             context.DrawGeometry(null, _snowTopEdgePen, crestGeometry);
         }
 
-        // 2. 绘制弹跳飞溅的细小雪粒
+        // 2. 绘制弹跳飞溅的细小雪粒（浅色下外圈清透冰晶蓝 + 较大粒叠纯白亮芯，清晰不发灰）
         for (var i = 0; i < _particles.Length; i++)
         {
             ref readonly var p = ref _particles[i];
@@ -479,7 +506,15 @@ public sealed class SnowLineOverlay : Control
             var alpha = p.BaseAlpha * lifeFade;
             var brush = PickSplashBrush(alpha);
             if (brush != null)
-                context.DrawEllipse(brush, null, new Point(p.X, p.Y), p.Radius, p.Radius);
+            {
+                var center = new Point(p.X, p.Y);
+                context.DrawEllipse(brush, null, center, p.Radius, p.Radius);
+                if (_cachedIsLight && _splashCoreLightBrush != null && p.Radius >= 1.15 && alpha > 0.30)
+                {
+                    var innerR = p.Radius * 0.48;
+                    context.DrawEllipse(_splashCoreLightBrush, null, center, innerR, innerR);
+                }
+            }
         }
     }
 
@@ -504,14 +539,33 @@ public sealed class SnowLineOverlay : Control
             return;
 
         _cachedIsLight = isLight;
-        _snowBodyBrush = isLight
-            ? new SolidColorBrush(Color.Parse("#FAFFFFFF"))
-            : new SolidColorBrush(Color.Parse("#EAEFF7FF"));
-        _snowTopEdgePen = isLight
-            ? new Pen(new SolidColorBrush(Color.Parse("#706C8A9E")), 1.0)
-            : new Pen(new SolidColorBrush(Color.Parse("#CCFFFFFF")), 0.9);
+        if (isLight)
+        {
+            // 浅色档：顶部纯白受光面 + 底部淡冰蓝背光体积 + 柔和投影 + 清晰冰蓝描边，彻底告别白叠白
+            _snowShadowBrush = new SolidColorBrush(Color.Parse("#364A6B82"));
+            _snowBodyBrush = new LinearGradientBrush
+            {
+                StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
+                EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
+                GradientStops =
+                {
+                    new GradientStop(Color.Parse("#FFFFFFFF"), 0.0),
+                    new GradientStop(Color.Parse("#FFEBF4FA"), 0.62),
+                    new GradientStop(Color.Parse("#FFD4E7F4"), 1.0),
+                },
+            };
+            _snowTopEdgePen = new Pen(new SolidColorBrush(Color.Parse("#AA4A7290")), 1.05);
+            _splashCoreLightBrush = new SolidColorBrush(Color.Parse("#DCFFFFFF"));
+        }
+        else
+        {
+            _snowShadowBrush = null;
+            _snowBodyBrush = new SolidColorBrush(Color.Parse("#EAEFF7FF"));
+            _snowTopEdgePen = new Pen(new SolidColorBrush(Color.Parse("#CCFFFFFF")), 0.9);
+            _splashCoreLightBrush = null;
+        }
 
-        var splashColor = isLight ? Color.Parse("#FF6C8A9E") : Color.Parse("#FFF4FAFF");
+        var splashColor = isLight ? Color.Parse("#FF3A6B8E") : Color.Parse("#FFF4FAFF");
         _splashBrushes = new SolidColorBrush[12];
         for (var i = 0; i < _splashBrushes.Length; i++)
         {

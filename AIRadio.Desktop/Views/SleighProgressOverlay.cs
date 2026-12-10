@@ -101,8 +101,9 @@ public sealed class SleighProgressOverlay : Control
 
     private static readonly ImmutableSolidColorBrush DarkSparkGold = new(Color.Parse("#FFF5CE7E"));
     private static readonly ImmutableSolidColorBrush DarkSparkSnow = new(Color.Parse("#FFF2F8FF"));
-    private static readonly ImmutableSolidColorBrush LightSparkGold = new(Color.Parse("#FFC78610"));
-    private static readonly ImmutableSolidColorBrush LightSparkSnow = new(Color.Parse("#FF6C8A9E"));
+    private static readonly ImmutableSolidColorBrush LightSparkGold = new(Color.Parse("#FFD08308"));
+    private static readonly ImmutableSolidColorBrush LightSparkSnow = new(Color.Parse("#FF3C7196"));
+    private static readonly ImmutableSolidColorBrush LightSpriteShadow = new(Color.Parse("#2C2E4A60"));
 
     private readonly TrailSpark[] _trail = new TrailSpark[TrailCapacity];
     private readonly Random _rng = new(1224);
@@ -397,6 +398,31 @@ public sealed class SleighProgressOverlay : Control
         var noseY = top + 4.5 * PixelCell;
         if (!isLight)
             context.DrawEllipse(RudolphNoseHalo, null, new Point(noseX, noseY), 3.0, 3.0);
+
+        // 浅色模式下先绘制极轻柔像素底影，让圣诞老人白胡子/白帽檐与驯鹿轮廓在浅色进度栏上立体不发虚
+        if (isLight)
+        {
+            for (var y = 0; y < SpriteRows; y++)
+            {
+                var row = rows[y];
+                var py = top + y * PixelCell + 0.7;
+                var x = 0;
+                while (x < SpriteCols)
+                {
+                    if (row[x] == '.')
+                    {
+                        x++;
+                        continue;
+                    }
+                    var start = x;
+                    while (x < SpriteCols && row[x] != '.')
+                        x++;
+                    var px = left + start * PixelCell + 0.7;
+                    var pw = (x - start) * PixelCell;
+                    context.DrawRectangle(LightSpriteShadow, null, new Rect(px, py, pw, PixelCell));
+                }
+            }
+        }
 
         for (var y = 0; y < SpriteRows; y++)
         {

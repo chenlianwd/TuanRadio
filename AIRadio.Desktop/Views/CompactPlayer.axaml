@@ -236,6 +236,7 @@
                      SpectrumVM.SpectrumReceived 降采样 32→8 段喂 Renderer -->
                 <Grid x:Name="CompactSpectrumHost" Grid.Column="8" Width="46" Height="20"
                       VerticalAlignment="Center" Background="Transparent" Cursor="Hand"
+                      ToolTip.Tip="{DynamicResource S_SpectrumClickTip}"
                       Tapped="OnSpectrumTapped">
                     <local:SpectrumRenderer x:Name="CompactSpectrum"
                                             StyleName="{Binding SpectrumVM.SelectedStyle}"

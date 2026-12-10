@@ -7,6 +7,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Styling;
 using Avalonia.VisualTree;
 using ReactiveUI;
 
@@ -26,6 +27,7 @@ public partial class ClockStage : UserControl
 
     private IDisposable? _starfieldVisSub;
     private IDisposable? _snowDogVisSub;
+    private IDisposable? _stageThemeSub;
     private IDisposable? _trackChangedSub;
     private IDisposable? _trackEndedSub;
     private IDisposable? _compactModeSub;
@@ -141,6 +143,8 @@ public partial class ClockStage : UserControl
         _starfieldVisSub = null;
         _snowDogVisSub?.Dispose();
         _snowDogVisSub = null;
+        _stageThemeSub?.Dispose();
+        _stageThemeSub = null;
         _trackChangedSub?.Dispose();
         _trackChangedSub = null;
         _trackEndedSub?.Dispose();
@@ -167,6 +171,13 @@ public partial class ClockStage : UserControl
                     if (SnowDogLayer != null)
                         SnowDogLayer.IsVisible = state.Item1 && state.Item2;
                 });
+            // 冬日圣诞主题下时钟舞台局部锁定深邃冬夜玻璃表窗（非冬日严格回落全局主题变体）
+            _stageThemeSub = vm.WhenAnyValue(x => x.IsWinterTheme)
+                .Subscribe(isWinter =>
+                {
+                    if (StageThemeScope != null)
+                        StageThemeScope.RequestedThemeVariant = isWinter ? ThemeVariant.Dark : ThemeVariant.Default;
+                });
             // 歌曲切换或自然结束时柔和重置雪地厚度、脚印与小狗位置，形成“一首歌一轮雪景”的自然循环
             _trackChangedSub = vm.PlayerVM.AudioService.TrackChanged?
                 .ObserveOn(RxApp.MainThreadScheduler)
@@ -185,9 +196,12 @@ public partial class ClockStage : UserControl
             _compactModeSub = vm.WhenAnyValue(x => x.IsCompactMode)
                 .Subscribe(_ => UpdateAnimationSuspension());
         }
-        else if (SnowDogLayer != null)
+        else
         {
-            SnowDogLayer.IsVisible = false;
+            if (SnowDogLayer != null)
+                SnowDogLayer.IsVisible = false;
+            if (StageThemeScope != null)
+                StageThemeScope.RequestedThemeVariant = ThemeVariant.Default;
         }
         UpdateAnimationSuspension();
     }

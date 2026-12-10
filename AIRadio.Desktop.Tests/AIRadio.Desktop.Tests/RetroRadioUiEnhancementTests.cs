@@ -147,6 +147,8 @@ public class RetroRadioUiEnhancementTests
     [InlineData("vfd")]
     [InlineData("vu")]
     [InlineData("crt")]
+    [InlineData("aurora")]
+    [InlineData("off")]
     public void SpectrumRenderer_AllStyles_RenderCleanlyInFullAndCompactSizes(string styleName)
     {
         var primary = new LinearGradientBrush

@@ -7,11 +7,11 @@ using Avalonia.Media;
 namespace AIRadio.Desktop.Views;
 
 /// <summary>
-/// 低分配频谱绘制器：同一份 FFT 数据支持 7 种风格——
+/// 低分配频谱绘制器：同一份 FFT 数据支持 8 种可视风格 + 关闭（off）——
 /// 经典柱状（三色渐变+峰值帽+微倒影）、镜像脉冲（中轴+三色+玻璃倒影+对称峰值）、
 /// 霓虹波形（平滑贝塞尔+三层发光+面积渐变+峰值包络）、星点粒子（能量三色+光晕+流星拖尾）、
 /// 复古荧光（三段色+暗格底纹+峰值慢落）、模拟 VU 表（阻尼摆针+红区刻度+峰值灯）、
-/// CRT 示波器（坐标网格+多帧余晖+双极荧光波形）。
+/// CRT 示波器（坐标网格+多帧余晖+双极荧光波形）、极光微澜（低矮半透丝带+波峰星芒，专为雪景与静谧聆听设计）。
 /// </summary>
 public sealed class SpectrumRenderer : Control
 {
@@ -50,6 +50,8 @@ public sealed class SpectrumRenderer : Control
     private int _crtHistoryCount;
     private double _crtPhase;
     private Point[] _pointScratch = Array.Empty<Point>();
+    private Point[] _auroraSecondaryScratch = Array.Empty<Point>();
+    private float[] _auroraSmoothScratch = Array.Empty<float>();
 
     // 调色板派生画刷/画笔缓存：按提取出的实际颜色值失效，确保运行时切换色板或深浅主题即时生效
     private bool _cacheValid;
@@ -123,6 +125,15 @@ public sealed class SpectrumRenderer : Control
     private Pen? _crtCorePen;
     private Pen? _crtPeakCorePen;
 
+    // 极光微澜（aurora）低干扰柔光缓存
+    private LinearGradientBrush? _auroraAreaBrush;
+    private Pen? _auroraOuterGlowPen;
+    private Pen? _auroraCorePen;
+    private Pen? _auroraSecondaryPen;
+    private Pen? _auroraCompactCorePen;
+    private SolidColorBrush? _auroraSparkHaloBrush;
+    private SolidColorBrush? _auroraSparkCoreBrush;
+
     static SpectrumRenderer()
     {
         AffectsRender<SpectrumRenderer>(StyleNameProperty, PrimaryBrushProperty, SecondaryBrushProperty, PeakBrushProperty);
@@ -160,6 +171,8 @@ public sealed class SpectrumRenderer : Control
             _peaks = new float[data.Length];
             _peakHoldFrames = new int[data.Length];
             _pointScratch = new Point[data.Length];
+            _auroraSecondaryScratch = new Point[data.Length];
+            _auroraSmoothScratch = new float[data.Length];
             for (var h = 0; h < CrtTrailCapacity; h++)
                 _crtHistory[h] = new float[data.Length];
             Array.Clear(_crtHistoryPhases);
@@ -238,7 +251,8 @@ public sealed class SpectrumRenderer : Control
                 _crtHistoryCount++;
         }
 
-        InvalidateVisual();
+        if (!string.Equals(StyleName, "off", StringComparison.OrdinalIgnoreCase))
+            InvalidateVisual();
     }
 
     /// <summary>测试钩子：headless 无法断言绘制输出，事件→SetBands 接线以此锚定。</summary>
@@ -268,6 +282,8 @@ public sealed class SpectrumRenderer : Control
     public override void Render(DrawingContext context)
     {
         base.Render(context);
+        if (string.Equals(StyleName, "off", StringComparison.OrdinalIgnoreCase))
+            return;
         if (_bands.Length == 0 || Bounds.Width <= 0 || Bounds.Height <= 0 || PrimaryBrush == null)
             return;
 
@@ -292,6 +308,9 @@ public sealed class SpectrumRenderer : Control
                 break;
             case "crt":
                 DrawCrt(context);
+                break;
+            case "aurora":
+                DrawAurora(context);
                 break;
             default:
                 DrawBars(context);
@@ -434,6 +453,26 @@ public sealed class SpectrumRenderer : Control
         _crtMidGlowPen = new Pen(new SolidColorBrush(WithAlpha(primaryBase, (byte)(_isLightTheme ? 128 : 142))), 2.6, lineCap: PenLineCap.Round, lineJoin: PenLineJoin.Round);
         _crtCorePen = new Pen(new SolidColorBrush(_isLightTheme ? primaryBase : BlendToWhite(primaryLight, 0.4)), 1.35, lineCap: PenLineCap.Round, lineJoin: PenLineJoin.Round);
         _crtPeakCorePen = new Pen(new SolidColorBrush(_isLightTheme ? peak : BlendToWhite(peak, 0.25)), 1.6, lineCap: PenLineCap.Round, lineJoin: PenLineJoin.Round);
+
+        // 极光微澜（aurora）缓存：低饱和半透无框，把舞台视觉主位让给雪景/星空与时钟
+        var auroraRibbonTint = _isLightTheme ? secondary : BlendToWhite(secondary, 0.35);
+        _auroraAreaBrush = new LinearGradientBrush
+        {
+            StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
+            EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
+            GradientStops = new GradientStops
+            {
+                new GradientStop(WithAlpha(primaryBase, (byte)(_isLightTheme ? 42 : 44)), 0.0),
+                new GradientStop(WithAlpha(secondary, (byte)(_isLightTheme ? 20 : 22)), 0.52),
+                new GradientStop(WithAlpha(primaryBase, 0), 1.0)
+            }
+        };
+        _auroraOuterGlowPen = new Pen(new SolidColorBrush(WithAlpha(primaryBase, (byte)(_isLightTheme ? 32 : 38))), 4.5, lineCap: PenLineCap.Round, lineJoin: PenLineJoin.Round);
+        _auroraCorePen = new Pen(new SolidColorBrush(WithAlpha(_isLightTheme ? primaryBase : primaryLight, (byte)(_isLightTheme ? 155 : 148))), 1.25, lineCap: PenLineCap.Round, lineJoin: PenLineJoin.Round);
+        _auroraSecondaryPen = new Pen(new SolidColorBrush(WithAlpha(auroraRibbonTint, (byte)(_isLightTheme ? 92 : 88))), 1.0, lineCap: PenLineCap.Round, lineJoin: PenLineJoin.Round);
+        _auroraCompactCorePen = new Pen(new SolidColorBrush(WithAlpha(_isLightTheme ? primaryBase : primaryLight, (byte)(_isLightTheme ? 168 : 165))), 1.2, lineCap: PenLineCap.Round, lineJoin: PenLineJoin.Round);
+        _auroraSparkHaloBrush = new SolidColorBrush(WithAlpha(primaryLight, (byte)(_isLightTheme ? 42 : 50)));
+        _auroraSparkCoreBrush = new SolidColorBrush(WithAlpha(_isLightTheme ? primaryBase : BlendToWhite(primaryLight, 0.45), (byte)(_isLightTheme ? 175 : 185)));
     }
 
     private void DrawBars(DrawingContext context)
@@ -1008,6 +1047,84 @@ public sealed class SpectrumRenderer : Control
         }
 
         return geom;
+    }
+
+    /// <summary>
+    /// 极光微澜（aurora）：低矮、半透、无硬框的轻盈双层丝带 + 稀疏波峰微光。
+    /// 垂直占用克制在画布下 38% 区域，为冬日飘雪、六角冰晶、顶沿彩灯与雪地小狗留足通透净空。
+    /// </summary>
+    private void DrawAurora(DrawingContext context)
+    {
+        var count = _bands.Length;
+        if (count < 2)
+            return;
+
+        var compact = Bounds.Height < 32;
+        var w = Bounds.Width;
+        var h = Bounds.Height;
+        var baseY = compact ? h - 2.0 : h - 8.0;
+        var maxAmp = compact ? Math.Max(4.0, h - 5.0) : Math.Max(14.0, h * 0.34);
+        var minY = compact ? 1.5 : h - maxAmp - 10.0;
+        var denom = count - 1;
+
+        // 3 点加权平滑：消除锯齿感，呈现流动极光的柔缓起伏
+        for (var i = 0; i < count; i++)
+        {
+            var prev = i > 0 ? Level(i - 1) : Level(i);
+            var curr = Level(i);
+            var next = i + 1 < count ? Level(i + 1) : curr;
+            var smoothed = prev * 0.24 + curr * 0.52 + next * 0.24;
+            var u = i / (double)denom;
+            // 柔和钟形端衰减，让极光丝带两端自然隐入空气中
+            var edgeFade = Math.Sin(u * Math.PI);
+            var shaped = smoothed * (0.28 + 0.72 * Math.Pow(edgeFade, 0.65));
+            _auroraSmoothScratch[i] = (float)shaped;
+
+            var x = u * w;
+            var drift = Math.Sin(u * Math.PI * 2.2 + _crtPhase * 0.32) * (compact ? 0.5 : 1.4) * (0.35 + shaped);
+            var primaryY = Math.Clamp(baseY - (compact ? 1.2 : 2.2) - shaped * maxAmp + drift, minY, baseY);
+            _pointScratch[i] = new Point(x, primaryY);
+
+            var secondaryAmp = shaped * 0.62;
+            var secWave = Math.Cos(u * Math.PI * 2.8 - _crtPhase * 0.24) * (compact ? 0.45 : 1.8) * (0.25 + secondaryAmp);
+            var secondaryY = Math.Clamp(baseY - (compact ? 0.8 : 1.4) - secondaryAmp * maxAmp + secWave, minY, baseY);
+            _auroraSecondaryScratch[i] = new Point(x, secondaryY);
+        }
+
+        // 1. 底层极轻极光幕布渐变
+        var areaGeom = BuildSmoothCurveGeometry(_pointScratch, count, baseY, minY, baseY);
+        context.DrawGeometry(_auroraAreaBrush!, null, areaGeom);
+
+        // 2. 交错副丝带（轻薄半透）
+        var secondaryGeom = BuildSmoothCurveGeometry(_auroraSecondaryScratch, count, null, minY, baseY);
+        context.DrawGeometry(null, _auroraSecondaryPen!, secondaryGeom);
+
+        // 3. 主极光丝带（柔光晕 + 纤细芯线）
+        var mainGeom = BuildSmoothCurveGeometry(_pointScratch, count, null, minY, baseY);
+        if (compact)
+        {
+            context.DrawGeometry(null, _auroraCompactCorePen!, mainGeom);
+            return;
+        }
+
+        context.DrawGeometry(null, _auroraOuterGlowPen!, mainGeom);
+        context.DrawGeometry(null, _auroraCorePen!, mainGeom);
+
+        // 4. 稀疏波峰微光星芒（最多 4 颗，点到即止不抢飘雪视线）
+        var sparksDrawn = 0;
+        var step = Math.Max(2, count / 7);
+        for (var i = 1; i < count - 1 && sparksDrawn < 4; i += step)
+        {
+            var e = _auroraSmoothScratch[i];
+            if (e < 0.34f)
+                continue;
+            var pt = _pointScratch[i];
+            var haloR = 2.6 + e * 2.2;
+            var coreR = 0.95 + e * 0.7;
+            context.DrawEllipse(_auroraSparkHaloBrush!, null, pt, haloR, haloR);
+            context.DrawEllipse(_auroraSparkCoreBrush!, null, pt, coreR, coreR);
+            sparksDrawn++;
+        }
     }
 
     private static void DrawArcPolyline(DrawingContext context, Point pivot, double radius, double startDeg, double endDeg, IPen pen, int segments)

@@ -75,6 +75,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     private readonly IDisposable _showKugouPromptSub;
     private readonly IDisposable _showAiSetupPromptSub;
     private readonly IDisposable _winterThemeSub;
+    private readonly IDisposable _stageDarkSub;
     private int _kugouLoginPromptShownThisSession;
     private int _autoRadioAdvancing;
     private int _disposed;
@@ -128,6 +129,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     [Reactive] public partial bool IsDarkMode { get; set; } = true;
     /// <summary>冬日圣诞主题态：派生自 SettingsVM.SelectedAccentPalette，驱动飘雪/雪线/微标显隐。</summary>
     [Reactive] public partial bool IsWinterTheme { get; private set; }
+    /// <summary>时钟舞台是否呈深色玻璃表窗态：全局深色或冬日圣诞浅色表窗均开启辉光与深色变体。</summary>
+    [Reactive] public partial bool IsStageDark { get; private set; } = true;
     [Reactive] public partial bool IsCurrentFavorite { get; set; }
     [Reactive] public partial bool IsCompactMode { get; set; }
     [Reactive] public partial bool IsLyricsMode { get; set; }
@@ -898,6 +901,13 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             .Select(id => AccentPalettes.GetProfile(id).HasChristmasDecor)
             .DistinctUntilChanged()
             .Subscribe(isWinter => IsWinterTheme = isWinter);
+
+        _stageDarkSub = this.WhenAnyValue(
+                x => x.IsDarkMode,
+                x => x.IsWinterTheme,
+                (dark, winter) => dark || winter)
+            .DistinctUntilChanged()
+            .Subscribe(stageDark => IsStageDark = stageDark);
 
         // 1s 时钟推进（spec §5.5）
         _clockSub = Observable.Interval(TimeSpan.FromSeconds(1))
@@ -2834,6 +2844,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         _spectrumStyleSub?.Dispose();
         _studioLiveSub?.Dispose();
         _winterThemeSub?.Dispose();
+        _stageDarkSub?.Dispose();
         AppLanguage.Changed -= _onLanguageChanged;
         _clockSub?.Dispose();
         _weatherCitySub.Dispose();

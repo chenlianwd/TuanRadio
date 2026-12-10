@@ -1510,12 +1510,14 @@ public class SettingsViewModelTests
             await reloaded.LoadAsync();
 
             Assert.Equal("wave", reloaded.SelectedSpectrumStyle);
-            Assert.Equal(7, reloaded.SpectrumStyles.Count);
+            Assert.Equal(9, reloaded.SpectrumStyles.Count);
             Assert.Contains(reloaded.SpectrumStyles, s => s.Id == "vfd");
             Assert.Contains(reloaded.SpectrumStyles, s => s.Id == "vu");
             Assert.Contains(reloaded.SpectrumStyles, s => s.Id == "crt");
+            Assert.Contains(reloaded.SpectrumStyles, s => s.Id == "aurora");
+            Assert.Contains(reloaded.SpectrumStyles, s => s.Id == "off");
 
-            foreach (var styleId in new[] { "vfd", "vu", "crt" })
+            foreach (var styleId in new[] { "vfd", "vu", "crt", "aurora", "off" })
             {
                 reloaded.SelectedSpectrumStyle = styleId;
                 await reloaded.SaveCommand.Execute();
@@ -1523,6 +1525,48 @@ public class SettingsViewModelTests
                 await reloadedStyle.LoadAsync();
                 Assert.Equal(styleId, reloadedStyle.SelectedSpectrumStyle);
             }
+        }
+        finally
+        {
+            File.Delete(settingsFile);
+            File.Delete(settingsFile + ".bak");
+        }
+    }
+
+    [Fact]
+    public async Task WinterTheme_UsesIndependentDefaultSpectrumStyle_AndRestoresRegularStyleOnSwitchBack()
+    {
+        var settingsFile = CreateTempSettingsFile();
+        try
+        {
+            using var vm = new SettingsViewModel(_mockLlm.Object, _mockStorage.Object, settingsFile);
+            await vm.LoadAsync();
+            vm.SelectedSpectrumStyle = "wave";
+
+            // 切入冬日圣诞：自动使用独立低干扰默认频谱 aurora
+            vm.SelectedAccentPalette = AccentPalettes.WinterId;
+            Assert.Equal(SettingsViewModel.DefaultWinterSpectrumStyle, vm.SelectedSpectrumStyle);
+
+            // 在冬日圣诞内自由切换为关闭（off），切回常规主题自动还原原常规频谱 wave
+            vm.SelectedSpectrumStyle = SettingsViewModel.OffSpectrumStyle;
+            vm.SelectedAccentPalette = AccentPalettes.MintId;
+            Assert.Equal("wave", vm.SelectedSpectrumStyle);
+
+            // 再次切回冬日圣诞：记忆并恢复上次冬日偏好 off，且持久化跨重启双槽位互不冲掉
+            vm.SelectedAccentPalette = AccentPalettes.WinterId;
+            Assert.Equal(SettingsViewModel.OffSpectrumStyle, vm.SelectedSpectrumStyle);
+            await vm.WaitForPendingUiSaveAsync();
+            await vm.SaveCommand.Execute();
+            await vm.WaitForPendingUiSaveAsync();
+
+            using var reloaded = new SettingsViewModel(_mockLlm.Object, _mockStorage.Object, settingsFile);
+            await reloaded.LoadAsync();
+            Assert.Equal(AccentPalettes.WinterId, reloaded.SelectedAccentPalette);
+            Assert.Equal(SettingsViewModel.OffSpectrumStyle, reloaded.SelectedSpectrumStyle);
+
+            reloaded.SelectedAccentPalette = AccentPalettes.AmberId;
+            Assert.Equal("wave", reloaded.SelectedSpectrumStyle);
+            await reloaded.WaitForPendingUiSaveAsync();
         }
         finally
         {

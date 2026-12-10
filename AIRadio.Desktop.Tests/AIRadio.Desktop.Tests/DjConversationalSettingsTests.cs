@@ -433,6 +433,38 @@ public class DjConversationalSettingsTests : IDisposable
         Assert.Equal(AccentPalettes.MintId, rig.Main.SettingsVM.SelectedAccentPalette);
         Assert.Equal("bars", rig.Main.SettingsVM.SelectedSpectrumStyle);
 
+        // 支持对话切换新增的极光微澜与关闭频谱并撤销
+        var oSpectrumOff = await rig.Main.SettingController.ProcessRequestsAsync(new[]
+        {
+            MakeReq("spectrum_style", "\"关闭\"")
+        });
+        Assert.NotNull(oSpectrumOff.AppliedGroup);
+        Assert.Equal("off", rig.Main.SettingsVM.SelectedSpectrumStyle);
+        await rig.Main.SettingController.RevertGroupAsync(oSpectrumOff.AppliedGroup!);
+        Assert.Equal("bars", rig.Main.SettingsVM.SelectedSpectrumStyle);
+
+        var oSpectrumAurora = await rig.Main.SettingController.ProcessRequestsAsync(new[]
+        {
+            MakeReq("spectrum_style", "\"极光\"")
+        });
+        Assert.NotNull(oSpectrumAurora.AppliedGroup);
+        Assert.Equal("aurora", rig.Main.SettingsVM.SelectedSpectrumStyle);
+        await rig.Main.SettingController.RevertGroupAsync(oSpectrumAurora.AppliedGroup!);
+        Assert.Equal("bars", rig.Main.SettingsVM.SelectedSpectrumStyle);
+
+        // 同回合 spectrum_style 排在 accent_palette 之前：仍须先切主题再按显式目标落定频谱，不被冬日默认 aurora 覆盖
+        var oReverseOrder = await rig.Main.SettingController.ProcessRequestsAsync(new[]
+        {
+            MakeReq("spectrum_style", "\"bars\""),
+            MakeReq("accent_palette", "\"winter\"")
+        });
+        Assert.NotNull(oReverseOrder.AppliedGroup);
+        Assert.Equal(AccentPalettes.WinterId, rig.Main.SettingsVM.SelectedAccentPalette);
+        Assert.Equal("bars", rig.Main.SettingsVM.SelectedSpectrumStyle);
+        await rig.Main.SettingController.RevertGroupAsync(oReverseOrder.AppliedGroup!);
+        Assert.Equal(AccentPalettes.MintId, rig.Main.SettingsVM.SelectedAccentPalette);
+        Assert.Equal("bars", rig.Main.SettingsVM.SelectedSpectrumStyle);
+
         var o2 = await rig.Main.SettingController.ProcessRequestsAsync(new[]
         {
             MakeReq("enable_starfield", "false"),
