@@ -37,7 +37,7 @@ TuanRadio 是一个基于 **.NET 10** 与 **Avalonia** 构建的 Windows 桌面 
 1. 前往 **[GitHub Releases](https://github.com/chenlianwd/TuanRadio/releases)** 下载最新版本：
    - **一键安装版（推荐）**：下载 `TuanRadio-win-Setup.exe` 双击安装（无需管理员权限、自带 .NET 运行时、自动创建桌面快捷方式，支持在「设置 → 外观与通用 → 版本与更新」中一键静默差分升级）。
    - **绿色免安装版**：下载 `TuanRadio-v*-win-x64.zip`，解压到任意目录，直接运行 `AIRadio.exe`。
-2. 打开即可收听；如需体验 AI DJ 串场、歌曲故事与智能点歌，进入 **「设置 → AI 服务」** 一键选择 DeepSeek / 智谱 GLM / Kimi / 通义千问 / 硅基流动 / 本地 Ollama 等预置并填入 API Key 即可。没有 API Key 也能用：点状态栏的 **「免费开启」**，按向导二选一——注册智谱领取免费的 GLM-4.7-Flash Key，或选 **「在本机离线运行」** 让播放器自动下载并启动本地 AI（约 4.7GB，不联网也能用；有独立显卡才够快，向导会先如实告知本机能不能跑）。
+2. 打开即可收听；如需体验 AI DJ 串场、歌曲故事与智能点歌，进入 **「设置 → AI 服务」** 一键选择 DeepSeek / 智谱 GLM / Kimi / 通义千问 / 硅基流动 / 本地 Ollama 等预置并填入 API Key 即可。没有 API Key 也能用：点状态栏的 **「免费开启」**，按向导二选一——注册智谱领取免费的 GLM-4-Flash（同时支持 GLM-4.7-Flash）Key，或选 **「在本机离线运行」** 让播放器自动下载并启动本地 AI（约 4.7GB，不联网也能用；有独立显卡才够快，向导会先如实告知本机能不能跑）。
 
 > **运行环境与系统说明**
 > - **最低系统要求**：Windows 10 2004（内部版本 19041）及以上，x64。
@@ -59,7 +59,7 @@ dotnet run --project AIRadio.Desktop/AIRadio.Desktop.csproj
 # 或构建不含 Node / 实验性流媒体代理的轻量纯净核心版本：
 dotnet build AIRadio.Desktop/AIRadio.Desktop.csproj -p:TuanRadioEnableNodeProviders=false -v:minimal
 
-# 3. 运行自动化测试套件（1750+ xUnit 与 Avalonia Headless 测试）
+# 3. 运行自动化测试套件（2200+ xUnit 与 Avalonia Headless 测试）
 dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests/AIRadio.Desktop.Tests.csproj -v:minimal -p:UseSharedCompilation=false
 ```
 
@@ -89,15 +89,15 @@ dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests/AIRadio.Desktop.Tests.cs
 
 ## 功能亮点
 
-- 🎙️ **AI DJ 双模交互、自定义主播与多曲编排**：文字畅聊支持单曲点歌与 AI 对话编排多曲队列，按住麦克风即可离线语音点歌（Whisper 本地识别 + LLM 同音纠错）；支持按真实时段与天气动态生成开台欢迎语、自动串场与 `STORY` 现曲讲述；内置复古像素风口型联动头像，并支持创建**自定义 AI 主播**（多帧头像试看、免费 Edge TTS 或 OpenAI 兼容 / GPT-SoVITS / Fish Audio 可扩展语音引擎、以及脱敏角色卡导入导出）。
+- 🎙️ **AI DJ 双模交互、自定义主播与多曲编排**：文字畅聊支持单曲点歌、AI 对话编排多曲队列（含歌手校验与电台后台提前预排下一组曲目）以及**对话调整电台偏好与分级确认**，按住麦克风即可离线语音点歌（Whisper 本地识别 + LLM 同音纠错）；支持按真实时段与天气动态生成开台欢迎语、自动串场与 `STORY` 现曲讲述；内置复古像素风口型联动头像，并支持创建**自定义 AI 主播**（多帧头像试看、按语言筛选的扩充免费内置 Edge TTS 音色与语速/音调微调、OpenAI 兼容 / GPT-SoVITS / Fish Audio 可扩展语音引擎，以及脱敏角色卡导入导出）。
 - 📻 **复古电台视听美学与专注/伴眠场景**：纯数学算法程序化合成调频静电杂音与台呼（零外部音频体积）、WASAPI 回环硬件采集 1024 点真实 FFT 频谱（点击循环切换经典柱状 / 镜像脉冲 / 霓虹波形 / 星点粒子 / **复古荧光 VFD** / **模拟 VU 表** / **CRT 示波器** 共 7 种样式）、底边微光边缝进度条与同款音量滑条、时钟/歌词双模切换、简洁迷你卡与系统托盘、**专注伴学模式**（偏向纯音乐、曲间静默免打扰）以及**睡眠定时渐弱淡出与深夜伴眠柔声模式**。
 - 🌍 **全球网络电台与自定义流导入**：集成全球开源网络电台与 8 大离线精选流派保底库，支持单流 URL 手动录入（含 ICY 流可用性探测与局域网自建电台直连）及 M3U / M3U8 / PLS 批量列表导入与收藏隔离。
 - 🎧 **播客 RSS / OPML 订阅与 AI 一分钟速读**：曲库抽屉内置精选公开播客与自定义 RSS / Atom 订阅，支持标准 OPML 文件批量导入导出、长音频断点续播持久化以及专属 **0.75x–2.0x 倍速播放与 -15s / +30s 快捷跳转**；每期提供独立「AI 速读」按钮由 AI DJ 基于 Shownotes 语音导听，无文字简介时自动安全截取开头音频经内置 Whisper 转写后再提炼导听。
 - 📱 **局域网 Web 遥控器（Web Remote）**：零第三方依赖内嵌 HTTP/WebSocket 局域网服务与令牌鉴权，同一 Wi-Fi 下手机扫码直连离线 SPA 遥控台；支持播控、音量、进度拖拽、播客倍速与快退快进、专注/睡眠模式切换、实时滚动点击跳转歌词、AI DJ 点歌对话，以及按需浏览点播节目单、歌单、收藏夹、网络电台与播客单集。
 - 🧠 **长期口味画像与防茧房推荐**：Radio Mode 自动续播按收听意图生成会话节目单；本地 30 天半衰期长期收听画像（歌手亲和度、语种配比、分时段偏好、Dislike 黑名单、LLM 口味摘要与性格印象）同时注入推荐与 DJ 对话双链路，并主动引入探索方向防止茧房。
-- 🔀 **高可用多音源自愈中枢（Broker）**：本地曲库、OpenSubsonic 私有云、Audius 开放曲库开箱即用，配置开发者凭据后可接入 Jamendo CC 与 SoundCloud 开放曲库，完整构建另含网易云、酷狗与 YouTube；播放队列前瞻 3 首预检解析，URL 失效或遇试听截断时自动跨源重搜自愈。
+- 🔀 **高可用多音源自愈中枢（Broker）**：本地曲库、OpenSubsonic 私有云、Audius 开放曲库开箱即用，配置开发者凭据后可接入 Jamendo CC 与 SoundCloud 开放曲库，完整构建另含网易云、酷狗（支持歌单排序与按当前排序连播）与 YouTube；播放队列前瞻 3 首预检解析，URL 失效或遇试听截断时自动跨源重搜自愈。
 - 💎 **真声音质透明呈现**：实时展示音质品级（标准 / 高清 / 无损 / 试听），悬停 ToolTip 可见以 LibVLC 底层解码为准的真实编码（MP3/FLAC/AAC）、码率、采样率与声道。
-- 🎨 **无障碍与多调色板**：跟随系统 / 浅色 / 深色三态主题 × 四套调色板（薄荷绿 / 暖琥珀 / 蒸汽波紫 / 冰蓝），全量通过 WCAG 2.1 自动化对比度门禁测试。
+- 🎨 **无障碍、多调色板与冬日圣诞主题**：跟随系统 / 浅色 / 深色三态主题 × 五套调色板（薄荷绿 / 暖琥珀 / 蒸汽波紫 / 冰蓝 / **冬日圣诞**），全量通过 WCAG 2.1 自动化对比度门禁测试；冬日圣诞主题内置二维动态起伏积雪与切歌平滑融雪、旋转雪晶、顶部挂灯串、可摇动抖雪的圣诞树、进度条驯鹿雪橇、四品种可点击切换的互动雪橇犬（跑/站/坐/躺/雪地打滚五套连续动作与 2D 脚印）、输入框打字溅雪线及像素主播圣诞帽。
 - 🚀 **现代自动更新与系统整合**：安装版内置 Velopack 差分升级；完整支持耳机/键盘媒体键、Windows SMTC 锁屏封面与进度联动及最小化到托盘。
 
 ---
@@ -117,8 +117,8 @@ dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests/AIRadio.Desktop.Tests.cs
 | :--- | :--- |
 | **AI 服务** | 主流厂商多端点预设目录（DeepSeek / 智谱 GLM / Kimi / 通义千问 / 硅基流动 / OpenAI / Anthropic / Gemini / 本地 Ollama），支持多协议与专属套餐端点切换、按服务商与计费域独立安全存储凭据、多模型推荐/远端拉取及一键连接诊断；未配置时提供「免费开启」向导（免费模型角标、智谱免费 Key 一键领取，或在本机离线运行：自动检测硬件、断点续传下载并启动本地 AI 运行时与模型，支持卸载） |
 | **音乐音源** | 网易云/酷狗扫码登录与 yt-dlp Cookie（完整构建）、OpenSubsonic / Audius / Jamendo / SoundCloud 配置、逐源启停/排序（含本地曲库；目录导入与重扫位于曲库抽屉内）、全局源策略与逐源健康/权益/风控/版本诊断 |
-| **主播与语音** | 内置与自定义 AI 主播创建/管理、静态与多帧口型头像试看及提示词复制、Edge TTS 或 OpenAI 兼容 / GPT-SoVITS / Fish Audio 外部语音引擎、脱敏角色卡导入导出、播报与程序化 FM 杂音/台呼开关及混音方式（压低音乐 / 暂停音乐） |
-| **外观与通用** | 中英文界面与 AI 回复语言、天气城市搜索/自动定位、三态主题 × 四套调色板、星空与频谱样式、简洁模式置顶与单行歌词、关闭动作与局域网 Web 遥控器、应用内版本检查与胶囊进度更新 |
+| **主播与语音** | 内置与自定义 AI 主播创建/管理、静态与多帧口型头像试看及提示词复制、按语言筛选的免费内置 Edge TTS 音色与语速/音调微调、OpenAI 兼容 / GPT-SoVITS / Fish Audio 外部语音引擎、脱敏角色卡导入导出、播报与程序化 FM 杂音/台呼开关及混音方式（压低音乐 / 暂停音乐） |
+| **外观与通用** | 中英文界面与 AI 回复语言、天气城市搜索/自动定位、三态主题 × 五套调色板（含冬日圣诞互动主题）、星空与频谱样式、简洁模式置顶/单行歌词/音量滚轮调节、关闭动作与局域网 Web 遥控器、应用内版本检查与胶囊进度更新 |
 | **收听画像** | 纯本地口味学习开关、LLM 口味摘要与性格印象生成、语种配比与时段偏好、喜爱/避开歌手排行、Dislike 黑名单逐项解封与一键清除 |
 
 > **数据与日志位置**：用户设置、本地歌单、收听画像、本地曲库索引与运行日志均保存在 `%APPDATA%\AIRadio\`（播放排查优先查看 `logs\airadio-*.log`）。
@@ -134,7 +134,7 @@ AIRadio.Desktop/            宿主应用（Avalonia 11.3.9 + ReactiveUI + Velopa
   Models/                   RadioState、VoiceOption 等桌面数据模型
   Services/                 播放中枢 (AudioService)、AI DJ、LLM、Edge TTS、歌词、Whisper ASR、播客转写、天气、睡眠定时、专注/伴眠场景、局域网 Web 遥控器 (WebRemote/)、系统托盘与 SMTC 等
   Services/Music/Playback/  播放队列预检与调度
-  Themes/                   Colors.axaml 主题 token + Palettes/ 四套调色板叠加层
+  Themes/                   Colors.axaml 主题 token + Palettes/ 五套调色板叠加层（含冬日圣诞主题）
   ViewModels/ Views/        ReactiveUI ViewModel 与 Avalonia 视图（主界面/设置/简洁模式/曲库抽屉/独立搜索浮层）
   server/ server-kugou/     网易 / 酷狗 Node.js 代理进程与补丁基线（精简核心构建不打包）
 AIRadio.Desktop.Music/      音乐领域独立类库（宿主单向引用）
@@ -142,7 +142,7 @@ AIRadio.Desktop.Music/      音乐领域独立类库（宿主单向引用）
   Services/Music/           Contracts、Broker（中枢聚合、策略编排与解析缓存）、
                             Providers（本地/OpenSubsonic/Audius/Jamendo/SoundCloud、Radio/ 网络电台、Podcast/ RSS 与 OPML）、
                             Adapters、Playback（MediaUriPolicy 安全白名单与重定向复检）
-AIRadio.Desktop.Tests/      xUnit 自动化测试套件（1750+ 测试用例）
+AIRadio.Desktop.Tests/      xUnit 自动化测试套件（2200+ 测试用例）
 tools/                      publish.ps1 自动化出包流水线、品牌图标导出与截图工具
 ```
 

@@ -36,7 +36,7 @@ No build tools or API keys required to start listening right away (local library
 1. Download the latest release from **[GitHub Releases](https://github.com/chenlianwd/TuanRadio/releases)**:
    - **Installer (Recommended):** `TuanRadio-win-Setup.exe` — no admin rights needed, self-contained .NET runtime, desktop shortcut, and one-click in-app delta auto-updates via Velopack.
    - **Portable ZIP:** `TuanRadio-v*-win-x64.zip` — unzip anywhere and launch `AIRadio.exe`.
-2. Launch TuanRadio and press play — or open **Settings → AI Service** to connect any OpenAI-compatible, Anthropic-compatible, or local Ollama LLM to unlock AI DJ hosting, voice requests, and smart curation. No API key? Click **Enable free** in the status bar and pick one of two paths in the wizard: sign up with Zhipu for a free GLM-4.7-Flash key, or choose **Run offline on this PC** and let the player download and start a local AI for you (about 4.7 GB, works without Internet; needs a dedicated GPU to feel fast — the wizard tells you honestly whether your PC can handle it first).
+2. Launch TuanRadio and press play — or open **Settings → AI Service** to connect any OpenAI-compatible, Anthropic-compatible, or local Ollama LLM to unlock AI DJ hosting, voice requests, and smart curation. No API key? Click **Enable free** in the status bar and pick one of two paths in the wizard: sign up with Zhipu for a free GLM-4-Flash (and GLM-4.7-Flash) key, or choose **Run offline on this PC** and let the player download and start a local AI for you (about 4.7 GB, works without Internet; needs a dedicated GPU to feel fast — the wizard tells you honestly whether your PC can handle it first).
 
 > **Windows Notes**
 > - **Minimum OS:** Windows 10 2004 (Build 19041) or later, x64.
@@ -58,7 +58,7 @@ dotnet run --project AIRadio.Desktop/AIRadio.Desktop.csproj
 # Or build the slim core variant without Node.js / experimental streaming proxies:
 dotnet build AIRadio.Desktop/AIRadio.Desktop.csproj -p:TuanRadioEnableNodeProviders=false -v:minimal
 
-# 3. Run the automated test suite (1,750+ xUnit & Avalonia headless tests)
+# 3. Run the automated test suite (2,200+ xUnit & Avalonia headless tests)
 dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests/AIRadio.Desktop.Tests.csproj -v:minimal -p:UseSharedCompilation=false
 ```
 
@@ -88,15 +88,15 @@ dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests/AIRadio.Desktop.Tests.cs
 
 ## Key Features
 
-- 🎙️ **Conversational AI DJ, Custom Hosts & Multi-Track Queueing**: Chat naturally to request single songs or curate multi-track queues, or hold the mic button for offline Whisper speech recognition (with LLM homophone correction). Enjoy time-aware opening greetings, automatic transitions, and `STORY` trivia powered by built-in pixel-art DJs or **custom AI hosts** (static/multi-frame animated avatars, free **Edge TTS** or OpenAI-compatible / GPT-SoVITS / Fish Audio TTS engines, and shareable character card import/export).
+- 🎙️ **Conversational AI DJ, Custom Hosts & Multi-Track Queueing**: Chat naturally to request single songs, curate artist-verified multi-track queues (with background pre-scheduling of the next radio batch), or **adjust radio preferences directly through chat with tiered confirmation**—or hold the mic button for offline Whisper speech recognition (with LLM homophone correction). Enjoy time-aware opening greetings, automatic transitions, and `STORY` trivia powered by built-in pixel-art DJs or **custom AI hosts** (static/multi-frame animated avatars, expanded language-filtered free **Edge TTS** voices with pitch/rate fine-tuning, OpenAI-compatible / GPT-SoVITS / Fish Audio TTS engines, and shareable character card import/export).
 - 📻 **Retro Radio Aesthetics & Scene Modes**: Procedurally synthesized FM static and station chimes (zero bundled audio bloat), 1024-point WASAPI hardware loopback FFT spectrum (**7 clickable styles**: Classic Bars / Mirrored Pulse / Neon Wave / Star Particles / **Retro VFD** / **Analog VU** / **CRT Scope**), hairline edge-glow progress & volume rails, **Focus Mode** (instrumental-friendly, uninterrupted playback), and **Sleep Timer + Bedtime Mode** (gentle fade-out, calmer curation, softer DJ whisper cadence).
 - 🌍 **Global Internet Radio & Custom Streams**: Built-in global open radio directory with 8 curated offline fallback genres, custom stream URL entry with ICY metadata probing (supports LAN streams), and batch M3U / M3U8 / PLS playlist import.
 - 🎧 **Podcast RSS / OPML & AI 1-Minute Digests**: Subscribe to RSS/Atom feeds, import/export OPML, persist episode resume positions, and control playback with dedicated **0.75x–2.0x speed** and **-15s / +30s** skip buttons. Tap **AI Digest** for a 1-minute spoken briefing from Shownotes—automatically falling back to built-in Whisper transcription when Shownotes are missing.
 - 📱 **Zero-Dependency LAN Web Remote**: Embedded HTTP/WebSocket server with QR code pairing and constant-time token auth. Control playback, volume, seeking, podcast speed, Focus/Sleep modes, live synced lyrics, AI DJ chat, and browse playlists/radio/podcasts right from your phone on the same Wi-Fi.
 - 🧠 **Local Long-Term Taste Profile**: Privacy-first local listening profile (30-day half-life artist affinity, language mix, time-of-day preferences, dislike blacklist, and LLM taste digest) injected into both Radio Mode curation and AI DJ conversations while actively preventing filter bubbles.
-- 🔀 **Self-Healing Multi-Source Broker**: Works out of the box with Local Library, OpenSubsonic/Navidrome, and Audius; supports Jamendo CC and SoundCloud (OAuth credentials stored securely), plus NetEase, KuGou, and YouTube in full builds. Includes 3-track lookahead preflighting and automatic cross-source recovery on expired URLs or preview clips.
+- 🔀 **Self-Healing Multi-Source Broker**: Works out of the box with Local Library, OpenSubsonic/Navidrome, and Audius; supports Jamendo CC and SoundCloud (OAuth credentials stored securely), plus NetEase, KuGou (with playlist sorting and sorted continuous playback), and YouTube in full builds. Includes 3-track lookahead preflighting and automatic cross-source recovery on expired URLs or preview clips.
 - 💎 **Transparent True Audio Quality**: Displays live quality badges (`Standard` / `HQ` / `Lossless` / `Preview`) with real codec, bitrate, sample rate, and channels decoded directly from LibVLC in tooltips.
-- 🎨 **WCAG-Verified Themes & Palettes**: System / Light / Dark modes paired with 4 accent palettes (Mint / Warm Amber / Vapor Purple / Ice Blue), automatically verified against WCAG 2.1 contrast gates.
+- 🎨 **WCAG-Verified Themes, Palettes & Winter Christmas Mode**: System / Light / Dark modes paired with 5 accent palettes (Mint / Warm Amber / Vapor Purple / Ice Blue / **Winter Christmas**), automatically verified against WCAG 2.1 contrast gates. Winter Christmas adds a 2D dynamic snowfield with smooth melt-reset, rotating crystal snowflakes, warm stage fairy lights, a clickable shaking Christmas tree, a pixel Rudolph & Santa sleigh gliding across the progress bar, 4 clickable sled dog breeds (Samoyed / Shiba / Malamute / Husky) with 5 continuous animations and 2D footprints, a typing snow-splash chat bar, and DJ Santa hats.
 - 🖥️ **Deep Windows Integration**: Velopack in-app delta auto-updates, hardware media key support, Windows SMTC lockscreen/overlay metadata, and system tray minimization.
 
 ---
@@ -116,8 +116,8 @@ dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests/AIRadio.Desktop.Tests.cs
 | :--- | :--- |
 | **AI Service** | Multi-endpoint preset catalog (DeepSeek, Zhipu GLM, Kimi, Qwen, SiliconFlow, OpenAI, Anthropic, Gemini, local Ollama) with provider & billing-tier endpoint switching, per-domain DPAPI-encrypted credentials, recommended & remote-fetched model picker, and one-click connection diagnostics; an **Enable AI DJ for free** wizard (free-model badges, one-click Zhipu free key setup, or running offline on this PC: hardware check, resumable download, and automatic start of a local AI runtime and model, with an uninstall entry) appears until an LLM is configured |
 | **Music Sources** | NetEase / KuGou QR login & yt-dlp browser cookies (full builds), OpenSubsonic / Audius / Jamendo / SoundCloud credentials, per-source enable/priority ordering (including Local Library; folder import & rescan live in the Library drawer), global source policy, and per-source health/entitlement/risk/version diagnostics |
-| **Host & Voice** | Built-in & custom AI host creation/editing, static or multi-frame avatar preview & prompt copy, Edge TTS or OpenAI-compatible / GPT-SoVITS / Fish Audio external TTS engines, character card import/export, voice broadcast & procedural FM static/chimes toggles, and music ducking vs. pause-on-speak mixing |
-| **Appearance & General** | English / Chinese UI & AI reply language, weather city search or IP auto-location, System / Light / Dark themes × 4 WCAG-checked palettes, starfield & spectrum style, Compact Mode pinning/lyrics, close-to-tray behavior, LAN Web Remote settings, and Velopack in-app updates |
+| **Host & Voice** | Built-in & custom AI host creation/editing, static or multi-frame avatar preview & prompt copy, expanded language-filtered free Edge TTS voices with pitch/rate fine-tuning, OpenAI-compatible / GPT-SoVITS / Fish Audio external TTS engines, character card import/export, voice broadcast & procedural FM static/chimes toggles, and music ducking vs. pause-on-speak mixing |
+| **Appearance & General** | English / Chinese UI & AI reply language, weather city search or IP auto-location, System / Light / Dark themes × 5 WCAG-checked palettes (including interactive Winter Christmas), starfield & spectrum style, Compact Mode pinning/lyrics/wheel volume, close-to-tray behavior, LAN Web Remote settings, and Velopack in-app updates |
 | **Listening Profile** | Local-only taste learning toggle, LLM taste digest & listener impression, language mix and time-of-day preferences, favorite/avoided artists, Dislike blacklist management, and one-click profile reset |
 
 > **Data & Logs:** All settings, playlists, local taste profiles, and logs are stored locally under `%APPDATA%\AIRadio\` (check `logs\airadio-*.log` if troubleshooting playback).
@@ -134,7 +134,7 @@ AIRadio.Desktop/            Host app (Avalonia 11.3.9 + ReactiveUI + Velopack)
   Services/                 AudioService (LibVLC), AI DJ, LLM, Edge TTS, Lyrics, Whisper STT,
                             Podcast transcription, Weather, Sleep Timer, Scene Modes,
                             LAN Web Remote (WebRemote/), System Tray & SMTC
-  Themes/                   Colors.axaml tokens + 4 WCAG-checked accent palettes
+  Themes/                   Colors.axaml tokens + 5 WCAG-checked accent palettes (incl. Winter Christmas)
   ViewModels/ Views/        ReactiveUI ViewModels & Avalonia views (Main, Settings, Compact, Search, Drawer)
   server/ server-kugou/     Optional Node.js music source proxies (excluded in slim core builds)
 AIRadio.Desktop.Music/      Standalone music domain library (one-way reference from host)
@@ -142,7 +142,7 @@ AIRadio.Desktop.Music/      Standalone music domain library (one-way reference f
   Services/Music/           Contracts, Broker (orchestration, policy, cache),
                             Providers (Local, OpenSubsonic, Audius, Jamendo, SoundCloud, Radio, Podcast),
                             Adapters, and Playback security (MediaUriPolicy & redirect guard)
-AIRadio.Desktop.Tests/      xUnit & Avalonia headless test suite (1,750+ tests)
+AIRadio.Desktop.Tests/      xUnit & Avalonia headless test suite (2,200+ tests)
 tools/                      Release pipeline (publish.ps1), branding scripts, screenshot utilities
 ```
 

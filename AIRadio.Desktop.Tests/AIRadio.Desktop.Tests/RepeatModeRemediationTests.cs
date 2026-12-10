@@ -442,7 +442,11 @@ public class RepeatModeRemediationTests
 
         svc.Next();
         await Task.Delay(150);
-        Assert.Contains(svc.CurrentTrack?.Title, new[] { "B", "C" });
+        // 列表循环随机允许回绕抽到队列中任意非当前曲（A/Y/B/C），其余模式按本轮未播集合仅抽 B/C
+        var expectedNext = mode == "list"
+            ? new[] { "A", "Y", "B", "C" }
+            : new[] { "B", "C" };
+        Assert.Contains(svc.CurrentTrack?.Title, expectedNext);
     }
 
     [Fact]
