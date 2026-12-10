@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net.Http;
 using System.Reactive.Concurrency;
 using System.Reactive.Linq;
 using System.Reactive.Subjects;
@@ -612,6 +613,68 @@ public class DjConversationalSettingsTests : IDisposable
         Assert.Equal((0, 0), rig.Main.SettingsVM.GetVoiceProsodyOverride("haru"));
         Assert.Equal("auto", rig.Main.SettingsVM.SelectedOpenSubsonicQuality);
         Assert.True(rig.Main.SettingsVM.MusicProviders.Single(p => p.Id == "Kugou").Enabled);
+    }
+
+    [Fact]
+    public async Task ConfirmProsody_DoesNotRetargetDeletedHost()
+    {
+        using var rig = new TestRig(_tempDir);
+        await rig.Main.LoadLocalStateAsync();
+        var customHost = new CharacterProfile
+        {
+            Id = "custom_review",
+            DisplayName = "Custom host",
+            IsCustom = true
+        };
+        rig.Main.Characters.Add(customHost);
+        rig.Main.SwitchCharacterFromDj(customHost);
+        var outcome = await rig.Main.SettingController.ProcessRequestsAsync(
+            [MakeReq("character_edge_prosody", """{"rate_pct":15}""")]);
+        var group = Assert.IsType<ChatSettingActionGroup>(outcome.PendingConfirmGroup);
+
+        rig.Main.SettingsVM.SelectedCharacter = customHost;
+        await rig.Main.SettingsVM.DeleteCustomCharacterCommand.Execute().FirstAsync();
+        var fallbackHost = rig.Main.SelectedCharacter;
+        Assert.NotEqual(customHost.Id, fallbackHost.Id);
+        var before = rig.Main.SettingsVM.GetVoiceProsodyOverride(fallbackHost.Id);
+
+        await rig.Main.SettingController.ConfirmGroupAsync(group);
+
+        Assert.False(Assert.Single(group.Items).WasApplied);
+        Assert.NotEmpty(group.ErrorMessage);
+        Assert.Equal(before, rig.Main.SettingsVM.GetVoiceProsodyOverride(fallbackHost.Id));
+    }
+
+    [Theory]
+    [InlineData(0, 10)]
+    [InlineData(-3, 0)]
+    public async Task UpdateVoiceProsody_CanResetCustomEdgePitchOrRateToZero(int pitchHz, int ratePct)
+    {
+        using var http = new HttpClient();
+        var llm = new Mock<ILLMService>();
+        var edge = new Mock<ITtsService>();
+        edge.Setup(t => t.SynthesizeAsync(It.IsAny<TtsSynthesisRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new byte[] { 1, 2, 3, 4 });
+        using var router = new TtsRouterService(http, edgeTts: edge.Object);
+        var dj = new DJService(llm.Object, router);
+        dj.Initialize(new DJProfile
+        {
+            EdgePitchHz = 5,
+            EdgeRatePct = 15,
+            TtsConfig = new CharacterTtsConfig
+            {
+                Engine = TtsEngineKinds.Edge,
+                EdgePitchHz = 5,
+                EdgeRatePct = 15
+            }
+        });
+
+        dj.UpdateVoiceProsody(pitchHz, ratePct);
+        await dj.GenerateSpeechAsync("Test");
+
+        edge.Verify(t => t.SynthesizeAsync(
+            It.Is<TtsSynthesisRequest>(request => request.EdgePitchHz == pitchHz && request.EdgeRatePct == ratePct),
+            It.IsAny<CancellationToken>()), Times.Once);
     }
 
     // ==================== 5. 关键生命周期与回归验证 ====================

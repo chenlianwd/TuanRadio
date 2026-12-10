@@ -488,7 +488,82 @@ public class RepeatModeRemediationTests
             svc.Next();
             await Task.Delay(150);
             Assert.Equal("A", svc.CurrentTrack?.Title);
+            Assert.Equal(2, svc.PlaybackQueueIndex);
         }
+    }
+
+    [Fact]
+    public void PlaybackContext_Shuffle_PlaysAnotherEntryOfTheCurrentTrack()
+    {
+        using var svc = new AudioService();
+        svc.SetRepeatMode("none");
+        svc.SetShuffle(true);
+        var track = new Track { SourceId = "local:a", Title = "A" };
+        svc.StartPlaybackContext([track]);
+        svc.AddToQueue(track);
+
+        Assert.True(svc.TryGetRemainingPlaybackContextTracks(out var remaining));
+        Assert.Same(track, Assert.Single(remaining));
+        Assert.True(TryAdvanceContext(svc, allowWrap: false, out _));
+        Assert.Same(track, svc.CurrentTrack);
+        Assert.Equal(1, svc.PlaybackQueueIndex);
+        Assert.True(svc.TryGetRemainingPlaybackContextTracks(out remaining));
+        Assert.Empty(remaining);
+        Assert.False(TryAdvanceContext(svc, allowWrap: false, out _));
+    }
+
+    [Theory]
+    [InlineData("radio")]
+    [InlineData("none")]
+    [InlineData("single")]
+    [InlineData("list")]
+    public void PlaybackContext_Shuffle_PreviousReturnsToTheLastPlayedEntry(string mode)
+    {
+        using var svc = new AudioService();
+        svc.SetRepeatMode(mode);
+        svc.SetShuffle(true);
+        var first = new Track { SourceId = "local:a", Title = "A" };
+        var second = new Track { SourceId = "local:b", Title = "B" };
+        svc.StartPlaybackContext([first, second], startIndex: 1);
+
+        bool allowWrap = mode == "list";
+        Assert.True(TryAdvanceContext(svc, allowWrap, out _));
+        Assert.Same(first, svc.CurrentTrack);
+
+        svc.Previous();
+
+        Assert.Same(second, svc.CurrentTrack);
+        Assert.Equal(1, svc.PlaybackQueueIndex);
+        if (!allowWrap)
+        {
+            Assert.True(svc.TryGetRemainingPlaybackContextTracks(out var remaining));
+            Assert.Empty(remaining);
+            Assert.False(TryAdvanceContext(svc, allowWrap, out _));
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void PlaybackContext_Shuffle_PreviousPreservesHistoryWhenPlaybackModeChanges(bool startShuffled)
+    {
+        using var svc = new AudioService();
+        svc.SetRepeatMode("none");
+        svc.SetShuffle(startShuffled);
+        var first = new Track { SourceId = "local:a", Title = "A" };
+        var second = new Track { SourceId = "local:b", Title = "B" };
+        svc.StartPlaybackContext([first, second]);
+        svc.Next();
+        Assert.Same(second, svc.CurrentTrack);
+
+        if (startShuffled)
+            svc.SetRepeatMode("single");
+        else
+            svc.SetShuffle(true);
+        svc.Previous();
+
+        Assert.Same(first, svc.CurrentTrack);
+        Assert.Equal(0, svc.PlaybackQueueIndex);
     }
 
     [Fact]

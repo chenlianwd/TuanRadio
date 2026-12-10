@@ -1089,21 +1089,22 @@ public sealed class DjSettingController : IDjSettingController
                 FormatVoiceProsody,
                 (raw, _) =>
                 {
-                    var current = GetCurrentCharacterProsody();
+                    var character = _main.SelectedCharacter;
+                    if (character == null)
+                        return Task.FromResult(PrepareResult.Invalid());
+
+                    var current = GetCharacterProsody(character);
                     if (!TryParseVoiceProsody(raw, current, out var target))
                         return Task.FromResult(PrepareResult.Invalid());
                     var isNoOp = current.PitchHz == target.PitchHz && current.RatePct == target.RatePct;
-                    var charId = _main.SelectedCharacter?.Id ?? string.Empty;
-                    return Task.FromResult(PrepareResult.Valid(current, target, isNoOp, charId));
+                    return Task.FromResult(PrepareResult.Valid(current, target, isNoOp, character.Id));
                 },
                 (newVal, ctx, _) =>
                 {
-                    var targetId = ctx as string;
-                    var character = (!string.IsNullOrWhiteSpace(targetId)
-                        ? _main.Characters.FirstOrDefault(c => string.Equals(c.Id, targetId, StringComparison.OrdinalIgnoreCase))
-                        : null) ?? _main.SelectedCharacter;
+                    var character = _main.Characters.FirstOrDefault(c =>
+                        string.Equals(c.Id, ctx as string, StringComparison.OrdinalIgnoreCase));
                     if (character == null)
-                        return Task.FromResult(ApplyResult.Fail(AppLanguage.T("未找到当前主播。", "Current host was not found.")));
+                        return Task.FromResult(ApplyResult.Fail(AppLanguage.T("目标主播已不存在。", "Target host is no longer available.")));
 
                     var prev = GetCharacterProsody(character);
                     var target = (VoiceProsodySettingValue)newVal;

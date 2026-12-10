@@ -64,7 +64,12 @@ public class AudioService : IAudioService, IDisposable
     private readonly object _playlistGate = new();
     private readonly object _contextGate = new();
     private readonly object _playbackIntentGate = new();
-    private readonly List<Track> _playbackQueue = new();
+    private sealed class PlaybackQueueEntry(Track track)
+    {
+        public Track Track { get; } = track;
+    }
+
+    private readonly List<PlaybackQueueEntry> _playbackQueue = new();
     private readonly HashSet<Track> _transientContextTracks = new();
     private int _playbackQueueIndex = -1;
     private string _playbackContextName = string.Empty;
@@ -75,9 +80,10 @@ public class AudioService : IAudioService, IDisposable
     // 关闭循环 + 随机的本轮已播集合（引用相等，持 _playlistGate 读写）：
     // 未播尽不重复、播尽即停；切循环/随机、手动选歌、重载歌单时清空
     private readonly HashSet<Track> _sequentialShufflePlayed = new();
-    // 播放上下文（酷狗歌单/收藏/搜索结果等）在非列表循环模式 + 随机时的本轮已播集合
-    // （引用相等，持 _contextGate 读写）：未播尽不重复、播尽按各模式语义耗尽上下文
-    private readonly HashSet<Track> _contextShufflePlayed = new();
+    // 随机播放按队列项记录已播状态，重复入列的同一曲目各有独立位置（持 _contextGate 读写）。
+    private readonly HashSet<PlaybackQueueEntry> _contextShufflePlayed = new();
+    // 切换随机或循环会重置本轮已播记录，队列未换时仍可沿实际播放历史回退。
+    private readonly LinkedList<PlaybackQueueEntry> _contextPlaybackHistory = new();
     // 通过 PlayNextInQueue（+1）紧贴当前曲之后插入的待优先播曲目数（持 _contextGate 读写）：
     // 即使开启随机，用户显式插播的下一首也必须先按插入顺序兑现，再恢复随机抽取
     private int _playNextPendingCount;
@@ -153,7 +159,7 @@ public class AudioService : IAudioService, IDisposable
 
     public IReadOnlyList<Track> PlaybackQueue
     {
-        get { lock (_contextGate) return _playbackQueue.ToArray(); }
+        get { lock (_contextGate) return _playbackQueue.Select(entry => entry.Track).ToArray(); }
     }
 
     public int PlaybackQueueIndex
@@ -182,7 +188,7 @@ public class AudioService : IAudioService, IDisposable
                 for (var i = 0; i < _playbackQueue.Count; i++)
                 {
                     if (i != _playbackQueueIndex && !_contextShufflePlayed.Contains(_playbackQueue[i]))
-                        unplayed.Add(_playbackQueue[i]);
+                        unplayed.Add(_playbackQueue[i].Track);
                 }
                 remaining = unplayed;
                 return true;
@@ -197,7 +203,7 @@ public class AudioService : IAudioService, IDisposable
 
             var sequential = new List<Track>(remainingCount);
             for (var i = _playbackQueueIndex + 1; i < _playbackQueue.Count; i++)
-                sequential.Add(_playbackQueue[i]);
+                sequential.Add(_playbackQueue[i].Track);
             remaining = sequential;
             return true;
         }
@@ -1405,7 +1411,7 @@ public class AudioService : IAudioService, IDisposable
             ClearPlaybackContextCore();
             lock (_contextGate)
             {
-                _playbackQueue.AddRange(items);
+                _playbackQueue.AddRange(items.Select(track => new PlaybackQueueEntry(track)));
                 _playbackQueueIndex = startIndex;
                 _playbackContextName = contextName ?? string.Empty;
             }
@@ -1438,15 +1444,13 @@ public class AudioService : IAudioService, IDisposable
                     var current = CurrentTrack;
                     if (current != null)
                     {
-                        _playbackQueue.Add(current);
+                        _playbackQueue.Add(new PlaybackQueueEntry(current));
                         _playbackQueueIndex = 0;
                     }
                 }
                 var insertAt = Math.Clamp(_playbackQueueIndex + 1, 0, _playbackQueue.Count);
-                _playbackQueue.Insert(insertAt, track);
+                _playbackQueue.Insert(insertAt, new PlaybackQueueEntry(track));
                 _playNextPendingCount++;
-                // 允许把本轮随机已播过的同一曲目引用再次插播
-                _contextShufflePlayed.Remove(track);
             }
         }
     }
@@ -1464,13 +1468,11 @@ public class AudioService : IAudioService, IDisposable
                     var current = CurrentTrack;
                     if (current != null)
                     {
-                        _playbackQueue.Add(current);
+                        _playbackQueue.Add(new PlaybackQueueEntry(current));
                         _playbackQueueIndex = 0;
                     }
                 }
-                _playbackQueue.Add(track);
-                // 允许把本轮随机已播过的同一曲目引用再次入列
-                _contextShufflePlayed.Remove(track);
+                _playbackQueue.Add(new PlaybackQueueEntry(track));
             }
         }
     }
@@ -1487,14 +1489,19 @@ public class AudioService : IAudioService, IDisposable
     private void ClearPlaybackContextCore()
     {
         lock (_contextGate)
-        {
-            _playbackQueue.Clear();
-            _playbackQueueIndex = -1;
-            _playbackContextName = string.Empty;
-            _contextShufflePlayed.Clear();
-            _playNextPendingCount = 0;
-        }
+            ClearPlaybackQueue();
         RemoveInactiveTransientTracks(keep: CurrentTrack);
+    }
+
+    // 调用方须持 _contextGate。
+    private void ClearPlaybackQueue()
+    {
+        _playbackQueue.Clear();
+        _playbackQueueIndex = -1;
+        _playbackContextName = string.Empty;
+        _contextShufflePlayed.Clear();
+        _contextPlaybackHistory.Clear();
+        _playNextPendingCount = 0;
     }
 
     private bool TryReplayCurrentTrackForSingleLoop(Track? completedTrack)
@@ -1562,9 +1569,7 @@ public class AudioService : IAudioService, IDisposable
             int nextIndex;
             if (_playNextPendingCount > 0 && _playbackQueueIndex + 1 < _playbackQueue.Count)
             {
-                // 用户显式通过 +1 插播的曲目优先于随机抽取：先记录当前曲已播，再兑现紧随其后的插播曲
-                if (_shuffle && !allowWrap && _playbackQueueIndex >= 0 && _playbackQueueIndex < _playbackQueue.Count)
-                    _contextShufflePlayed.Add(_playbackQueue[_playbackQueueIndex]);
+                // 用户显式通过 +1 插播的曲目优先于随机抽取。
                 _playNextPendingCount--;
                 nextIndex = _playbackQueueIndex + 1;
             }
@@ -1574,11 +1579,7 @@ public class AudioService : IAudioService, IDisposable
             }
             else if (_shuffle && !allowWrap)
             {
-                // 非列表循环（电台/关闭循环/单曲循环手动切歌）+ 随机：
-                // 当前曲记入本轮已播，仅从上下文中未播曲目随机抽取；播尽后按各模式既有语义耗尽上下文
-                if (_playbackQueueIndex >= 0 && _playbackQueueIndex < _playbackQueue.Count)
-                    _contextShufflePlayed.Add(_playbackQueue[_playbackQueueIndex]);
-
+                // 非列表循环只抽取未播过的队列项，播尽后按当前模式处理上下文。
                 var unplayed = new List<int>(_playbackQueue.Count);
                 for (var i = 0; i < _playbackQueue.Count; i++)
                 {
@@ -1588,15 +1589,8 @@ public class AudioService : IAudioService, IDisposable
 
                 if (unplayed.Count == 0)
                 {
-                    hadContext = true;
                     if (clearOnExhausted)
-                    {
-                        _playbackQueue.Clear();
-                        _playbackQueueIndex = -1;
-                        _playbackContextName = string.Empty;
-                        _contextShufflePlayed.Clear();
-                        _playNextPendingCount = 0;
-                    }
+                        ClearPlaybackQueue();
                     return false;
                 }
 
@@ -1615,21 +1609,22 @@ public class AudioService : IAudioService, IDisposable
                         // 单元素 wrap 护栏则按无上下文回落（列表循环回主歌单）
                         hadContext = !allowWrap;
                         if (clearOnExhausted || allowWrap)
-                        {
-                            _playbackQueue.Clear();
-                            _playbackQueueIndex = -1;
-                            _playbackContextName = string.Empty;
-                            _contextShufflePlayed.Clear();
-                            _playNextPendingCount = 0;
-                        }
+                            ClearPlaybackQueue();
                         return false;
                     }
                     nextIndex = 0;
                 }
             }
 
+            if (_playbackQueueIndex >= 0 && _playbackQueueIndex != nextIndex)
+            {
+                var current = _playbackQueue[_playbackQueueIndex];
+                if (_shuffle)
+                    _contextShufflePlayed.Add(current);
+                RememberContextPlayback(current);
+            }
             _playbackQueueIndex = nextIndex;
-            next = _playbackQueue[nextIndex];
+            next = _playbackQueue[nextIndex].Track;
             Log.Debug("Advancing playback context '{Name}' to index {Index}", _playbackContextName, nextIndex);
         }
         PlayTrackInstance(next, isContextTrack: true);
@@ -1643,24 +1638,39 @@ public class AudioService : IAudioService, IDisposable
             return _playlist.Any(track => !_transientContextTracks.Contains(track));
     }
 
+    // 调用方须持 _contextGate。列表循环可无限续播，历史最多保留一轮队列长度。
+    private void RememberContextPlayback(PlaybackQueueEntry entry)
+    {
+        _contextPlaybackHistory.AddLast(entry);
+        if (_contextPlaybackHistory.Count > _playbackQueue.Count)
+            _contextPlaybackHistory.RemoveFirst();
+    }
+
     private bool TryMovePlaybackContext(int offset)
     {
         Track? target = null;
         lock (_contextGate)
         {
             if (_playbackQueue.Count == 0 || _playbackQueueIndex < 0) return false;
+            var previous = _contextPlaybackHistory.Last;
             var index = Math.Clamp(_playbackQueueIndex + offset, 0, _playbackQueue.Count - 1);
-            if (index == _playbackQueueIndex && offset < 0)
+            if (_shuffle && offset < 0)
+                index = previous == null ? _playbackQueueIndex : _playbackQueue.IndexOf(previous.Value);
+
+            if (index != _playbackQueueIndex)
             {
-                target = _playbackQueue[index];
+                var current = _playbackQueue[_playbackQueueIndex];
+                if (_shuffle)
+                    _contextShufflePlayed.Add(current);
+                if (offset < 0 && previous?.Value == _playbackQueue[index])
+                    _contextPlaybackHistory.RemoveLast();
+                else
+                    RememberContextPlayback(current);
+                _playNextPendingCount = 0;
             }
-            else
-            {
-                if (index != _playbackQueueIndex)
-                    _playNextPendingCount = 0;
-                _playbackQueueIndex = index;
-                target = _playbackQueue[index];
-            }
+
+            _playbackQueueIndex = index;
+            target = _playbackQueue[index].Track;
         }
         PlayTrackInstance(target, isContextTrack: true);
         return true;

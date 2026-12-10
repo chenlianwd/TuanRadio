@@ -77,8 +77,15 @@ public class DJService : IDJService
 
     public void UpdateVoiceProsody(int edgePitchHz, int edgeRatePct)
     {
-        _profile.EdgePitchHz = CharacterTtsConfig.ClampEdgePitch(edgePitchHz);
-        _profile.EdgeRatePct = CharacterTtsConfig.ClampEdgeRate(edgeRatePct);
+        var profile = _profile;
+        profile.EdgePitchHz = CharacterTtsConfig.ClampEdgePitch(edgePitchHz);
+        profile.EdgeRatePct = CharacterTtsConfig.ClampEdgeRate(edgeRatePct);
+        if (profile.TtsConfig is { } config)
+        {
+            // 合成链路在顶层值为 0 时读取主播配置，两处都必须反映本次调整。
+            config.EdgePitchHz = profile.EdgePitchHz;
+            config.EdgeRatePct = profile.EdgeRatePct;
+        }
     }
 
     public void SetSettingsContextProvider(Func<string?>? summaryProvider, Func<int>? curatedSetSizeProvider = null)
