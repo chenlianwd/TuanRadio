@@ -119,9 +119,10 @@ public class AiSetupPromptBannerTests
 
                 Assert.False(vm.ShowAiSetupPrompt);
                 Assert.True(vm.SettingsVM.AiSetupPromptDismissed);
-                // 跨重启生效：标记落盘
-                await WaitForAsync(() => File.Exists(settingsFile) &&
-                                           File.ReadAllText(settingsFile).Contains("\"ai_setup_prompt_dismissed\": true"));
+                // 跨重启生效：等待合并异步写盘落定后再校验，避免与 File.Replace 并发抢锁
+                await vm.SettingsVM.WaitForPendingUiSaveAsync().WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.True(File.Exists(settingsFile));
+                Assert.Contains("\"ai_setup_prompt_dismissed\": true", File.ReadAllText(settingsFile));
             });
         }
         finally

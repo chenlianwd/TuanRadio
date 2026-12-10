@@ -49,7 +49,13 @@ public partial class ClockStage : UserControl
         if (Starfield != null)
             Starfield.DogPoseUpdated += OnDogPoseUpdated;
         if (WinterSnowDog != null)
+        {
             WinterSnowDog.BreedSwitched += _ => Starfield?.TriggerDogHappyHop();
+            WinterSnowDog.DragStarted += (x, y) => Starfield?.BeginDogDrag(x, y);
+            WinterSnowDog.DragMoved += (x, y) => Starfield?.UpdateDogDrag(x, y);
+            WinterSnowDog.DragEnded += (x, y) => Starfield?.EndDogDrag(x, y);
+            WinterSnowDog.DragCancelled += () => Starfield?.CancelDogDrag();
+        }
     }
 
     private void OnDogPoseUpdated(SnowDogPose pose)
@@ -57,8 +63,15 @@ public partial class ClockStage : UserControl
         if (WinterSnowDog == null)
             return;
         Canvas.SetLeft(WinterSnowDog, pose.X - WinterSnowDog.Width * 0.5);
-        Canvas.SetTop(WinterSnowDog, pose.GroundY - WinterSnowDog.Height + 2.0);
-        WinterSnowDog.UpdatePose(pose.FacingRight, pose.Action, pose.AnimFrame, pose.HopOffsetY);
+        Canvas.SetTop(WinterSnowDog, pose.GroundY - pose.HopOffsetY - WinterSnowDog.Height + 2.0);
+        WinterSnowDog.UpdatePose(
+            pose.FacingRight,
+            pose.Action,
+            pose.AnimFrame,
+            0.0,
+            pose.BuriedDepthPx,
+            pose.ShakeOffsetX,
+            pose.HasSnowDust);
     }
 
     private void OnWinterTreeClicked()
@@ -115,7 +128,14 @@ public partial class ClockStage : UserControl
             && (!_hostWindow.IsVisible || _hostWindow.WindowState == WindowState.Minimized);
         var suspended = isCompact || hostHiddenOrMinimized;
         if (Starfield != null)
+        {
+            if (suspended)
+            {
+                WinterSnowDog?.ResetPointerTracking(notifyDragCancel: false);
+                Starfield.CancelDogDrag();
+            }
             Starfield.IsAnimationSuspended = suspended;
+        }
         if (WinterTreeBadge != null)
             WinterTreeBadge.IsAnimationSuspended = suspended;
         if (WinterFairyLights != null)
@@ -169,7 +189,12 @@ public partial class ClockStage : UserControl
                 .Subscribe(state =>
                 {
                     if (SnowDogLayer != null)
-                        SnowDogLayer.IsVisible = state.Item1 && state.Item2;
+                    {
+                        var visible = state.Item1 && state.Item2;
+                        if (!visible)
+                            WinterSnowDog?.ResetPointerTracking(notifyDragCancel: true);
+                        SnowDogLayer.IsVisible = visible;
+                    }
                 });
             // 冬日圣诞主题下时钟舞台局部锁定深邃冬夜玻璃表窗（非冬日严格回落全局主题变体）
             _stageThemeSub = vm.WhenAnyValue(x => x.IsWinterTheme)
@@ -199,7 +224,10 @@ public partial class ClockStage : UserControl
         else
         {
             if (SnowDogLayer != null)
+            {
+                WinterSnowDog?.ResetPointerTracking(notifyDragCancel: true);
                 SnowDogLayer.IsVisible = false;
+            }
             if (StageThemeScope != null)
                 StageThemeScope.RequestedThemeVariant = ThemeVariant.Default;
         }

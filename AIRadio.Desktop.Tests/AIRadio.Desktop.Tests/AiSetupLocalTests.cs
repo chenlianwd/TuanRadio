@@ -1158,12 +1158,14 @@ public class AiSetupLocalTests : IDisposable
         Assert.Equal(AiLocalSetupPhase.Failed, vm.LocalSetupPhase);
         Assert.True(vm.OllamaManagedRuntime);
 
-        // 触发轻量 UI 保存（如切主题/关横幅）：盘上托管标志必须保持旧值 false
+        // 触发轻量 UI 保存（如切主题/关横幅）：等待异步写盘落定后再读盘，避免与 File.Replace 并发抢锁
         vm.AiSetupPromptDismissed = true;
         vm.RequestUiStateSave();
-        await WaitUntilAsync(() => ReadSettings(file).GetProperty("ai_setup_prompt_dismissed").GetBoolean());
+        await vm.WaitForPendingUiSaveAsync().WaitAsync(TimeSpan.FromSeconds(5));
 
-        Assert.False(ReadSettings(file).GetProperty("ollama_managed_runtime").GetBoolean());
+        var saved = ReadSettings(file);
+        Assert.True(saved.GetProperty("ai_setup_prompt_dismissed").GetBoolean());
+        Assert.False(saved.GetProperty("ollama_managed_runtime").GetBoolean());
     }
 
     [Fact]

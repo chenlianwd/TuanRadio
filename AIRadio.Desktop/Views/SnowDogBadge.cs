@@ -19,7 +19,11 @@ public enum SnowDogBreed
     Husky = 3,
 }
 
-/// <summary>雪地小狗的连续行为姿态（遵循真实生物力学过渡：走↔站↔坐↔躺↔雪地打滚）。</summary>
+/// <summary>
+/// 雪地小狗的行为姿态：
+/// - 生态循环（严格连续生物力学过渡：走↔站↔坐↔躺↔雪地打滚）；
+/// - 鼠标拖拽互动（拎起悬空 → 坠落 → 栽进雪坑[翘尾/探头] → 钻出洞口 → 甩雪）。
+/// </summary>
 public enum SnowDogAction
 {
     Standing = 0,
@@ -27,14 +31,19 @@ public enum SnowDogAction
     Sitting = 2,
     Lying = 3,
     Rolling = 4,
+    Held = 5,
+    Falling = 6,
+    BuriedTailUp = 7,
+    BuriedHeadPeek = 8,
+    Emerging = 9,
+    Shaking = 10,
 }
 
 /// <summary>
-/// 冬日圣诞主题舞台雪地上的可点击像素雪橇犬（萨摩耶 / 柴犬 / 阿拉斯加 / 哈士奇）：
-/// - 14×10 复古像素立绘，支持 5 种连续动作：小跑（2 帧）、站立摇尾（2 帧）、
-///   坐下（2 帧）、趴躺（2 帧）、雪地翻身打滚（4 帧含四脚朝天晃爪）；
+/// 冬日圣诞主题舞台雪地上的可交互像素雪橇犬（萨摩耶 / 柴犬 / 阿拉斯加 / 哈士奇）：
+/// - 14×10 复古像素立绘，支持 5 种日常生态动作与 6 种拖拽/砸雪坑互动动作；
 /// - 自身仅占 26×22 透明命中区，放在透明穿透 Canvas 内由 StarfieldView 实时驱动 2D 位置与姿态（零额外定时器）；
-/// - 左键即刻响应快速连点切换 4 种雪橇犬并更新双语 Tooltip，绝不干扰舞台其他区域点击。
+/// - 左键轻点切换 4 种雪橇犬，按住拖动可拎起放到雪地任意位置或从高空丢下砸出雪洞，绝不干扰舞台其他区域点击。
 /// </summary>
 public sealed class SnowDogBadge : Control
 {
@@ -221,6 +230,194 @@ public sealed class SnowDogBadge : Control
         "....CBBBB.....",
     ];
 
+    // 被鼠标拎在空中（2 帧四爪悬空轻微扑腾 + 尾巴轻摇）
+    private static readonly string[] HeldFrame0 =
+    [
+        ".........A..A.",
+        "........ABBBBA",
+        ".TT.....BBECBM",
+        "T..T....MMMMMN",
+        "..CBBBBBSSGS..",
+        "...BBBBBSSMM..",
+        "...BBMMMMM....",
+        "..M..M...M..M.",
+        ".K....M.M....K",
+        "......K.K.....",
+    ];
+
+    private static readonly string[] HeldFrame1 =
+    [
+        ".........A..A.",
+        "........ABBBBA",
+        "..TT....BBECBM",
+        ".T..T...MMMMMN",
+        "..CBBBBBSSGS..",
+        "...BBBBBSSMM..",
+        "...BBMMMMM....",
+        "...M.M...M.M..",
+        "..K..M...M..K.",
+        ".....K...K....",
+    ];
+
+    // 高空松手自由落体（2 帧四爪外张、耳尾上扬）
+    private static readonly string[] FallFrame0 =
+    [
+        ".T......A....A",
+        "T.T.....ABBBBA",
+        ".T......BBECBM",
+        "........MMMMMN",
+        "..CBBBBBSSGS..",
+        ".KBBBBBBSSMMK.",
+        "..MBBMMMMMMM..",
+        ".K..M.....M..K",
+        "..............",
+        "..............",
+    ];
+
+    private static readonly string[] FallFrame1 =
+    [
+        "..T......A..A.",
+        ".T.T....ABBBBA",
+        "..T.....BBECBM",
+        "........MMMMMN",
+        "..CBBBBBSSGS..",
+        "..BBBBBBSSMM..",
+        ".KMBBMMMMMMMK.",
+        "..M.........M.",
+        ".K...........K",
+        "..............",
+    ];
+
+    // 栽进雪洞变体 A：一头栽进洞里，只露圆屁股、乱蹬的后爪与左右狂摇的翘尾
+    private static readonly string[] BuriedTailUpFrame0 =
+    [
+        "..............",
+        "......TT......",
+        ".....T..T.....",
+        "......T..K....",
+        "....K.CBBM....",
+        "....MCBBBBM...",
+        "...WBBBBBBMW..",
+        "...WBBBBMMMW..",
+        "....WMMMMMW...",
+        "..............",
+    ];
+
+    private static readonly string[] BuriedTailUpFrame1 =
+    [
+        "..............",
+        ".......TT.....",
+        "......T..T....",
+        "....K..T......",
+        "....MCBB.K....",
+        "...MCBBBBM....",
+        "...WBBBBBBMW..",
+        "...WBBBBMMMW..",
+        "....WMMMMMW...",
+        "..............",
+    ];
+
+    // 栽进雪洞变体 B：整只陷进洞里，洞口露出两只小耳朵、沾雪头顶与左右张望的眼睛
+    private static readonly string[] BuriedHeadPeekFrame0 =
+    [
+        "..............",
+        "..............",
+        ".....WW.......",
+        "....A.WW.A....",
+        "...ABBBBBBA...",
+        "...BBEBBECB...",
+        "...MMMMMMMM...",
+        "....MMNNMM....",
+        "...WSSGGSSW...",
+        "..............",
+    ];
+
+    private static readonly string[] BuriedHeadPeekFrame1 =
+    [
+        "..............",
+        "..............",
+        ".......WW.....",
+        "....A.WW.A....",
+        "...ABBBBBBA...",
+        "...BCEBBEBB...",
+        "...MMMMMMMM...",
+        "....MMNNMM....",
+        "...WSSGGSSW...",
+        "..............",
+    ];
+
+    // 扭身钻出雪洞（2 帧前爪扒洞沿爬出，头顶与背脊沾着蓬松雪块 W）
+    private static readonly string[] EmergeFrame0 =
+    [
+        "........WW....",
+        "........A..A..",
+        ".TT....ABBBBA.",
+        "T..T...BBECBM.",
+        ".T.WW..MMMMMN.",
+        "..CBBBBBSSGS..",
+        "..BBBBBBSSMMK.",
+        "..BBMMMMMM.M..",
+        "...M.....K....",
+        "...K..........",
+    ];
+
+    private static readonly string[] EmergeFrame1 =
+    [
+        ".........WW...",
+        ".........A..A.",
+        "..TT....ABBBBA",
+        ".T..T...BBECBM",
+        "..TWW...MMMMMN",
+        "..CBBBBBSSGS..",
+        "..BBBBBBSSMM..",
+        "..BBMMMMMM.K..",
+        "...M.....M....",
+        "...K.....K....",
+    ];
+
+    // 高频抖毛甩雪（3 帧交替左右甩身）
+    private static readonly string[] ShakeFrame0 =
+    [
+        "........A...A.",
+        "TT.....ABBBBA.",
+        ".T.....BBECBM.",
+        ".......MMMMMN.",
+        ".CBBBBBBSSGS..",
+        ".BBBBBBBSSMM..",
+        "..BBMMMMMM....",
+        "..M.....M.....",
+        "..M.....M.....",
+        "..K.....K.....",
+    ];
+
+    private static readonly string[] ShakeFrame1 =
+    [
+        "..........A..A",
+        "..TT.....ABBBA",
+        ".T..T....BECBM",
+        "..T......MMMMN",
+        "...CBBBBSSGS..",
+        "...BBBBBSSMM..",
+        "...BBMMMMM....",
+        "....M....M....",
+        "....M....M....",
+        "....K....K....",
+    ];
+
+    private static readonly string[] ShakeFrame2 =
+    [
+        ".........A..A.",
+        ".TT.....ABBBBA",
+        "T..T....BBECBM",
+        ".T......MMMMMN",
+        "..CBBBBBSSGS..",
+        "..BBBBBBSSMM..",
+        "..BBMMMMMM....",
+        "...M....M.....",
+        "...M....M.....",
+        "...K....K.....",
+    ];
+
     private sealed class BreedPalette
     {
         public required ImmutableSolidColorBrush Ear { get; init; }
@@ -237,6 +434,10 @@ public sealed class SnowDogBadge : Control
     private static readonly ImmutableSolidColorBrush ScarfGoldBrush = new(Color.Parse("#FFF5CE7E"));
     private static readonly ImmutableSolidColorBrush LightScarfRedBrush = new(Color.Parse("#FFC41E32"));
     private static readonly ImmutableSolidColorBrush LightScarfGoldBrush = new(Color.Parse("#FFD99512"));
+    // 沾在毛发上的冰晶白雪点（略带冷冰蓝，确保在白色萨摩耶与深色毛皮上同样清晰）
+    private static readonly ImmutableSolidColorBrush SnowDustBrush = new(Color.Parse("#FFCBEBFF"));
+    private static readonly ImmutableSolidColorBrush LightSnowDustBrush = new(Color.Parse("#FFB2DDF7"));
+    private const double DragStartThresholdPx = 4.5;
 
     private static readonly BreedPalette SamoyedPalette = new()
     {
@@ -291,9 +492,21 @@ public sealed class SnowDogBadge : Control
     private SnowDogAction _action = SnowDogAction.Standing;
     private int _animFrame;
     private double _hopOffsetY;
+    private double _buriedDepthPx;
+    private double _shakeOffsetX;
+    private bool _hasSnowDust;
     private bool _subscribedLanguage;
+    private bool _isPointerDown;
+    private bool _isDragging;
+    private Point _pressCanvasPos;
+    private double _grabOffsetX;
+    private double _grabOffsetY;
 
     public event Action<SnowDogBreed>? BreedSwitched;
+    public event Action<double, double>? DragStarted;
+    public event Action<double, double>? DragMoved;
+    public event Action<double, double>? DragEnded;
+    public event Action? DragCancelled;
 
     static SnowDogBadge()
     {
@@ -308,14 +521,19 @@ public sealed class SnowDogBadge : Control
         Cursor = _handCursor ??= new Cursor(StandardCursorType.Hand);
 
         AddHandler(InputElement.PointerPressedEvent, OnDogPointerPressed, RoutingStrategies.Bubble);
+        AddHandler(InputElement.PointerMovedEvent, OnDogPointerMoved, RoutingStrategies.Bubble);
+        AddHandler(InputElement.PointerReleasedEvent, OnDogPointerReleased, RoutingStrategies.Bubble);
+        AddHandler(InputElement.PointerCaptureLostEvent, OnDogPointerCaptureLost, RoutingStrategies.Bubble);
         AddHandler(Gestures.TappedEvent, (_, e) => e.Handled = true, RoutingStrategies.Bubble);
         ActualThemeVariantChanged += (_, _) => InvalidateVisual();
         PropertyChanged += (_, e) =>
         {
             if (e.Property == BreedProperty)
-                RefreshLocalizedTooltip();
+                RefreshAccessibilityName();
+            else if (e.Property == IsVisibleProperty && !IsVisible)
+                CancelPointerTracking(notifyDragCancel: true);
         };
-        RefreshLocalizedTooltip();
+        RefreshAccessibilityName();
     }
 
     public SnowDogBreed Breed
@@ -325,38 +543,55 @@ public sealed class SnowDogBadge : Control
     }
 
     internal SnowDogAction CurrentAction => _action;
+    internal bool IsDragging => _isDragging;
+    internal double BuriedDepthPx => _buriedDepthPx;
+    internal bool HasSnowDust => _hasSnowDust;
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnAttachedToVisualTree(e);
         if (!_subscribedLanguage)
         {
-            AppLanguage.Changed += RefreshLocalizedTooltip;
+            AppLanguage.Changed += RefreshAccessibilityName;
             _subscribedLanguage = true;
         }
-        RefreshLocalizedTooltip();
+        RefreshAccessibilityName();
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnDetachedFromVisualTree(e);
+        CancelPointerTracking(notifyDragCancel: true);
         if (_subscribedLanguage)
         {
-            AppLanguage.Changed -= RefreshLocalizedTooltip;
+            AppLanguage.Changed -= RefreshAccessibilityName;
             _subscribedLanguage = false;
         }
     }
 
-    public void UpdatePose(bool facingRight, SnowDogAction action, int animFrame, double hopOffsetY)
+    public void UpdatePose(
+        bool facingRight,
+        SnowDogAction action,
+        int animFrame,
+        double hopOffsetY,
+        double buriedDepthPx = 0.0,
+        double shakeOffsetX = 0.0,
+        bool hasSnowDust = false)
     {
         var changed = _facingRight != facingRight
             || _action != action
             || _animFrame != animFrame
-            || Math.Abs(_hopOffsetY - hopOffsetY) > 0.15;
+            || Math.Abs(_hopOffsetY - hopOffsetY) > 0.15
+            || Math.Abs(_buriedDepthPx - buriedDepthPx) > 0.15
+            || Math.Abs(_shakeOffsetX - shakeOffsetX) > 0.12
+            || _hasSnowDust != hasSnowDust;
         _facingRight = facingRight;
         _action = action;
         _animFrame = animFrame;
         _hopOffsetY = hopOffsetY;
+        _buriedDepthPx = buriedDepthPx;
+        _shakeOffsetX = shakeOffsetX;
+        _hasSnowDust = hasSnowDust;
         if (changed)
             InvalidateVisual();
     }
@@ -373,21 +608,123 @@ public sealed class SnowDogBadge : Control
     {
         if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
             return;
+
         e.Handled = true;
-        CycleBreed();
+        _isPointerDown = true;
+        _isDragging = false;
+
+        var host = Parent as Visual ?? this;
+        _pressCanvasPos = e.GetPosition(host);
+        var currentCenterX = GetCanvasCenterX();
+        var currentFootY = GetCanvasFootY();
+        _grabOffsetX = _pressCanvasPos.X - currentCenterX;
+        _grabOffsetY = _pressCanvasPos.Y - currentFootY;
+        e.Pointer.Capture(this);
     }
 
-    private void RefreshLocalizedTooltip()
+    private void OnDogPointerMoved(object? sender, PointerEventArgs e)
     {
-        var tip = Breed switch
+        if (!_isPointerDown)
+            return;
+
+        var host = Parent as Visual ?? this;
+        var currentPos = e.GetPosition(host);
+        if (!e.GetCurrentPoint(host).Properties.IsLeftButtonPressed)
         {
-            SnowDogBreed.Shiba => AppLanguage.T("柴犬 · 点一下换只雪橇犬", "Shiba Inu · Click to switch sled dog"),
-            SnowDogBreed.Malamute => AppLanguage.T("阿拉斯加 · 点一下换只雪橇犬", "Alaskan Malamute · Click to switch sled dog"),
-            SnowDogBreed.Husky => AppLanguage.T("哈士奇 · 点一下换只雪橇犬", "Siberian Husky · Click to switch sled dog"),
-            _ => AppLanguage.T("萨摩耶 · 点一下换只雪橇犬", "Samoyed · Click to switch sled dog"),
+            CancelPointerTracking(notifyDragCancel: true);
+            return;
+        }
+
+        e.Handled = true;
+        var targetCenterX = currentPos.X - _grabOffsetX;
+        var targetFootY = currentPos.Y - _grabOffsetY;
+
+        if (!_isDragging)
+        {
+            var dx = currentPos.X - _pressCanvasPos.X;
+            var dy = currentPos.Y - _pressCanvasPos.Y;
+            if (Math.Sqrt(dx * dx + dy * dy) < DragStartThresholdPx)
+                return;
+
+            _isDragging = true;
+            DragStarted?.Invoke(targetCenterX, targetFootY);
+            return;
+        }
+
+        DragMoved?.Invoke(targetCenterX, targetFootY);
+    }
+
+    private void OnDogPointerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (!_isPointerDown)
+            return;
+
+        e.Handled = true;
+        var wasDragging = _isDragging;
+        _isPointerDown = false;
+        _isDragging = false;
+
+        if (Equals(e.Pointer.Captured, this))
+            e.Pointer.Capture(null);
+
+        if (wasDragging)
+        {
+            var host = Parent as Visual ?? this;
+            var releasePos = e.GetPosition(host);
+            DragEnded?.Invoke(releasePos.X - _grabOffsetX, releasePos.Y - _grabOffsetY);
+        }
+        else
+        {
+            CycleBreed();
+        }
+    }
+
+    private void OnDogPointerCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+    {
+        CancelPointerTracking(notifyDragCancel: true);
+    }
+
+    internal void ResetPointerTracking(bool notifyDragCancel = true)
+    {
+        CancelPointerTracking(notifyDragCancel);
+    }
+
+    private void CancelPointerTracking(bool notifyDragCancel)
+    {
+        var wasDragging = _isDragging;
+        _isPointerDown = false;
+        _isDragging = false;
+        if (wasDragging && notifyDragCancel)
+            DragCancelled?.Invoke();
+    }
+
+    private double GetCanvasCenterX()
+    {
+        var left = Canvas.GetLeft(this);
+        var w = Bounds.Width > 0 ? Bounds.Width : Width;
+        return (double.IsNaN(left) ? 0.0 : left) + w * 0.5;
+    }
+
+    private double GetCanvasFootY()
+    {
+        var top = Canvas.GetTop(this);
+        var h = Bounds.Height > 0 ? Bounds.Height : Height;
+        // 与 ClockStage.OnDogPoseUpdated 的 Canvas.Top = GroundY - HopOffsetY - Height + 2.0 互逆
+        return (double.IsNaN(top) ? 0.0 : top) + h - 2.0 - _hopOffsetY;
+    }
+
+    private void RefreshAccessibilityName()
+    {
+        var name = Breed switch
+        {
+            SnowDogBreed.Shiba => AppLanguage.T("柴犬", "Shiba Inu"),
+            SnowDogBreed.Malamute => AppLanguage.T("阿拉斯加", "Alaskan Malamute"),
+            SnowDogBreed.Husky => AppLanguage.T("哈士奇", "Siberian Husky"),
+            _ => AppLanguage.T("萨摩耶", "Samoyed"),
         };
-        ToolTip.SetTip(this, tip);
-        Avalonia.Automation.AutomationProperties.SetName(this, tip);
+        // 不设可见 Tooltip 保持舞台洁净，让用户自行发现彩蛋；仅保留屏幕阅读器无障碍名
+        ToolTip.SetTip(this, null);
+        Avalonia.Automation.AutomationProperties.SetName(this, name);
     }
 
     public override void Render(DrawingContext context)
@@ -398,32 +735,62 @@ public sealed class SnowDogBadge : Control
         if (w <= 0 || h <= 0)
             return;
 
-        // 透明命中底面：仅在 26×22 小狗自身热区吸收点击
+        // 透明命中底面：仅在 26×22 小狗自身热区吸收点击与拖拽
         context.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, w, h));
 
         var palette = ResolvePalette(Breed);
         var isLight = ActualThemeVariant == ThemeVariant.Light;
         var rows = SelectSpriteRows(_action, _animFrame);
 
-        var offsetX = (w - SpriteWidth) * 0.5;
-        var offsetY = h - SpriteHeight - 1.5 - _hopOffsetY;
+        var offsetX = (w - SpriteWidth) * 0.5 + _shakeOffsetX;
+        var offsetY = h - SpriteHeight - 1.5 - _hopOffsetY + _buriedDepthPx;
 
-        for (var y = 0; y < SpriteRows; y++)
+        IDisposable? clipScope = null;
+        if (_buriedDepthPx > 0.05)
         {
-            var row = rows[y];
-            var py = offsetY + y * PixelCell;
-            for (var x = 0; x < SpriteCols; x++)
+            // 陷进雪洞时在洞口雪面基线处裁切下半身，即使雪坡较薄也能真实呈现“掉进雪里再钻出”
+            var clipBottom = h - 1.2;
+            clipScope = context.PushClip(new Rect(-8.0, -32.0, w + 16.0, clipBottom + 32.0));
+        }
+
+        try
+        {
+            for (var y = 0; y < SpriteRows; y++)
             {
-                var key = row[x];
-                if (key == '.')
-                    continue;
-                var brush = ResolvePixelBrush(key, palette, isLight);
-                if (brush is null)
-                    continue;
-                var drawCol = _facingRight ? x : (SpriteCols - 1 - x);
-                var px = offsetX + drawCol * PixelCell;
-                context.DrawRectangle(brush, null, new Rect(px, py, PixelCell, PixelCell));
+                var row = rows[y];
+                var py = offsetY + y * PixelCell;
+                for (var x = 0; x < SpriteCols; x++)
+                {
+                    var key = row[x];
+                    if (key == '.')
+                        continue;
+                    var brush = ResolvePixelBrush(key, palette, isLight);
+                    if (brush is null)
+                        continue;
+                    var drawCol = _facingRight ? x : (SpriteCols - 1 - x);
+                    var px = offsetX + drawCol * PixelCell;
+                    context.DrawRectangle(brush, null, new Rect(px, py, PixelCell, PixelCell));
+                }
             }
+
+            // 钻出洞口后若尚未甩干净（含“先跳出再甩雪”空中阶段与甩雪前半段），在头顶与背脊叠画冰白雪点
+            if (_hasSnowDust && _action is not (SnowDogAction.BuriedTailUp or SnowDogAction.BuriedHeadPeek or SnowDogAction.Emerging))
+            {
+                var dustBrush = isLight ? LightSnowDustBrush : SnowDustBrush;
+                ReadOnlySpan<(int Col, int Row)> dustSpots = [(10, 0), (11, 0), (4, 3), (5, 3), (6, 4)];
+                for (var i = 0; i < dustSpots.Length; i++)
+                {
+                    var (col, rowIdx) = dustSpots[i];
+                    var drawCol = _facingRight ? col : (SpriteCols - 1 - col);
+                    var px = offsetX + drawCol * PixelCell;
+                    var py = offsetY + rowIdx * PixelCell;
+                    context.DrawRectangle(dustBrush, null, new Rect(px, py, PixelCell, PixelCell));
+                }
+            }
+        }
+        finally
+        {
+            clipScope?.Dispose();
         }
     }
 
@@ -438,6 +805,17 @@ public sealed class SnowDogBadge : Control
             1 => RollFrame1,
             2 => RollFrame2,
             _ => RollFrame3,
+        },
+        SnowDogAction.Held => (frame & 1) == 0 ? HeldFrame0 : HeldFrame1,
+        SnowDogAction.Falling => (frame & 1) == 0 ? FallFrame0 : FallFrame1,
+        SnowDogAction.BuriedTailUp => (frame & 1) == 0 ? BuriedTailUpFrame0 : BuriedTailUpFrame1,
+        SnowDogAction.BuriedHeadPeek => (frame & 1) == 0 ? BuriedHeadPeekFrame0 : BuriedHeadPeekFrame1,
+        SnowDogAction.Emerging => (frame & 1) == 0 ? EmergeFrame0 : EmergeFrame1,
+        SnowDogAction.Shaking => (Math.Abs(frame) % 3) switch
+        {
+            0 => ShakeFrame0,
+            1 => ShakeFrame1,
+            _ => ShakeFrame2,
         },
         _ => (frame & 1) == 0 ? StandWag0 : StandWag1,
     };
@@ -462,6 +840,7 @@ public sealed class SnowDogBadge : Control
         'K' => p.Paw,
         'S' => isLight ? LightScarfRedBrush : ScarfRedBrush,
         'G' => isLight ? LightScarfGoldBrush : ScarfGoldBrush,
+        'W' => isLight ? LightSnowDustBrush : SnowDustBrush,
         _ => null,
     };
 }

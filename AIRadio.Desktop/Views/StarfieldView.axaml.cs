@@ -8,6 +8,20 @@ using Avalonia.Threading;
 
 namespace AIRadio.Desktop.Views;
 
+/// <summary>雪地小狗高空砸入雪坑时的随机栽洞画面变体。</summary>
+public enum SnowDogBuriedVariant
+{
+    TailUp = 0,
+    HeadPeek = 1,
+}
+
+/// <summary>雪地小狗从雪洞钻出后的随机甩雪顺序。</summary>
+public enum SnowDogShakeOrder
+{
+    ShakeInHoleThenJump = 0,
+    JumpOutThenShake = 1,
+}
+
 /// <summary>雪地小狗在舞台 2D 雪面坐标系下的实时位置与姿态快照。</summary>
 public readonly record struct SnowDogPose(
     double X,
@@ -15,7 +29,10 @@ public readonly record struct SnowDogPose(
     bool FacingRight,
     SnowDogAction Action,
     int AnimFrame,
-    double HopOffsetY);
+    double HopOffsetY,
+    double BuriedDepthPx = 0.0,
+    double ShakeOffsetX = 0.0,
+    bool HasSnowDust = false);
 
 /// <summary>
 /// 舞台背景粒子自绘控件：
@@ -40,8 +57,9 @@ public partial class StarfieldView : UserControl
     private const int StarCount = 55;
     private const int SnowCount = 68;
     private const int GustCapacity = 40;
-    private const int TreeBurstCapacity = 48;
+    private const int TreeBurstCapacity = 72;
     private const int FootprintCapacity = 64;
+    private const int SnowHoleCapacity = 8;
     private const int OpacityBucketCount = 16;
     private const int SnowGroundSamples = 84;
     private const double WeatherSafeRightWidth = 176.0;
@@ -51,12 +69,14 @@ public partial class StarfieldView : UserControl
     private const double DogMinX = 54.0;
     private const double DogMinDepthRatio = 0.16;
     private const double DogMaxDepthRatio = 0.88;
+    internal const double DogHighDropThresholdPx = 36.0;
 
     private readonly StarParticle[] _stars = new StarParticle[StarCount];
     private readonly SnowFlake[] _snow = new SnowFlake[SnowCount];
     private readonly SnowFlake[] _gustFlakes = new SnowFlake[GustCapacity];
     private readonly TreeBurstParticle[] _treeBurst = new TreeBurstParticle[TreeBurstCapacity];
     private readonly SnowFootprint[] _footprints = new SnowFootprint[FootprintCapacity];
+    private readonly SnowHole[] _snowHoles = new SnowHole[SnowHoleCapacity];
     private readonly double[] _snowDepth = new double[SnowGroundSamples];
     private readonly double[] _snowDepthScratch = new double[SnowGroundSamples];
     private readonly SolidColorBrush[] _particleBrushes = new SolidColorBrush[OpacityBucketCount];
@@ -92,6 +112,26 @@ public partial class StarfieldView : UserControl
     private double _dogHopVel;
     private bool _dogHasExplicitTarget;
 
+    // 鼠标拖拽与高空砸洞互动状态机（与日常生态循环解耦，结束时平滑回到 Standing）
+    private DogInteractPhase _dogInteractPhase = DogInteractPhase.None;
+    private bool _dogFallTriggersCrater;
+    private double _dogFallTargetX;
+    private double _dogFallVx;
+    private SnowDogBuriedVariant _dogBuriedVariant = SnowDogBuriedVariant.TailUp;
+    private SnowDogShakeOrder _dogShakeOrder = SnowDogShakeOrder.ShakeInHoleThenJump;
+    private double _dogInteractElapsed;
+    private double _dogBuriedDepthPx;
+    private double _dogShakeOffsetX;
+    private bool _dogHasSnowDust;
+    private bool _dogBuriedMidKickDone;
+    private bool _dogEmergeMidKickDone;
+    private double _dogPopStartX;
+    private double _dogPopTargetX;
+    private double _dogPopStartDepth;
+    private double _dogPopTargetDepth;
+    private double _dogShakeEmitAccum;
+    private double _dogLastDragX;
+
     private bool _starsInitialized;
     private bool _snowInitialized;
     private bool _isAttached;
@@ -103,6 +143,9 @@ public partial class StarfieldView : UserControl
     private SolidColorBrush? _snowBackHillBrush;
     private SolidColorBrush? _snowRidgeFillBrush;
     private SolidColorBrush? _footprintBrush;
+    private SolidColorBrush? _snowHoleOuterBrush;
+    private SolidColorBrush? _snowHoleCoreBrush;
+    private Pen? _snowHoleRimPen;
     private Pen? _snowRidgeEdgePen;
 
     public event Action<SnowDogPose>? DogPoseUpdated;
@@ -124,6 +167,8 @@ public partial class StarfieldView : UserControl
         {
             if (e.Property == IsVisibleProperty || e.Property == IsAnimationSuspendedProperty)
             {
+                if (!IsVisible)
+                    CancelDogDrag();
                 SyncTimerState();
             }
             else if (e.Property == IsSnowModeProperty)
@@ -144,6 +189,7 @@ public partial class StarfieldView : UserControl
                     Array.Clear(_gustFlakes);
                     Array.Clear(_treeBurst);
                     Array.Clear(_footprints);
+                    Array.Clear(_snowHoles);
                     if (_snowInitialized)
                     {
                         InitSnowGround(_canvasW);
@@ -180,8 +226,30 @@ public partial class StarfieldView : UserControl
     internal bool IsMeltingReset => _isMeltingReset;
     internal double DogX => _dogX;
     internal double DogDepthRatio => _dogDepthRatio;
+    internal double DogHopY => _dogHopY;
+    internal double DogBuriedDepthPx => _dogBuriedDepthPx;
+    internal bool DogHasSnowDust => _dogHasSnowDust;
     internal SnowDogAction DogAction => _dogAction;
+    internal bool IsDogInteracting => _dogInteractPhase != DogInteractPhase.None;
+    internal SnowDogBuriedVariant LastBuriedVariant => _dogBuriedVariant;
+    internal SnowDogShakeOrder LastShakeOrder => _dogShakeOrder;
+    internal SnowDogBuriedVariant? ForcedBuriedVariant { get; set; }
+    internal SnowDogShakeOrder? ForcedShakeOrder { get; set; }
     internal Color ResolvedParticleColor => _brushCacheValid ? _cachedBaseColor : ResolveStarColor();
+
+    internal int ActiveSnowHoleCount
+    {
+        get
+        {
+            var count = 0;
+            for (var i = 0; i < _snowHoles.Length; i++)
+            {
+                if (_snowHoles[i].Active)
+                    count++;
+            }
+            return count;
+        }
+    }
 
     internal int ActiveFootprintCount
     {
@@ -352,9 +420,19 @@ public partial class StarfieldView : UserControl
                 if (_footprints[i].Active)
                     _footprints[i].X = Math.Clamp(_footprints[i].X * scaleX, 0, width);
             }
+            for (var i = 0; i < _snowHoles.Length; i++)
+            {
+                if (_snowHoles[i].Active)
+                    _snowHoles[i].X = Math.Clamp(_snowHoles[i].X * scaleX, 0, width);
+            }
             var (minX, maxX) = GetDogBounds(width);
-            _dogX = Math.Clamp(_dogX * scaleX, minX, maxX);
+            _dogX = _dogInteractPhase == DogInteractPhase.Dragged
+                ? Math.Clamp(_dogX * scaleX, 16.0, Math.Max(16.0, width - 16.0))
+                : Math.Clamp(_dogX * scaleX, minX, maxX);
             _dogTargetX = Math.Clamp(_dogTargetX * scaleX, minX, maxX);
+            _dogFallTargetX = Math.Clamp(_dogFallTargetX * scaleX, minX, maxX);
+            _dogPopStartX = Math.Clamp(_dogPopStartX * scaleX, minX, maxX);
+            _dogPopTargetX = Math.Clamp(_dogPopTargetX * scaleX, minX, maxX);
             ClampSnowGroundToCaps(width);
         }
 
@@ -436,28 +514,31 @@ public partial class StarfieldView : UserControl
             };
         }
 
-        // 给树脚雪丘立刻轻垫一点落雪感，并吸引雪地小狗开心蹦跳跑过去看雪（若正在坐/躺则先顺滑起身再跑，绝不瞬移）
+        // 给树脚雪丘立刻轻垫一点落雪感，若小狗未处于拖拽/砸洞演出则吸引它开心跑过去看雪
         DepositSnow(originX + 6.0, w, 0.35);
-        _dogHopVel = Math.Max(_dogHopVel, 2.7);
-        var (minX, maxX) = GetDogBounds(w);
-        _dogTargetX = Math.Clamp(minX + 10.0 + _rng.NextDouble() * 54.0, minX, maxX);
-        _dogTargetDepthRatio = DogMinDepthRatio + _rng.NextDouble() * (DogMaxDepthRatio - DogMinDepthRatio);
-        _dogHasExplicitTarget = true;
-        _dogFacingRight = _dogTargetX >= _dogX;
-        _dogPostureGoal = SnowDogAction.Running;
-        if (_dogAction == SnowDogAction.Running)
+        if (_dogInteractPhase == DogInteractPhase.None)
         {
-            _dogStateTimer = 3.2;
-        }
-        else if (_dogAction == SnowDogAction.Standing)
-        {
-            _dogAction = SnowDogAction.Running;
-            _dogStateTimer = 3.2;
-        }
-        else
-        {
-            // 正在坐/躺/打滚时缩短当前过渡等待，顺滑一步步起身再跑向树下
-            _dogStateTimer = Math.Min(_dogStateTimer, 0.28);
+            _dogHopVel = Math.Max(_dogHopVel, 2.7);
+            var (minX, maxX) = GetDogBounds(w);
+            _dogTargetX = Math.Clamp(minX + 10.0 + _rng.NextDouble() * 54.0, minX, maxX);
+            _dogTargetDepthRatio = DogMinDepthRatio + _rng.NextDouble() * (DogMaxDepthRatio - DogMinDepthRatio);
+            _dogHasExplicitTarget = true;
+            _dogFacingRight = _dogTargetX >= _dogX;
+            _dogPostureGoal = SnowDogAction.Running;
+            if (_dogAction == SnowDogAction.Running)
+            {
+                _dogStateTimer = 3.2;
+            }
+            else if (_dogAction == SnowDogAction.Standing)
+            {
+                _dogAction = SnowDogAction.Running;
+                _dogStateTimer = 3.2;
+            }
+            else
+            {
+                // 正在坐/躺/打滚时缩短当前过渡等待，顺滑一步步起身再跑向树下
+                _dogStateTimer = Math.Min(_dogStateTimer, 0.28);
+            }
         }
 
         SyncTimerState();
@@ -483,6 +564,7 @@ public partial class StarfieldView : UserControl
         {
             _isMeltingReset = false;
             Array.Clear(_footprints);
+            Array.Clear(_snowHoles);
             InitSnowGround(w);
             ResetDogPosition(w);
         }
@@ -494,7 +576,7 @@ public partial class StarfieldView : UserControl
     /// <summary>点击小狗切换雪橇犬品种时的欢快蹦跳与碎雪反馈。</summary>
     public void TriggerDogHappyHop()
     {
-        if (!IsSnowMode || !IsVisible)
+        if (!IsSnowMode || !IsVisible || _dogInteractPhase != DogInteractPhase.None)
             return;
 
         EnsureParticlesInitialized();
@@ -505,6 +587,155 @@ public partial class StarfieldView : UserControl
         SpawnPawSnowKick(_dogX, groundY, count: 6, speedScale: 1.35);
         PublishDogPose();
         InvalidateVisual();
+    }
+
+    /// <summary>鼠标按住并拖离阈值后进入拎起态，小狗跟随指针在雪地与空中自由移动。</summary>
+    public void BeginDogDrag(double stageX, double stageFootY)
+    {
+        if (!IsSnowMode || !IsVisible)
+            return;
+
+        EnsureParticlesInitialized();
+        var w = Bounds.Width > 10 ? Bounds.Width : _canvasW;
+        var h = Bounds.Height > 10 ? Bounds.Height : _canvasH;
+
+        _dogInteractPhase = DogInteractPhase.Dragged;
+        _dogAction = SnowDogAction.Held;
+        _dogAnimFrame = 0;
+        _dogAnimAccum = 0;
+        _dogInteractElapsed = 0;
+        _dogHopVel = 0;
+        _dogFallVx = 0;
+        _dogBuriedDepthPx = 0;
+        _dogShakeOffsetX = 0;
+        _dogHasSnowDust = false;
+        _dogHasExplicitTarget = false;
+        _dogLastDragX = _dogX;
+
+        ApplyDogDragPosition(stageX, stageFootY, w, h);
+        PublishDogPose(w, h);
+        InvalidateVisual();
+    }
+
+    /// <summary>持续拖拽小狗，支持放到雪地任意纵深或拎至舞台高空。</summary>
+    public void UpdateDogDrag(double stageX, double stageFootY)
+    {
+        if (!IsSnowMode || !IsVisible)
+            return;
+        if (_dogInteractPhase != DogInteractPhase.Dragged)
+        {
+            BeginDogDrag(stageX, stageFootY);
+            return;
+        }
+
+        EnsureParticlesInitialized();
+        var w = Bounds.Width > 10 ? Bounds.Width : _canvasW;
+        var h = Bounds.Height > 10 ? Bounds.Height : _canvasH;
+        ApplyDogDragPosition(stageX, stageFootY, w, h);
+        PublishDogPose(w, h);
+        InvalidateVisual();
+    }
+
+    /// <summary>松开鼠标：贴雪面则稳稳放下，低空则轻巧落地，高空则自由落体砸出大雪洞并触发钻洞甩雪跳出。</summary>
+    public void EndDogDrag(double stageX, double stageFootY)
+    {
+        if (!IsSnowMode || !IsVisible || _dogInteractPhase != DogInteractPhase.Dragged)
+            return;
+
+        EnsureParticlesInitialized();
+        var w = Bounds.Width > 10 ? Bounds.Width : _canvasW;
+        var h = Bounds.Height > 10 ? Bounds.Height : _canvasH;
+        ApplyDogDragPosition(stageX, stageFootY, w, h);
+
+        var (minX, maxX) = GetDogBounds(w);
+        if (_dogHopY <= 2.5)
+        {
+            _dogX = Math.Clamp(_dogX, minX, maxX);
+            _dogHopY = 0;
+            _dogHopVel = 0;
+            var groundY = ComputeDogGroundY(_dogX, _dogDepthRatio, w, h);
+            IndentSnow(_dogX, w, 0.25);
+            SpawnPawSnowKick(_dogX, groundY, count: 3, speedScale: 0.78);
+            FinishDogInteractionToStanding();
+        }
+        else
+        {
+            _dogFallTriggersCrater = _dogHopY >= DogHighDropThresholdPx;
+            _dogFallTargetX = Math.Clamp(_dogX, minX, maxX);
+            // 若在树/天气安全区上方松手，估算坠落时间并在下落途中顺滑滑入安全雪地落点
+            var estFrames = Math.Max(4.0, Math.Sqrt(2.0 * _dogHopY / 0.72));
+            _dogFallVx = Math.Abs(_dogFallTargetX - _dogX) > 0.5
+                ? (_dogFallTargetX - _dogX) / estFrames
+                : 0.0;
+            _dogInteractPhase = DogInteractPhase.Falling;
+            _dogAction = SnowDogAction.Falling;
+            _dogHopVel = 0;
+            _dogAnimFrame = 0;
+            _dogAnimAccum = 0;
+            _dogInteractElapsed = 0;
+        }
+
+        PublishDogPose(w, h);
+        InvalidateVisual();
+    }
+
+    /// <summary>拖动途中失焦/取消捕获/隐藏时安全释放小狗，绝不卡在空中悬停态。</summary>
+    public void CancelDogDrag()
+    {
+        if (_dogInteractPhase != DogInteractPhase.Dragged)
+            return;
+
+        var w = Bounds.Width > 10 ? Bounds.Width : _canvasW;
+        var h = Bounds.Height > 10 ? Bounds.Height : _canvasH;
+        if (!IsSnowMode || !IsVisible)
+        {
+            var (minX, maxX) = GetDogBounds(w);
+            _dogX = Math.Clamp(_dogX, minX, maxX);
+            FinishDogInteractionToStanding();
+            PublishDogPose(w, h);
+            return;
+        }
+
+        var currentFootY = ComputeDogGroundY(_dogX, _dogDepthRatio, w, h) - _dogHopY;
+        EndDogDrag(_dogX, currentFootY);
+    }
+
+    private void ApplyDogDragPosition(double stageX, double stageFootY, double width, double height)
+    {
+        var (minX, maxX) = GetDogBounds(width);
+        var airX = Math.Clamp(stageX, 16.0, Math.Max(16.0, width - 16.0));
+        var clampedFootY = Math.Clamp(stageFootY, 22.0, Math.Max(22.0, height - 2.0));
+
+        var localDepth = SampleSnowDepthAt(Math.Clamp(airX, minX, maxX), width);
+        var snowTopY = height - Math.Max(8.0, localDepth) + 2.0;
+        var snowBottomY = height - 2.2;
+
+        // 贴雪面拖动时直接限制在雪地安全区（避开左下树与右下天气读数），消除松手横向弹回瞬移；
+        // 拎到空中则允许更宽的水平活动范围，松手下落途中平滑滑回安全雪地区
+        var nextX = clampedFootY >= snowTopY ? Math.Clamp(stageX, minX, maxX) : airX;
+
+        if (Math.Abs(nextX - _dogLastDragX) > 0.8)
+        {
+            _dogFacingRight = nextX > _dogLastDragX;
+            _dogLastDragX = nextX;
+        }
+
+        _dogX = nextX;
+
+        if (clampedFootY >= snowTopY)
+        {
+            // 位于雪地平面内：精准映射到任意 2D 纵深位置
+            var span = Math.Max(2.0, snowBottomY - snowTopY);
+            _dogDepthRatio = Math.Clamp((clampedFootY - snowTopY) / span, DogMinDepthRatio, DogMaxDepthRatio);
+            _dogHopY = 0.0;
+        }
+        else
+        {
+            // 拎到雪地上方空中：选定雪坡中部落点纵深，记录真实离地高度用于自由落体与高空砸洞判定
+            _dogDepthRatio = 0.48;
+            var targetGroundY = ComputeDogGroundY(nextX, _dogDepthRatio, width, height);
+            _dogHopY = Math.Max(0.0, targetGroundY - clampedFootY);
+        }
     }
 
     private TreeBurstParticle CreateTreeBurstParticle(double originX, double originY)
@@ -590,6 +821,7 @@ public partial class StarfieldView : UserControl
         Array.Clear(_gustFlakes);
         Array.Clear(_treeBurst);
         Array.Clear(_footprints);
+        Array.Clear(_snowHoles);
         _isMeltingReset = false;
         _saturatedSeconds = 0;
         InitSnowGround(w);
@@ -621,6 +853,16 @@ public partial class StarfieldView : UserControl
         _dogDistanceSincePrint = 0;
         _dogHopY = 0;
         _dogHopVel = 0;
+        _dogInteractPhase = DogInteractPhase.None;
+        _dogFallTriggersCrater = false;
+        _dogFallVx = 0;
+        _dogInteractElapsed = 0;
+        _dogBuriedDepthPx = 0;
+        _dogShakeOffsetX = 0;
+        _dogHasSnowDust = false;
+        _dogBuriedMidKickDone = false;
+        _dogEmergeMidKickDone = false;
+        _dogShakeEmitAccum = 0;
     }
 
     private double ComputeDogGroundY(double x, double depthRatio, double width, double height)
@@ -848,8 +1090,9 @@ public partial class StarfieldView : UserControl
         }
 
         RelaxSnowGround(w);
-        StepSnowRecovery(dtSeconds, w);
         StepFootprints(dtSeconds);
+        StepSnowHoles(dtSeconds);
+        StepSnowRecovery(dtSeconds, w);
         StepSnowDog(dtSeconds, frameScale, w, h);
     }
 
@@ -864,17 +1107,17 @@ public partial class StarfieldView : UserControl
                 var x = width * i / (SnowGroundSamples - 1);
                 var baseline = ComputeBottomRidgeHeight(x, width);
                 var delta = _snowDepth[i] - baseline;
-                if (delta > 0.05)
+                if (Math.Abs(delta) > 0.05)
                 {
                     _snowDepth[i] -= delta * factor;
-                    maxDelta = Math.Max(maxDelta, _snowDepth[i] - baseline);
+                    maxDelta = Math.Max(maxDelta, Math.Abs(_snowDepth[i] - baseline));
                 }
                 else
                 {
                     _snowDepth[i] = baseline;
                 }
             }
-            if (maxDelta <= 0.25)
+            if (maxDelta <= 0.25 && ActiveSnowHoleCount == 0)
                 _isMeltingReset = false;
             return;
         }
@@ -919,9 +1162,30 @@ public partial class StarfieldView : UserControl
         }
     }
 
+    private void StepSnowHoles(double dtSeconds)
+    {
+        var ageRate = _isMeltingReset ? 24.0 : 1.0;
+        for (var i = 0; i < _snowHoles.Length; i++)
+        {
+            ref var hole = ref _snowHoles[i];
+            if (!hole.Active)
+                continue;
+            hole.Age += dtSeconds * ageRate;
+            if (hole.Age >= hole.MaxAge)
+                hole.Active = false;
+        }
+    }
+
     private void StepSnowDog(double dtSeconds, double frameScale, double width, double height)
     {
         var (minX, maxX) = GetDogBounds(width);
+        if (_dogInteractPhase != DogInteractPhase.None)
+        {
+            StepDogInteraction(dtSeconds, frameScale, minX, maxX, width, height);
+            PublishDogPose(width, height);
+            return;
+        }
+
         _dogX = Math.Clamp(_dogX, minX, maxX);
         _dogDepthRatio = Math.Clamp(_dogDepthRatio, DogMinDepthRatio, DogMaxDepthRatio);
 
@@ -1308,6 +1572,439 @@ public partial class StarfieldView : UserControl
         }
     }
 
+    private void StepDogInteraction(
+        double dtSeconds,
+        double frameScale,
+        double minX,
+        double maxX,
+        double width,
+        double height)
+    {
+        _dogInteractElapsed += dtSeconds;
+
+        switch (_dogInteractPhase)
+        {
+            case DogInteractPhase.Dragged:
+                _dogAction = SnowDogAction.Held;
+                _dogBuriedDepthPx = 0;
+                _dogShakeOffsetX = 0;
+                StepDogSimpleAnim(dtSeconds, 0.16);
+                break;
+
+            case DogInteractPhase.Falling:
+            {
+                _dogAction = SnowDogAction.Falling;
+                StepDogSimpleAnim(dtSeconds, 0.11);
+
+                if (Math.Abs(_dogFallVx) > 0.01)
+                {
+                    var nextX = _dogX + _dogFallVx * frameScale;
+                    if ((_dogFallVx > 0 && nextX >= _dogFallTargetX) || (_dogFallVx < 0 && nextX <= _dogFallTargetX))
+                    {
+                        _dogX = _dogFallTargetX;
+                        _dogFallVx = 0;
+                    }
+                    else
+                    {
+                        _dogX = nextX;
+                    }
+                }
+
+                _dogHopVel = Math.Max(-14.0, _dogHopVel - 0.72 * frameScale);
+                _dogHopY += _dogHopVel * frameScale;
+
+                if (_dogHopY <= 0)
+                {
+                    _dogHopY = 0;
+                    _dogHopVel = 0;
+                    _dogFallVx = 0;
+                    _dogX = Math.Clamp(_dogX, minX, maxX);
+                    var groundY = ComputeDogGroundY(_dogX, _dogDepthRatio, width, height);
+
+                    if (!_dogFallTriggersCrater)
+                    {
+                        IndentSnow(_dogX, width, 0.35);
+                        SpawnPawSnowKick(_dogX, groundY, count: 5, speedScale: 0.95);
+                        FinishDogInteractionToStanding();
+                    }
+                    else
+                    {
+                        CarveSnowCrater(_dogX, width);
+                        AddSnowHole(_dogX, _dogDepthRatio, width);
+                        // 砸坑后雪深下凹，重新采样以对齐洞口位置
+                        var craterY = ComputeDogGroundY(_dogX, _dogDepthRatio, width, height);
+                        SpawnCraterSplash(_dogX, craterY, count: 22);
+
+                        _dogBuriedVariant = ForcedBuriedVariant
+                            ?? (_rng.Next(2) == 0 ? SnowDogBuriedVariant.TailUp : SnowDogBuriedVariant.HeadPeek);
+                        _dogShakeOrder = ForcedShakeOrder
+                            ?? (_rng.Next(2) == 0 ? SnowDogShakeOrder.ShakeInHoleThenJump : SnowDogShakeOrder.JumpOutThenShake);
+
+                        _dogInteractPhase = DogInteractPhase.Buried;
+                        _dogAction = _dogBuriedVariant == SnowDogBuriedVariant.TailUp
+                            ? SnowDogAction.BuriedTailUp
+                            : SnowDogAction.BuriedHeadPeek;
+                        _dogInteractElapsed = 0;
+                        _dogAnimFrame = 0;
+                        _dogAnimAccum = 0;
+                        _dogBuriedDepthPx = 2.2;
+                        _dogShakeOffsetX = 0;
+                        _dogHasSnowDust = true;
+                        _dogBuriedMidKickDone = false;
+                        _dogEmergeMidKickDone = false;
+                    }
+                }
+                break;
+            }
+
+            case DogInteractPhase.Buried:
+            {
+                _dogAction = _dogBuriedVariant == SnowDogBuriedVariant.TailUp
+                    ? SnowDogAction.BuriedTailUp
+                    : SnowDogAction.BuriedHeadPeek;
+                StepDogSimpleAnim(dtSeconds, 0.17);
+                _dogBuriedDepthPx = 2.2;
+                _dogShakeOffsetX = Math.Sin(_dogInteractElapsed * 18.0) * 0.65;
+
+                if (!_dogBuriedMidKickDone && _dogInteractElapsed >= 0.34)
+                {
+                    _dogBuriedMidKickDone = true;
+                    var gy = ComputeDogGroundY(_dogX, _dogDepthRatio, width, height);
+                    SpawnShakeSnowSpray(_dogX, gy - 4.0, count: 4, speedScale: 0.78);
+                }
+
+                if (_dogInteractElapsed >= 0.72)
+                {
+                    // 在雪洞里转身准备钻出
+                    if (_dogBuriedVariant == SnowDogBuriedVariant.TailUp)
+                        _dogFacingRight = !_dogFacingRight;
+                    _dogInteractPhase = DogInteractPhase.Emerging;
+                    _dogAction = SnowDogAction.Emerging;
+                    _dogInteractElapsed = 0;
+                    _dogAnimFrame = 0;
+                    _dogAnimAccum = 0;
+                    _dogBuriedDepthPx = 7.4;
+                    _dogHasSnowDust = true;
+                    _dogEmergeMidKickDone = false;
+                }
+                break;
+            }
+
+            case DogInteractPhase.Emerging:
+            {
+                const double emergeDuration = 0.56;
+                var progress = Math.Clamp(_dogInteractElapsed / emergeDuration, 0.0, 1.0);
+                _dogAction = SnowDogAction.Emerging;
+                StepDogSimpleAnim(dtSeconds, 0.14);
+                _dogBuriedDepthPx = 7.4 * (1.0 - progress);
+                _dogShakeOffsetX = Math.Sin(progress * Math.PI * 3.0) * 1.05 * (1.0 - progress * 0.45);
+                _dogHasSnowDust = true;
+
+                if (!_dogEmergeMidKickDone && progress >= 0.48)
+                {
+                    _dogEmergeMidKickDone = true;
+                    var gy = ComputeDogGroundY(_dogX, _dogDepthRatio, width, height);
+                    SpawnShakeSnowSpray(_dogX, gy - 5.0, count: 4, speedScale: 0.85);
+                }
+
+                if (_dogInteractElapsed >= emergeDuration)
+                {
+                    _dogBuriedDepthPx = 0;
+                    _dogShakeOffsetX = 0;
+                    if (_dogShakeOrder == SnowDogShakeOrder.ShakeInHoleThenJump)
+                    {
+                        BeginDogShakingPhase(DogInteractPhase.ShakingInHole);
+                    }
+                    else
+                    {
+                        BeginDogPopOutPhase(minX, maxX, width, height);
+                    }
+                }
+                break;
+            }
+
+            case DogInteractPhase.ShakingInHole:
+            {
+                const double shakeDuration = 0.68;
+                StepDogShakingVisuals(dtSeconds, width, height, buriedDepthPx: 1.0, shakeAmplitude: 1.85);
+                if (_dogInteractElapsed >= shakeDuration)
+                {
+                    _dogHasSnowDust = false;
+                    _dogShakeOffsetX = 0;
+                    _dogBuriedDepthPx = 0;
+                    BeginDogPopOutPhase(minX, maxX, width, height);
+                }
+                break;
+            }
+
+            case DogInteractPhase.PoppingOut:
+            {
+                const double popDuration = 0.44;
+                var t = Math.Clamp(_dogInteractElapsed / popDuration, 0.0, 1.0);
+                _dogAction = SnowDogAction.Running;
+                _dogAnimFrame = 0;
+                _dogBuriedDepthPx = 0;
+                _dogShakeOffsetX = 0;
+                _dogX = Math.Clamp(_dogPopStartX + (_dogPopTargetX - _dogPopStartX) * t, minX, maxX);
+                _dogDepthRatio = Math.Clamp(_dogPopStartDepth + (_dogPopTargetDepth - _dogPopStartDepth) * t, DogMinDepthRatio, DogMaxDepthRatio);
+                _dogHopY = Math.Sin(t * Math.PI) * 16.0;
+
+                if (t >= 1.0)
+                {
+                    _dogHopY = 0;
+                    _dogHopVel = 0;
+                    var landY = ComputeDogGroundY(_dogX, _dogDepthRatio, width, height);
+                    SpawnPawSnowKick(_dogX, landY, count: 5, speedScale: 1.05);
+                    LeaveDogFootprint(_dogX, _dogDepthRatio, width, height);
+
+                    if (_dogShakeOrder == SnowDogShakeOrder.JumpOutThenShake)
+                    {
+                        BeginDogShakingPhase(DogInteractPhase.ShakingAfterJump);
+                    }
+                    else
+                    {
+                        FinishDogInteractionToStanding();
+                    }
+                }
+                break;
+            }
+
+            case DogInteractPhase.ShakingAfterJump:
+            {
+                const double shakeDuration = 0.68;
+                StepDogShakingVisuals(dtSeconds, width, height, buriedDepthPx: 0.0, shakeAmplitude: 1.95);
+                if (_dogInteractElapsed >= shakeDuration)
+                {
+                    _dogHasSnowDust = false;
+                    _dogShakeOffsetX = 0;
+                    FinishDogInteractionToStanding();
+                }
+                break;
+            }
+        }
+    }
+
+    private void BeginDogShakingPhase(DogInteractPhase phase)
+    {
+        _dogInteractPhase = phase;
+        _dogAction = SnowDogAction.Shaking;
+        _dogInteractElapsed = 0;
+        _dogAnimFrame = 0;
+        _dogAnimAccum = 0;
+        _dogShakeEmitAccum = 0;
+        _dogHasSnowDust = true;
+    }
+
+    private void StepDogShakingVisuals(double dtSeconds, double width, double height, double buriedDepthPx, double shakeAmplitude)
+    {
+        _dogAction = SnowDogAction.Shaking;
+        _dogBuriedDepthPx = buriedDepthPx;
+        _dogShakeOffsetX = Math.Sin(_dogInteractElapsed * 44.0) * shakeAmplitude;
+
+        _dogAnimAccum += dtSeconds;
+        if (_dogAnimAccum >= 0.075)
+        {
+            _dogAnimAccum = 0;
+            _dogAnimFrame = (_dogAnimFrame + 1) % 3;
+        }
+
+        if (_dogInteractElapsed >= 0.42)
+            _dogHasSnowDust = false;
+
+        _dogShakeEmitAccum += dtSeconds;
+        if (_dogInteractElapsed < 0.48 && _dogShakeEmitAccum >= 0.11)
+        {
+            _dogShakeEmitAccum = 0;
+            var gy = ComputeDogGroundY(_dogX, _dogDepthRatio, width, height);
+            SpawnShakeSnowSpray(_dogX, gy - 7.5, count: 4, speedScale: 1.15);
+        }
+    }
+
+    private void BeginDogPopOutPhase(double minX, double maxX, double width, double height)
+    {
+        _dogInteractPhase = DogInteractPhase.PoppingOut;
+        _dogAction = SnowDogAction.Running;
+        _dogInteractElapsed = 0;
+        _dogAnimFrame = 0;
+        _dogAnimAccum = 0;
+        _dogBuriedDepthPx = 0;
+        _dogShakeOffsetX = 0;
+
+        _dogPopStartX = Math.Clamp(_dogX, minX, maxX);
+        _dogPopStartDepth = Math.Clamp(_dogDepthRatio, DogMinDepthRatio, DogMaxDepthRatio);
+
+        // 优先往更宽敞的一侧纵身跳出雪坑，确保与洞口明显拉开距离且不越界
+        var spaceRight = maxX - _dogPopStartX;
+        var spaceLeft = _dogPopStartX - minX;
+        var jumpDir = spaceRight >= 28.0 && spaceLeft >= 28.0
+            ? (_dogFacingRight ? 1.0 : -1.0)
+            : (spaceRight >= spaceLeft ? 1.0 : -1.0);
+        var jumpDist = 18.0 + _rng.NextDouble() * 8.0;
+        _dogPopTargetX = Math.Clamp(_dogPopStartX + jumpDir * jumpDist, minX, maxX);
+        _dogPopTargetDepth = Math.Clamp(
+            _dogPopStartDepth + (_dogPopStartDepth > 0.55 ? -0.14 : 0.14),
+            DogMinDepthRatio,
+            DogMaxDepthRatio);
+        _dogFacingRight = _dogPopTargetX >= _dogPopStartX;
+
+        var gy = ComputeDogGroundY(_dogPopStartX, _dogPopStartDepth, width, height);
+        SpawnPawSnowKick(_dogPopStartX, gy, count: 5, speedScale: 1.15);
+    }
+
+    private void FinishDogInteractionToStanding()
+    {
+        _dogInteractPhase = DogInteractPhase.None;
+        _dogAction = SnowDogAction.Standing;
+        _dogPostureGoal = IsTrackPlaying ? SnowDogAction.Running : SnowDogAction.Lying;
+        _dogStateTimer = IsTrackPlaying ? 0.85 : 1.1;
+        _dogAnimFrame = 0;
+        _dogAnimAccum = 0;
+        _dogInteractElapsed = 0;
+        _dogBuriedDepthPx = 0;
+        _dogShakeOffsetX = 0;
+        _dogHasSnowDust = false;
+        _dogHopY = 0;
+        _dogHopVel = 0;
+        _dogFallVx = 0;
+        _dogDistanceSincePrint = 0;
+    }
+
+    private void CarveSnowCrater(double x, double width)
+    {
+        if (width <= 1)
+            return;
+        var center = (int)Math.Round(Math.Clamp(x / width, 0.0, 1.0) * (SnowGroundSamples - 1));
+        for (var d = -5; d <= 5; d++)
+        {
+            var idx = center + d;
+            if (idx < 0 || idx >= SnowGroundSamples)
+                continue;
+
+            var absD = Math.Abs(d);
+            if (absD <= 2)
+            {
+                // 砸出明显的凹坑中心
+                var dent = absD switch
+                {
+                    0 => 7.2,
+                    1 => 5.4,
+                    _ => 2.6,
+                };
+                _snowDepth[idx] = Math.Max(2.4, _snowDepth[idx] - dent);
+            }
+            else
+            {
+                // 洞口两侧堆起被砸飞挤开的隆起雪沿
+                var sampleX = width * idx / (SnowGroundSamples - 1);
+                var cap = ComputeSnowDepthCap(sampleX, width);
+                var rim = absD == 3 ? 2.4 : absD == 4 ? 1.5 : 0.7;
+                _snowDepth[idx] = Math.Min(cap, _snowDepth[idx] + rim);
+            }
+        }
+    }
+
+    private void AddSnowHole(double x, double depthRatio, double width)
+    {
+        var slot = AcquireSnowHoleSlot();
+        _snowHoles[slot] = new SnowHole
+        {
+            Active = true,
+            X = Math.Clamp(x, 18.0, Math.Max(18.0, width - 18.0)),
+            DepthRatio = Math.Clamp(depthRatio, DogMinDepthRatio, DogMaxDepthRatio),
+            RadiusX = 10.6 + _rng.NextDouble() * 1.8,
+            RadiusY = 3.9 + _rng.NextDouble() * 0.7,
+            Age = 0,
+            MaxAge = 42.0,
+        };
+    }
+
+    private int AcquireSnowHoleSlot()
+    {
+        var oldestIdx = 0;
+        var oldestAge = -1.0;
+        for (var i = 0; i < _snowHoles.Length; i++)
+        {
+            if (!_snowHoles[i].Active)
+                return i;
+            if (_snowHoles[i].Age > oldestAge)
+            {
+                oldestAge = _snowHoles[i].Age;
+                oldestIdx = i;
+            }
+        }
+        return oldestIdx;
+    }
+
+    private void SpawnCraterSplash(double x, double y, int count)
+    {
+        var spawned = 0;
+        for (var i = 0; i < _treeBurst.Length && spawned < count; i++)
+        {
+            if (_treeBurst[i].Active)
+                continue;
+            _treeBurst[i] = CreateCraterSplashParticle(x, y);
+            spawned++;
+        }
+        for (var i = 0; spawned < count && i < _treeBurst.Length; i++)
+        {
+            _treeBurst[i] = CreateCraterSplashParticle(x, y);
+            spawned++;
+        }
+    }
+
+    private TreeBurstParticle CreateCraterSplashParticle(double x, double y)
+    {
+        // 从洞口向左右和斜上方呈大扇形炸开蓬松雪团
+        var angle = -Math.PI * (0.10 + _rng.NextDouble() * 0.80);
+        var speed = 1.8 + _rng.NextDouble() * 3.1;
+        return new TreeBurstParticle
+        {
+            Active = true,
+            X = x + (_rng.NextDouble() - 0.5) * 14.0,
+            Y = y - 1.5 - _rng.NextDouble() * 4.0,
+            Vx = Math.Cos(angle) * speed,
+            Vy = Math.Sin(angle) * speed - 0.8,
+            Radius = 1.2 + _rng.NextDouble() * 1.65,
+            BaseOpacity = 0.78 + _rng.NextDouble() * 0.20,
+            Age = 0,
+            MaxAge = 28 + _rng.Next(20),
+            HasHalo = _rng.Next(3) == 0,
+        };
+    }
+
+    private void SpawnShakeSnowSpray(double x, double y, int count, double speedScale)
+    {
+        for (var k = 0; k < count; k++)
+        {
+            var slot = -1;
+            for (var i = 0; i < _treeBurst.Length; i++)
+            {
+                if (!_treeBurst[i].Active)
+                {
+                    slot = i;
+                    break;
+                }
+            }
+            if (slot < 0)
+                return;
+
+            var side = (k & 1) == 0 ? -1.0 : 1.0;
+            _treeBurst[slot] = new TreeBurstParticle
+            {
+                Active = true,
+                X = x + (_rng.NextDouble() - 0.5) * 10.0,
+                Y = y + (_rng.NextDouble() - 0.5) * 5.0,
+                Vx = side * (1.2 + _rng.NextDouble() * 1.9) * speedScale,
+                Vy = -(0.85 + _rng.NextDouble() * 1.55) * speedScale,
+                Radius = 0.95 + _rng.NextDouble() * 0.95,
+                BaseOpacity = 0.78 + _rng.NextDouble() * 0.20,
+                Age = 0,
+                MaxAge = 18 + _rng.Next(12),
+                HasHalo = false,
+            };
+        }
+    }
+
     private void PublishDogPose()
     {
         var w = Bounds.Width > 10 ? Bounds.Width : _canvasW;
@@ -1326,7 +2023,10 @@ public partial class StarfieldView : UserControl
             _dogFacingRight,
             _dogAction,
             _dogAnimFrame,
-            _dogHopY));
+            _dogHopY,
+            _dogBuriedDepthPx,
+            _dogShakeOffsetX,
+            _dogHasSnowDust));
     }
 
     private void DepositSnow(double x, double width, double amount)
@@ -1400,6 +2100,7 @@ public partial class StarfieldView : UserControl
         {
             RenderSnow(context, w, h);
             RenderBottomSnowRidge(context, w, h);
+            RenderSnowHoles(context, w, h);
             RenderFootprints(context, w, h);
         }
         else
@@ -1586,6 +2287,36 @@ public partial class StarfieldView : UserControl
         }
     }
 
+    private void RenderSnowHoles(DrawingContext context, double w, double h)
+    {
+        if (_snowHoleOuterBrush == null || _snowHoleCoreBrush == null)
+            return;
+
+        for (var i = 0; i < _snowHoles.Length; i++)
+        {
+            ref readonly var hole = ref _snowHoles[i];
+            if (!hole.Active || hole.X < 6 || hole.X > w - 6)
+                continue;
+
+            var fade = Math.Clamp(1.0 - hole.Age / hole.MaxAge, 0.0, 1.0);
+            if (fade <= 0.04)
+                continue;
+
+            var py = Math.Min(h - 2.2, ComputeDogGroundY(hole.X, hole.DepthRatio, w, h));
+            var shrink = 0.58 + 0.42 * fade;
+            var rx = hole.RadiusX * shrink;
+            var ry = hole.RadiusY * shrink;
+            var center = new Point(hole.X, py);
+
+            using (context.PushOpacity(fade * 0.94))
+            {
+                // 外缘微隆亮白雪圈 + 洞内冷暗斜壁 + 洞底深影，营造立体砸坑质感
+                context.DrawEllipse(_snowHoleOuterBrush, _snowHoleRimPen, center, rx, ry);
+                context.DrawEllipse(_snowHoleCoreBrush, null, new Point(hole.X, py + ry * 0.14), rx * 0.72, ry * 0.68);
+            }
+        }
+    }
+
     private void RenderFootprints(DrawingContext context, double w, double h)
     {
         if (_footprintBrush == null)
@@ -1736,6 +2467,15 @@ public partial class StarfieldView : UserControl
         _footprintBrush = isLight
             ? new SolidColorBrush(Color.Parse("#995C788C"))
             : new SolidColorBrush(Color.Parse("#946E90A8"));
+        _snowHoleOuterBrush = isLight
+            ? new SolidColorBrush(Color.Parse("#B8587488"))
+            : new SolidColorBrush(Color.Parse("#CC1A2D40"));
+        _snowHoleCoreBrush = isLight
+            ? new SolidColorBrush(Color.Parse("#CC3A5366"))
+            : new SolidColorBrush(Color.Parse("#E60A1420"));
+        _snowHoleRimPen = isLight
+            ? new Pen(new SolidColorBrush(Color.Parse("#DCFFFFFF")), 1.3)
+            : new Pen(new SolidColorBrush(Color.Parse("#C8EEF7FF")), 1.3);
         _snowRidgeEdgePen = isLight
             ? new Pen(new SolidColorBrush(Color.Parse("#6E6C8A9E")), 1.0)
             : new Pen(new SolidColorBrush(Color.Parse("#B2FFFFFF")), 1.0);
@@ -1782,12 +2522,35 @@ public partial class StarfieldView : UserControl
         public bool HasHalo;
     }
 
+    private enum DogInteractPhase
+    {
+        None = 0,
+        Dragged = 1,
+        Falling = 2,
+        Buried = 3,
+        Emerging = 4,
+        ShakingInHole = 5,
+        PoppingOut = 6,
+        ShakingAfterJump = 7,
+    }
+
     private struct SnowFootprint
     {
         public bool Active;
         public double X;
         public double DepthRatio;
         public bool IsRollMark;
+        public double Age;
+        public double MaxAge;
+    }
+
+    private struct SnowHole
+    {
+        public bool Active;
+        public double X;
+        public double DepthRatio;
+        public double RadiusX;
+        public double RadiusY;
         public double Age;
         public double MaxAge;
     }

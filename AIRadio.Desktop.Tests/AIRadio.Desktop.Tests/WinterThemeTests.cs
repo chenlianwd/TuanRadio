@@ -354,21 +354,30 @@ public class WinterThemeTests
             (SnowDogAction.Rolling, SnowDogAction.Lying);
 
     [AvaloniaFact]
-    public void SnowDogBadge_RendersAllBreedsAndAllFiveActionsSafely()
+    public void SnowDogBadge_RendersAllBreedsAndAllActionsSafely_WithoutVisibleTooltip()
     {
         var dog = new SnowDogBadge();
         var window = new Window { Content = dog, Width = 60, Height = 60 };
         try
         {
             window.Show();
+            Assert.Null(ToolTip.GetTip(dog));
+            Assert.False(string.IsNullOrWhiteSpace(Avalonia.Automation.AutomationProperties.GetName(dog)));
+
             foreach (var breed in Enum.GetValues<SnowDogBreed>())
             {
                 dog.Breed = breed;
+                Assert.Null(ToolTip.GetTip(dog));
+                Assert.False(string.IsNullOrWhiteSpace(Avalonia.Automation.AutomationProperties.GetName(dog)));
+
                 foreach (var action in Enum.GetValues<SnowDogAction>())
                 {
                     for (var frame = 0; frame < 4; frame++)
                     {
-                        dog.UpdatePose(facingRight: frame % 2 == 0, action, frame, hopOffsetY: frame == 1 ? 2.5 : 0);
+                        var buried = action is SnowDogAction.BuriedTailUp or SnowDogAction.BuriedHeadPeek or SnowDogAction.Emerging ? 5.0 : 0.0;
+                        var shakeX = action == SnowDogAction.Shaking ? (frame % 2 == 0 ? -1.8 : 1.8) : 0.0;
+                        var dust = action is SnowDogAction.Emerging or SnowDogAction.Shaking or SnowDogAction.Running && frame == 0;
+                        dog.UpdatePose(facingRight: frame % 2 == 0, action, frame, hopOffsetY: frame == 1 ? 2.5 : 0, buried, shakeX, dust);
                         Dispatcher.UIThread.RunJobs();
                     }
                 }
@@ -378,6 +387,281 @@ public class WinterThemeTests
         {
             window.Close();
             Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    [AvaloniaFact]
+    public void StarfieldView_SnowDogDrag_GroundPlacementAndLowDrop_SettleWithoutCrater()
+    {
+        var view = new StarfieldView { Width = 600, Height = 168, IsSnowMode = true, IsTrackPlaying = false };
+        var window = new Window { Content = view, Width = 620, Height = 200, RequestedThemeVariant = ThemeVariant.Dark };
+        try
+        {
+            window.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            // 1. 拖动到雪地任意位置并贴雪放下：停在目标位置、无雪洞
+            view.BeginDogDrag(260, 160);
+            Assert.Equal(SnowDogAction.Held, view.DogAction);
+            Assert.True(view.IsDogInteracting);
+
+            view.UpdateDogDrag(310, 162);
+            Assert.Equal(310, view.DogX, precision: 1);
+            Assert.True(view.DogHopY < 3.0);
+
+            // 贴雪面往右侧天气安全区拖动时，拖动阶段即挡在雪地安全边界内，松手零弹回跳变
+            view.UpdateDogDrag(580, 162);
+            var clampedGroundX = view.DogX;
+            Assert.True(clampedGroundX < 420.0, $"贴雪面拖动应避让右下天气区，实际 X={clampedGroundX:F1}");
+
+            view.EndDogDrag(580, 162);
+            Assert.False(view.IsDogInteracting);
+            Assert.Equal(SnowDogAction.Standing, view.DogAction);
+            Assert.Equal(0, view.ActiveSnowHoleCount);
+            Assert.Equal(clampedGroundX, view.DogX, precision: 1);
+
+            // 2. 低空（低于砸洞阈值）松手：自由落体后轻巧落地，不砸大雪洞
+            view.BeginDogDrag(240, 134);
+            Assert.InRange(view.DogHopY, 10.0, StarfieldView.DogHighDropThresholdPx - 2.0);
+            view.EndDogDrag(240, 134);
+            Assert.Equal(SnowDogAction.Falling, view.DogAction);
+
+            for (var i = 0; i < 40; i++)
+                view.StepFrame(0.033, 600, 168);
+
+            Assert.False(view.IsDogInteracting);
+            Assert.Equal(SnowDogAction.Standing, view.DogAction);
+            Assert.Equal(0, view.ActiveSnowHoleCount);
+        }
+        finally
+        {
+            window.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    [AvaloniaFact]
+    public void StarfieldView_SnowDogDrag_HighDrop_CarvesHole_CoversAllFourBuriedAndShakeVariants_AndMeltsCleanly()
+    {
+        var view = new StarfieldView { Width = 600, Height = 168, IsSnowMode = true, IsTrackPlaying = false };
+        var window = new Window { Content = view, Width = 620, Height = 200, RequestedThemeVariant = ThemeVariant.Dark };
+        try
+        {
+            window.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var combos = new[]
+            {
+                (SnowDogBuriedVariant.TailUp, SnowDogShakeOrder.ShakeInHoleThenJump, SnowDogAction.BuriedTailUp),
+                (SnowDogBuriedVariant.HeadPeek, SnowDogShakeOrder.ShakeInHoleThenJump, SnowDogAction.BuriedHeadPeek),
+                (SnowDogBuriedVariant.TailUp, SnowDogShakeOrder.JumpOutThenShake, SnowDogAction.BuriedTailUp),
+                (SnowDogBuriedVariant.HeadPeek, SnowDogShakeOrder.JumpOutThenShake, SnowDogAction.BuriedHeadPeek),
+            };
+
+            foreach (var (buriedVariant, shakeOrder, expectedBuriedAction) in combos)
+            {
+                view.ForcedBuriedVariant = buriedVariant;
+                view.ForcedShakeOrder = shakeOrder;
+
+                view.BeginDogDrag(250, 48);
+                Assert.Equal(SnowDogAction.Held, view.DogAction);
+                Assert.True(view.DogHopY >= StarfieldView.DogHighDropThresholdPx);
+
+                view.EndDogDrag(250, 48);
+                Assert.Equal(SnowDogAction.Falling, view.DogAction);
+
+                var timeline = new List<SnowDogAction> { view.DogAction };
+                var sawCraterSplash = false;
+                var sawBuriedClip = false;
+                var sawJumpOutAirborne = false;
+                var sawDustWhileJumpingOut = false;
+                var holeCountBefore = view.ActiveSnowHoleCount;
+
+                for (var step = 0; step < 180; step++)
+                {
+                    view.StepFrame(0.033, 600, 168);
+                    if (timeline[^1] != view.DogAction)
+                        timeline.Add(view.DogAction);
+                    if (view.ActiveTreeBurstCount >= 18)
+                        sawCraterSplash = true;
+                    if (view.DogAction == expectedBuriedAction && view.DogBuriedDepthPx is > 1.5 and < 3.5)
+                        sawBuriedClip = true;
+                    if (view.DogAction == SnowDogAction.Running && view.DogHopY > 2.0)
+                    {
+                        sawJumpOutAirborne = true;
+                        if (view.DogHasSnowDust)
+                            sawDustWhileJumpingOut = true;
+                    }
+                    if (!view.IsDogInteracting)
+                        break;
+                }
+
+                Assert.False(view.IsDogInteracting, $"组合 {buriedVariant}+{shakeOrder} 应在有限帧内完成并回到生态状态");
+                Assert.Equal(SnowDogAction.Standing, view.DogAction);
+                Assert.False(view.DogHasSnowDust);
+                Assert.True(view.ActiveSnowHoleCount > holeCountBefore || view.ActiveSnowHoleCount >= 1);
+                Assert.True(sawCraterSplash, "高空砸地应炸出大蓬雪花粒子");
+                Assert.True(sawBuriedClip, "栽进雪洞期间应具备下陷裁切深度");
+                Assert.True(sawJumpOutAirborne, "小狗应纵身跃出雪洞");
+                Assert.True(Math.Abs(view.DogX - 250) >= 12.0, $"跳出雪洞后应离开原洞口位置，实际 X={view.DogX:F1}");
+
+                var buriedIdx = timeline.IndexOf(expectedBuriedAction);
+                var emergeIdx = timeline.IndexOf(SnowDogAction.Emerging);
+                var shakeIdx = timeline.IndexOf(SnowDogAction.Shaking);
+                var jumpIdx = timeline.IndexOf(SnowDogAction.Running);
+
+                Assert.True(buriedIdx > 0, $"序列缺少 {expectedBuriedAction}: {string.Join(" -> ", timeline)}");
+                Assert.True(emergeIdx > buriedIdx, $"序列未在栽洞后钻出: {string.Join(" -> ", timeline)}");
+                Assert.True(shakeIdx > emergeIdx && jumpIdx > emergeIdx, $"序列缺少甩雪或跳出: {string.Join(" -> ", timeline)}");
+
+                if (shakeOrder == SnowDogShakeOrder.ShakeInHoleThenJump)
+                {
+                    Assert.True(shakeIdx < jumpIdx, $"ShakeInHoleThenJump 应先甩雪再跳出: {string.Join(" -> ", timeline)}");
+                }
+                else
+                {
+                    Assert.True(jumpIdx < shakeIdx, $"JumpOutThenShake 应先跳出再甩雪: {string.Join(" -> ", timeline)}");
+                    Assert.True(sawDustWhileJumpingOut, "先跳出再甩雪时，跳出空中仍应顶着身上沾的雪点");
+                }
+            }
+
+            // 不设强制项时多次随机掉落，两种栽洞画面与两种甩雪顺序均可被抽到
+            view.ForcedBuriedVariant = null;
+            view.ForcedShakeOrder = null;
+            var seenBuried = new HashSet<SnowDogBuriedVariant>();
+            var seenShakeOrder = new HashSet<SnowDogShakeOrder>();
+            for (var round = 0; round < 24 && (seenBuried.Count < 2 || seenShakeOrder.Count < 2); round++)
+            {
+                view.BeginDogDrag(220 + (round % 5) * 35, 36);
+                view.EndDogDrag(220 + (round % 5) * 35, 36);
+                for (var step = 0; step < 30 && view.DogAction == SnowDogAction.Falling; step++)
+                    view.StepFrame(0.033, 600, 168);
+                seenBuried.Add(view.LastBuriedVariant);
+                seenShakeOrder.Add(view.LastShakeOrder);
+            }
+            Assert.Equal(2, seenBuried.Count);
+            Assert.Equal(2, seenShakeOrder.Count);
+
+            // 切歌平滑融雪应加速填平雪洞
+            Assert.True(view.ActiveSnowHoleCount > 0);
+            view.ResetSnowScene(smooth: true);
+            for (var i = 0; i < 160; i++)
+                view.StepFrame(0.033, 600, 168);
+            Assert.Equal(0, view.ActiveSnowHoleCount);
+        }
+        finally
+        {
+            window.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    [AvaloniaFact]
+    public void ClockStage_SnowDog_RealMouseDragToSkyAndRelease_CarvesHole_WithoutCyclingBreedOrLeakingTap()
+    {
+        var app = Application.Current!;
+        app.Resources.MergedDictionaries.Add(LoadBaseColors());
+        var vm = CreateViewModel(out var settingsFile);
+        Window? window = null;
+        try
+        {
+            vm.SettingsVM.SelectedAccentPalette = AccentPalettes.WinterId;
+            var stage = new ClockStage { DataContext = vm, Height = 168 };
+            window = new Window { Content = stage, Width = 740, Height = 200, RequestedThemeVariant = ThemeVariant.Dark };
+            window.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var starfield = stage.FindControl<StarfieldView>("Starfield")!;
+            var snowDog = stage.FindControl<SnowDogBadge>("WinterSnowDog")!;
+            Assert.Null(ToolTip.GetTip(snowDog));
+
+            var styleBefore = vm.SpectrumVM.SelectedStyle;
+            var lyricsBefore = vm.IsLyricsMode;
+            var breedBefore = snowDog.Breed;
+            var topBefore = Canvas.GetTop(snowDog);
+
+            var dogCenter = snowDog.TranslatePoint(new Point(snowDog.Bounds.Width / 2, snowDog.Bounds.Height / 2), window)!.Value;
+            var skyPoint = new Point(Math.Clamp(dogCenter.X + 45, 90, 480), 36);
+
+            window.MouseMove(dogCenter);
+            Dispatcher.UIThread.RunJobs();
+            window.MouseDown(dogCenter, MouseButton.Left);
+            Dispatcher.UIThread.RunJobs();
+            window.MouseMove(skyPoint, RawInputModifiers.LeftMouseButton);
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.True(snowDog.IsDragging);
+            Assert.Equal(SnowDogAction.Held, starfield.DogAction);
+            Assert.True(Canvas.GetTop(snowDog) < topBefore - 30.0, "拖到空中时小狗控件应真实上移跟随鼠标");
+
+            window.MouseUp(skyPoint, MouseButton.Left);
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.False(snowDog.IsDragging);
+            Assert.Equal(breedBefore, snowDog.Breed);
+            Assert.Equal(styleBefore, vm.SpectrumVM.SelectedStyle);
+            Assert.Equal(lyricsBefore, vm.IsLyricsMode);
+            Assert.Equal(SnowDogAction.Falling, starfield.DogAction);
+
+            for (var i = 0; i < 180 && starfield.IsDogInteracting; i++)
+                starfield.StepFrame(0.033, 740, 168);
+
+            Assert.False(starfield.IsDogInteracting);
+            Assert.True(starfield.ActiveSnowHoleCount >= 1);
+            Assert.Equal(breedBefore, snowDog.Breed);
+
+            // 拖拽结束后再次轻点小狗，依然正常切换品种
+            Dispatcher.UIThread.RunJobs();
+            var dogCenterAfter = snowDog.TranslatePoint(new Point(snowDog.Bounds.Width / 2, snowDog.Bounds.Height / 2), window)!.Value;
+            window.MouseMove(dogCenterAfter);
+            window.MouseDown(dogCenterAfter, MouseButton.Left);
+            window.MouseUp(dogCenterAfter, MouseButton.Left);
+            Dispatcher.UIThread.RunJobs();
+            Assert.NotEqual(breedBefore, snowDog.Breed);
+            Assert.Equal(styleBefore, vm.SpectrumVM.SelectedStyle);
+            Assert.Equal(lyricsBefore, vm.IsLyricsMode);
+
+            // 拖动中途隐藏雪地层（关闭背景动效）或切简洁模式，子控件与舞台拖拽状态必须同步复位不卡死
+            var dogCenter2 = snowDog.TranslatePoint(new Point(snowDog.Bounds.Width / 2, snowDog.Bounds.Height / 2), window)!.Value;
+            window.MouseMove(dogCenter2);
+            window.MouseDown(dogCenter2, MouseButton.Left);
+            window.MouseMove(new Point(dogCenter2.X + 20, 44), RawInputModifiers.LeftMouseButton);
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(snowDog.IsDragging);
+            Assert.Equal(SnowDogAction.Held, starfield.DogAction);
+
+            vm.SettingsVM.EnableStarfield = false;
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(snowDog.IsDragging);
+            Assert.NotEqual(SnowDogAction.Held, starfield.DogAction);
+
+            vm.SettingsVM.EnableStarfield = true;
+            Dispatcher.UIThread.RunJobs();
+            for (var i = 0; i < 180 && starfield.IsDogInteracting; i++)
+                starfield.StepFrame(0.033, 740, 168);
+            Dispatcher.UIThread.RunJobs();
+
+            var dogCenter3 = snowDog.TranslatePoint(new Point(snowDog.Bounds.Width / 2, snowDog.Bounds.Height / 2), window)!.Value;
+            window.MouseMove(dogCenter3);
+            window.MouseDown(dogCenter3, MouseButton.Left);
+            window.MouseMove(new Point(dogCenter3.X + 20, 44), RawInputModifiers.LeftMouseButton);
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(snowDog.IsDragging);
+
+            vm.IsCompactMode = true;
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(snowDog.IsDragging);
+            Assert.NotEqual(SnowDogAction.Held, starfield.DogAction);
+            window.MouseUp(new Point(dogCenter3.X + 20, 44), MouseButton.Left);
+            Dispatcher.UIThread.RunJobs();
+        }
+        finally
+        {
+            window?.Close();
+            Dispatcher.UIThread.RunJobs();
+            vm.Dispose();
+            AccentPalettes.Apply(app, AccentPalettes.MintId);
+            CleanupTempDir(settingsFile);
         }
     }
 
