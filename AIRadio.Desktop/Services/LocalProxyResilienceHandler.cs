@@ -14,7 +14,8 @@ namespace AIRadio.Desktop.Services;
 /// 本地音乐代理（127.0.0.1:37250/37251）的连接级自愈。代理进程死亡——典型为启动时
 /// 复用的孤儿代理在会话中途退出，或自有进程崩溃——会让请求以"连接被拒绝/重置"失败，
 /// 且 StartAsync 只在应用启动时执行一次，整个会话将永久失联。此 handler 挂在共享
-/// HttpClient 上：捕获本地代理端口的连接级失败后，先触发对应 MusicApiServer 重新拉起
+/// HttpClient 上：回环音乐代理端口走直连，其他请求交给 .NET 的系统代理处理器。
+/// 捕获本地代理连接级失败后，先触发对应 MusicApiServer 重新拉起
 /// 再重试一次；重试仍失败（连接拒绝/重置、超时或取消）则进入短冷却，冷却期内直接失败，
 /// 避免每次请求都付出完整的拉起等待。仅重放 GET/HEAD——带请求体的请求无法安全重发。
 /// </summary>
@@ -26,32 +27,44 @@ internal sealed class LocalProxyResilienceHandler : DelegatingHandler
     private readonly Func<int, CancellationToken, Task> _resurrectAsync;
     private readonly CancellationToken _appLifetime;
     private readonly TimeSpan _resurrectCooldown;
+    private readonly HttpMessageInvoker _loopbackTransport;
     private readonly ConcurrentDictionary<int, DateTimeOffset> _cooldownUntil = new();
 
     public LocalProxyResilienceHandler(
         IReadOnlyCollection<int> proxyPorts,
         Func<int, CancellationToken, Task> resurrectAsync,
         CancellationToken appLifetime,
-        HttpMessageHandler innerHandler,
-        TimeSpan? resurrectCooldown = null)
+        HttpMessageHandler? loopbackHandler = null,
+        TimeSpan? resurrectCooldown = null,
+        HttpMessageHandler? systemHandler = null)
     {
         _proxyPorts = proxyPorts;
         _resurrectAsync = resurrectAsync;
         _appLifetime = appLifetime;
         _resurrectCooldown = resurrectCooldown ?? DefaultResurrectCooldown;
-        InnerHandler = innerHandler;
+        // 保留 .NET 原生系统代理，包括 Windows 配置的多个代理地址及其故障切换。
+        InnerHandler = systemHandler ?? new SocketsHttpHandler();
+        // 两个代理的桌面 API 直接返回数据，禁止重定向让直连通道始终留在回环。
+        _loopbackTransport = new HttpMessageInvoker(loopbackHandler ?? new SocketsHttpHandler
+        {
+            UseProxy = false,
+            AllowAutoRedirect = false,
+        });
     }
 
     protected override async Task<HttpResponseMessage> SendAsync(
         HttpRequestMessage request, CancellationToken cancellationToken)
     {
-        var port = request.RequestUri?.Port ?? -1;
-        if (!_proxyPorts.Contains(port) || !IsReplayable(request))
+        if (request.RequestUri is not { IsLoopback: true } uri || !_proxyPorts.Contains(uri.Port))
             return await base.SendAsync(request, cancellationToken);
 
+        if (!IsReplayable(request))
+            return await _loopbackTransport.SendAsync(request, cancellationToken);
+
+        var port = uri.Port;
         try
         {
-            return await base.SendAsync(request, cancellationToken);
+            return await _loopbackTransport.SendAsync(request, cancellationToken);
         }
         catch (HttpRequestException ex) when (LocalProxyTransport.IsConnectFailure(ex) && CanResurrect(port, cancellationToken))
         {
@@ -77,7 +90,7 @@ internal sealed class LocalProxyResilienceHandler : DelegatingHandler
 
             try
             {
-                var response = await base.SendAsync(request, cancellationToken);
+                var response = await _loopbackTransport.SendAsync(request, cancellationToken);
                 _cooldownUntil.TryRemove(port, out _);
                 return response;
             }
@@ -93,6 +106,13 @@ internal sealed class LocalProxyResilienceHandler : DelegatingHandler
                 throw;
             }
         }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+            _loopbackTransport.Dispose();
+        base.Dispose(disposing);
     }
 
     private bool CanResurrect(int port, CancellationToken requestCancellationToken)

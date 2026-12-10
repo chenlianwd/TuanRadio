@@ -104,14 +104,13 @@ try {
 Write-Host "==> bundled node.exe $nodeVersion"
 
 # Smoke-check bundled Node proxies before archiving: fail the release if node_modules
-# or any routed module was missed during clean-checkout publish.
+# or any desktop-used Kugou module was missed during clean-checkout publish.
 $bundledNodeExe = Join-Path $nodeOutDir 'node.exe'
 $requiredProxyPaths = @(
     (Join-Path $publishDir 'server\start.js'),
     (Join-Path $publishDir 'server\node_modules\NeteaseCloudMusicApi\server.js'),
     (Join-Path $publishDir 'server-kugou\start.js'),
-    (Join-Path $publishDir 'server-kugou\node_modules\express\package.json'),
-    (Join-Path $publishDir 'server-kugou\module\login_qr_key.js')
+    (Join-Path $publishDir 'server-kugou\node_modules\express\package.json')
 )
 foreach ($reqPath in $requiredProxyPaths) {
     if (-not (Test-Path -LiteralPath $reqPath)) {
@@ -130,8 +129,16 @@ const kugouDir = path.join(root, 'server-kugou');
 require(path.join(kugouDir, 'server.js'));
 const modDir = path.join(kugouDir, 'module');
 const mods = fs.readdirSync(modDir).filter((f) => f.endsWith('.js') && !f.startsWith('_'));
-if (!mods.includes('login_qr_key.js')) {
-  throw new Error('login_qr_key.js missing from bundled server-kugou/module');
+const requiredModules = [
+  'search.js', 'song_url.js', 'song_url_auth_merge.js', 'song_url_auth.js', 'song_auth.js',
+  'login_qr_key.js', 'login_qr_check.js', 'login_token.js', 'register_dev.js',
+  'user_verify.js', 'user_vip_detail.js', 'user_detail.js', 'user_playlist.js',
+  'playlist_track_all_new.js', 'verify_bridge_start.js', 'verify_bridge_info.js',
+  'verify_bridge_submit.js', 'get_verify_info.js', 'verify_user_info.js'
+];
+const missingModules = requiredModules.filter((f) => !mods.includes(f));
+if (missingModules.length) {
+  throw new Error('Missing required modules in bundled server-kugou/module: ' + missingModules.join(', '));
 }
 for (const f of mods) {
   require(path.join(modDir, f));

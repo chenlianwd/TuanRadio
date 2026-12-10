@@ -160,18 +160,6 @@ public class MusicApiServerShutdownTests
     }
 
     [Fact]
-    public void SharedHttpInnerHandler_UsesLoopbackBypassProxy()
-    {
-        using var handler = App.CreateSharedHttpInnerHandler();
-        Assert.True(handler.UseProxy);
-        Assert.IsType<LLMService.LoopbackBypassWebProxy>(handler.Proxy);
-
-        var kugouQr = new Uri("http://127.0.0.1:37251/login/qr/key");
-        Assert.True(handler.Proxy!.IsBypassed(kugouQr));
-        Assert.Equal(kugouQr, handler.Proxy.GetProxy(kugouQr));
-    }
-
-    [Fact]
     public async Task StartAsync_PrematureProcessExit_FailsFastWithoutWaitingFifteenSeconds()
     {
         var tempDir = Path.Combine(Path.GetTempPath(), "airadio-fastfail-" + Guid.NewGuid().ToString("N"));

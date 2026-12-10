@@ -135,14 +135,39 @@ public class LocalProxyResilienceHandlerTests
     }
 
     [Fact]
-    public async Task ForeignPortRefused_DoesNotResurrect()
+    public void SystemTransport_UsesNativeDefaultProxy()
     {
-        var inner = new ScriptedHandler(ConnectionRefused());
-        using var client = CreateClient(inner, _ => { }, out var counter);
+        using var handler = new LocalProxyResilienceHandler(
+            new[] { NeteasePort, KugouPort }, (_, _) => Task.CompletedTask, CancellationToken.None);
 
-        await AssertRefusedAsync(() => client.GetAsync("http://127.0.0.1:9999/weather"));
+        var system = Assert.IsType<SocketsHttpHandler>(handler.InnerHandler);
+        Assert.True(system.UseProxy);
+        Assert.Null(system.Proxy);
+    }
 
-        Assert.Equal(1, inner.Calls);
+    [Theory]
+    [InlineData("http://127.0.0.1:9999/weather")]
+    [InlineData("http://music.example.test:37251/weather")]
+    public async Task NonProxyEndpoint_UsesSystemTransportAndDoesNotResurrect(string url)
+    {
+        var loopback = new ScriptedHandler(Ok());
+        var system = new ScriptedHandler(ConnectionRefused());
+        var counter = new ResurrectCounter();
+        using var client = new HttpClient(new LocalProxyResilienceHandler(
+            new[] { NeteasePort, KugouPort },
+            (_, _) =>
+            {
+                counter.Count++;
+                return Task.CompletedTask;
+            },
+            CancellationToken.None,
+            loopback,
+            systemHandler: system));
+
+        await AssertRefusedAsync(() => client.GetAsync(url));
+
+        Assert.Equal(0, loopback.Calls);
+        Assert.Equal(1, system.Calls);
         Assert.Equal(0, counter.Count);
     }
 
