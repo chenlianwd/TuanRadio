@@ -43,6 +43,55 @@
         <Style Selector="Button#CompactFavoriteButton.winter PathIcon.fav-lit">
             <Setter Property="Foreground" Value="{DynamicResource C_FFA783FF}"/>
         </Style>
+        <Style Selector="Border#CompactCardBorder.winter">
+            <Setter Property="BorderBrush" Value="{DynamicResource C_3356F5C4}"/>
+        </Style>
+        <Style Selector="Border#CompactVolumePopupContent.winter">
+            <Setter Property="BorderBrush" Value="{DynamicResource C_3356F5C4}"/>
+        </Style>
+
+        <!-- 简洁模式进度条与音量弹层滑条：统一采用主界面同款微光细轨（2px→4px）+ 悬停现 3×10 调谐针，
+             彻底告别 Fluent 默认大圆点滑块 -->
+        <Style Selector="Slider#CompactProgressSlider">
+            <Setter Property="MinHeight" Value="22"/>
+            <Setter Property="Height" Value="22"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="ClipToBounds" Value="False"/>
+        </Style>
+        <Style Selector="Grid#CompactProgressHost.scrubber-live Slider#CompactProgressSlider">
+            <Setter Property="Cursor" Value="Arrow"/>
+        </Style>
+        <Style Selector="Grid#CompactProgressHost.scrubber-active Slider#CompactProgressSlider /template/ Border#PART_CompactProgressRestTrack">
+            <Setter Property="Height" Value="4"/>
+            <Setter Property="Opacity" Value="0.7"/>
+        </Style>
+        <Style Selector="Grid#CompactProgressHost.scrubber-active Slider#CompactProgressSlider /template/ Border#PART_CompactProgressFillTrack">
+            <Setter Property="Height" Value="4"/>
+            <Setter Property="Opacity" Value="1"/>
+        </Style>
+        <Style Selector="Grid#CompactProgressHost.scrubber-active:not(.scrubber-live) Slider#CompactProgressSlider /template/ Thumb#PART_CompactProgressThumb">
+            <Setter Property="Opacity" Value="1"/>
+        </Style>
+
+        <Style Selector="Slider#CompactVolumeSlider">
+            <Setter Property="MinHeight" Value="20"/>
+            <Setter Property="Height" Value="20"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="ClipToBounds" Value="False"/>
+        </Style>
+        <Style Selector="Border#CompactVolumePopupContent.volume-active Slider#CompactVolumeSlider /template/ Border#PART_CompactVolumeRestTrack">
+            <Setter Property="Height" Value="4"/>
+            <Setter Property="Opacity" Value="0.7"/>
+        </Style>
+        <Style Selector="Border#CompactVolumePopupContent.volume-active Slider#CompactVolumeSlider /template/ Border#PART_CompactVolumeFillTrack">
+            <Setter Property="Height" Value="4"/>
+            <Setter Property="Opacity" Value="1"/>
+        </Style>
+        <Style Selector="Border#CompactVolumePopupContent.volume-active Slider#CompactVolumeSlider /template/ Thumb#PART_CompactVolumeThumb">
+            <Setter Property="Opacity" Value="1"/>
+        </Style>
         <Style Selector="Path.next-waiting-spinner.active">
             <Style.Animations>
                 <Animation Duration="0:0:0.9" IterationCount="INFINITE">
@@ -57,24 +106,46 @@
         </Style>
     </UserControl.Styles>
 
-    <Border Margin="6" Background="{DynamicResource SurfaceShell}"
+    <Border x:Name="CompactCardBorder" Margin="6" Background="{DynamicResource SurfaceShell}"
+            Classes.winter="{Binding IsWinterTheme}"
             BorderBrush="{DynamicResource BorderShell}" BorderThickness="1"
             CornerRadius="12" ClipToBounds="True">
-        <Grid RowDefinitions="Auto,*" Margin="12,6,12,8">
+        <Grid>
+            <!-- 冬日圣诞主题简洁模式背景与顶沿微装饰（极轻底层飘雪 + 顶沿薄雪檐 + 迷你暖光小灯串，零点击干扰） -->
+            <local:CompactWinterBackdropOverlay x:Name="CompactWinterBackdrop"
+                                                IsVisible="{Binding IsWinterTheme, FallbackValue=False}"
+                                                IsMotionEnabled="{Binding SettingsVM.EnableStarfield}"/>
+            <Grid RowDefinitions="Auto,*" Margin="12,8,12,7">
 
-            <!-- 行1：状态点 + 曲目信息 + 收藏/置顶/展开/最小化/关闭；整行可拖动、双击还原 -->
+            <!-- 行1：状态点/冬日雪花 + 曲目信息 + 收藏/置顶/展开/最小化/关闭；整行可拖动、双击还原 -->
             <Grid x:Name="InfoRow" MinHeight="30" Background="Transparent"
                   ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto,Auto"
                   PointerPressed="OnDragAreaPressed" DoubleTapped="OnExpandDoubleTapped">
-                <Border Width="8" Height="8" CornerRadius="4" VerticalAlignment="Center"
-                        ToolTip.Tip="{Binding SleepTimerTooltip}">
-                    <Border.Background>
-                        <MultiBinding Converter="{x:Static conv:RadioStateToBrushConverter.Instance}">
-                            <Binding Path="CurrentState"/>
-                            <Binding Path="IsDarkMode"/>
-                        </MultiBinding>
-                    </Border.Background>
-                </Border>
+                <Grid x:Name="CompactStatusIndicator" Width="12" Height="12" VerticalAlignment="Center"
+                      Background="Transparent" ToolTip.Tip="{Binding SleepTimerTooltip}">
+                    <Border x:Name="CompactStatusDot" Width="8" Height="8" CornerRadius="4"
+                            HorizontalAlignment="Center" VerticalAlignment="Center"
+                            IsVisible="{Binding !IsWinterTheme, FallbackValue=True}">
+                        <Border.Background>
+                            <MultiBinding Converter="{x:Static conv:RadioStateToBrushConverter.Instance}">
+                                <Binding Path="CurrentState"/>
+                                <Binding Path="IsDarkMode"/>
+                            </MultiBinding>
+                        </Border.Background>
+                    </Border>
+                    <Path x:Name="CompactWinterStatusSnowflake" Width="11" Height="11" Stretch="Uniform"
+                          HorizontalAlignment="Center" VerticalAlignment="Center"
+                          StrokeThickness="1.7" StrokeLineCap="Round" StrokeJoin="Round"
+                          IsVisible="{Binding IsWinterTheme, FallbackValue=False}"
+                          Data="M12,2 L12,22 M9.5,4.5 L12,7 L14.5,4.5 M9.5,19.5 L12,17 L14.5,19.5 M3.3,7 L20.7,17 M4.5,10.2 L7.6,9.5 L6.7,6.3 M19.5,13.8 L16.4,14.5 L17.3,17.7 M20.7,7 L3.3,17 M17.3,6.3 L16.4,9.5 L19.5,10.2 M6.7,17.7 L7.6,14.5 L4.5,13.8">
+                        <Path.Stroke>
+                            <MultiBinding Converter="{x:Static conv:RadioStateToBrushConverter.Instance}">
+                                <Binding Path="CurrentState"/>
+                                <Binding Path="IsDarkMode"/>
+                            </MultiBinding>
+                        </Path.Stroke>
+                    </Path>
+                </Grid>
 
                 <Panel x:Name="TrackInfoArea" Grid.Column="1" Margin="8,0,8,0" Background="Transparent"
                        Cursor="Hand"
@@ -192,10 +263,126 @@
                 </Button>
                 <TextBlock Grid.Column="3" Text="{Binding PlayerVM.PositionText}" FontSize="10" FontFamily="Consolas"
                            Foreground="{DynamicResource C_FF9A9AA6}" VerticalAlignment="Center" Margin="6,0,0,0"/>
-                <Slider Grid.Column="4" x:Name="CompactProgressSlider" MinHeight="12"
-                        Minimum="0" Maximum="{Binding PlayerVM.TotalSeconds}"
-                        Foreground="{DynamicResource AccentGreen}"
-                        Value="{Binding PlayerVM.CurrentSeconds}" VerticalAlignment="Center"/>
+                <Grid x:Name="CompactProgressHost" Grid.Column="4" Height="22" Margin="6,0"
+                      VerticalAlignment="Center" Background="Transparent" ClipToBounds="False">
+                    <Slider x:Name="CompactProgressSlider"
+                            Minimum="0" Maximum="{Binding PlayerVM.TotalSeconds}"
+                            SmallChange="5" LargeChange="15"
+                            Foreground="{DynamicResource AccentGreen}"
+                            Value="{Binding PlayerVM.CurrentSeconds}" VerticalAlignment="Center">
+                        <Slider.Template>
+                            <ControlTemplate>
+                                <Grid x:Name="PART_CompactProgressRoot" Background="Transparent" ClipToBounds="False">
+                                    <Border x:Name="PART_CompactProgressRestTrack"
+                                            Height="2"
+                                            CornerRadius="2"
+                                            VerticalAlignment="Center"
+                                            Background="{DynamicResource SliderTrackFill}"
+                                            Opacity="0.35">
+                                        <Border.Transitions>
+                                            <Transitions>
+                                                <DoubleTransition Property="Height" Duration="0:0:0.15"/>
+                                                <DoubleTransition Property="Opacity" Duration="0:0:0.15"/>
+                                            </Transitions>
+                                        </Border.Transitions>
+                                    </Border>
+                                    <Track x:Name="PART_Track"
+                                           Minimum="{TemplateBinding Minimum}"
+                                           Maximum="{TemplateBinding Maximum}"
+                                           Value="{TemplateBinding Value, Mode=TwoWay}"
+                                           Orientation="Horizontal"
+                                           IsDirectionReversed="{TemplateBinding IsDirectionReversed}"
+                                           VerticalAlignment="Stretch"
+                                           IsHitTestVisible="False"
+                                           ClipToBounds="False">
+                                        <Track.DecreaseButton>
+                                            <Button x:Name="PART_DecreaseButton"
+                                                    Background="Transparent"
+                                                    BorderThickness="0"
+                                                    Padding="0"
+                                                    HorizontalAlignment="Stretch"
+                                                    VerticalAlignment="Stretch"
+                                                    Focusable="False"
+                                                    IsHitTestVisible="False">
+                                                <Button.Template>
+                                                    <ControlTemplate>
+                                                        <Border Background="Transparent">
+                                                            <ContentPresenter Content="{TemplateBinding Content}"/>
+                                                        </Border>
+                                                    </ControlTemplate>
+                                                </Button.Template>
+                                                <Border x:Name="PART_CompactProgressFillTrack"
+                                                        Height="2"
+                                                        CornerRadius="2"
+                                                        VerticalAlignment="Center"
+                                                        Background="{TemplateBinding Foreground}"
+                                                        Opacity="0.65">
+                                                    <Border.Transitions>
+                                                        <Transitions>
+                                                            <DoubleTransition Property="Height" Duration="0:0:0.15"/>
+                                                            <DoubleTransition Property="Opacity" Duration="0:0:0.15"/>
+                                                        </Transitions>
+                                                    </Border.Transitions>
+                                                </Border>
+                                            </Button>
+                                        </Track.DecreaseButton>
+                                        <Track.IncreaseButton>
+                                            <Button x:Name="PART_IncreaseButton"
+                                                    Background="Transparent"
+                                                    BorderThickness="0"
+                                                    Padding="0"
+                                                    HorizontalAlignment="Stretch"
+                                                    VerticalAlignment="Stretch"
+                                                    Focusable="False"
+                                                    IsHitTestVisible="False">
+                                                <Button.Template>
+                                                    <ControlTemplate>
+                                                        <Border Background="Transparent"/>
+                                                    </ControlTemplate>
+                                                </Button.Template>
+                                            </Button>
+                                        </Track.IncreaseButton>
+                                        <Track.Thumb>
+                                            <Thumb x:Name="PART_CompactProgressThumb"
+                                                   Width="0"
+                                                   MinWidth="0"
+                                                   Height="22"
+                                                   VerticalAlignment="Center"
+                                                   Margin="0"
+                                                   Padding="0"
+                                                   Opacity="0"
+                                                   IsHitTestVisible="False"
+                                                   ClipToBounds="False">
+                                                <Thumb.Transitions>
+                                                    <Transitions>
+                                                        <DoubleTransition Property="Opacity" Duration="0:0:0.15"/>
+                                                    </Transitions>
+                                                </Thumb.Transitions>
+                                                <Thumb.Template>
+                                                    <ControlTemplate>
+                                                        <Border Width="3" Height="22" Margin="-1.5,0"
+                                                                Background="Transparent" ClipToBounds="False">
+                                                            <Border x:Name="PART_CompactProgressNeedle"
+                                                                    Width="3" Height="10" CornerRadius="1.5"
+                                                                    VerticalAlignment="Center"
+                                                                    HorizontalAlignment="Center"
+                                                                    Background="{DynamicResource AccentGreen}"/>
+                                                        </Border>
+                                                    </ControlTemplate>
+                                                </Thumb.Template>
+                                            </Thumb>
+                                        </Track.Thumb>
+                                    </Track>
+                                </Grid>
+                            </ControlTemplate>
+                        </Slider.Template>
+                    </Slider>
+                    <!-- 冬日圣诞主题进度前沿微光星芒与拖拽星尘（零点击干扰，悬停显针时自动让位） -->
+                    <local:CompactWinterProgressSparkOverlay x:Name="CompactWinterProgressSpark"
+                                                             IsVisible="{Binding IsWinterTheme, FallbackValue=False}"
+                                                             IsPlaying="{Binding PlayerVM.IsPlaying}"
+                                                             IsMotionEnabled="{Binding SettingsVM.EnableStarfield}"/>
+                </Grid>
                 <TextBlock Grid.Column="5" Text="{Binding PlayerVM.DurationText}" FontSize="10" FontFamily="Consolas"
                            Foreground="{DynamicResource C_FF9A9AA6}" VerticalAlignment="Center" Margin="0,0,4,0"/>
                 <!-- 音质品级短徽标：编码/码率/采样率/声道见曲目 Tooltip -->
@@ -215,13 +402,122 @@
                            PlacementTarget="{Binding #CompactVolumeButton}"
                            Placement="Top" IsLightDismissEnabled="True" VerticalOffset="-6">
                         <Border x:Name="CompactVolumePopupContent"
+                                Classes.winter="{Binding IsWinterTheme}"
                                 Background="{DynamicResource SurfaceShell}" BorderBrush="{DynamicResource BorderShell}"
                                 BorderThickness="1" CornerRadius="8" Padding="10,8">
                             <StackPanel Orientation="Horizontal" Spacing="8">
                                 <Slider x:Name="CompactVolumeSlider" Width="130" Minimum="0" Maximum="1"
                                         SmallChange="0.05" LargeChange="0.1"
                                         Foreground="{DynamicResource AccentGreen}"
-                                        Value="{Binding PlayerVM.Volume}"/>
+                                        Value="{Binding PlayerVM.Volume}"
+                                        VerticalAlignment="Center">
+                                    <Slider.Template>
+                                        <ControlTemplate>
+                                            <Grid x:Name="PART_CompactVolumeRoot" Background="Transparent" ClipToBounds="False">
+                                                <Border x:Name="PART_CompactVolumeRestTrack"
+                                                        Height="2"
+                                                        CornerRadius="2"
+                                                        VerticalAlignment="Center"
+                                                        Background="{DynamicResource SliderTrackFill}"
+                                                        Opacity="0.35">
+                                                    <Border.Transitions>
+                                                        <Transitions>
+                                                            <DoubleTransition Property="Height" Duration="0:0:0.15"/>
+                                                            <DoubleTransition Property="Opacity" Duration="0:0:0.15"/>
+                                                        </Transitions>
+                                                    </Border.Transitions>
+                                                </Border>
+                                                <Track x:Name="PART_Track"
+                                                       Minimum="{TemplateBinding Minimum}"
+                                                       Maximum="{TemplateBinding Maximum}"
+                                                       Value="{TemplateBinding Value, Mode=TwoWay}"
+                                                       Orientation="Horizontal"
+                                                       IsDirectionReversed="{TemplateBinding IsDirectionReversed}"
+                                                       VerticalAlignment="Stretch"
+                                                       IsHitTestVisible="False"
+                                                       ClipToBounds="False">
+                                                    <Track.DecreaseButton>
+                                                        <Button x:Name="PART_DecreaseButton"
+                                                                Background="Transparent"
+                                                                BorderThickness="0"
+                                                                Padding="0"
+                                                                HorizontalAlignment="Stretch"
+                                                                VerticalAlignment="Stretch"
+                                                                Focusable="False"
+                                                                IsHitTestVisible="False">
+                                                            <Button.Template>
+                                                                <ControlTemplate>
+                                                                    <Border Background="Transparent">
+                                                                        <ContentPresenter Content="{TemplateBinding Content}"/>
+                                                                    </Border>
+                                                                </ControlTemplate>
+                                                            </Button.Template>
+                                                            <Border x:Name="PART_CompactVolumeFillTrack"
+                                                                    Height="2"
+                                                                    CornerRadius="2"
+                                                                    VerticalAlignment="Center"
+                                                                    Background="{TemplateBinding Foreground}"
+                                                                    Opacity="0.65">
+                                                                <Border.Transitions>
+                                                                    <Transitions>
+                                                                        <DoubleTransition Property="Height" Duration="0:0:0.15"/>
+                                                                        <DoubleTransition Property="Opacity" Duration="0:0:0.15"/>
+                                                                    </Transitions>
+                                                                </Border.Transitions>
+                                                            </Border>
+                                                        </Button>
+                                                    </Track.DecreaseButton>
+                                                    <Track.IncreaseButton>
+                                                        <Button x:Name="PART_IncreaseButton"
+                                                                Background="Transparent"
+                                                                BorderThickness="0"
+                                                                Padding="0"
+                                                                HorizontalAlignment="Stretch"
+                                                                VerticalAlignment="Stretch"
+                                                                Focusable="False"
+                                                                IsHitTestVisible="False">
+                                                            <Button.Template>
+                                                                <ControlTemplate>
+                                                                    <Border Background="Transparent"/>
+                                                                </ControlTemplate>
+                                                            </Button.Template>
+                                                        </Button>
+                                                    </Track.IncreaseButton>
+                                                    <Track.Thumb>
+                                                        <Thumb x:Name="PART_CompactVolumeThumb"
+                                                               Width="0"
+                                                               MinWidth="0"
+                                                               Height="20"
+                                                               VerticalAlignment="Center"
+                                                               Margin="0"
+                                                               Padding="0"
+                                                               Opacity="0"
+                                                               IsHitTestVisible="False"
+                                                               ClipToBounds="False">
+                                                            <Thumb.Transitions>
+                                                                <Transitions>
+                                                                    <DoubleTransition Property="Opacity" Duration="0:0:0.15"/>
+                                                                </Transitions>
+                                                            </Thumb.Transitions>
+                                                            <Thumb.Template>
+                                                                <ControlTemplate>
+                                                                    <Border Width="3" Height="20" Margin="-1.5,0"
+                                                                            Background="Transparent" ClipToBounds="False">
+                                                                        <Border x:Name="PART_CompactVolumeNeedle"
+                                                                                Width="3" Height="10" CornerRadius="1.5"
+                                                                                VerticalAlignment="Center"
+                                                                                HorizontalAlignment="Center"
+                                                                                Background="{DynamicResource AccentGreen}"/>
+                                                                    </Border>
+                                                                </ControlTemplate>
+                                                            </Thumb.Template>
+                                                        </Thumb>
+                                                    </Track.Thumb>
+                                                </Track>
+                                            </Grid>
+                                        </ControlTemplate>
+                                    </Slider.Template>
+                                </Slider>
                                 <TextBlock Width="34" Text="{Binding PlayerVM.Volume, StringFormat={}{0:P0}}"
                                            FontSize="10" FontFamily="Consolas" TextAlignment="Right"
                                            Foreground="{DynamicResource AccentGreen}" VerticalAlignment="Center"/>
@@ -244,6 +540,7 @@
                                             SecondaryBrush="{DynamicResource C_FFA783FF}"
                                             PeakBrush="{DynamicResource VfdPeakColor}"/>
                 </Grid>
+            </Grid>
             </Grid>
         </Grid>
     </Border>

@@ -1,5 +1,6 @@
 using System;
 using System.Reactive;
+using System.Reactive.Linq;
 using AIRadio.Desktop.ViewModels;
 using Avalonia;
 using Avalonia.Controls;
@@ -7,42 +8,152 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.VisualTree;
+using ReactiveUI;
 
 namespace AIRadio.Desktop.Views;
 
-/// <summary>简洁模式两行紧凑卡：行 1 拖动/双击还原，行 2 播放控制 + 进度 + 迷你频谱（样式与主界面同步，点击循环）。</summary>
+/// <summary>简洁模式两行紧凑卡：行 1 拖动/双击还原，行 2 播放控制 + 微光进度条 + 迷你频谱（样式与主界面同步，点击循环）。</summary>
 public partial class CompactPlayer : UserControl
 {
     private const int MiniBandCount = 8;
     internal const double VolumeWheelStep = 0.05;
     private readonly float[] _miniBands = new float[MiniBandCount];
     private MainWindowViewModel? _currentVm;
+    private IDisposable? _scrubberModeSub;
+    private IDisposable? _sparkProgressSub;
+    private IDisposable? _trackChangeSub;
+    private Window? _hostWindow;
     private Point? _infoPressPos;
     private bool _infoPressed;
     private bool _lastInfoTappedToggle;
     private PointerPressedEventArgs? _lastPressedEventArgs;
     private TopLevel? _volumeWheelTopLevel;
 
+    private bool _isProgressHovered;
+    private bool _isProgressFocused;
+    private bool _isProgressDragging;
+    private IPointer? _capturedProgressPointer;
+
+    private bool _isVolumeHovered;
+    private bool _isVolumeFocused;
+    private bool _isVolumeDragging;
+    private IPointer? _capturedVolumePointer;
+
     public CompactPlayer()
     {
         InitializeComponent();
-        DataContextChanged += OnDataContextChanged;
+        DataContextChanged += (_, _) => AttachViewModel(DataContext as MainWindowViewModel);
+        AttachedToVisualTree += (_, _) =>
+        {
+            AttachHostWindow(TopLevel.GetTopLevel(this) as Window);
+            AttachViewModel(DataContext as MainWindowViewModel);
+            UpdateWinterAnimationSuspension();
+        };
+        DetachedFromVisualTree += (_, _) =>
+        {
+            AttachHostWindow(null);
+            DetachVolumeWheelTopLevel();
+            ResetProgressInteractionState(cancelSeek: true);
+            ResetVolumeInteractionState();
+            AttachViewModel(null);
+            UpdateWinterAnimationSuspension();
+        };
+        PropertyChanged += (_, e) =>
+        {
+            if (e.Property == IsVisibleProperty)
+            {
+                if (!IsVisible)
+                {
+                    ResetProgressInteractionState(cancelSeek: true);
+                    ResetVolumeInteractionState();
+                }
+                UpdateWinterAnimationSuspension();
+            }
+        };
 
-        // Slider 模板内的 Thumb/RepeatButton 会吞掉 Pointer 事件，必须 handledEventsToo 订阅（同 PlayerDeck）
+        // 进度条微光细轨交互状态（悬停 / 获焦 / 拖拽）统一通过 CompactProgressHost.scrubber-active 驱动
+        CompactProgressHost.PointerEntered += (_, _) =>
+        {
+            _isProgressHovered = true;
+            UpdateProgressVisualState();
+        };
+        CompactProgressHost.PointerExited += (_, _) =>
+        {
+            _isProgressHovered = false;
+            UpdateProgressVisualState();
+        };
+        CompactProgressSlider.GotFocus += (_, _) =>
+        {
+            _isProgressFocused = true;
+            UpdateProgressVisualState();
+        };
+        CompactProgressSlider.LostFocus += (_, _) =>
+        {
+            _isProgressFocused = false;
+            UpdateProgressVisualState();
+        };
+        CompactProgressSlider.ValueChanged += OnProgressSliderValueChanged;
+        CompactProgressSlider.KeyUp += OnProgressSliderKeyUp;
+
+        // 隧道期由 CompactProgressSlider 统一接管点按直达、拖拽与指针捕获（同 PlayerDeck）
         CompactProgressSlider.AddHandler(
             InputElement.PointerPressedEvent,
             OnProgressSliderPressed,
-            RoutingStrategies.Bubble,
+            RoutingStrategies.Tunnel,
+            handledEventsToo: true);
+        CompactProgressSlider.AddHandler(
+            InputElement.PointerMovedEvent,
+            OnProgressSliderMoved,
+            RoutingStrategies.Tunnel,
             handledEventsToo: true);
         CompactProgressSlider.AddHandler(
             InputElement.PointerReleasedEvent,
             OnProgressSliderReleased,
-            RoutingStrategies.Bubble,
+            RoutingStrategies.Tunnel,
             handledEventsToo: true);
-        // 系统打断拖拽时 PointerReleased 不会送达，捕获丢失兜底结束拖拽（同 PlayerDeck）
         CompactProgressSlider.AddHandler(
             InputElement.PointerCaptureLostEvent,
             OnProgressSliderCaptureLost);
+
+        // 音量弹层滑条同款微光显影与隧道期点击直达/拖拽
+        CompactVolumePopupContent.PointerEntered += (_, _) =>
+        {
+            _isVolumeHovered = true;
+            UpdateVolumeVisualState();
+        };
+        CompactVolumePopupContent.PointerExited += (_, _) =>
+        {
+            _isVolumeHovered = false;
+            UpdateVolumeVisualState();
+        };
+        CompactVolumeSlider.GotFocus += (_, _) =>
+        {
+            _isVolumeFocused = true;
+            UpdateVolumeVisualState();
+        };
+        CompactVolumeSlider.LostFocus += (_, _) =>
+        {
+            _isVolumeFocused = false;
+            UpdateVolumeVisualState();
+        };
+        CompactVolumeSlider.AddHandler(
+            InputElement.PointerPressedEvent,
+            OnVolumeSliderPressed,
+            RoutingStrategies.Tunnel,
+            handledEventsToo: true);
+        CompactVolumeSlider.AddHandler(
+            InputElement.PointerMovedEvent,
+            OnVolumeSliderMoved,
+            RoutingStrategies.Tunnel,
+            handledEventsToo: true);
+        CompactVolumeSlider.AddHandler(
+            InputElement.PointerReleasedEvent,
+            OnVolumeSliderReleased,
+            RoutingStrategies.Tunnel,
+            handledEventsToo: true);
+        CompactVolumeSlider.AddHandler(
+            InputElement.PointerCaptureLostEvent,
+            OnVolumeSliderCaptureLost);
 
         // 音量弹层展开时支持滚轮调音量：
         // - 弹层内容（独立 PopupRoot / OverlayLayer）隧道期拦截，避免 Slider 子元素抢占或冒泡回主树双倍步进；
@@ -59,17 +170,94 @@ public partial class CompactPlayer : UserControl
             RoutingStrategies.Bubble);
         CompactVolumePopup.Opened += OnVolumePopupOpened;
         CompactVolumePopup.Closed += OnVolumePopupClosed;
-        DetachedFromVisualTree += (_, _) => DetachVolumeWheelTopLevel();
     }
 
-    private void OnDataContextChanged(object? sender, EventArgs e)
+    private void AttachViewModel(MainWindowViewModel? vm)
     {
+        if (ReferenceEquals(_currentVm, vm))
+            return;
+
+        _scrubberModeSub?.Dispose();
+        _scrubberModeSub = null;
+        _sparkProgressSub?.Dispose();
+        _sparkProgressSub = null;
+        _trackChangeSub?.Dispose();
+        _trackChangeSub = null;
+
         if (_currentVm != null)
             _currentVm.SpectrumVM.SpectrumReceived -= OnSpectrumReceived;
 
-        _currentVm = DataContext as MainWindowViewModel;
+        _currentVm = vm;
         if (_currentVm != null)
+        {
             _currentVm.SpectrumVM.SpectrumReceived += OnSpectrumReceived;
+
+            // 直播流或无总时长时隐藏调谐针、切换箭头光标并禁用拖拽
+            _scrubberModeSub = _currentVm.PlayerVM
+                .WhenAnyValue(x => x.IsLiveStream, x => x.TotalSeconds)
+                .ObserveOn(RxApp.MainThreadScheduler)
+                .Subscribe(state =>
+                {
+                    var (isLive, totalSeconds) = state;
+                    var seekable = !isLive && totalSeconds > 0;
+                    CompactProgressHost.Classes.Set("scrubber-live", !seekable);
+                    if (CompactWinterProgressSpark != null)
+                        CompactWinterProgressSpark.IsTrackSeekable = seekable;
+                });
+
+            // 冬日进度前沿星芒跟随播放秒数与总时长滑行
+            _sparkProgressSub = _currentVm.PlayerVM
+                .WhenAnyValue(x => x.CurrentSeconds, x => x.TotalSeconds)
+                .ObserveOn(RxApp.MainThreadScheduler)
+                .Subscribe(pos =>
+                {
+                    if (!_isProgressDragging && CompactWinterProgressSpark != null)
+                        CompactWinterProgressSpark.Progress = pos.Item2 > 0 ? pos.Item1 / pos.Item2 : 0;
+                });
+
+            // 拖拽中途切歌时取消当前拖拽态，避免松手把旧曲进度误 Seek 到新曲
+            _trackChangeSub = _currentVm.PlayerVM.AudioService.TrackChanged
+                ?.ObserveOn(RxApp.MainThreadScheduler)
+                .Subscribe(_ => CancelActiveProgressDrag(notifyVm: false));
+        }
+        else
+        {
+            CompactProgressHost.Classes.Set("scrubber-live", true);
+            if (CompactWinterProgressSpark != null)
+            {
+                CompactWinterProgressSpark.IsTrackSeekable = false;
+                CompactWinterProgressSpark.Progress = 0;
+            }
+        }
+        UpdateWinterAnimationSuspension();
+    }
+
+    private void AttachHostWindow(Window? window)
+    {
+        if (ReferenceEquals(_hostWindow, window))
+            return;
+        if (_hostWindow != null)
+            _hostWindow.PropertyChanged -= OnHostWindowPropertyChanged;
+        _hostWindow = window;
+        if (_hostWindow != null)
+            _hostWindow.PropertyChanged += OnHostWindowPropertyChanged;
+    }
+
+    private void OnHostWindowPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+    {
+        if (e.Property == Window.IsVisibleProperty || e.Property == Window.WindowStateProperty)
+            UpdateWinterAnimationSuspension();
+    }
+
+    private void UpdateWinterAnimationSuspension()
+    {
+        var hostHidden = _hostWindow != null
+            && (!_hostWindow.IsVisible || _hostWindow.WindowState == WindowState.Minimized);
+        var suspended = !IsVisible || hostHidden;
+        if (CompactWinterBackdrop != null)
+            CompactWinterBackdrop.IsAnimationSuspended = suspended;
+        if (CompactWinterProgressSpark != null)
+            CompactWinterProgressSpark.IsAnimationSuspended = suspended;
     }
 
     private void OnSpectrumReceived(float[] data)
@@ -123,6 +311,7 @@ public partial class CompactPlayer : UserControl
     private void OnVolumePopupClosed(object? sender, EventArgs e)
     {
         DetachVolumeWheelTopLevel();
+        ResetVolumeInteractionState();
     }
 
     private void AttachVolumeWheelTopLevel()
@@ -199,23 +388,213 @@ public partial class CompactPlayer : UserControl
         return true;
     }
 
+    private void UpdateProgressVisualState()
+    {
+        var active = _isProgressHovered || _isProgressFocused || _isProgressDragging;
+        CompactProgressHost.Classes.Set("scrubber-active", active);
+        if (CompactWinterProgressSpark != null)
+            CompactWinterProgressSpark.IsScrubberActive = active;
+    }
+
+    private void CancelActiveProgressDrag(bool notifyVm)
+    {
+        if (!_isProgressDragging)
+            return;
+        _isProgressDragging = false;
+        ReleaseProgressCapture();
+        UpdateProgressVisualState();
+        if (notifyVm && DataContext is MainWindowViewModel vm)
+            vm.PlayerVM.CancelSeek();
+    }
+
+    private void ResetProgressInteractionState(bool cancelSeek)
+    {
+        _isProgressHovered = false;
+        _isProgressFocused = false;
+        if (_isProgressDragging)
+        {
+            _isProgressDragging = false;
+            ReleaseProgressCapture();
+            if (cancelSeek && DataContext is MainWindowViewModel vm)
+                vm.PlayerVM.CancelSeek();
+        }
+        UpdateProgressVisualState();
+    }
+
+    private void ReleaseProgressCapture()
+    {
+        var pointer = _capturedProgressPointer;
+        _capturedProgressPointer = null;
+        if (pointer != null && ReferenceEquals(pointer.Captured, CompactProgressSlider))
+            pointer.Capture(null);
+    }
+
+    private void OnProgressSliderValueChanged(object? sender, RangeBaseValueChangedEventArgs e)
+    {
+        if (_isProgressDragging && DataContext is MainWindowViewModel vm)
+        {
+            vm.PlayerVM.UpdateSeekPreview(e.NewValue);
+            if (CompactWinterProgressSpark != null && CompactProgressSlider.Maximum > 0)
+                CompactWinterProgressSpark.Progress = e.NewValue / CompactProgressSlider.Maximum;
+        }
+    }
+
+    private void OnProgressSliderKeyUp(object? sender, KeyEventArgs e)
+    {
+        if (_isProgressDragging)
+            return;
+        if (e.Key is not (Key.Left or Key.Right or Key.Up or Key.Down
+            or Key.PageUp or Key.PageDown or Key.Home or Key.End))
+            return;
+        if (DataContext is MainWindowViewModel vm && !vm.PlayerVM.IsLiveStream && vm.PlayerVM.TotalSeconds > 0)
+            vm.PlayerVM.SeekTo(CompactProgressSlider.Value);
+    }
+
     private void OnProgressSliderPressed(object? sender, PointerPressedEventArgs e)
     {
+        if (!e.GetCurrentPoint(CompactProgressSlider).Properties.IsLeftButtonPressed)
+            return;
+        if (DataContext is not MainWindowViewModel vm)
+            return;
+        // 直播流或无总时长时禁止进入拖拽态，并拦截 Slider 原生点按防止无意义改值
+        if (vm.PlayerVM.IsLiveStream || vm.PlayerVM.TotalSeconds <= 0)
+        {
+            e.Handled = true;
+            return;
+        }
+        _isProgressDragging = true;
+        _capturedProgressPointer = e.Pointer;
+        e.Pointer.Capture(CompactProgressSlider);
+        UpdateProgressVisualState();
+        vm.PlayerVM.StartSeek();
+        UpdateProgressSliderFromPointer(e.GetPosition(CompactProgressSlider).X, vm);
+        vm.PlayerVM.UpdateSeekPreview(CompactProgressSlider.Value);
+        e.Handled = true;
+    }
+
+    private void OnProgressSliderMoved(object? sender, PointerEventArgs e)
+    {
+        if (!_isProgressDragging)
+            return;
         if (DataContext is MainWindowViewModel vm)
-            vm.PlayerVM.StartSeek();
+            UpdateProgressSliderFromPointer(e.GetPosition(CompactProgressSlider).X, vm);
+        e.Handled = true;
+    }
+
+    private void UpdateProgressSliderFromPointer(double pointerX, MainWindowViewModel vm)
+    {
+        if (vm.PlayerVM.IsLiveStream)
+            return;
+        var width = CompactProgressSlider.Bounds.Width;
+        var span = CompactProgressSlider.Maximum - CompactProgressSlider.Minimum;
+        if (width <= 0 || span <= 0)
+            return;
+        var ratio = Math.Clamp(pointerX / width, 0.0, 1.0);
+        CompactProgressSlider.Value = CompactProgressSlider.Minimum + ratio * span;
     }
 
     private void OnProgressSliderReleased(object? sender, PointerReleasedEventArgs e)
     {
-        if (DataContext is MainWindowViewModel vm)
-            vm.PlayerVM.EndSeek(CompactProgressSlider.Value);
+        if (!_isProgressDragging)
+            return;
+        FinishProgressDrag();
+        e.Handled = true;
     }
 
     private void OnProgressSliderCaptureLost(object? sender, PointerCaptureLostEventArgs e)
     {
-        // 正常松开时捕获也会丢失并走到这里：EndSeek 幂等（重复 Seek 同值无害）
+        if (!_isProgressDragging)
+            return;
+        _capturedProgressPointer = null;
+        FinishProgressDrag();
+    }
+
+    private void FinishProgressDrag()
+    {
+        _isProgressDragging = false;
+        ReleaseProgressCapture();
+        UpdateProgressVisualState();
         if (DataContext is MainWindowViewModel vm)
             vm.PlayerVM.EndSeek(CompactProgressSlider.Value);
+    }
+
+    private void UpdateVolumeVisualState()
+    {
+        CompactVolumePopupContent.Classes.Set("volume-active",
+            _isVolumeHovered || _isVolumeFocused || _isVolumeDragging);
+    }
+
+    private void ResetVolumeInteractionState()
+    {
+        _isVolumeHovered = false;
+        _isVolumeFocused = false;
+        if (_isVolumeDragging)
+        {
+            _isVolumeDragging = false;
+            ReleaseVolumeCapture();
+        }
+        UpdateVolumeVisualState();
+    }
+
+    private void ReleaseVolumeCapture()
+    {
+        var pointer = _capturedVolumePointer;
+        _capturedVolumePointer = null;
+        if (pointer != null && ReferenceEquals(pointer.Captured, CompactVolumeSlider))
+            pointer.Capture(null);
+    }
+
+    private void OnVolumeSliderPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(CompactVolumeSlider).Properties.IsLeftButtonPressed)
+            return;
+        _isVolumeDragging = true;
+        _capturedVolumePointer = e.Pointer;
+        e.Pointer.Capture(CompactVolumeSlider);
+        UpdateVolumeVisualState();
+        UpdateVolumeSliderFromPointer(e.GetPosition(CompactVolumeSlider).X);
+        e.Handled = true;
+    }
+
+    private void OnVolumeSliderMoved(object? sender, PointerEventArgs e)
+    {
+        if (!_isVolumeDragging)
+            return;
+        UpdateVolumeSliderFromPointer(e.GetPosition(CompactVolumeSlider).X);
+        e.Handled = true;
+    }
+
+    private void UpdateVolumeSliderFromPointer(double pointerX)
+    {
+        var width = CompactVolumeSlider.Bounds.Width;
+        var span = CompactVolumeSlider.Maximum - CompactVolumeSlider.Minimum;
+        if (width <= 0 || span <= 0)
+            return;
+        var ratio = Math.Clamp(pointerX / width, 0.0, 1.0);
+        CompactVolumeSlider.Value = CompactVolumeSlider.Minimum + ratio * span;
+    }
+
+    private void OnVolumeSliderReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (!_isVolumeDragging)
+            return;
+        FinishVolumeDrag();
+        e.Handled = true;
+    }
+
+    private void OnVolumeSliderCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+    {
+        if (!_isVolumeDragging)
+            return;
+        _capturedVolumePointer = null;
+        FinishVolumeDrag();
+    }
+
+    private void FinishVolumeDrag()
+    {
+        _isVolumeDragging = false;
+        ReleaseVolumeCapture();
+        UpdateVolumeVisualState();
     }
 
     private void OnDragAreaPressed(object? sender, PointerPressedEventArgs e)
