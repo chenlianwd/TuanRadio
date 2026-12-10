@@ -972,7 +972,7 @@ public class AudioService : IAudioService, IDisposable
                 Track? target;
                 lock (_playlistGate)
                 {
-                    var canonical = _playlist.Where(track => !_transientContextTracks.Contains(track)).ToList();
+                    var canonical = _playlist.Where(track => !_transientContextTracks.Contains(track) && !track.IsLiveStream).ToList();
                     if (canonical.Count == 0)
                         return;
                     target = canonical[_shuffle ? _rng.Next(canonical.Count) : 0];
@@ -1384,7 +1384,8 @@ public class AudioService : IAudioService, IDisposable
             lock (_playlistGate)
                 _sequentialShufflePlayed.Clear();
             ClearPlaybackContextCore();
-            PlayTrackInstance(track, isContextTrack: false);
+            // 直播电台流不得作为常驻曲目写入主歌单：标记为瞬态，切回歌曲时自动清理
+            PlayTrackInstance(track, isContextTrack: track.IsLiveStream);
         }
         CancelSupersededNextCallback(supersededNextCts);
     }
@@ -1635,7 +1636,7 @@ public class AudioService : IAudioService, IDisposable
     private bool HasCanonicalTrack()
     {
         lock (_playlistGate)
-            return _playlist.Any(track => !_transientContextTracks.Contains(track));
+            return _playlist.Any(track => !_transientContextTracks.Contains(track) && !track.IsLiveStream);
     }
 
     // 调用方须持 _contextGate。列表循环可无限续播，历史最多保留一轮队列长度。
@@ -1706,7 +1707,7 @@ public class AudioService : IAudioService, IDisposable
         Track? target;
         lock (_playlistGate)
         {
-            var canonical = _playlist.Where(track => !_transientContextTracks.Contains(track)).ToList();
+            var canonical = _playlist.Where(track => !_transientContextTracks.Contains(track) && !track.IsLiveStream).ToList();
             if (canonical.Count == 0) return false;
             var current = CurrentTrackUnsafe();
             var currentIndex = current == null ? -1 : canonical.FindIndex(track => IsSameTrackIdentity(track, current));
@@ -1765,7 +1766,7 @@ public class AudioService : IAudioService, IDisposable
         Track? target;
         lock (_playlistGate)
         {
-            var canonical = _playlist.Where(track => !_transientContextTracks.Contains(track)).ToList();
+            var canonical = _playlist.Where(track => !_transientContextTracks.Contains(track) && !track.IsLiveStream).ToList();
             if (canonical.Count == 0) return;
             var current = CurrentTrackUnsafe();
             var currentIndex = current == null ? 0 : canonical.FindIndex(track => IsSameTrackIdentity(track, current));

@@ -224,6 +224,31 @@
             <Setter Property="Foreground" Value="{DynamicResource StateErrorColor}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource StateErrorColor}"/>
         </Style>
+
+        <!-- 音源优先级可拖拽行：整行支持按住拖动，悬停微亮提示可拖拽，拖拽源行降透明度 -->
+        <Style Selector="Border.provider-row">
+            <Setter Property="Background" Value="{DynamicResource C_11121620}"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="6"/>
+            <Setter Property="Padding" Value="8,4"/>
+            <Setter Property="Margin" Value="0,2"/>
+            <Setter Property="Cursor" Value="Hand"/>
+        </Style>
+        <Style Selector="Border.provider-row:pointerover">
+            <Setter Property="Background" Value="{DynamicResource C_24212632}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource C_333A3D4A}"/>
+        </Style>
+        <Style Selector="Border.provider-row.dragging">
+            <Setter Property="Opacity" Value="0.45"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentGreen}"/>
+        </Style>
+        <Style Selector="Border.provider-row Path.drag-grip">
+            <Setter Property="Fill" Value="{DynamicResource C_FF666666}"/>
+        </Style>
+        <Style Selector="Border.provider-row:pointerover Path.drag-grip">
+            <Setter Property="Fill" Value="{DynamicResource C_FFB3B3B3}"/>
+        </Style>
     </UserControl.Styles>
 
     <Grid RowDefinitions="*,Auto" RowSpacing="16">
@@ -783,31 +808,46 @@
                                 <TextBlock Text="{DynamicResource S_MusicProviderPriority}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="12"/>
                                 <TextBlock Text="{DynamicResource S_MusicProviderPriorityHint}" Foreground="{DynamicResource C_FF666666}"
                                            FontSize="11" TextWrapping="Wrap"/>
-                                <ItemsControl ItemsSource="{Binding MusicProviders}">
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate DataType="vm:MusicProviderOption">
-                                            <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="5" Margin="0,2">
-                                                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                                    <TextBlock Text="{Binding DisplayName}" VerticalAlignment="Center" FontSize="12"
-                                                               Foreground="{DynamicResource C_FFB3B3B3}"/>
-                                                    <Border IsVisible="{Binding HasStatusBadge}"
-                                                            BorderBrush="{DynamicResource C_FFFFC86B}" BorderThickness="1"
-                                                            CornerRadius="3" Padding="6,1" VerticalAlignment="Center">
-                                                        <TextBlock Text="{Binding StatusBadge}" FontSize="10"
-                                                                   Foreground="{DynamicResource C_FFFFC86B}" VerticalAlignment="Center"/>
-                                                    </Border>
-                                                </StackPanel>
-                                                <ToggleSwitch Grid.Column="1" IsChecked="{Binding Enabled, Mode=TwoWay}"
-                                                              OnContent="{DynamicResource S_On}" OffContent="{DynamicResource S_Off}"
-                                                              Click="OnMusicProviderToggle"/>
-                                                <Button Grid.Column="2" Content="↑" Click="OnMusicProviderUp"
-                                                        ToolTip.Tip="{DynamicResource S_MusicProviderUp}" Padding="5,2"/>
-                                                <Button Grid.Column="3" Content="↓" Click="OnMusicProviderDown"
-                                                        ToolTip.Tip="{DynamicResource S_MusicProviderDown}" Padding="5,2"/>
-                                            </Grid>
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
+                                <Grid x:Name="MusicProvidersHost" DragDrop.AllowDrop="True">
+                                    <ItemsControl x:Name="MusicProvidersList" ItemsSource="{Binding MusicProviders}">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate DataType="vm:MusicProviderOption">
+                                                <Border Classes="provider-row">
+                                                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8" Background="Transparent">
+                                                        <!-- 6 点拖拽把手（像素对齐矢量，跨字体/DPI 锐利） -->
+                                                        <Path Classes="drag-grip"
+                                                              Data="M 1,1 h 2 v 2 h -2 z M 5,1 h 2 v 2 h -2 z M 1,5 h 2 v 2 h -2 z M 5,5 h 2 v 2 h -2 z M 1,9 h 2 v 2 h -2 z M 5,9 h 2 v 2 h -2 z"
+                                                              Width="8" Height="12" Stretch="Uniform"
+                                                              VerticalAlignment="Center" Margin="2,0,0,0"
+                                                              IsHitTestVisible="False"/>
+                                                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                                            <TextBlock Text="{Binding DisplayName}" VerticalAlignment="Center" FontSize="12"
+                                                                       Foreground="{DynamicResource C_FFB3B3B3}"/>
+                                                            <Border IsVisible="{Binding HasStatusBadge}"
+                                                                    BorderBrush="{DynamicResource C_FFFFC86B}" BorderThickness="1"
+                                                                    CornerRadius="3" Padding="6,1" VerticalAlignment="Center">
+                                                                <TextBlock Text="{Binding StatusBadge}" FontSize="10"
+                                                                           Foreground="{DynamicResource C_FFFFC86B}" VerticalAlignment="Center"/>
+                                                            </Border>
+                                                        </StackPanel>
+                                                        <ToggleSwitch Grid.Column="2" IsChecked="{Binding Enabled, Mode=TwoWay}"
+                                                                      OnContent="{DynamicResource S_On}" OffContent="{DynamicResource S_Off}"
+                                                                      Cursor="Arrow"
+                                                                      Click="OnMusicProviderToggle"/>
+                                                    </Grid>
+                                                </Border>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                    <!-- 拖拽落点横线指示器：浮在列表上方，不拦截指针 -->
+                                    <Border x:Name="MusicProviderDropIndicator"
+                                            Height="2" CornerRadius="1"
+                                            Background="{DynamicResource AccentGreen}"
+                                            VerticalAlignment="Top"
+                                            HorizontalAlignment="Stretch"
+                                            IsHitTestVisible="False"
+                                            IsVisible="False"/>
+                                </Grid>
                             </StackPanel>
 
                             <!-- Per-source connection diagnostics -->

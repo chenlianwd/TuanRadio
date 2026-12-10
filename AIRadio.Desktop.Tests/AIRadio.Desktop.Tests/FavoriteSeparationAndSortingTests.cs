@@ -277,12 +277,74 @@ public class FavoriteSeparationAndSortingTests
             false,
             It.IsAny<string>()), Times.Once);
 
-        // 2. 点播电台 -> 独立播放该台，不得调用 StartPlaybackContext
+        // 2. 点播电台 -> 走瞬态单曲上下文（PlayOneShot）独立播放该台，不混入收藏歌曲连播也不写主歌单
         vm.PlayFavoriteCommand.Execute(liveStation).Subscribe();
 
-        audioMock.Verify(a => a.PlayTrack(liveStation), Times.Once);
+        audioMock.Verify(a => a.PlayOneShot(liveStation, It.IsAny<string>()), Times.Once);
+        audioMock.Verify(a => a.PlayTrack(liveStation), Times.Never);
         // StartPlaybackContext 次数仍为 2（未因播放电台而增加）
         audioMock.Verify(a => a.StartPlaybackContext(It.IsAny<IReadOnlyList<Track>>(), It.IsAny<int>(), It.IsAny<bool>(), It.IsAny<string>()), Times.Exactly(2));
+    }
+
+    [Fact]
+    public void FavoriteLiveStation_NeverMixesIntoCanonicalPlaylistOrShuffle()
+    {
+        using var svc = new AudioService();
+        var song1 = new Track { Id = "s1", SourceId = "local:1", Title = "Song 1", FilePath = "http://example.com/1.mp3" };
+        var song2 = new Track { Id = "s2", SourceId = "local:2", Title = "Song 2", FilePath = "http://example.com/2.mp3" };
+        var liveStation = new Track
+        {
+            Id = "radio-browser:u1",
+            SourceId = "radio-browser:u1",
+            Title = "Live Radio",
+            FilePath = "https://example.com/live.mp3"
+        };
+
+        svc.LoadTracks(new[] { song1, song2 });
+        svc.SetRepeatMode("list");
+        svc.SetShuffle(true);
+
+        var tryNextCanonical = typeof(AudioService).GetMethod(
+            "TryPlayNextCanonicalTrack",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+
+        // 路径 A：通过 PlayOneShot 点播收藏电台
+        svc.PlayOneShot(liveStation, "网络电台");
+        Assert.Equal(liveStation.Title, svc.CurrentTrack?.Title);
+
+        // 切回主歌单随机推进：电台必须被清理出主列表且永不被随机抽中
+        for (var i = 0; i < 15; i++)
+        {
+            Assert.True((bool)tryNextCanonical.Invoke(svc, new object[] { true })!);
+            Assert.False(svc.CurrentTrack?.IsLiveStream ?? true);
+            Assert.DoesNotContain(svc.Playlist, t => t.IsLiveStream);
+        }
+
+        // 路径 B：即使直接调用 PlayTrack(liveStation)，也必须按瞬态处理不污染主列表
+        svc.PlayTrack(liveStation);
+        Assert.Equal(liveStation.Title, svc.CurrentTrack?.Title);
+
+        for (var i = 0; i < 15; i++)
+        {
+            Assert.True((bool)tryNextCanonical.Invoke(svc, new object[] { true })!);
+            Assert.False(svc.CurrentTrack?.IsLiveStream ?? true);
+            Assert.DoesNotContain(svc.Playlist, t => t.IsLiveStream);
+        }
+
+        // 路径 C：即便旧数据曾把直播流装进主列表，规范下一首/上一首也必须跳过直播流
+        var playPrevCanonical = typeof(AudioService).GetMethod(
+            "PlayPreviousCanonicalTrack",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        svc.LoadTracks(new[] { song1, liveStation, song2 });
+        svc.SetShuffle(false);
+        Assert.True((bool)tryNextCanonical.Invoke(svc, new object[] { true })!);
+        Assert.Equal("Song 2", svc.CurrentTrack?.Title);
+        Assert.True((bool)tryNextCanonical.Invoke(svc, new object[] { true })!);
+        Assert.Equal("Song 1", svc.CurrentTrack?.Title);
+        playPrevCanonical.Invoke(svc, null);
+        Assert.Equal("Song 2", svc.CurrentTrack?.Title);
+        playPrevCanonical.Invoke(svc, null);
+        Assert.Equal("Song 1", svc.CurrentTrack?.Title);
     }
 
     [Theory]

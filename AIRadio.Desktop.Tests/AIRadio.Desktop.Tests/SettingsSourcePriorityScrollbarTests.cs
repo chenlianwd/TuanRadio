@@ -65,25 +65,32 @@ public class SettingsSourcePriorityScrollbarTests
                 .Single(b => b.Orientation == Orientation.Vertical);
             Assert.True(bar.IsVisible, "音乐页应溢出视口使竖向滚动条可见（窗口尺寸假设漂移时需调尺寸）");
 
-            var buttons = view.GetVisualDescendants().OfType<Button>()
-                .Where(b => b.Content as string is "↑" or "↓")
+            var rows = view.GetVisualDescendants().OfType<Border>()
+                .Where(b => b.Classes.Contains("provider-row"))
                 .ToList();
-            Assert.True(buttons.Count >= 2, $"音源优先级 ↑/↓ 按钮未物化（找到 {buttons.Count} 个）");
-            Assert.All(buttons, b => Assert.True(b.Bounds.Width > 0, "按钮未布局"));
+            Assert.True(rows.Count >= 2, $"音源优先级可拖拽行未物化（找到 {rows.Count} 行）");
+            Assert.All(rows, r => Assert.True(r.Bounds.Width > 0, "音源行未布局"));
 
-            // 统一换算到窗口空间比较：按钮右缘必须不越过滚动条左缘（修复前按钮贴内容
-            // 右缘 → 右缘落进 bar 命中区即红）。TransformToVisual 返回的是控件自身
-            // 局部坐标→目标空间的矩阵，须变换 Rect(0,0,w,h)——用 Bounds（父空间矩形）
-            // 会把控件自身偏移叠加两次（探针实证：bar 报告位=真实位+自身 338 偏移）
+            var toggles = rows
+                .SelectMany(r => r.GetVisualDescendants().OfType<ToggleSwitch>())
+                .ToList();
+            Assert.Equal(rows.Count, toggles.Count);
+
+            // 统一换算到窗口空间比较：行及行内最右侧开关右缘必须不越过滚动条左缘
             Rect InWindow(Control c)
                 => c.TransformToVisual(window) is { } m
                     ? new Rect(c.Bounds.Size).TransformToAABB(m)
                     : c.Bounds;
             var barLeft = InWindow(bar).Left;
-            foreach (var b in buttons)
+            foreach (var r in rows)
             {
-                var rect = InWindow(b);
-                Assert.True(rect.Right <= barLeft + 0.5, $"按钮进入 overlay 滚动条命中区：{rect}，barLeft={barLeft}");
+                var rect = InWindow(r);
+                Assert.True(rect.Right <= barLeft + 0.5, $"音源行进入 overlay 滚动条命中区：{rect}，barLeft={barLeft}");
+            }
+            foreach (var t in toggles)
+            {
+                var rect = InWindow(t);
+                Assert.True(rect.Right <= barLeft + 0.5, $"音源开关进入 overlay 滚动条命中区：{rect}，barLeft={barLeft}");
             }
         }
         finally

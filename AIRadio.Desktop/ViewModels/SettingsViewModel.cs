@@ -1145,8 +1145,19 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         var index = MusicProviders.FindIndex(item => item.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
         var target = index + direction;
         if (index < 0 || target < 0 || target >= MusicProviders.Count) return;
+        await ReorderMusicProviderAsync(index, target);
+    }
+
+    /// <summary>按起止索引重排音源优先级并立即同步到 Broker 与持久化配置。</summary>
+    public async Task ReorderMusicProviderAsync(int oldIndex, int newIndex)
+    {
+        if (oldIndex < 0 || oldIndex >= MusicProviders.Count) return;
+        newIndex = Math.Clamp(newIndex, 0, MusicProviders.Count - 1);
+        if (oldIndex == newIndex) return;
         var reordered = MusicProviders.ToList();
-        (reordered[index], reordered[target]) = (reordered[target], reordered[index]);
+        var moved = reordered[oldIndex];
+        reordered.RemoveAt(oldIndex);
+        reordered.Insert(newIndex, moved);
         MusicProviders = reordered;
         await ApplyMusicProviderOptionsAsync();
     }

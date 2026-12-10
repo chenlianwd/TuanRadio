@@ -173,9 +173,7 @@ public static class AppLanguage
         ["S_MusicSourcePolicy"] = "全局音源策略",
         ["S_MusicSourcePolicyHint"] = "影响跨源回退的尝试顺序与搜索结果的源偏好，不改变首选源（首选仍按上方列表排序）。",
         ["S_MusicProviderPriority"] = "音源启用与优先级",
-        ["S_MusicProviderPriorityHint"] = "列表从上到下优先；停用的音源不会参与搜索或解析。",
-        ["S_MusicProviderUp"] = "提高音源优先级",
-        ["S_MusicProviderDown"] = "降低音源优先级",
+        ["S_MusicProviderPriorityHint"] = "按住拖动可调整顺序，列表从上到下优先；停用的音源不会参与搜索或解析。",
         ["S_Play"] = "播放",
         ["S_Add"] = "加入",
         // 主窗口与聊天区
@@ -517,9 +515,7 @@ public static class AppLanguage
         ["S_MusicSourcePolicy"] = "Source strategy",
         ["S_MusicSourcePolicyHint"] = "Affects cross-source fallback order and source preference in search results; it does not change the preferred source (still the list order above).",
         ["S_MusicProviderPriority"] = "Music sources and priority",
-        ["S_MusicProviderPriorityHint"] = "Sources higher in the list take priority; disabled sources are skipped for search and resolution.",
-        ["S_MusicProviderUp"] = "Move source up",
-        ["S_MusicProviderDown"] = "Move source down",
+        ["S_MusicProviderPriorityHint"] = "Drag items to reorder; sources higher in the list take priority, and disabled sources are skipped.",
         ["S_Play"] = "Play",
         ["S_Add"] = "Add",
         // Main window & chat area

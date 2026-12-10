@@ -488,7 +488,8 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
         {
             if (track.IsLiveStream)
             {
-                _audioService.PlayTrack(track);
+                // 直播电台必须走瞬态播放上下文，避免混入主歌单并在后续随机/切歌时被抽中
+                _audioService.PlayOneShot(track, AppLanguage.T("网络电台", "Internet Radio"));
                 return;
             }
 
