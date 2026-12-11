@@ -311,6 +311,8 @@ public partial class App : Application
         services.AddSingleton(http);
         services.AddSingleton<IAppPaths>(DesktopAppPaths.Instance);
         services.AddSingleton<IExternalLauncher>(DesktopExternalLauncher.Instance);
+        services.AddSingleton<IUiDispatcher>(AvaloniaUiDispatcher.Instance);
+        services.AddSingleton<IVoiceRecorder>(_ => new NaudioVoiceRecorder());
         // 由 AudioService 独占各底层音频后端生命周期，确保退出时统一经由有界后台清理排空，
         // 不被 DI 容器在 UI 线程绕过回调排空屏障直接同步释放原生句柄。
         services.AddSingleton<IAudioService>(_ => new AudioService(

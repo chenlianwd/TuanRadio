@@ -170,12 +170,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
 
     /// <summary>状态派生纯函数：Error &gt; Speaking &gt; Searching &gt; Curating &gt; Playing &gt; Idle。</summary>
     public static RadioState DeriveRadioState(bool hasFailure, bool isSpeaking, bool isSearching, bool isProcessing, bool isPlaying)
-        => hasFailure ? RadioState.Error
-           : isSpeaking ? RadioState.Speaking
-           : isSearching ? RadioState.Searching
-           : isProcessing ? RadioState.Curating
-           : isPlaying ? RadioState.Playing
-           : RadioState.Idle;
+        => RadioOrchestrator.DeriveRadioState(hasFailure, isSpeaking, isSearching, isProcessing, isPlaying);
 
     public ReactiveCommand<Unit, Unit> ToggleSettingsCommand { get; }
     public ReactiveCommand<Unit, Unit> OpenMusicAccountSettingsCommand { get; }
@@ -2147,13 +2142,10 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     }
 
     /// <summary>电台串场话密度：每 N 次换曲开口一次（对齐真实电台与 Spotify AI DJ 的 4~5 首一开口）。</summary>
-    internal const int TransitionSpeechInterval = 4;
+    internal const int TransitionSpeechInterval = RadioOrchestrator.TransitionSpeechInterval;
 
     /// <summary>
-    /// 串场节奏决策（决定权在应用层而非 LLM："说不说"可控可测，LLM 只负责"说什么"）：
-    /// 开台必说；跨时间带（如午后→傍晚）的第一首要开口报个到；其余静默到
-    /// <see cref="TransitionSpeechInterval"/> 次换曲才再说。点歌/聊天的应答走聊天链路
-    /// 天然必有回应，不经此调度。
+    /// 串场节奏决策（委托至跨端共用的 <see cref="RadioOrchestrator.ShouldSpeakTransition"/>）。
     /// </summary>
     internal static bool ShouldSpeakTransition(
         bool stationOpening,
@@ -2165,34 +2157,16 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         TimeSpan targetDuration = default,
         RadioSceneMode sceneMode = RadioSceneMode.Default,
         int transitionInterval = TransitionSpeechInterval)
-    {
-        if (sceneMode == RadioSceneMode.Focus)
-            return stationOpening;
-
-        if (transitionInterval <= 0)
-            return stationOpening;
-
-        if (isSleepMode)
-        {
-            // 临界静默门限：min(3.0m, targetDuration * 0.2)，在临界时间内严格静默不打扰睡意
-            if (targetDuration > TimeSpan.Zero && remainingTime > TimeSpan.Zero)
-            {
-                var silenceThreshold = TimeSpan.FromMinutes(Math.Min(3.0, targetDuration.TotalMinutes * 0.2));
-                if (remainingTime <= silenceThreshold)
-                    return false;
-            }
-
-            // 伴眠模式至少保持每 5 首一次的克制节奏；若用户调得更安静（如每 8 首），尊重用户偏好
-            var sleepTransitionInterval = Math.Max(5, transitionInterval);
-            return stationOpening
-                   || (lastSpokenTimeBand is { } band && band != currentTimeBand)
-                   || transitionsSinceLastSpeech >= sleepTransitionInterval;
-        }
-
-        return stationOpening
-               || (lastSpokenTimeBand is { } prevBand && prevBand != currentTimeBand)
-               || transitionsSinceLastSpeech >= transitionInterval;
-    }
+        => RadioOrchestrator.ShouldSpeakTransition(
+            stationOpening,
+            transitionsSinceLastSpeech,
+            lastSpokenTimeBand,
+            currentTimeBand,
+            isSleepMode,
+            remainingTime,
+            targetDuration,
+            sceneMode,
+            transitionInterval);
 
     /// <summary>记录"本次开口"：清零静默计数并以当前时间带刷新跨时段判定基准。</summary>
     private void MarkTransitionSpoken()
@@ -2503,38 +2477,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         if (current == null || current.IsLiveStream || current.IsPodcastEpisode)
             return;
 
-        var queue = _audioService.PlaybackQueue;
-        List<Track>? upcomingQueueTracks = null;
-        if (queue is { Count: > 1 })
-        {
-            if (_audioService.TryGetRemainingPlaybackContextTracks(out var remainingTracks))
-            {
-                // 队列中至少还有 2 首未播时暂不预编排，留到倒数第二首再启动（随机模式下按实际未播集统计）
-                if (remainingTracks.Count > 1)
-                    return;
-
-                if (remainingTracks.Count > 0)
-                    upcomingQueueTracks = remainingTracks.ToList();
-            }
-            else
-            {
-                var queueIndex = _audioService.PlaybackQueueIndex;
-                if (queueIndex >= 0)
-                {
-                    var remainingInQueue = queue.Count - 1 - queueIndex;
-                    // 队列中至少还有 2 首未播时暂不预编排，留到倒数第二首再启动
-                    if (remainingInQueue > 1)
-                        return;
-
-                    if (remainingInQueue > 0)
-                    {
-                        upcomingQueueTracks = new List<Track>(remainingInQueue);
-                        for (var i = queueIndex + 1; i < queue.Count; i++)
-                            upcomingQueueTracks.Add(queue[i]);
-                    }
-                }
-            }
-        }
+        if (!RadioOrchestrator.TryBuildLowWatermarkPrefetchExclusions(_audioService, out var upcomingQueueTracks))
+            return;
 
         var request = CreateRecommendationRequest(current, additionalExcluded: upcomingQueueTracks);
 
@@ -2599,70 +2543,13 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(
             _lifetimeCts.Token,
             cancellationToken);
-        var token = linkedCts.Token;
-
-        try
-        {
-            await _ttsLock.WaitAsync(token);
-            token.ThrowIfCancellationRequested();
-
-            try
-            {
-                var speechData = await DjTtsInterop.GenerateSpeechAsync(_djService, text, token);
-                if (speechData is { Length: > 0 } && !IsDisposed && !token.IsCancellationRequested)
-                {
-                    var tcs = new System.Threading.Tasks.TaskCompletionSource<bool>(
-                        System.Threading.Tasks.TaskCreationOptions.RunContinuationsAsynchronously);
-                    // 只有先见过本次 TTS 的 playing=true 才接受 false 完成：
-                    // 防止上一段 TTS 迟到的结束通知把等待提前放行（下一首在 DJ 人声未播完时开播）
-                    var sawTtsPlaying = 0;
-                    var sub = _audioService.TtsStateChanged.Subscribe(playing =>
-                    {
-                        if (playing)
-                        {
-                            System.Threading.Volatile.Write(ref sawTtsPlaying, 1);
-                        }
-                        else if (System.Threading.Volatile.Read(ref sawTtsPlaying) == 1)
-                        {
-                            tcs.TrySetResult(true);
-                        }
-                    });
-                    try
-                    {
-                        // PlayTtsAudio 全同步：成功时此刻已发过 true；未见 true 说明播放启动失败，不必等待
-                        _audioService.PlayTtsAudio(speechData);
-                        if (System.Threading.Volatile.Read(ref sawTtsPlaying) == 1)
-                        {
-                            await tcs.Task.WaitAsync(TimeSpan.FromSeconds(60), token);
-                        }
-                    }
-                    catch (OperationCanceledException) when (token.IsCancellationRequested || IsDisposed)
-                    {
-                        // 应用关闭时停止等待 TTS 播放完成。
-                    }
-                    catch (TimeoutException)
-                    {
-                        Log.Warning("Timed out waiting for TTS playback to finish");
-                    }
-                    finally
-                    {
-                        sub.Dispose();
-                    }
-                }
-            }
-            finally
-            {
-                _ttsLock.Release();
-            }
-        }
-        catch (OperationCanceledException) when (token.IsCancellationRequested || IsDisposed)
-        {
-            // 应用关闭时取消尚未开始的串场任务。
-        }
-        catch (Exception ex)
-        {
-            Log.Warning(ex, "Failed to speak DJ text");
-        }
+        await RadioOrchestrator.SpeakDjTextAsync(
+            _audioService,
+            _djService,
+            _ttsLock,
+            text,
+            () => IsDisposed,
+            linkedCts.Token);
     }
 
     /// <summary>

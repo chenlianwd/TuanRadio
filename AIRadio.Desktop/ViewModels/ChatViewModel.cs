@@ -45,6 +45,8 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
     private Track? _pendingRecommendedTrack;
 
     private RecordingSession? _activeRecording;
+    // 跨平台语音录制器注入点（优先使用；未注入时退回桌面 NAudio 实现并尊重 RecordingDeviceFactory）
+    internal IVoiceRecorder? VoiceRecorder { get; set; }
     // 录音设备注入点：headless 测试注入假设备，避免触碰真实麦克风（会打开设备直到进程退出）
     internal Func<IWaveIn>? RecordingDeviceFactory { get; set; }
     // 「未配置」首次撞上闲聊时请求主窗口打开向导（主窗口赋值；会话内只触发一次）
@@ -82,16 +84,11 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
 
     private sealed class RecordingSession
     {
-        public required IWaveIn WaveIn { get; init; }
-        public required WaveFileWriter Writer { get; init; }
+        public IVoiceRecorderSession? RecorderSession { get; set; }
         public required string WavPath { get; init; }
-        public object WriteGate { get; } = new();
         public long StartTimestamp { get; } = System.Diagnostics.Stopwatch.GetTimestamp();
-        public long RecordedBytes;
-        public int PeakAmplitude;
         public volatile bool CancelRequested;
         public volatile bool StopInitiated;
-        public volatile bool WriterDisposed;
         public Timer? MaxDurationTimer;
     }
 
@@ -396,20 +393,6 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
         return Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(action).GetTask();
     }
 
-    private static int ComputePeakAmplitude16Bit(byte[] buffer, int bytesRecorded)
-    {
-        var peak = 0;
-        var sampleBytes = bytesRecorded & ~1;
-        for (var i = 0; i < sampleBytes; i += 2)
-        {
-            var sample = (short)(buffer[i] | (buffer[i + 1] << 8));
-            var abs = sample == short.MinValue ? short.MaxValue : Math.Abs(sample);
-            if (abs > peak)
-                peak = abs;
-        }
-        return peak;
-    }
-
     private void StartListening()
     {
         if (Volatile.Read(ref _disposed) != 0)
@@ -419,12 +402,8 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
         if (IsRecognizing)
             return;
 
-        IWaveIn? waveIn = null;
-        WaveFileWriter? writer = null;
         string? wavPath = null;
         RecordingSession? session = null;
-        EventHandler<WaveInEventArgs>? dataHandler = null;
-        EventHandler<StoppedEventArgs>? stoppedHandler = null;
         try
         {
             // 按住说话即刻打断正在播报的 DJ TTS 并压低背景音乐，避免外放回声污染识别
@@ -432,59 +411,17 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
             _audioService.SetVoiceCaptureActive(true);
 
             wavPath = Path.Combine(Path.GetTempPath(), $"stt_{Guid.NewGuid():N}.wav");
-
-            // 工厂返回 null 一律按"启动失败"走异常清理，绝不静默回退真实麦克风
-            waveIn = RecordingDeviceFactory is null
-                ? new WaveInEvent { WaveFormat = new WaveFormat(16000, 16, 1) }
-                : RecordingDeviceFactory()
-                    ?? throw new InvalidOperationException("Recording device factory returned null.");
-            writer = new WaveFileWriter(wavPath, waveIn.WaveFormat);
             session = new RecordingSession
             {
-                WaveIn = waveIn,
-                Writer = writer,
                 WavPath = wavPath
             };
             _activeRecording = session;
 
-            dataHandler = (_, e) =>
+            var recorder = VoiceRecorder ?? new NaudioVoiceRecorder(RecordingDeviceFactory);
+            session.RecorderSession = recorder.StartRecording(wavPath, result =>
             {
-                if (e.BytesRecorded <= 0)
-                    return;
-
-                lock (session.WriteGate)
-                {
-                    if (session.WriterDisposed)
-                        return;
-
-                    try
-                    {
-                        session.Writer.Write(e.Buffer, 0, e.BytesRecorded);
-                        session.RecordedBytes += e.BytesRecorded;
-                        var peak = ComputePeakAmplitude16Bit(e.Buffer, e.BytesRecorded);
-                        if (peak > session.PeakAmplitude)
-                            session.PeakAmplitude = peak;
-                    }
-                    catch (ObjectDisposedException) { }
-                }
-            };
-
-            stoppedHandler = (_, e) =>
-            {
-                session.WaveIn.DataAvailable -= dataHandler;
-                session.WaveIn.RecordingStopped -= stoppedHandler;
                 session.MaxDurationTimer?.Dispose();
                 session.MaxDurationTimer = null;
-
-                lock (session.WriteGate)
-                {
-                    if (!session.WriterDisposed)
-                    {
-                        session.WriterDisposed = true;
-                        try { session.Writer.Dispose(); } catch (Exception ex) { Log.Debug(ex, "Failed to close WAV writer"); }
-                    }
-                }
-                try { session.WaveIn.Dispose(); } catch (Exception ex) { Log.Debug(ex, "Failed to close recording device"); }
 
                 if (ReferenceEquals(_activeRecording, session))
                     _activeRecording = null;
@@ -513,9 +450,9 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
                     return;
                 }
 
-                if (e.Exception != null)
+                if (result.Error != null)
                 {
-                    Log.Warning(e.Exception, "Mic recording stopped unexpectedly");
+                    Log.Warning(result.Error, "Mic recording stopped unexpectedly");
                     TryDeleteFile(session.WavPath);
                     _ = RunOnUiThreadAsync(() =>
                     {
@@ -535,13 +472,8 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
                 }
 
                 var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(session.StartTimestamp);
-                long recordedBytes;
-                int peakAmplitude;
-                lock (session.WriteGate)
-                {
-                    recordedBytes = session.RecordedBytes;
-                    peakAmplitude = session.PeakAmplitude;
-                }
+                var recordedBytes = result.RecordedBytes;
+                var peakAmplitude = result.PeakAmplitude;
 
                 var tooShort = elapsed < MinRecordingDuration || recordedBytes < MinRecordedBytes;
                 var tooQuiet = !tooShort && peakAmplitude < MinPeakAmplitude;
@@ -600,11 +532,7 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
                 _ = RecognizeFromWavAsync(session.WavPath, _lifetimeCts.Token).ContinueWith(
                     t => Log.Warning(t.Exception, "RecognizeFromWav failed"),
                     TaskContinuationOptions.OnlyOnFaulted);
-            };
-
-            waveIn.DataAvailable += dataHandler;
-            waveIn.RecordingStopped += stoppedHandler;
-            waveIn.StartRecording();
+            });
 
             if (MaxRecordingDuration > TimeSpan.Zero && MaxRecordingDuration != Timeout.InfiniteTimeSpan)
             {
@@ -644,30 +572,8 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
             {
                 session.MaxDurationTimer?.Dispose();
                 session.MaxDurationTimer = null;
+                try { session.RecorderSession?.Dispose(); } catch { }
             }
-            if (waveIn != null)
-            {
-                if (dataHandler != null)
-                    waveIn.DataAvailable -= dataHandler;
-                if (stoppedHandler != null)
-                    waveIn.RecordingStopped -= stoppedHandler;
-            }
-            if (session != null)
-            {
-                lock (session.WriteGate)
-                {
-                    if (!session.WriterDisposed)
-                    {
-                        session.WriterDisposed = true;
-                        try { writer?.Dispose(); } catch { }
-                    }
-                }
-            }
-            else
-            {
-                try { writer?.Dispose(); } catch { }
-            }
-            try { waveIn?.Dispose(); } catch { }
             if (!string.IsNullOrWhiteSpace(wavPath))
                 TryDeleteFile(wavPath);
             if (session != null && ReferenceEquals(_activeRecording, session))
@@ -718,7 +624,7 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
             _audioService.SetVoiceCaptureActive(false);
             RefreshStatus();
 
-            session.WaveIn.StopRecording();
+            session.RecorderSession?.StopRecording();
             Log.Information(cancel ? "Mic recording cancelled" : "Mic recording stopped");
         }
         catch (Exception ex)
@@ -2915,16 +2821,7 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
         {
             session.MaxDurationTimer?.Dispose();
             session.MaxDurationTimer = null;
-            try { session.WaveIn.StopRecording(); } catch (Exception ex) { Log.Debug(ex, "Failed to stop recording during shutdown"); }
-            lock (session.WriteGate)
-            {
-                if (!session.WriterDisposed)
-                {
-                    session.WriterDisposed = true;
-                    try { session.Writer.Dispose(); } catch (Exception ex) { Log.Debug(ex, "Failed to dispose WAV writer during shutdown"); }
-                }
-            }
-            try { session.WaveIn.Dispose(); } catch (Exception ex) { Log.Debug(ex, "Failed to dispose recording device during shutdown"); }
+            try { session.RecorderSession?.Dispose(); } catch (Exception ex) { Log.Debug(ex, "Failed to dispose recording session during shutdown"); }
             TryDeleteFile(session.WavPath);
         }
     }

@@ -6,8 +6,6 @@ using System.Reactive.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using AIRadio.Desktop.Models;
-using Avalonia.Threading;
-using ReactiveUI;
 using Serilog;
 
 namespace AIRadio.Desktop.Services.Music;
@@ -17,6 +15,7 @@ public sealed class PlaybackPreflightService : IDisposable
 {
     private readonly IAudioService _audio;
     private readonly IMusicSourceBroker _broker;
+    private readonly IUiDispatcher _uiDispatcher;
     private readonly IDisposable _stateSubscription;
     private readonly MusicAccountStore? _accounts;
     private readonly OpenSubsonicProvider? _openSubsonic;
@@ -27,13 +26,15 @@ public sealed class PlaybackPreflightService : IDisposable
     private bool _disposed;
 
     public PlaybackPreflightService(IAudioService audio, IMusicSourceBroker broker,
-        MusicAccountStore? accounts = null, OpenSubsonicProvider? openSubsonic = null)
+        MusicAccountStore? accounts = null, OpenSubsonicProvider? openSubsonic = null,
+        IUiDispatcher? uiDispatcher = null)
     {
         _audio = audio;
         _broker = broker;
         _accounts = accounts;
         _openSubsonic = openSubsonic;
-        _stateSubscription = audio.StateChanged.ObserveOn(RxApp.MainThreadScheduler)
+        _uiDispatcher = uiDispatcher ?? UiDispatchers.Default;
+        _stateSubscription = audio.StateChanged.ObserveOn(_uiDispatcher.Scheduler)
             .Subscribe(state =>
             {
                 if (state == PlaybackState.Playing)
@@ -54,10 +55,10 @@ public sealed class PlaybackPreflightService : IDisposable
     private void OnAccountChanged(object? sender, EventArgs args)
     {
         // 凭据刷新可能在后台线程完成；曲目状态会触发 Avalonia 绑定通知。
-        if (Dispatcher.UIThread.CheckAccess())
+        if (_uiDispatcher.CheckAccess())
             Cancel();
         else
-            Dispatcher.UIThread.Post(Cancel);
+            _uiDispatcher.Post(Cancel);
     }
 
     internal static IReadOnlyList<Track> SelectUpcoming(IAudioService audio)

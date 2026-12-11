@@ -11,6 +11,7 @@ internal static class DesktopAudioBackendRegistration
     [ModuleInitializer]
     internal static void EnsureRegistered()
     {
+        UiDispatchers.RegisterDefault(AvaloniaUiDispatcher.Instance);
         AudioService.RegisterDefaultPlatformBackend(soundFx => (
             new LibVlcPlaybackEngine(),
             new NaudioTtsOutput(),

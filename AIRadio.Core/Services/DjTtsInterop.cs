@@ -4,13 +4,12 @@ using System.Threading.Tasks;
 using AIRadio.Desktop.Models;
 using AIRadio.Desktop.Services;
 
-namespace AIRadio.Desktop.ViewModels;
+namespace AIRadio.Desktop.Services;
 
 /// <summary>
-/// MainWindowViewModel 与 ChatViewModel 共用的 DJ/TTS 互操作。
-/// 之前两份逐行雷同的私有复制（StopTts/单曲推荐/语音生成）收敛于此。
+/// 跨端共用的 DJ/TTS 互操作（安全无阻塞停止 TTS、带取消令牌的单曲推荐与语音合成）。
 /// </summary>
-internal static class DjTtsInterop
+public static class DjTtsInterop
 {
     public static async Task StopTtsWithoutBlockingUiAsync(
         IAudioService audioService,

@@ -4,13 +4,14 @@ using System.Reactive.Concurrency;
 using System.Reactive.Disposables;
 using System.Reactive.Linq;
 using System.Reactive.Subjects;
+using System.Runtime.CompilerServices;
 using AIRadio.Desktop.Models;
-using ReactiveUI;
 
 namespace AIRadio.Desktop.Services;
 
-public sealed class SceneModeService : ReactiveObject, ISceneModeService
+public sealed class SceneModeService : ISceneModeService
 {
+    public event PropertyChangedEventHandler? PropertyChanged;
     private readonly ISleepTimerService _sleepTimer;
     private readonly IScheduler _uiScheduler;
     private readonly CompositeDisposable _disposables = new();
@@ -26,11 +27,11 @@ public sealed class SceneModeService : ReactiveObject, ISceneModeService
         IScheduler? uiScheduler = null)
     {
         _sleepTimer = sleepTimer ?? throw new ArgumentNullException(nameof(sleepTimer));
-        _uiScheduler = uiScheduler ?? RxApp.MainThreadScheduler;
+        _uiScheduler = uiScheduler ?? UiDispatchers.Default.Scheduler;
         _wasSleepTimerActive = _sleepTimer.IsActive;
 
         // 订阅睡眠定时器属性变化（IsActive 驱动伴眠模式；新开启睡眠定时时自动接管专注模式）
-        Observable.FromEventPattern<PropertyChangedEventHandler, PropertyChangedEventArgs>(
+        _disposables.Add(Observable.FromEventPattern<PropertyChangedEventHandler, PropertyChangedEventArgs>(
                 h => _sleepTimer.PropertyChanged += h,
                 h => _sleepTimer.PropertyChanged -= h)
             .Where(e => string.IsNullOrEmpty(e.EventArgs.PropertyName) || e.EventArgs.PropertyName == nameof(ISleepTimerService.IsActive))
@@ -44,8 +45,7 @@ public sealed class SceneModeService : ReactiveObject, ISceneModeService
                 }
                 _wasSleepTimerActive = isActiveNow;
                 EvaluateMode();
-            })
-            .DisposeWith(_disposables);
+            }));
 
         EvaluateMode();
     }
@@ -57,13 +57,17 @@ public sealed class SceneModeService : ReactiveObject, ISceneModeService
         {
             if (_currentMode != value)
             {
-                this.RaiseAndSetIfChanged(ref _currentMode, value);
-                this.RaisePropertyChanged(nameof(IsSleepMode));
-                this.RaisePropertyChanged(nameof(IsFocusMode));
+                _currentMode = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(IsSleepMode));
+                OnPropertyChanged(nameof(IsFocusMode));
                 _modeChangedSubject.OnNext(value);
             }
         }
     }
+
+    private void OnPropertyChanged([CallerMemberName] string? propertyName = null)
+        => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
 
     public bool IsSleepMode => CurrentMode == RadioSceneMode.Sleep;
 

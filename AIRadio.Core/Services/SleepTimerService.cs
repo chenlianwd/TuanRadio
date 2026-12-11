@@ -1,13 +1,16 @@
 using System;
+using System.Collections.Generic;
+using System.ComponentModel;
 using System.Reactive.Concurrency;
 using System.Reactive.Linq;
+using System.Runtime.CompilerServices;
 using AIRadio.Desktop.Models;
-using ReactiveUI;
 
 namespace AIRadio.Desktop.Services;
 
-public sealed class SleepTimerService : ReactiveObject, ISleepTimerService
+public sealed class SleepTimerService : ISleepTimerService
 {
+    public event PropertyChangedEventHandler? PropertyChanged;
     private readonly IAudioService _audioService;
     private readonly IScheduler _timeScheduler;
     private readonly IScheduler _uiScheduler;
@@ -33,7 +36,7 @@ public sealed class SleepTimerService : ReactiveObject, ISleepTimerService
     {
         _audioService = audioService ?? throw new ArgumentNullException(nameof(audioService));
         _timeScheduler = scheduler ?? DefaultScheduler.Instance;
-        _uiScheduler = uiScheduler ?? (scheduler ?? RxApp.MainThreadScheduler);
+        _uiScheduler = uiScheduler ?? (scheduler ?? UiDispatchers.Default.Scheduler);
 
         // 「播完当前曲后停止」的唯一消费入口是宿主经 SetBeforeAutoAdvanceCallback 安装的拦截
         // （在自动续播前同步裁决）。服务不得再合并消费 NaturalTrackCompleted：两者会成为
@@ -69,10 +72,9 @@ public sealed class SleepTimerService : ReactiveObject, ISleepTimerService
         get => _mode;
         private set
         {
-            if (_mode != value)
+            if (SetField(ref _mode, value))
             {
-                this.RaiseAndSetIfChanged(ref _mode, value);
-                this.RaisePropertyChanged(nameof(IsActive));
+                OnPropertyChanged(nameof(IsActive));
             }
         }
     }
@@ -80,32 +82,44 @@ public sealed class SleepTimerService : ReactiveObject, ISleepTimerService
     public TimeSpan TargetDuration
     {
         get => _targetDuration;
-        private set => this.RaiseAndSetIfChanged(ref _targetDuration, value);
+        private set => SetField(ref _targetDuration, value);
     }
 
     public TimeSpan RemainingTime
     {
         get => _remainingTime;
-        private set => this.RaiseAndSetIfChanged(ref _remainingTime, value);
+        private set => SetField(ref _remainingTime, value);
     }
 
     public bool CloseAppOnExpiry
     {
         get => _closeAppOnExpiry;
-        set => this.RaiseAndSetIfChanged(ref _closeAppOnExpiry, value);
+        set => SetField(ref _closeAppOnExpiry, value);
     }
 
     public bool IsFadingOut
     {
         get => _isFadingOut;
-        private set => this.RaiseAndSetIfChanged(ref _isFadingOut, value);
+        private set => SetField(ref _isFadingOut, value);
     }
 
     public string DisplayStatus
     {
         get => _displayStatus;
-        private set => this.RaiseAndSetIfChanged(ref _displayStatus, value);
+        private set => SetField(ref _displayStatus, value);
     }
+
+    private bool SetField<T>(ref T field, T value, [CallerMemberName] string? propertyName = null)
+    {
+        if (EqualityComparer<T>.Default.Equals(field, value))
+            return false;
+        field = value;
+        OnPropertyChanged(propertyName);
+        return true;
+    }
+
+    private void OnPropertyChanged([CallerMemberName] string? propertyName = null)
+        => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
 
     public event Action? RequestAppShutdown;
 
