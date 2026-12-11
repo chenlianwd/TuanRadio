@@ -31,4 +31,8 @@
     <ProjectReference Include="..\AIRadio.Desktop.Music\AIRadio.Desktop.Music.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <None Include="NativeProviders\Fixtures\*.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

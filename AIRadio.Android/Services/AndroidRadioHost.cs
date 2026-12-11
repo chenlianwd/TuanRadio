@@ -5,6 +5,9 @@ using AIRadio.Android.Platform;
 using AIRadio.Desktop.Models;
 using AIRadio.Desktop.Services;
 using AIRadio.Desktop.Services.Music;
+using AIRadio.NativeProviders.Common;
+using AIRadio.NativeProviders.Kugou;
+using AIRadio.NativeProviders.Netease;
 
 namespace AIRadio.Android.Services;
 
@@ -42,6 +45,14 @@ public sealed class AndroidRadioHost : IDisposable
     public ITtsService Tts { get; }
     public LocalLibraryProvider LocalLibrary { get; }
     public AudiusProvider Audius { get; }
+    public MusicAccountStore Accounts { get; }
+    public StreamTransportPolicy StreamPolicy { get; }
+    public NativeNeteaseApiClient NeteaseApiClient { get; }
+    public NativeKugouApiClient KugouApiClient { get; }
+    public NeteaseAccountService NeteaseAccount { get; }
+    public KugouAccountService KugouAccount { get; }
+    public KugouPlaylistService KugouPlaylists { get; }
+    public KugouVerificationService KugouVerification { get; }
     public MusicSourceBroker MusicBroker { get; }
     public ListeningProfileService ListeningProfile { get; }
     public DJService Dj { get; }
@@ -98,7 +109,27 @@ public sealed class AndroidRadioHost : IDisposable
         Audius = new AudiusProvider(storage: SecureStorage);
         var jamendo = new JamendoProvider(storage: SecureStorage);
         var soundCloud = new SoundCloudProvider(storage: SecureStorage);
-        MusicBroker = new MusicSourceBroker(LocalLibrary, openSubsonic, Audius, jamendo, soundCloud);
+
+        Accounts = new MusicAccountStore(SecureStorage);
+        StreamPolicy = new StreamTransportPolicy();
+        NeteaseApiClient = new NativeNeteaseApiClient(_httpClient);
+        KugouApiClient = new NativeKugouApiClient(
+            _httpClient,
+            () => ToKugouDeviceProfile(Accounts.KugouDevice),
+            new KugouApiOptions(KugouPlatformMode.Standard, PreferHttpsForLegacyHttpEndpoints: true));
+        NeteaseAccount = new NeteaseAccountService(NeteaseApiClient);
+        KugouAccount = new KugouAccountService(KugouApiClient);
+        KugouPlaylists = new KugouPlaylistService(Accounts, KugouApiClient);
+        KugouVerification = new KugouVerificationService(_httpClient, ExternalLauncher);
+
+        MusicBroker = MusicSourceBroker.CreateNative(
+            Accounts,
+            NeteaseApiClient,
+            KugouApiClient,
+            KugouVerification,
+            preferredProviders: new IMusicProvider[] { LocalLibrary, openSubsonic },
+            supplementalProviders: new IMusicProvider[] { Audius, jamendo, soundCloud },
+            streamPolicy: StreamPolicy);
 
         ListeningProfile = new ListeningProfileService(Llm, Paths);
         Dj = new DJService(Llm, Tts, MusicBroker, ListeningProfile);
@@ -108,6 +139,8 @@ public sealed class AndroidRadioHost : IDisposable
         TtsOutput = new AndroidTtsOutput(appContext);
         Audio = new AudioService(PlaybackEngine, TtsOutput);
         Audio.SetUrlResolver(id => MusicBroker.GetPlayUrlAsync(id));
+        Audio.SetTrackUrlResolver((track, ct) => ResolveTrackUrlForAudioAsync(track, requireAlternative: false, ct));
+        Audio.SetFallbackTrackUrlResolver((track, ct) => ResolveTrackUrlForAudioAsync(track, requireAlternative: true, ct));
 
         SleepTimer = new SleepTimerService(Audio, uiScheduler: AndroidUiDispatcher.Instance.Scheduler);
         SceneMode = new SceneModeService(SleepTimer, uiScheduler: AndroidUiDispatcher.Instance.Scheduler);
@@ -254,27 +287,35 @@ public sealed class AndroidRadioHost : IDisposable
         NotifyUpdated();
         try
         {
-            var url = await MusicBroker.GetPlayUrlAsync(onlineTrack.Id).WaitAsync(cancellationToken).ConfigureAwait(false);
-            if (string.IsNullOrWhiteSpace(url))
+            var resolved = await MusicBroker.ResolveTrackAsync(onlineTrack, forceRefresh: false, cancellationToken).ConfigureAwait(false);
+            if (resolved == null || string.IsNullOrWhiteSpace(resolved.Url))
             {
                 HasFailure = true;
                 AppendLog($"Resolve URL failed: {onlineTrack.Title}");
                 return;
             }
 
+            var resolvedId = resolved.Track.ToSourceId();
             var track = new Track
             {
-                Id = onlineTrack.Id,
-                SourceId = onlineTrack.Id,
+                Id = resolvedId,
+                SourceId = resolvedId,
                 Title = onlineTrack.Title,
                 Artist = onlineTrack.Artist,
                 Album = onlineTrack.Album,
                 Duration = TimeSpan.FromMilliseconds(Math.Max(0, onlineTrack.DurationMs)),
-                FilePath = url,
-                ResolvedAtUtc = DateTime.UtcNow
+                FilePath = resolved.Url,
+                ResolvedAtUtc = resolved.FellBack ? null : DateTimeOffset.UtcNow,
+                PlaybackHeaders = resolved.Headers,
+                ProviderMetadata = resolved.ProviderMetadata is null
+                    ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                    : new Dictionary<string, string>(resolved.ProviderMetadata, StringComparer.OrdinalIgnoreCase),
+                DeclaredCodec = resolved.Codec,
+                DeclaredBitrateKbps = resolved.BitrateKbps,
+                IsPreviewStream = resolved.IsPreview
             };
             Audio.PlayTrack(track);
-            AppendLog($"Play online: {track.Title}");
+            AppendLog($"Play online ({resolved.SourceName}): {track.Title}");
         }
         catch (Exception ex)
         {
@@ -297,10 +338,50 @@ public sealed class AndroidRadioHost : IDisposable
         await Orchestrator.SpeakDjTextAsync(line, cancellationToken).ConfigureAwait(false);
     }
 
+    private async Task<TrackUrlResolution?> ResolveTrackUrlForAudioAsync(
+        Track track,
+        bool requireAlternative,
+        CancellationToken cancellationToken)
+    {
+        var online = new OnlineTrack
+        {
+            Id = string.IsNullOrWhiteSpace(track.SourceId) ? track.Id : track.SourceId,
+            Title = track.Title,
+            Artist = track.Artist,
+            Album = track.Album,
+            DurationMs = (long)Math.Max(0, track.Duration.TotalMilliseconds),
+            ProviderMetadata = track.ProviderMetadata
+        };
+
+        var resolved = requireAlternative
+            ? await MusicBroker.ResolveAlternativeTrackAsync(online, cancellationToken).ConfigureAwait(false)
+            : await MusicBroker.ResolveTrackAsync(online, forceRefresh: true, cancellationToken).ConfigureAwait(false);
+
+        if (resolved == null || string.IsNullOrWhiteSpace(resolved.Url))
+            return null;
+
+        return new TrackUrlResolution(
+            resolved.Url,
+            resolved.Track.ToSourceId(),
+            resolved.ProviderMetadata,
+            resolved.Codec,
+            resolved.BitrateKbps,
+            resolved.IsPreview,
+            resolved.Headers);
+    }
+
+    private static KugouDeviceProfile ToKugouDeviceProfile(KugouDeviceIdentity identity)
+        => KugouDeviceProfile.FromRawGuid(
+            identity.DeviceGuid,
+            identity.DeviceDev,
+            mac: null,
+            webGl: identity.DeviceWebGl);
+
     private async Task InitializeStoresAsync()
     {
         try
         {
+            await Accounts.LoadAsync().ConfigureAwait(false);
             await LocalLibrary.LoadAsync().ConfigureAwait(false);
             await ListeningProfile.LoadAsync(CancellationToken.None).ConfigureAwait(false);
         }

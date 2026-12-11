@@ -1,18 +1,25 @@
 using System;
 using System.Collections.Generic;
+using System.Net;
 using System.Net.Http;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using AIRadio.NativeProviders.Common;
+using AIRadio.NativeProviders.Contracts;
 using Serilog;
 
 namespace AIRadio.Desktop.Services;
 
 public class NeteaseMusicService : IMusicSearchService
 {
-    private readonly HttpClient _httpClient;
+    private readonly HttpClient? _httpClient;
     private readonly string _baseUrl;
     private readonly MusicAccountStore? _accounts;
+    private readonly INeteaseApiClient? _nativeClient;
+    private readonly StreamTransportPolicy? _streamPolicy;
+    private readonly SemaphoreSlim _anonymousGate = new(1, 1);
+    private volatile bool _anonymousRegistered;
 
     public string Name => "网易云音乐";
 
@@ -26,6 +33,17 @@ public class NeteaseMusicService : IMusicSearchService
         _baseUrl = baseUrl.TrimEnd('/');
     }
 
+    public NeteaseMusicService(
+        MusicAccountStore? accounts,
+        INeteaseApiClient nativeClient,
+        StreamTransportPolicy? streamPolicy = null)
+    {
+        _accounts = accounts;
+        _nativeClient = nativeClient ?? throw new ArgumentNullException(nameof(nativeClient));
+        _streamPolicy = streamPolicy;
+        _baseUrl = string.Empty;
+    }
+
     public Task<List<OnlineTrack>> SearchAsync(string keyword, int limit = 20)
         => SearchAsync(keyword, limit, CancellationToken.None);
 
@@ -36,16 +54,34 @@ public class NeteaseMusicService : IMusicSearchService
     {
         try
         {
-            var url = $"{_baseUrl}/search?keywords={Uri.EscapeDataString(keyword)}&limit={limit}";
-            using var request = new HttpRequestMessage(HttpMethod.Get, url);
-            // 本地代理按 URL 缓存 2 分钟，而登录态走的是请求头：登录前后同一关键词的
-            // 结果集不同（VIP 可见性/排序），带 cookie 时必须绕过缓存
-            if (!string.IsNullOrEmpty(_accounts?.NeteaseCookie))
-                request.Headers.TryAddWithoutValidation("x-apicache-bypass", "true");
-            ApplyLoginCookie(request);
-            using var searchResponse = await _httpClient.SendAsync(request, cancellationToken);
-            searchResponse.EnsureSuccessStatusCode();
-            var response = await searchResponse.Content.ReadAsStringAsync(cancellationToken);
+            string response;
+            if (_nativeClient != null)
+            {
+                var userCookie = _accounts?.NeteaseCookie;
+                await EnsureNativeAnonymousSessionAsync(userCookie, cancellationToken).ConfigureAwait(false);
+                var nativeResponse = await _nativeClient.SearchAsync(
+                    keyword,
+                    limit,
+                    offset: 0,
+                    type: 1,
+                    cookie: userCookie,
+                    cancellationToken: cancellationToken).ConfigureAwait(false);
+                EnsureSuccessStatusCode(nativeResponse.StatusCode);
+                response = nativeResponse.BodyJson;
+            }
+            else
+            {
+                var url = $"{_baseUrl}/search?keywords={Uri.EscapeDataString(keyword)}&limit={limit}";
+                using var request = new HttpRequestMessage(HttpMethod.Get, url);
+                // 本地代理按 URL 缓存 2 分钟，而登录态走的是请求头：登录前后同一关键词的
+                // 结果集不同（VIP 可见性/排序），带 cookie 时必须绕过缓存
+                if (!string.IsNullOrEmpty(_accounts?.NeteaseCookie))
+                    request.Headers.TryAddWithoutValidation("x-apicache-bypass", "true");
+                ApplyLoginCookie(request);
+                using var searchResponse = await _httpClient!.SendAsync(request, cancellationToken);
+                searchResponse.EnsureSuccessStatusCode();
+                response = await searchResponse.Content.ReadAsStringAsync(cancellationToken);
+            }
             using var doc = JsonDocument.Parse(response);
             var root = doc.RootElement;
 
@@ -136,15 +172,31 @@ public class NeteaseMusicService : IMusicSearchService
     {
         try
         {
-            var url = $"{_baseUrl}/song/url/v1?id={Uri.EscapeDataString(trackId)}&level=exhigh";
-            using var request = new HttpRequestMessage(HttpMethod.Get, url);
-            // 播放地址是带签名的临时 CDN 链接，重试时不能复用本地 API 的 2 分钟缓存。
-            request.Headers.TryAddWithoutValidation("x-apicache-bypass", "true");
-            // 登录后带上账号 cookie：VIP 账号可解锁 fee=1 歌曲的完整播放地址
-            ApplyLoginCookie(request);
-            using var response = await _httpClient.SendAsync(request, cancellationToken);
-            response.EnsureSuccessStatusCode();
-            var responseText = await response.Content.ReadAsStringAsync(cancellationToken);
+            string responseText;
+            if (_nativeClient != null)
+            {
+                var userCookie = _accounts?.NeteaseCookie;
+                await EnsureNativeAnonymousSessionAsync(userCookie, cancellationToken).ConfigureAwait(false);
+                var nativeResponse = await _nativeClient.GetSongUrlV1Async(
+                    trackId,
+                    level: "exhigh",
+                    cookie: userCookie,
+                    cancellationToken: cancellationToken).ConfigureAwait(false);
+                EnsureSuccessStatusCode(nativeResponse.StatusCode);
+                responseText = nativeResponse.BodyJson;
+            }
+            else
+            {
+                var url = $"{_baseUrl}/song/url/v1?id={Uri.EscapeDataString(trackId)}&level=exhigh";
+                using var request = new HttpRequestMessage(HttpMethod.Get, url);
+                // 播放地址是带签名的临时 CDN 链接，重试时不能复用本地 API 的 2 分钟缓存。
+                request.Headers.TryAddWithoutValidation("x-apicache-bypass", "true");
+                // 登录后带上账号 cookie：VIP 账号可解锁 fee=1 歌曲的完整播放地址
+                ApplyLoginCookie(request);
+                using var response = await _httpClient!.SendAsync(request, cancellationToken);
+                response.EnsureSuccessStatusCode();
+                responseText = await response.Content.ReadAsStringAsync(cancellationToken);
+            }
             using var doc = JsonDocument.Parse(responseText);
             var root = doc.RootElement;
 
@@ -175,6 +227,24 @@ public class NeteaseMusicService : IMusicSearchService
                     if (!IsHttpUrl(playUrl))
                         return new ResolvedPlayInfo(null);
 
+                    if (_streamPolicy != null)
+                    {
+                        if (!Uri.TryCreate(playUrl, UriKind.Absolute, out var parsedUri))
+                            return new ResolvedPlayInfo(null);
+
+                        var decision = _streamPolicy.Evaluate(parsedUri);
+                        if (!decision.IsAllowed || decision.EffectiveUri == null)
+                        {
+                            Log.Information(
+                                "Netease stream URL rejected by transport policy ({Kind}) for {Id}",
+                                decision.Kind,
+                                trackId);
+                            return new ResolvedPlayInfo(null);
+                        }
+
+                        playUrl = decision.EffectiveUri.AbsoluteUri;
+                    }
+
                     // type/br 是上游声明的编码与码率（bps）：仅作展示兜底，实际以 LibVLC 解析为准
                     var codec = first.TryGetProperty("type", out var typeEl) &&
                                 typeEl.ValueKind == JsonValueKind.String
@@ -202,6 +272,46 @@ public class NeteaseMusicService : IMusicSearchService
             // null 仅表示正常业务下无可播地址，异常则交给聚合层计入音源健康状态。
             throw;
         }
+    }
+
+    private async Task EnsureNativeAnonymousSessionAsync(string? userCookie, CancellationToken cancellationToken)
+    {
+        if (_nativeClient == null || !string.IsNullOrEmpty(userCookie) || _anonymousRegistered)
+            return;
+
+        await _anonymousGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (_anonymousRegistered || !string.IsNullOrEmpty(_accounts?.NeteaseCookie))
+                return;
+
+            try
+            {
+                var res = await _nativeClient.RegisterAnonymousAsync(cancellationToken).ConfigureAwait(false);
+                if ((int)res.StatusCode is >= 200 and < 300)
+                    _anonymousRegistered = true;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                // 匿名注册失败不阻断本次请求：部分接口允许无 MUSIC_A 访问，下次请求可再次尝试注册
+                Log.Debug(ex, "Netease native anonymous registration failed; continuing without MUSIC_A");
+            }
+        }
+        finally
+        {
+            _anonymousGate.Release();
+        }
+    }
+
+    private static void EnsureSuccessStatusCode(HttpStatusCode statusCode)
+    {
+        var code = (int)statusCode;
+        if (code < 200 || code >= 300)
+            throw new HttpRequestException($"Netease native HTTP status {code}", inner: null, statusCode);
     }
 
     private void ApplyLoginCookie(HttpRequestMessage request)

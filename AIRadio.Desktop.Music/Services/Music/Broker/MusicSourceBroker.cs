@@ -5,6 +5,8 @@ using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using AIRadio.Desktop.Models;
+using AIRadio.NativeProviders.Common;
+using AIRadio.NativeProviders.Contracts;
 using Serilog;
 
 namespace AIRadio.Desktop.Services.Music;
@@ -286,6 +288,67 @@ public class MusicSourceBroker : IMusicSourceBroker
         }
         providers.AddRange(supplementalProviders);
         // YouTube 等额外源作为最低优先级；档案按派生 ProviderId 查表（youtube → 浏览器 UA）
+        providers.AddRange(extraSources.Select(source =>
+            MusicSearchServiceAdapter.CreateWithPlaybackHeaderProfile(source)));
+        SubscribeToPrivateProviders(providers);
+        _providers = providers;
+        _activeProviders = _providers.ToArray();
+    }
+
+    /// <summary>
+    /// 纯原生 C# 音源组合根（Android / 无 Node 代理环境）：使用原生网易云与酷狗客户端，
+    /// 保留与桌面代理版完全一致的凭据变更熔断重置与缓存清理纪律，并可选强制 HTTPS 流传输策略。
+    /// </summary>
+    public static MusicSourceBroker CreateNative(
+        MusicAccountStore? accounts,
+        INeteaseApiClient neteaseClient,
+        IKugouApiClient kugouClient,
+        KugouVerificationService? kugouVerification = null,
+        IEnumerable<IMusicProvider>? preferredProviders = null,
+        IEnumerable<IMusicProvider>? supplementalProviders = null,
+        StreamTransportPolicy? streamPolicy = null,
+        params IMusicSearchService[] extraSources)
+    {
+        ArgumentNullException.ThrowIfNull(neteaseClient);
+        ArgumentNullException.ThrowIfNull(kugouClient);
+
+        var neteaseSource = new NeteaseMusicService(accounts, neteaseClient, streamPolicy);
+        var kugouSource = new KugouMusicService(kugouClient, accounts, kugouVerification, streamPolicy);
+        return new MusicSourceBroker(
+            neteaseSource,
+            kugouSource,
+            accounts,
+            preferredProviders ?? Array.Empty<IMusicProvider>(),
+            supplementalProviders ?? Array.Empty<IMusicProvider>(),
+            extraSources);
+    }
+
+    private MusicSourceBroker(
+        NeteaseMusicService neteaseSource,
+        KugouMusicService kugouSource,
+        MusicAccountStore? accounts,
+        IEnumerable<IMusicProvider> preferredProviders,
+        IEnumerable<IMusicProvider> supplementalProviders,
+        IMusicSearchService[] extraSources)
+    {
+        var neteaseProvider = MusicSearchServiceAdapter.CreateWithPlaybackHeaderProfile(neteaseSource);
+        var kugouProvider = MusicSearchServiceAdapter.CreateWithPlaybackHeaderProfile(kugouSource);
+        var providers = new List<IMusicProvider>(preferredProviders)
+        {
+            neteaseProvider,
+            kugouProvider
+        };
+        if (accounts != null)
+        {
+            accounts.KugouCredentialChanged += (_, _) =>
+            {
+                _healthRegistry.Reset(kugouSource.Name);
+                _mediaCache.ClearProvider(kugouProvider.Descriptor.Id);
+            };
+            accounts.NeteaseCookieChanged += (_, _) =>
+                _mediaCache.ClearProvider(neteaseProvider.Descriptor.Id);
+        }
+        providers.AddRange(supplementalProviders);
         providers.AddRange(extraSources.Select(source =>
             MusicSearchServiceAdapter.CreateWithPlaybackHeaderProfile(source)));
         SubscribeToPrivateProviders(providers);

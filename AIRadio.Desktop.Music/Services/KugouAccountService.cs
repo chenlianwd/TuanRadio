@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.Net;
 using System.Net.Http;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using AIRadio.NativeProviders.Contracts;
 using Serilog;
 
 namespace AIRadio.Desktop.Services;
@@ -19,13 +21,20 @@ public sealed class KugouAccountService
 
     private static readonly TimeSpan QrKeyRetryDelay = TimeSpan.FromMilliseconds(800);
 
-    private readonly HttpClient _httpClient;
+    private readonly HttpClient? _httpClient;
     private readonly string _baseUrl;
+    private readonly IKugouApiClient? _nativeClient;
 
     public KugouAccountService(HttpClient httpClient, string baseUrl = "http://127.0.0.1:37251")
     {
         _httpClient = httpClient;
         _baseUrl = baseUrl.TrimEnd('/');
+    }
+
+    public KugouAccountService(IKugouApiClient nativeClient)
+    {
+        _nativeClient = nativeClient ?? throw new ArgumentNullException(nameof(nativeClient));
+        _baseUrl = string.Empty;
     }
 
     public async Task<QrLoginSession?> CreateQrSessionAsync(CancellationToken cancellationToken = default)
@@ -77,8 +86,7 @@ public sealed class KugouAccountService
     {
         try
         {
-            return await _httpClient.GetStringAsync(
-                $"{_baseUrl}/login/qr/key?timestamp={ClockStamp()}", cancellationToken);
+            return await FetchQrKeyOnceAsync(cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -88,18 +96,40 @@ public sealed class KugouAccountService
         {
             Log.Debug(first, "Kugou QR key fetch failed once; retrying after a short delay");
             await Task.Delay(QrKeyRetryDelay, cancellationToken);
-            return await _httpClient.GetStringAsync(
-                $"{_baseUrl}/login/qr/key?timestamp={ClockStamp()}", cancellationToken);
+            return await FetchQrKeyOnceAsync(cancellationToken);
         }
+    }
+
+    private async Task<string> FetchQrKeyOnceAsync(CancellationToken cancellationToken)
+    {
+        if (_nativeClient != null)
+        {
+            var res = await _nativeClient.CreateQrKeyAsync(cancellationToken).ConfigureAwait(false);
+            EnsureSuccessStatusCode(res.StatusCode);
+            return res.BodyJson;
+        }
+
+        return await _httpClient!.GetStringAsync(
+            $"{_baseUrl}/login/qr/key?timestamp={ClockStamp()}", cancellationToken);
     }
 
     public async Task<QrPollResult> CheckQrAsync(string key, CancellationToken cancellationToken = default)
     {
         try
         {
-            var json = await _httpClient.GetStringAsync(
-                $"{_baseUrl}/login/qr/check?key={Uri.EscapeDataString(key)}&timestamp={ClockStamp()}",
-                cancellationToken);
+            string json;
+            if (_nativeClient != null)
+            {
+                var res = await _nativeClient.CheckQrStatusAsync(key, cancellationToken).ConfigureAwait(false);
+                EnsureSuccessStatusCode(res.StatusCode);
+                json = res.BodyJson;
+            }
+            else
+            {
+                json = await _httpClient!.GetStringAsync(
+                    $"{_baseUrl}/login/qr/check?key={Uri.EscapeDataString(key)}&timestamp={ClockStamp()}",
+                    cancellationToken);
+            }
             using var doc = JsonDocument.Parse(json);
             if (!doc.RootElement.TryGetProperty("data", out var data) ||
                 data.ValueKind != JsonValueKind.Object ||
@@ -204,12 +234,23 @@ public sealed class KugouAccountService
     {
         try
         {
-            using var request = BuildAuthorizedRequest(
-                $"{_baseUrl}/user/detail?userid={Uri.EscapeDataString(KugouCookieCodec.Get(cookie, "userid") ?? string.Empty)}&timestamp={ClockStamp()}",
-                cookie);
-            using var response = await _httpClient.SendAsync(request, cancellationToken);
-            response.EnsureSuccessStatusCode();
-            using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellationToken));
+            string body;
+            if (_nativeClient != null)
+            {
+                var res = await _nativeClient.GetUserDetailAsync(cookie, cancellationToken).ConfigureAwait(false);
+                EnsureSuccessStatusCode(res.StatusCode);
+                body = res.BodyJson;
+            }
+            else
+            {
+                using var request = BuildAuthorizedRequest(
+                    $"{_baseUrl}/user/detail?userid={Uri.EscapeDataString(KugouCookieCodec.Get(cookie, "userid") ?? string.Empty)}&timestamp={ClockStamp()}",
+                    cookie);
+                using var response = await _httpClient!.SendAsync(request, cancellationToken);
+                response.EnsureSuccessStatusCode();
+                body = await response.Content.ReadAsStringAsync(cancellationToken);
+            }
+            using var doc = JsonDocument.Parse(body);
             var root = doc.RootElement;
             foreach (var fieldName in new[] { "nick_name", "nickname", "nickName", "user_name", "username" })
             {
@@ -271,8 +312,11 @@ public sealed class KugouAccountService
     {
         try
         {
-            using var doc = await SendAuthorizedJsonAsync(
-                $"{_baseUrl}/login/token?timestamp={ClockStamp()}", cookie, cancellationToken);
+            using var doc = _nativeClient != null
+                ? await SendNativeJsonAsync(
+                    ct => _nativeClient.RefreshLoginTokenAsync(cookie, ct), cancellationToken)
+                : await SendAuthorizedJsonAsync(
+                    $"{_baseUrl}/login/token?timestamp={ClockStamp()}", cookie, cancellationToken);
             var root = doc.RootElement;
             if (GetFlexibleInt32(root, "status") != 1 ||
                 !root.TryGetProperty("data", out var data) ||
@@ -307,8 +351,11 @@ public sealed class KugouAccountService
     {
         try
         {
-            using var doc = await SendAuthorizedJsonAsync(
-                $"{_baseUrl}/user/verify?timestamp={ClockStamp()}", cookie, cancellationToken);
+            using var doc = _nativeClient != null
+                ? await SendNativeJsonAsync(
+                    ct => _nativeClient.GetUserVerifyAuthAsync(cookie, ct), cancellationToken)
+                : await SendAuthorizedJsonAsync(
+                    $"{_baseUrl}/user/verify?timestamp={ClockStamp()}", cookie, cancellationToken);
             return doc.RootElement.TryGetProperty("data", out var data)
                 ? GetFlexibleString(data, "auth")
                 : null;
@@ -328,8 +375,11 @@ public sealed class KugouAccountService
     {
         try
         {
-            using var doc = await SendAuthorizedJsonAsync(
-                $"{_baseUrl}/user/vip/detail?timestamp={ClockStamp()}", cookie, cancellationToken);
+            using var doc = _nativeClient != null
+                ? await SendNativeJsonAsync(
+                    ct => _nativeClient.GetUserVipDetailAsync(cookie, ct), cancellationToken)
+                : await SendAuthorizedJsonAsync(
+                    $"{_baseUrl}/user/vip/detail?timestamp={ClockStamp()}", cookie, cancellationToken);
             var root = doc.RootElement;
             return GetFlexibleInt32(root, "status") == 1 || GetFlexibleInt32(root, "error_code") == 0;
         }
@@ -349,8 +399,11 @@ public sealed class KugouAccountService
     {
         try
         {
-            using var doc = await SendAuthorizedJsonAsync(
-                $"{_baseUrl}/register/dev?timestamp={ClockStamp()}", cookie, cancellationToken);
+            using var doc = _nativeClient != null
+                ? await SendNativeJsonAsync(
+                    ct => _nativeClient.RegisterDeviceAsync(cookie, ct), cancellationToken)
+                : await SendAuthorizedJsonAsync(
+                    $"{_baseUrl}/register/dev?timestamp={ClockStamp()}", cookie, cancellationToken);
             return doc.RootElement.TryGetProperty("data", out var data)
                 ? GetFlexibleString(data, "dfid")
                 : null;
@@ -366,13 +419,29 @@ public sealed class KugouAccountService
         }
     }
 
+    private async Task<JsonDocument> SendNativeJsonAsync(
+        Func<CancellationToken, Task<KugouApiResponse>> call,
+        CancellationToken cancellationToken)
+    {
+        var response = await call(cancellationToken).ConfigureAwait(false);
+        EnsureSuccessStatusCode(response.StatusCode);
+        return JsonDocument.Parse(response.BodyJson);
+    }
+
+    private static void EnsureSuccessStatusCode(HttpStatusCode statusCode)
+    {
+        var code = (int)statusCode;
+        if (code < 200 || code >= 300)
+            throw new HttpRequestException($"Kugou native HTTP status {code}", inner: null, statusCode);
+    }
+
     private async Task<JsonDocument> SendAuthorizedJsonAsync(
         string url,
         string cookie,
         CancellationToken cancellationToken)
     {
         using var request = BuildAuthorizedRequest(url, cookie);
-        using var response = await _httpClient.SendAsync(request, cancellationToken);
+        using var response = await _httpClient!.SendAsync(request, cancellationToken);
         response.EnsureSuccessStatusCode();
         return JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellationToken));
     }

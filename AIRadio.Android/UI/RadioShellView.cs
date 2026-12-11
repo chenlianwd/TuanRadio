@@ -107,7 +107,7 @@ public sealed class RadioShellView : UserControl
 
         _searchBox = new TextBox
         {
-            Watermark = "搜索开放曲库（Audius）...",
+            Watermark = "搜索网易云 / 酷狗 / 开放曲库...",
             MinWidth = 180
         };
         var searchBtn = MakeButton("搜索", "#374151", OnSearchClicked);
@@ -289,8 +289,9 @@ public sealed class RadioShellView : UserControl
                 foreach (var item in results.Take(5))
                 {
                     var captured = item;
+                    var sourceTag = string.IsNullOrWhiteSpace(captured.Source) ? string.Empty : $"[{captured.Source}] ";
                     _searchResultsPanel.Children.Add(MakeButton(
-                        $"▶ {captured.Title} — {captured.Artist}",
+                        $"▶ {sourceTag}{captured.Title} — {captured.Artist}",
                         "#1E293B",
                         () => _ = host.PlayOnlineTrackAsync(captured)));
                 }

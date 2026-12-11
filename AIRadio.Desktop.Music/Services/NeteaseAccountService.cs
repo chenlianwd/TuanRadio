@@ -1,14 +1,19 @@
 using System;
+using System.Net;
 using System.Net.Http;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using AIRadio.NativeProviders.Contracts;
 using Serilog;
 
 namespace AIRadio.Desktop.Services;
 
 /// <summary>二维码登录会话：轮询键 + 二维码 PNG 位图。</summary>
 public sealed record QrLoginSession(string Key, byte[] QrPng);
+
+/// <summary>纯原生二维码登录会话：轮询键 + 可用于本地生成二维码或外链的登录 URL。</summary>
+public sealed record QrLoginUrlSession(string Key, string LoginUrl);
 
 /// <summary>二维码会话创建失败分类：区分本地代理不可达与上游接口异常，避免 UI 误报。</summary>
 public enum QrSessionCreateFailure
@@ -45,13 +50,51 @@ public enum QrState
 /// </summary>
 public sealed class NeteaseAccountService
 {
-    private readonly HttpClient _httpClient;
+    private readonly HttpClient? _httpClient;
     private readonly string _baseUrl;
+    private readonly INeteaseApiClient? _nativeClient;
 
     public NeteaseAccountService(HttpClient httpClient, string baseUrl = "http://127.0.0.1:37250")
     {
         _httpClient = httpClient;
         _baseUrl = baseUrl.TrimEnd('/');
+    }
+
+    public NeteaseAccountService(INeteaseApiClient nativeClient)
+    {
+        _nativeClient = nativeClient ?? throw new ArgumentNullException(nameof(nativeClient));
+        _baseUrl = string.Empty;
+    }
+
+    public async Task<QrLoginUrlSession?> CreateQrUrlSessionAsync(CancellationToken cancellationToken = default)
+    {
+        if (_nativeClient == null)
+            return null;
+
+        try
+        {
+            var res = await _nativeClient.CreateQrKeyAsync(cancellationToken).ConfigureAwait(false);
+            EnsureSuccessStatusCode(res.StatusCode);
+            using var keyDoc = JsonDocument.Parse(res.BodyJson);
+            if (!keyDoc.RootElement.TryGetProperty("data", out var data) ||
+                !data.TryGetProperty("unikey", out var unikeyEl))
+                return null;
+
+            var key = unikeyEl.GetString();
+            if (string.IsNullOrEmpty(key))
+                return null;
+
+            return new QrLoginUrlSession(key, _nativeClient.BuildQrLoginUrl(key));
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "Netease native QR URL session creation failed");
+            return null;
+        }
     }
 
     public async Task<QrLoginSession?> CreateQrSessionAsync(CancellationToken cancellationToken = default)
@@ -61,9 +104,12 @@ public sealed class NeteaseAccountService
     {
         try
         {
+            if (_nativeClient != null)
+                return new QrSessionCreateResult(null, QrSessionCreateFailure.UpstreamFailed);
+
             // timestamp 破缓存：本地代理对 200 响应按 URL 缓存 2 分钟，
             // 二维码会话类接口必须每次拿新数据
-            var keyJson = await _httpClient.GetStringAsync(
+            var keyJson = await _httpClient!.GetStringAsync(
                 $"{_baseUrl}/login/qr/key?timestamp={ClockStamp()}", cancellationToken);
             using var keyDoc = JsonDocument.Parse(keyJson);
             if (!keyDoc.RootElement.TryGetProperty("data", out var data) ||
@@ -108,10 +154,20 @@ public sealed class NeteaseAccountService
     {
         try
         {
-            // 轮询接口同样要破缓存，否则第一次的"等待扫码"响应会被缓存 2 分钟
-            var json = await _httpClient.GetStringAsync(
-                $"{_baseUrl}/login/qr/check?key={Uri.EscapeDataString(key)}&timestamp={ClockStamp()}",
-                cancellationToken);
+            string json;
+            if (_nativeClient != null)
+            {
+                var res = await _nativeClient.CheckQrStatusAsync(key, cancellationToken).ConfigureAwait(false);
+                EnsureSuccessStatusCode(res.StatusCode);
+                json = res.BodyJson;
+            }
+            else
+            {
+                // 轮询接口同样要破缓存，否则第一次的"等待扫码"响应会被缓存 2 分钟
+                json = await _httpClient!.GetStringAsync(
+                    $"{_baseUrl}/login/qr/check?key={Uri.EscapeDataString(key)}&timestamp={ClockStamp()}",
+                    cancellationToken);
+            }
             using var doc = JsonDocument.Parse(json);
             if (!doc.RootElement.TryGetProperty("code", out var codeEl) ||
                 !codeEl.TryGetInt32(out var code))
@@ -157,12 +213,23 @@ public sealed class NeteaseAccountService
     {
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get,
-                $"{_baseUrl}/login/status?timestamp={ClockStamp()}");
-            request.Headers.TryAddWithoutValidation("Cookie", cookie);
-            using var response = await _httpClient.SendAsync(request, cancellationToken);
-            response.EnsureSuccessStatusCode();
-            using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellationToken));
+            string body;
+            if (_nativeClient != null)
+            {
+                var res = await _nativeClient.GetLoginStatusAsync(cookie, cancellationToken).ConfigureAwait(false);
+                EnsureSuccessStatusCode(res.StatusCode);
+                body = res.BodyJson;
+            }
+            else
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get,
+                    $"{_baseUrl}/login/status?timestamp={ClockStamp()}");
+                request.Headers.TryAddWithoutValidation("Cookie", cookie);
+                using var response = await _httpClient!.SendAsync(request, cancellationToken);
+                response.EnsureSuccessStatusCode();
+                body = await response.Content.ReadAsStringAsync(cancellationToken);
+            }
+            using var doc = JsonDocument.Parse(body);
 
             var root = doc.RootElement;
             if (!root.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object)
@@ -197,6 +264,13 @@ public sealed class NeteaseAccountService
             Log.Debug(ex, "Netease login status check failed");
             return new NeteaseAccountSnapshot(null, 0, false);
         }
+    }
+
+    private static void EnsureSuccessStatusCode(HttpStatusCode statusCode)
+    {
+        var code = (int)statusCode;
+        if (code < 200 || code >= 300)
+            throw new HttpRequestException($"Netease native HTTP status {code}", inner: null, statusCode);
     }
 
     private static long ClockStamp() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();

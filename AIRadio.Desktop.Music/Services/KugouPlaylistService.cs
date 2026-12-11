@@ -7,6 +7,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using AIRadio.Desktop.Models;
+using AIRadio.NativeProviders.Contracts;
 using Serilog;
 
 namespace AIRadio.Desktop.Services;
@@ -55,7 +56,8 @@ public sealed class KugouPlaylistService : IKugouPlaylistService, IKugouPlaylist
     /// <summary>歌单同步整体预算：分页 × 重试退避最坏可放大到数十分钟，必须有全局上限；
     /// 超限以取消形式抛出，调用方（用户取消/应用退出）语义不变。</summary>
     private static readonly TimeSpan SyncTotalBudget = TimeSpan.FromMinutes(3);
-    private readonly HttpClient _httpClient;
+    private readonly HttpClient? _httpClient;
+    private readonly IKugouApiClient? _nativeClient;
     private readonly MusicAccountStore _accounts;
     private readonly string _baseUrl;
 
@@ -69,6 +71,15 @@ public sealed class KugouPlaylistService : IKugouPlaylistService, IKugouPlaylist
         _httpClient = httpClient;
         _accounts = accounts;
         _baseUrl = baseUrl.TrimEnd('/');
+    }
+
+    public KugouPlaylistService(
+        MusicAccountStore accounts,
+        IKugouApiClient nativeClient)
+    {
+        _accounts = accounts ?? throw new ArgumentNullException(nameof(accounts));
+        _nativeClient = nativeClient ?? throw new ArgumentNullException(nameof(nativeClient));
+        _baseUrl = string.Empty;
     }
 
     public async Task<IReadOnlyList<KugouPlaylistInfo>> GetUserPlaylistsAsync(
@@ -85,10 +96,19 @@ public sealed class KugouPlaylistService : IKugouPlaylistService, IKugouPlaylist
 
         for (var page = 1; page <= MaxPages; page++)
         {
-            var root = await GetRootAsync(
-                $"/user/playlist?page={page}&pagesize={PlaylistPageSize}&timestamp={ClockStamp()}",
-                cookie,
-                token);
+            var root = _nativeClient != null
+                ? await GetRootCoreAsync(
+                    "/user/playlist",
+                    async ct =>
+                    {
+                        var res = await _nativeClient.GetUserPlaylistsAsync(page, PlaylistPageSize, cookie, ct).ConfigureAwait(false);
+                        return (res.StatusCode, res.BodyJson);
+                    },
+                    token)
+                : await GetRootAsync(
+                    $"/user/playlist?page={page}&pagesize={PlaylistPageSize}&timestamp={ClockStamp()}",
+                    cookie,
+                    token);
             var items = FindItems(root, "info", "lists", "list", "records");
             fetchedItems += items.Count;
 
@@ -220,19 +240,33 @@ public sealed class KugouPlaylistService : IKugouPlaylistService, IKugouPlaylist
             "Kugou is not signed in. Scan the QR code in Settings first."),
             MusicSourceFailureKind.NotSignedIn);
 
-    private async Task<JsonElement> GetRootAsync(
+    private Task<JsonElement> GetRootAsync(
         string relativeUrl,
         string cookie,
+        CancellationToken cancellationToken)
+        => GetRootCoreAsync(
+            relativeUrl.Split('?', 2)[0],
+            async ct =>
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get, _baseUrl + relativeUrl);
+                request.Headers.TryAddWithoutValidation("Authorization", cookie);
+                using var response = await _httpClient!.SendAsync(request, ct);
+                var body = await response.Content.ReadAsStringAsync(ct);
+                return (response.StatusCode, body);
+            },
+            cancellationToken);
+
+    private async Task<JsonElement> GetRootCoreAsync(
+        string routePath,
+        Func<CancellationToken, Task<(HttpStatusCode StatusCode, string Body)>> sendAsync,
         CancellationToken cancellationToken)
     {
         for (var attempt = 0; ; attempt++)
         {
             try
             {
-                using var request = new HttpRequestMessage(HttpMethod.Get, _baseUrl + relativeUrl);
-                request.Headers.TryAddWithoutValidation("Authorization", cookie);
-                using var response = await _httpClient.SendAsync(request, cancellationToken);
-                var body = await response.Content.ReadAsStringAsync(cancellationToken);
+                var (statusCode, body) = await sendAsync(cancellationToken);
+                var isSuccess = (int)statusCode is >= 200 and < 300;
 
                 JsonElement root;
                 try
@@ -243,24 +277,25 @@ public sealed class KugouPlaylistService : IKugouPlaylistService, IKugouPlaylist
                 catch (JsonException)
                 {
                     // 非 JSON 的 5xx 按瞬时代理故障重试（Node 半启动时常返回 HTML 错误页）。
-                    // catch 块内 EnsureSuccessStatusCode 抛出的新异常不会被同级
-                    // catch (HttpRequestException) 捕获，必须在此显式走重试路径。
-                    if (!response.IsSuccessStatusCode &&
+                    // catch 块内抛出新异常不会被同级 catch (HttpRequestException) 捕获，
+                    // 必须在此显式走重试路径。
+                    if (!isSuccess &&
                         attempt < MaxTransientRetries &&
-                        IsTransientStatus(response.StatusCode))
+                        IsTransientStatus(statusCode))
                     {
                         Log.Debug(
                             "Kugou playlist request retry {Attempt}/{MaxAttempts} for {Path}: non-JSON HTTP {Status}",
                             attempt + 1,
                             MaxTransientRetries,
-                            relativeUrl.Split('?', 2)[0],
-                            (int)response.StatusCode);
+                            routePath,
+                            (int)statusCode);
                         await Task.Delay(GetRetryDelay(attempt), cancellationToken);
                         continue;
                     }
 
                     // 重试耗尽或非瞬时状态：保留原始 HTTP 错误，便于上层诊断
-                    response.EnsureSuccessStatusCode();
+                    if (!isSuccess)
+                        throw new HttpRequestException($"Kugou playlist HTTP {(int)statusCode}", inner: null, statusCode);
                     throw;
                 }
 
@@ -278,21 +313,21 @@ public sealed class KugouPlaylistService : IKugouPlaylistService, IKugouPlaylist
                         errorCode == 20028 ? MusicSourceFailureKind.RiskControl : MusicSourceFailureKind.AuthExpired);
                 }
 
-                if (!response.IsSuccessStatusCode)
+                if (!isSuccess)
                 {
-                    if (attempt < MaxTransientRetries && IsTransientStatus(response.StatusCode))
+                    if (attempt < MaxTransientRetries && IsTransientStatus(statusCode))
                     {
                         Log.Debug(
                             "Kugou playlist request retry {Attempt}/{MaxAttempts} for {Path}: HTTP {Status}",
                             attempt + 1,
                             MaxTransientRetries,
-                            relativeUrl.Split('?', 2)[0],
-                            (int)response.StatusCode);
+                            routePath,
+                            (int)statusCode);
                         await Task.Delay(GetRetryDelay(attempt), cancellationToken);
                         continue;
                     }
 
-                    response.EnsureSuccessStatusCode();
+                    throw new HttpRequestException($"Kugou playlist HTTP {(int)statusCode}", inner: null, statusCode);
                 }
 
                 return root;
@@ -309,7 +344,7 @@ public sealed class KugouPlaylistService : IKugouPlaylistService, IKugouPlaylist
                     "Kugou playlist request retry {Attempt}/{MaxAttempts} for {Path}: {Message}",
                     attempt + 1,
                     MaxTransientRetries,
-                    relativeUrl.Split('?', 2)[0],
+                    routePath,
                     ex.Message);
                 await Task.Delay(GetRetryDelay(attempt), cancellationToken);
             }
@@ -321,11 +356,20 @@ public sealed class KugouPlaylistService : IKugouPlaylistService, IKugouPlaylist
         int page,
         string cookie,
         CancellationToken cancellationToken)
-        => await GetRootAsync(
-            $"/playlist/track/all/new?listid={Uri.EscapeDataString(playlistId)}" +
-            $"&page={page}&pagesize={TrackPageSize}&timestamp={ClockStamp()}",
-            cookie,
-            cancellationToken);
+        => _nativeClient != null
+            ? await GetRootCoreAsync(
+                "/playlist/track/all/new",
+                async ct =>
+                {
+                    var res = await _nativeClient.GetPlaylistTracksAsync(playlistId, page, TrackPageSize, cookie, ct).ConfigureAwait(false);
+                    return (res.StatusCode, res.BodyJson);
+                },
+                cancellationToken)
+            : await GetRootAsync(
+                $"/playlist/track/all/new?listid={Uri.EscapeDataString(playlistId)}" +
+                $"&page={page}&pagesize={TrackPageSize}&timestamp={ClockStamp()}",
+                cookie,
+                cancellationToken);
 
     private async Task<IReadOnlyList<(int Page, JsonElement Root)>> FetchTrackPagesAsync(
         string playlistId,

@@ -1,0 +1,660 @@
+{
+  "baseline": {
+    "package": "KuGouMusicApi",
+    "version": "1.6.2",
+    "commit": "bcf4b8af1c4c514b8c15fc1233b03d5b4377aab5",
+    "generatedBy": "tools/generate-golden-vectors.js"
+  },
+  "deterministicContext": {
+    "fixedNowMs": 1765400000123,
+    "fixedNowSec": 1765400000,
+    "guid": "0123456789abcdef0123456789abcdef",
+    "mid": "176905054734845483393488264506404844848",
+    "dev": "ABCDEF1234",
+    "mac": "02:00:00:00:00:00",
+    "webgl": "1234567890123456789",
+    "token": "SYNTHETIC_KG_TOKEN_001",
+    "userid": "1000001",
+    "dfid": "SYNTHDFID000000000000001",
+    "auth": "SYNTHETIC_KG_AUTH_001",
+    "hash": "AABBCCDDEEFF00112233445566778899"
+  },
+  "cryptoByMode": {
+    "standard": {
+      "appid": 1005,
+      "clientver": 20489,
+      "mid": "176905054734845483393488264506404844848",
+      "signatureAndroidNoBody": "23f85e206b9c7d90098314ef58bc8151",
+      "signatureAndroidWithBody": "77d23ccf2a73ad656acb6f3197e7722c",
+      "signatureWeb": "859017ac07ca539d275349fdf326e178",
+      "signatureRegister": "b7c28cc03b781594be4aa09038c6bfda",
+      "signKey": "8bc6af0dc3a5eeef4698d064cdb25d62",
+      "signParamsKey": "0ccf0fa3bc0f360e9cc158bcc2eee89d",
+      "sigParams": {
+        "appid": 1005,
+        "clienttime": 1765400000,
+        "clientver": 20489,
+        "dfid": "SYNTHDFID000000000000001",
+        "keyword": "夜曲 周杰伦",
+        "mid": "176905054734845483393488264506404844848",
+        "page": 1,
+        "pagesize": 20,
+        "platform": "AndroidFilter",
+        "token": "SYNTHETIC_KG_TOKEN_001",
+        "userid": "1000001",
+        "uuid": "-"
+      },
+      "sigBody": "{\"listid\":\"42\",\"page\":1,\"pagesize\":30}",
+      "webParams": {
+        "appid": 1001,
+        "plat": 4,
+        "qrcode_txt": "https://h5.kugou.com/apps/loginQRCode/html/index.html?appid=1005&",
+        "srcappid": 2919,
+        "type": 1,
+        "dfid": "-",
+        "mid": "176905054734845483393488264506404844848",
+        "uuid": "-",
+        "clientver": 20489,
+        "clienttime": 1765400000
+      },
+      "registerSigParams": {
+        "mid": "176905054734845483393488264506404844848",
+        "userid": "1000001",
+        "clienttime": 1765400000,
+        "platid": 1
+      },
+      "aesFixed": {
+        "plainJson": "{\"clienttime\":1765400000,\"token\":\"SYNTHETIC_KG_TOKEN_001\"}",
+        "key": "90b8382a1bb4ccdcf063102053fd75b8",
+        "iv": "f063102053fd75b8",
+        "cipherHex": "cf1ffdcaf302f47f92991dacab717818c49409c04b9fb9f3745dd00a20215a84ebc4a7c87e69e4f15984cb84546e4cfc94a2a4c0cd418a71694187490985ff7e"
+      },
+      "aesDerived": {
+        "plainJson": "{\"token\":\"SYNTHETIC_KG_TOKEN_001\",\"userid\":\"1000001\"}",
+        "tempKey": "abcd1234efgh5678",
+        "cipherHex": "b65756a1d5dec01d074474f00b392b6e99f2a89fbc9f437708d13efbc50f85cd97994cdd6eaf5c39fea1b2d4f720c322232f252e8bba5e26703c718a16aca7a5"
+      },
+      "rsaRaw": {
+        "plainJson": "{\"clienttime_ms\":1765400000123,\"key\":\"abcd1234efgh5678\"}",
+        "cipherHex": "1928443ae5b44eab063281232d5980dd51401f9fbc3cd2268b9e064e65e1fac65fd549ed51ce6c70e2b903b9e43ddb90b5c995af4f67bfbf4d22a281e1875c95b6ef3e5be901ec268f8b7a494654749c3eb103c4094fab3788048c9e596bd5ec56971f03aa7f7d4519b7ba570d31c066ad39946d2dfef8771ed4c02acf232d0d"
+      },
+      "playlistAes": {
+        "plainJson": "{\"brand\":\"Redmi\",\"device\":\"marble\",\"uuid\":\"0123456789abcdef0123456789abcdef\"}",
+        "key": "370dgk",
+        "cipherBase64": "jTQHhKa4t6ZGKX0SkPc+DVhGFo1KUnGBQ/3lTZG5qyJLMZngcoJmjyEmCufqxCJLBVc0PjjVJZncXwcFpXdaDrc7TXLRflVIZO/KH2CaFBQ="
+      }
+    },
+    "lite": {
+      "appid": 3116,
+      "clientver": 11440,
+      "mid": "176905054734845483393488264506404844848",
+      "signatureAndroidNoBody": "377703621d4c90e09ece9c54a832418a",
+      "signatureAndroidWithBody": "e240bb5c26c7ebcd8fa2fd9037b7ec1e",
+      "signatureWeb": "c25f465944122e843c6137c3e3694857",
+      "signatureRegister": "b7c28cc03b781594be4aa09038c6bfda",
+      "signKey": "6a2b3c0212fd62900b05733cc6b0f600",
+      "signParamsKey": "d5d51c2fe5591d69767b4f4b15a95c33",
+      "sigParams": {
+        "appid": 3116,
+        "clienttime": 1765400000,
+        "clientver": 11440,
+        "dfid": "SYNTHDFID000000000000001",
+        "keyword": "夜曲 周杰伦",
+        "mid": "176905054734845483393488264506404844848",
+        "page": 1,
+        "pagesize": 20,
+        "platform": "AndroidFilter",
+        "token": "SYNTHETIC_KG_TOKEN_001",
+        "userid": "1000001",
+        "uuid": "-"
+      },
+      "sigBody": "{\"listid\":\"42\",\"page\":1,\"pagesize\":30}",
+      "webParams": {
+        "appid": 1001,
+        "plat": 4,
+        "qrcode_txt": "https://h5.kugou.com/apps/loginQRCode/html/index.html?appid=3116&",
+        "srcappid": 2919,
+        "type": 1,
+        "dfid": "-",
+        "mid": "176905054734845483393488264506404844848",
+        "uuid": "-",
+        "clientver": 11440,
+        "clienttime": 1765400000
+      },
+      "registerSigParams": {
+        "mid": "176905054734845483393488264506404844848",
+        "userid": "1000001",
+        "clienttime": 1765400000,
+        "platid": 1
+      },
+      "aesFixed": {
+        "plainJson": "{\"clienttime\":1765400000,\"token\":\"SYNTHETIC_KG_TOKEN_001\"}",
+        "key": "90b8382a1bb4ccdcf063102053fd75b8",
+        "iv": "f063102053fd75b8",
+        "cipherHex": "cf1ffdcaf302f47f92991dacab717818c49409c04b9fb9f3745dd00a20215a84ebc4a7c87e69e4f15984cb84546e4cfc94a2a4c0cd418a71694187490985ff7e"
+      },
+      "aesDerived": {
+        "plainJson": "{\"token\":\"SYNTHETIC_KG_TOKEN_001\",\"userid\":\"1000001\"}",
+        "tempKey": "abcd1234efgh5678",
+        "cipherHex": "b65756a1d5dec01d074474f00b392b6e99f2a89fbc9f437708d13efbc50f85cd97994cdd6eaf5c39fea1b2d4f720c322232f252e8bba5e26703c718a16aca7a5"
+      },
+      "rsaRaw": {
+        "plainJson": "{\"clienttime_ms\":1765400000123,\"key\":\"abcd1234efgh5678\"}",
+        "cipherHex": "3ea9a7c16e3e59ac941102cb5da9734ac3efec5a2852f9bbe89491668e9acf1eb21d9ac6c23014f027abf5df3e3b93d7af6e1453e353710bbed6ad8e9216c9fe21ddb0dbfe23a244e908658a037ed5a202062a6077dc86b7bbda46d4b9824e0f9a1aa88574161c9924c78eb5850f0c037b73daeed88eb4743230c147a83b6818"
+      },
+      "playlistAes": {
+        "plainJson": "{\"brand\":\"Redmi\",\"device\":\"marble\",\"uuid\":\"0123456789abcdef0123456789abcdef\"}",
+        "key": "370dgk",
+        "cipherBase64": "jTQHhKa4t6ZGKX0SkPc+DVhGFo1KUnGBQ/3lTZG5qyJLMZngcoJmjyEmCufqxCJLBVc0PjjVJZncXwcFpXdaDrc7TXLRflVIZO/KH2CaFBQ="
+      }
+    }
+  },
+  "requests": {
+    "search": {
+      "input": {
+        "keywords": "夜曲 周杰伦",
+        "page": 1,
+        "pagesize": 20
+      },
+      "expected": {
+        "method": "GET",
+        "baseURL": "https://gateway.kugou.com",
+        "url": "/v3/search/song",
+        "params": {
+          "dfid": "SYNTHDFID000000000000001",
+          "mid": "176905054734845483393488264506404844848",
+          "uuid": "-",
+          "appid": 1005,
+          "clientver": 20489,
+          "clienttime": 1765400000,
+          "token": "SYNTHETIC_KG_TOKEN_001",
+          "userid": "1000001",
+          "albumhide": 0,
+          "iscorrection": 1,
+          "keyword": "夜曲 周杰伦",
+          "nocollect": 0,
+          "page": 1,
+          "pagesize": 20,
+          "platform": "AndroidFilter",
+          "signature": "ea71ecab2fc546bf61d425d2875727b7"
+        },
+        "headers": {
+          "User-Agent": "Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi",
+          "x-router": "complexsearch.kugou.com",
+          "dfid": "SYNTHDFID000000000000001",
+          "clienttime": "1765400000",
+          "mid": "176905054734845483393488264506404844848",
+          "kg-rc": "1",
+          "kg-thash": "5d816a0",
+          "kg-rec": "1",
+          "kg-rf": "B9EDA08A64250DEFFBCADDEE00F8F25F"
+        },
+        "data": ""
+      }
+    },
+    "songUrl": {
+      "input": {
+        "hash": "AABBCCDDEEFF00112233445566778899",
+        "quality": "128",
+        "album_id": 12345,
+        "album_audio_id": 67890
+      },
+      "expected": {
+        "method": "GET",
+        "baseURL": "https://gateway.kugou.com",
+        "url": "/v5/url",
+        "params": {
+          "dfid": "SYNTHDFID000000000000001",
+          "mid": "176905054734845483393488264506404844848",
+          "uuid": "-",
+          "appid": 1005,
+          "clientver": 11430,
+          "clienttime": 1765400000,
+          "token": "SYNTHETIC_KG_TOKEN_001",
+          "userid": "1000001",
+          "album_id": 12345,
+          "area_code": 1,
+          "hash": "aabbccddeeff00112233445566778899",
+          "ssa_flag": "is_fromtrack",
+          "version": 11430,
+          "page_id": 151369488,
+          "quality": "128",
+          "album_audio_id": 67890,
+          "behavior": "play",
+          "pid": 2,
+          "cmd": 26,
+          "pidversion": 3001,
+          "IsFreePart": 0,
+          "ppage_id": "463467626,350369493,788954147",
+          "cdnBackup": 1,
+          "module": "",
+          "key": "8bc6af0dc3a5eeef4698d064cdb25d62",
+          "signature": "dd59111ce59599a02f280f0d9a3f19ac"
+        },
+        "headers": {
+          "User-Agent": "Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi",
+          "x-router": "trackercdn.kugou.com",
+          "dfid": "SYNTHDFID000000000000001",
+          "clienttime": "1765400000",
+          "mid": "176905054734845483393488264506404844848",
+          "kg-rc": "1",
+          "kg-thash": "5d816a0",
+          "kg-rec": "1",
+          "kg-rf": "B9EDA08A64250DEFFBCADDEE00F8F25F"
+        },
+        "data": ""
+      }
+    },
+    "songAuth": {
+      "input": {
+        "hash": "AABBCCDDEEFF00112233445566778899",
+        "album_audio_id": 67890,
+        "auth": "SYNTHETIC_KG_AUTH_001"
+      },
+      "expected": {
+        "method": "GET",
+        "baseURL": "http://trackercdngz.kugou.com/",
+        "url": "/v1/authorization",
+        "params": {
+          "dfid": "SYNTHDFID000000000000001",
+          "mid": "176905054734845483393488264506404844848",
+          "uuid": "-",
+          "appid": 1005,
+          "clientver": 11561,
+          "clienttime": 1765400000,
+          "token": "SYNTHETIC_KG_TOKEN_001",
+          "userid": "1000001",
+          "authorization": "SYNTHETIC_KG_AUTH_001",
+          "module_id": 51,
+          "album_audio_id": 67890,
+          "hash": "aabbccddeeff00112233445566778899",
+          "signature": "ebc536b0b1bb8a358c85f023f574b451"
+        },
+        "headers": {
+          "User-Agent": "Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi",
+          "dfid": "SYNTHDFID000000000000001",
+          "clienttime": "1765400000",
+          "mid": "176905054734845483393488264506404844848",
+          "kg-rc": "1",
+          "kg-thash": "5d816a0",
+          "kg-rec": "1",
+          "kg-rf": "B9EDA08A64250DEFFBCADDEE00F8F25F"
+        },
+        "data": ""
+      }
+    },
+    "songUrlAuth": {
+      "input": {
+        "hash": "AABBCCDDEEFF00112233445566778899",
+        "quality": "128",
+        "album_id": 12345,
+        "album_audio_id": 67890,
+        "trackAuth": "SYNTHETIC_TRACK_AUTH_999",
+        "openTime": 1765400001
+      },
+      "expected": {
+        "method": "GET",
+        "baseURL": "https://gateway.kugou.com",
+        "url": "/tracker/v5/url",
+        "params": {
+          "dfid": "SYNTHDFID000000000000001",
+          "mid": "176905054734845483393488264506404844848",
+          "uuid": "-",
+          "appid": 1005,
+          "clientver": 11561,
+          "clienttime": 1765400000,
+          "token": "SYNTHETIC_KG_TOKEN_001",
+          "userid": "1000001",
+          "album_id": 12345,
+          "area_code": 1,
+          "module": "",
+          "hash": "aabbccddeeff00112233445566778899",
+          "need_m": 0,
+          "ssa_flag": "is_fromtrack",
+          "version": 11430,
+          "open_time": 1765400001,
+          "ptype": 0,
+          "need_ogg": 1,
+          "page_id": 151369488,
+          "auth": "SYNTHETIC_TRACK_AUTH_999",
+          "mtype": 0,
+          "quality": "128",
+          "album_audio_id": 67890,
+          "behavior": "play",
+          "pid": 2,
+          "module_id": 51,
+          "cmd": 26,
+          "ppage_id": "463467626,350369493,788954147",
+          "pidversion": 3001,
+          "cdnBackup": 1,
+          "key": "8bc6af0dc3a5eeef4698d064cdb25d62",
+          "signature": "9e9f9dea08863ab78964f63d197b61de"
+        },
+        "headers": {
+          "User-Agent": "Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi",
+          "dfid": "SYNTHDFID000000000000001",
+          "clienttime": "1765400000",
+          "mid": "176905054734845483393488264506404844848",
+          "kg-rc": "1",
+          "kg-thash": "5d816a0",
+          "kg-rec": "1",
+          "kg-rf": "B9EDA08A64250DEFFBCADDEE00F8F25F"
+        },
+        "data": ""
+      }
+    },
+    "playlistTracks": {
+      "input": {
+        "listid": "987654",
+        "page": 2,
+        "pagesize": 30
+      },
+      "expected": {
+        "method": "POST",
+        "baseURL": "https://gateway.kugou.com",
+        "url": "/v4/get_list_all_file",
+        "params": {
+          "dfid": "SYNTHDFID000000000000001",
+          "mid": "176905054734845483393488264506404844848",
+          "uuid": "-",
+          "appid": 1005,
+          "clientver": 20489,
+          "clienttime": 1765400000,
+          "token": "SYNTHETIC_KG_TOKEN_001",
+          "userid": "1000001",
+          "signature": "58381a34800bd1e0c1af0655c8939ad4"
+        },
+        "headers": {
+          "User-Agent": "Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi",
+          "x-router": "cloudlist.service.kugou.com",
+          "dfid": "SYNTHDFID000000000000001",
+          "clienttime": "1765400000",
+          "mid": "176905054734845483393488264506404844848",
+          "kg-rc": "1",
+          "kg-thash": "5d816a0",
+          "kg-rec": "1",
+          "kg-rf": "B9EDA08A64250DEFFBCADDEE00F8F25F"
+        },
+        "data": "{\"listid\":\"987654\",\"userid\":\"1000001\",\"area_code\":1,\"show_relate_goods\":0,\"pagesize\":30,\"allplatform\":1,\"show_cover\":1,\"type\":0,\"token\":\"SYNTHETIC_KG_TOKEN_001\",\"page\":2}"
+      }
+    },
+    "userPlaylist": {
+      "input": {
+        "page": 1,
+        "pagesize": 30
+      },
+      "expected": {
+        "method": "POST",
+        "baseURL": "https://gateway.kugou.com",
+        "url": "/v7/get_all_list",
+        "params": {
+          "dfid": "SYNTHDFID000000000000001",
+          "mid": "176905054734845483393488264506404844848",
+          "uuid": "-",
+          "appid": 1005,
+          "clientver": 20489,
+          "clienttime": 1765400000,
+          "token": "SYNTHETIC_KG_TOKEN_001",
+          "userid": 1000001,
+          "plat": 1,
+          "signature": "80d1e21b78544fdfd0348e5e581f4a4f"
+        },
+        "headers": {
+          "User-Agent": "Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi",
+          "x-router": "cloudlist.service.kugou.com",
+          "dfid": "SYNTHDFID000000000000001",
+          "clienttime": "1765400000",
+          "mid": "176905054734845483393488264506404844848",
+          "kg-rc": "1",
+          "kg-thash": "5d816a0",
+          "kg-rec": "1",
+          "kg-rf": "B9EDA08A64250DEFFBCADDEE00F8F25F"
+        },
+        "data": "{\"userid\":\"1000001\",\"token\":\"SYNTHETIC_KG_TOKEN_001\",\"total_ver\":979,\"type\":2,\"page\":1,\"pagesize\":30}"
+      }
+    },
+    "loginQrKey": {
+      "input": {},
+      "expected": {
+        "method": "GET",
+        "baseURL": "https://login-user.kugou.com",
+        "url": "/v2/qrcode",
+        "params": {
+          "dfid": "-",
+          "mid": "176905054734845483393488264506404844848",
+          "uuid": "-",
+          "appid": 1001,
+          "clientver": 20489,
+          "clienttime": 1765400000,
+          "type": 1,
+          "plat": 4,
+          "qrcode_txt": "https://h5.kugou.com/apps/loginQRCode/html/index.html?appid=1005&",
+          "srcappid": 2919,
+          "signature": "859017ac07ca539d275349fdf326e178"
+        },
+        "headers": {
+          "User-Agent": "Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi",
+          "dfid": "-",
+          "clienttime": "1765400000",
+          "mid": "176905054734845483393488264506404844848",
+          "kg-rc": "1",
+          "kg-thash": "5d816a0",
+          "kg-rec": "1",
+          "kg-rf": "B9EDA08A64250DEFFBCADDEE00F8F25F"
+        },
+        "data": ""
+      }
+    },
+    "loginQrCheck": {
+      "input": {
+        "key": "synthetic-kg-qrcode-001"
+      },
+      "expected": {
+        "method": "GET",
+        "baseURL": "https://login-user.kugou.com",
+        "url": "/v2/get_userinfo_qrcode",
+        "params": {
+          "dfid": "-",
+          "mid": "176905054734845483393488264506404844848",
+          "uuid": "-",
+          "appid": 1005,
+          "clientver": 20489,
+          "clienttime": 1765400000,
+          "plat": 4,
+          "srcappid": 2919,
+          "qrcode": "synthetic-kg-qrcode-001",
+          "dev": "ABCDEF1234",
+          "signature": "e46bd35eab0a5619afac546372460cdd"
+        },
+        "headers": {
+          "User-Agent": "Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi",
+          "dfid": "-",
+          "clienttime": "1765400000",
+          "mid": "176905054734845483393488264506404844848",
+          "kg-rc": "1",
+          "kg-thash": "5d816a0",
+          "kg-rec": "1",
+          "kg-rf": "B9EDA08A64250DEFFBCADDEE00F8F25F"
+        },
+        "data": ""
+      }
+    },
+    "loginToken": {
+      "input": {
+        "tempKey": "35780bdegiklnprs"
+      },
+      "expected": {
+        "method": "POST",
+        "baseURL": "http://login.user.kugou.com",
+        "url": "/v5/login_by_token",
+        "params": {
+          "dfid": "SYNTHDFID000000000000001",
+          "mid": "176905054734845483393488264506404844848",
+          "uuid": "-",
+          "appid": 1005,
+          "clientver": 20489,
+          "clienttime": 1765400000,
+          "token": "SYNTHETIC_KG_TOKEN_001",
+          "userid": "1000001",
+          "signature": "ea99d1a6fc374ba463f24bf9555091b8"
+        },
+        "headers": {
+          "User-Agent": "Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi",
+          "dfid": "SYNTHDFID000000000000001",
+          "clienttime": "1765400000",
+          "mid": "176905054734845483393488264506404844848",
+          "kg-rc": "1",
+          "kg-thash": "5d816a0",
+          "kg-rec": "1",
+          "kg-rf": "B9EDA08A64250DEFFBCADDEE00F8F25F"
+        },
+        "data": "{\"dfid\":\"SYNTHDFID000000000000001\",\"p3\":\"cf1ffdcaf302f47f92991dacab717818c49409c04b9fb9f3745dd00a20215a84ebc4a7c87e69e4f15984cb84546e4cfc94a2a4c0cd418a71694187490985ff7e\",\"plat\":1,\"t1\":0,\"t2\":0,\"t3\":\"MCwwLDAsMCwwLDAsMCwwLDA=\",\"pk\":\"0e29e82b5a0af18a4af4e3995e772baee7ae5605f732d20452ede9e48edb267058c58d163f75c0d53d02ae56b58f07b4e31fac2c2f9c17fb9216739d582648a1564ffb7a88ac612f4da5ab4da3f302d73685a5622dcd509fe1216b403e89174f66ceab793cfaf24f99ab4f7b0b5cb5429e2f2679df622ca5465db896385dc367\",\"params\":\"34752a80638402a7c7a157680f22a6fd\",\"userid\":\"1000001\",\"clienttime_ms\":1765400000123}"
+      },
+      "sampleEncryptedSecuParams": "2342f641077fc86ed8dbf7f7c0e64f436489599ceae67a6878b3e7b0c6b2391c95f3457eca201a5b05c3d9a78ec9ca4d87af6b11f5ddc342cc03c2efc8d7742d",
+      "expectedMergedData": {
+        "userid": 1000001,
+        "vip_type": 6,
+        "vip_token": "SYNTHETIC_VIP_TOKEN",
+        "secu_params": "2342f641077fc86ed8dbf7f7c0e64f436489599ceae67a6878b3e7b0c6b2391c95f3457eca201a5b05c3d9a78ec9ca4d87af6b11f5ddc342cc03c2efc8d7742d",
+        "token": "SYNTHETIC_REFRESHED_TOKEN",
+        "t1": "SYNTHETIC_T1_VAL"
+      }
+    },
+    "registerDev": {
+      "input": {
+        "playlistAesKey": "35780b"
+      },
+      "expected": {
+        "method": "POST",
+        "baseURL": "https://userservice.kugou.com",
+        "url": "/risk/v2/r_register_dev",
+        "params": {
+          "dfid": "SYNTHDFID000000000000001",
+          "mid": "176905054734845483393488264506404844848",
+          "uuid": "-",
+          "appid": 1005,
+          "clientver": 20489,
+          "clienttime": 1765400000,
+          "token": "SYNTHETIC_KG_TOKEN_001",
+          "userid": "1000001",
+          "part": 1,
+          "platid": 1,
+          "p": "03395c76a00a30ff1a6e057d8d40384548d3f22f61281feba956d136322bb54a5c5a15ee351b59df7778196e287c3eaa122952c0bf05aea5e7f9ee9b183145b9472a17bfd5ac178aaa57b02fc4ac49ffa24615480a03a706965cb5d14971952a5fa73cfcf510e99c2003f73b7f79468b4b0f6181459710468918bcb8bf749973",
+          "signature": "4b4cf3196fbd318bb27421d7dd7ce1a7"
+        },
+        "headers": {
+          "User-Agent": "Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi",
+          "dfid": "SYNTHDFID000000000000001",
+          "clienttime": "1765400000",
+          "mid": "176905054734845483393488264506404844848",
+          "kg-rc": "1",
+          "kg-thash": "5d816a0",
+          "kg-rec": "1",
+          "kg-rf": "B9EDA08A64250DEFFBCADDEE00F8F25F"
+        },
+        "data": "sq3NkSc2S2uQpoJ93ERClC4L9Jwf4n5qqrXgFc9B1dESVBBJYDqX0CLceYkNxwH6k0IDl/qOlbcsd1CNnD85s/2OW3Cwrei6SDjdVGzqCulCfyxrHpgU9bqtqyDztydKAUagudzJMAnu2G0PqDF73624qDTkhhingxWJDBb7udouCeVuUhpgOoJM/U/1AkgvJsL9S4Uz2EI5zQwrbcEb0FC6FWFi4I7JGyLRTsiXouL3xOcE1BwwTKO9MKANz2BAtrOfJYs3WUsrNOTZRaYrDaUyL5aAEXcQaXIJscMTYWalG2j9hkpz/sPsANmqMSc62W7zLUKQoZq8RT79CvJUjYkFpW09tNoZwgFxKdrMPrhMKnezmNv7KiUZgPIjoICyu9YOq9qtMgUf4Vb21Zpt9B9TeMYLsxMLiK3wFCMbJlKr1e+H2sUBMsPhOJdBhrOdV6bonJTbCcOZKC+S94QjzJ7FAqJY09LXPUAiprbPqaIxbenfaUxLeRT8HK5RdCSfAkjCwaRqQfVzz1V4THD5NH5nMbSokneQmLlLYoqzRN1bSaWddxLX1yIRPXFJDqQfgPo+DTvVngSh8zxlkubB27DL30AvEbWWICUjrRDrCJa3qSd6Y01pVZROpSegWvieVI6XEeOvw0vVHU2dVNL8dvtSKtkcX8SQQZ6A0s2H7ByCDnzaVhdKs8qg5wB0ndY92bAcdFyF5BvZPnsa4xMXDZeffBF80sALc1hK34EJNqaKuK/Pe4GlpP0aQB0Ev0SwzvCvZHqVkDmc15qIfheAZVNjEuY6AMP33I+ERFDNJlFMdl8hhAbaw0W86bR28PogBZ5fJN3ZlHWmkWyWIAY+fQIcG63PV+E+EtjSbegV77IOHAmJuSnDJxz1hjiM8xbg"
+      },
+      "sampleEncryptedResponseBase64": "ERaRzOnwvXWkRFQZrHr4sgS+4I44T5toVjDbs+m2JdQGZDeg1EpFaRFaREV/gHnlMmJvDcmOXKzkxXEsz3QRVw==",
+      "expectedDecryptedResponse": {
+        "status": 1,
+        "data": {
+          "dfid": "SYNTHETIC_NEW_DFID_888"
+        }
+      }
+    },
+    "userDetail": {
+      "input": {},
+      "expected": {
+        "method": "POST",
+        "baseURL": "https://gateway.kugou.com",
+        "url": "/v3/get_my_info",
+        "params": {
+          "dfid": "SYNTHDFID000000000000001",
+          "mid": "176905054734845483393488264506404844848",
+          "uuid": "-",
+          "appid": 1005,
+          "clientver": 20489,
+          "clienttime": 1765400000,
+          "token": "SYNTHETIC_KG_TOKEN_001",
+          "userid": "1000001",
+          "plat": 1,
+          "signature": "58086db39f02f572988c0680f10d28c8"
+        },
+        "headers": {
+          "User-Agent": "Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi",
+          "x-router": "usercenter.kugou.com",
+          "dfid": "SYNTHDFID000000000000001",
+          "clienttime": "1765400000",
+          "mid": "176905054734845483393488264506404844848",
+          "kg-rc": "1",
+          "kg-thash": "5d816a0",
+          "kg-rec": "1",
+          "kg-rf": "B9EDA08A64250DEFFBCADDEE00F8F25F"
+        },
+        "data": "{\"visit_time\":1765400000,\"usertype\":1,\"p\":\"5BC1E7A8681B00B928D804A467382972ABC6A1E2B68D6ED641D6837B8EA8BFA76E6D6F9F97213225630EAC96FCB515440EAFCAFC972F41D9072C1A4C87908C8BFF3178135D5853F2AC17ECE89B7187D8EC6388F8FDDE69FBC8EB53F1B9DE3DE758036DAACBC8AC7F4AB4C9ACD2D3233CB0EE6124B7C3A3DCDF611BC7A8FA4DB2\",\"userid\":1000001}"
+      }
+    },
+    "userVipDetail": {
+      "input": {},
+      "expected": {
+        "method": "GET",
+        "baseURL": "https://kugouvip.kugou.com",
+        "url": "/v1/get_union_vip",
+        "params": {
+          "dfid": "SYNTHDFID000000000000001",
+          "mid": "176905054734845483393488264506404844848",
+          "uuid": "-",
+          "appid": 1005,
+          "clientver": 20489,
+          "clienttime": 1765400000,
+          "token": "SYNTHETIC_KG_TOKEN_001",
+          "userid": "1000001",
+          "busi_type": "concept",
+          "signature": "ef9f2203563cee570e0027df0a8cde65"
+        },
+        "headers": {
+          "User-Agent": "Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi",
+          "dfid": "SYNTHDFID000000000000001",
+          "clienttime": "1765400000",
+          "mid": "176905054734845483393488264506404844848",
+          "kg-rc": "1",
+          "kg-thash": "5d816a0",
+          "kg-rec": "1",
+          "kg-rf": "B9EDA08A64250DEFFBCADDEE00F8F25F"
+        },
+        "data": ""
+      }
+    },
+    "userVerify": {
+      "input": {},
+      "expected": {
+        "method": "GET",
+        "baseURL": "http://trackercdngz.kugou.com",
+        "url": "/v1/user_verify",
+        "params": {
+          "dfid": "SYNTHDFID000000000000001",
+          "mid": "176905054734845483393488264506404844848",
+          "uuid": "-",
+          "appid": 1005,
+          "clientver": 20489,
+          "clienttime": 1765400000,
+          "token": "SYNTHETIC_KG_TOKEN_001",
+          "userid": "1000001",
+          "module_id": 51,
+          "signature": "e512af65631c5f373ba06bc712347012"
+        },
+        "headers": {
+          "User-Agent": "Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi",
+          "dfid": "SYNTHDFID000000000000001",
+          "clienttime": "1765400000",
+          "mid": "176905054734845483393488264506404844848",
+          "kg-rc": "1",
+          "kg-thash": "5d816a0",
+          "kg-rec": "1",
+          "kg-rf": "B9EDA08A64250DEFFBCADDEE00F8F25F"
+        },
+        "data": ""
+      }
+    }
+  }
+}

@@ -1,10 +1,13 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using AIRadio.NativeProviders.Common;
+using AIRadio.NativeProviders.Contracts;
 using Serilog;
 
 namespace AIRadio.Desktop.Services;
@@ -23,7 +26,9 @@ public class KugouMusicService : IMusicSearchService
     private static readonly TimeSpan CredentialRefreshFailureCooldown = TimeSpan.FromMinutes(10);
     private readonly SemaphoreSlim _credentialGate = new(1, 1);
     private long _credentialRefreshNotBeforeMs;
-    private readonly HttpClient _httpClient;
+    private readonly HttpClient? _httpClient;
+    private readonly IKugouApiClient? _nativeClient;
+    private readonly StreamTransportPolicy? _streamPolicy;
     private readonly MusicAccountStore? _accounts;
     private readonly KugouAccountService _accountService;
     private readonly KugouVerificationService? _verification;
@@ -37,6 +42,21 @@ public class KugouMusicService : IMusicSearchService
         _accounts = accounts;
         _verification = verification;
         _accountService = new KugouAccountService(httpClient, ProxyBase);
+        if (_accounts != null)
+            _accounts.KugouCredentialChanged += OnKugouCredentialChanged;
+    }
+
+    public KugouMusicService(
+        IKugouApiClient nativeClient,
+        MusicAccountStore? accounts = null,
+        KugouVerificationService? verification = null,
+        StreamTransportPolicy? streamPolicy = null)
+    {
+        _nativeClient = nativeClient ?? throw new ArgumentNullException(nameof(nativeClient));
+        _accounts = accounts;
+        _verification = verification;
+        _streamPolicy = streamPolicy;
+        _accountService = new KugouAccountService(_nativeClient);
         if (_accounts != null)
             _accounts.KugouCredentialChanged += OnKugouCredentialChanged;
     }
@@ -68,17 +88,31 @@ public class KugouMusicService : IMusicSearchService
         try
         {
             cookie = await EnsureCredentialAsync(cookie, cancellationToken);
-            var url = $"{ProxyBase}/search?keywords={Uri.EscapeDataString(keyword)}&pagesize={limit}";
-            using var response = await SendWithTransientRetryAsync(
-                () => BuildRequest(url, cookie), cancellationToken);
-            var body = await response.Content.ReadAsStringAsync(cancellationToken);
+            HttpStatusCode httpStatusCode;
+            string body;
+            if (_nativeClient != null)
+            {
+                var nativeRes = await SendNativeWithTransientRetryAsync(
+                    () => _nativeClient.SearchAsync(keyword, page: 1, pageSize: limit, cookie: cookie, cancellationToken: cancellationToken),
+                    cancellationToken);
+                httpStatusCode = nativeRes.StatusCode;
+                body = nativeRes.BodyJson;
+            }
+            else
+            {
+                var url = $"{ProxyBase}/search?keywords={Uri.EscapeDataString(keyword)}&pagesize={limit}";
+                using var response = await SendWithTransientRetryAsync(
+                    () => BuildRequest(url, cookie), cancellationToken);
+                httpStatusCode = response.StatusCode;
+                body = await response.Content.ReadAsStringAsync(cancellationToken);
+            }
             using var doc = JsonDocument.Parse(body);
             var root = doc.RootElement;
             var status = TryGetInt32(root, "status") ?? -1;
 
             // HTTP 失败属于传输故障，即使响应体碰巧带有业务字段，也必须交给聚合层熔断。
-            if (!response.IsSuccessStatusCode)
-                response.EnsureSuccessStatusCode();
+            if (!IsSuccessStatusCode(httpStatusCode))
+                EnsureSuccessStatusCode(httpStatusCode);
 
             if (status != 1)
             {
@@ -208,14 +242,40 @@ public class KugouMusicService : IMusicSearchService
 
             if (attemptAuth)
             {
-                var authUrl = BuildPlayUrl(hash, providerMetadata, useAuth: true);
-                var playUrl = await TryGetPlayUrlAsync(authUrl, cookie, hash, "auth", cancellationToken);
+                string? playUrl;
+                if (_nativeClient != null)
+                {
+                    var albumId = ParsePositiveInt64(GetMetadata(providerMetadata, "album_id"));
+                    var albumAudioId = ParsePositiveInt64(GetMetadata(providerMetadata, "album_audio_id"));
+                    playUrl = await TryGetPlayUrlNativeAsync(
+                        () => _nativeClient.GetSongUrlAuthMergeAsync(hash, "128", albumId, albumAudioId, cookie, cancellationToken),
+                        hash,
+                        "auth",
+                        cancellationToken);
+                }
+                else
+                {
+                    var authUrl = BuildPlayUrl(hash, providerMetadata, useAuth: true);
+                    playUrl = await TryGetPlayUrlAsync(authUrl, cookie, hash, "auth", cancellationToken);
+                }
+
                 if (!string.IsNullOrWhiteSpace(playUrl))
                     return playUrl;
             }
 
             if (attemptLegacy)
             {
+                if (_nativeClient != null)
+                {
+                    var albumId = ParsePositiveInt64(GetMetadata(providerMetadata, "album_id"));
+                    var albumAudioId = ParsePositiveInt64(GetMetadata(providerMetadata, "album_audio_id"));
+                    return await TryGetPlayUrlNativeAsync(
+                        () => _nativeClient.GetSongUrlAsync(hash, "128", albumId, albumAudioId, cookie, cancellationToken),
+                        hash,
+                        "legacy",
+                        cancellationToken);
+                }
+
                 var legacyUrl = BuildPlayUrl(hash, providerMetadata, useAuth: false);
                 return await TryGetPlayUrlAsync(legacyUrl, cookie, hash, "legacy", cancellationToken);
             }
@@ -244,6 +304,26 @@ public class KugouMusicService : IMusicSearchService
         using var response = await SendWithTransientRetryAsync(
             () => BuildRequest(url, cookie), cancellationToken);
         var body = await response.Content.ReadAsStringAsync(cancellationToken);
+        return ProcessPlayUrlResponse(response.StatusCode, body, headerSsaCode: null, hash, route);
+    }
+
+    private async Task<string?> TryGetPlayUrlNativeAsync(
+        Func<Task<KugouApiResponse>> call,
+        string hash,
+        string route,
+        CancellationToken cancellationToken)
+    {
+        var response = await SendNativeWithTransientRetryAsync(call, cancellationToken);
+        return ProcessPlayUrlResponse(response.StatusCode, response.BodyJson, response.SsaCode, hash, route);
+    }
+
+    private string? ProcessPlayUrlResponse(
+        HttpStatusCode httpStatusCode,
+        string body,
+        string? headerSsaCode,
+        string hash,
+        string route)
+    {
         using var doc = JsonDocument.Parse(body);
         var root = doc.RootElement;
         var status = TryGetInt32(root, "status") ?? -1;
@@ -252,6 +332,11 @@ public class KugouMusicService : IMusicSearchService
 
         var shape = KugouVerificationService.ClassifyPlayUrlResponse(
             root, out var challengeEventId, out _);
+        if (challengeEventId == null && !string.IsNullOrWhiteSpace(headerSsaCode))
+        {
+            challengeEventId = headerSsaCode;
+            shape = KugouVerificationService.KugouPlayUrlShape.Challenge;
+        }
         if (shape == KugouVerificationService.KugouPlayUrlShape.Challenge)
         {
             if (challengeEventId == null)
@@ -261,8 +346,8 @@ public class KugouMusicService : IMusicSearchService
             _verification?.RecordChallenge(new KugouChallenge(challengeEventId, hash));
         }
 
-        if (!response.IsSuccessStatusCode)
-            response.EnsureSuccessStatusCode();
+        if (!IsSuccessStatusCode(httpStatusCode))
+            EnsureSuccessStatusCode(httpStatusCode);
 
         if (status != 1)
         {
@@ -270,7 +355,7 @@ public class KugouMusicService : IMusicSearchService
                 "Kugou {Route} play URL rejected for {Hash}: http={HttpStatus} status={Status} errorCode={ErrorCode} error={Error} data={Data}",
                 route,
                 hash,
-                (int)response.StatusCode,
+                (int)httpStatusCode,
                 status,
                 errorCode ?? -1,
                 SensitiveDataSanitizer.Sanitize(error) ?? error,
@@ -284,21 +369,21 @@ public class KugouMusicService : IMusicSearchService
             {
                 foreach (var item in data.EnumerateArray())
                 {
-                    var playUrl = ExtractPlayUrl(item);
+                    var playUrl = ExtractPlayUrl(item, _streamPolicy);
                     if (playUrl != null)
                         return playUrl;
                 }
             }
             else if (data.ValueKind == JsonValueKind.Object)
             {
-                var playUrl = ExtractPlayUrl(data);
+                var playUrl = ExtractPlayUrl(data, _streamPolicy);
                 if (playUrl != null)
                     return playUrl;
             }
         }
 
         // Auth 链（/tracker/v5/url）成功时把直链放在根级 url[]/backupUrl[]，没有 data 包装。
-        var rootPlayUrl = ExtractPlayUrl(root);
+        var rootPlayUrl = ExtractPlayUrl(root, _streamPolicy);
         if (rootPlayUrl != null)
             return rootPlayUrl;
 
@@ -425,6 +510,39 @@ public class KugouMusicService : IMusicSearchService
             ref _credentialRefreshNotBeforeMs,
             Environment.TickCount64 + (long)CredentialRefreshFailureCooldown.TotalMilliseconds);
 
+    private static long ParsePositiveInt64(string? value)
+        => long.TryParse(value, out var number) && number > 0 ? number : 0;
+
+    private static bool IsSuccessStatusCode(HttpStatusCode statusCode)
+        => (int)statusCode is >= 200 and < 300;
+
+    private static void EnsureSuccessStatusCode(HttpStatusCode statusCode)
+    {
+        if (!IsSuccessStatusCode(statusCode))
+            throw new HttpRequestException($"Kugou HTTP status {(int)statusCode}", inner: null, statusCode);
+    }
+
+    private async Task<KugouApiResponse> SendNativeWithTransientRetryAsync(
+        Func<Task<KugouApiResponse>> call,
+        CancellationToken cancellationToken)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                return await call().ConfigureAwait(false);
+            }
+            catch (HttpRequestException ex) when (
+                attempt < MaxTransientRetries &&
+                ex.StatusCode == null)
+            {
+                // 网络抖动时有限重试
+            }
+
+            await Task.Delay(GetRetryDelay(attempt), cancellationToken);
+        }
+    }
+
     private async Task<HttpResponseMessage> SendWithTransientRetryAsync(
         Func<HttpRequestMessage> requestFactory,
         CancellationToken cancellationToken)
@@ -434,7 +552,7 @@ public class KugouMusicService : IMusicSearchService
             try
             {
                 using var request = requestFactory();
-                return await _httpClient.SendAsync(request, cancellationToken);
+                return await _httpClient!.SendAsync(request, cancellationToken);
             }
             catch (HttpRequestException ex) when (
                 attempt < MaxTransientRetries &&
@@ -559,6 +677,9 @@ public class KugouMusicService : IMusicSearchService
     }
 
     internal static string? ExtractPlayUrl(JsonElement item)
+        => ExtractPlayUrl(item, policy: null);
+
+    internal static string? ExtractPlayUrl(JsonElement item, StreamTransportPolicy? policy)
     {
         if (item.ValueKind != JsonValueKind.Object)
             return null;
@@ -567,16 +688,20 @@ public class KugouMusicService : IMusicSearchService
         {
             if (urlEl.ValueKind == JsonValueKind.String)
             {
-                var url = urlEl.GetString();
-                if (IsHttpUrl(url))
-                    return url;
+                var normalized = NormalizePlayUrl(urlEl.GetString(), policy);
+                if (normalized != null)
+                    return normalized;
             }
             else if (urlEl.ValueKind == JsonValueKind.Array)
             {
                 foreach (var url in urlEl.EnumerateArray())
                 {
-                    if (url.ValueKind == JsonValueKind.String && IsHttpUrl(url.GetString()))
-                        return url.GetString();
+                    if (url.ValueKind == JsonValueKind.String)
+                    {
+                        var normalized = NormalizePlayUrl(url.GetString(), policy);
+                        if (normalized != null)
+                            return normalized;
+                    }
                 }
             }
         }
@@ -585,8 +710,12 @@ public class KugouMusicService : IMusicSearchService
         {
             foreach (var url in urlsEl.EnumerateArray())
             {
-                if (url.ValueKind == JsonValueKind.String && IsHttpUrl(url.GetString()))
-                    return url.GetString();
+                if (url.ValueKind == JsonValueKind.String)
+                {
+                    var normalized = NormalizePlayUrl(url.GetString(), policy);
+                    if (normalized != null)
+                        return normalized;
+                }
             }
         }
 
@@ -594,8 +723,12 @@ public class KugouMusicService : IMusicSearchService
         {
             foreach (var url in backupEl.EnumerateArray())
             {
-                if (url.ValueKind == JsonValueKind.String && IsHttpUrl(url.GetString()))
-                    return url.GetString();
+                if (url.ValueKind == JsonValueKind.String)
+                {
+                    var normalized = NormalizePlayUrl(url.GetString(), policy);
+                    if (normalized != null)
+                        return normalized;
+                }
             }
         }
 
@@ -603,12 +736,31 @@ public class KugouMusicService : IMusicSearchService
         {
             foreach (var url in camelBackupEl.EnumerateArray())
             {
-                if (url.ValueKind == JsonValueKind.String && IsHttpUrl(url.GetString()))
-                    return url.GetString();
+                if (url.ValueKind == JsonValueKind.String)
+                {
+                    var normalized = NormalizePlayUrl(url.GetString(), policy);
+                    if (normalized != null)
+                        return normalized;
+                }
             }
         }
 
         return null;
+    }
+
+    private static string? NormalizePlayUrl(string? candidate, StreamTransportPolicy? policy)
+    {
+        if (!IsHttpUrl(candidate))
+            return null;
+        if (policy == null)
+            return candidate;
+        if (!Uri.TryCreate(candidate, UriKind.Absolute, out var uri))
+            return null;
+
+        var decision = policy.Evaluate(uri);
+        return decision.IsAllowed && decision.EffectiveUri != null
+            ? decision.EffectiveUri.AbsoluteUri
+            : null;
     }
 
     private static bool IsHttpUrl(string? url)
