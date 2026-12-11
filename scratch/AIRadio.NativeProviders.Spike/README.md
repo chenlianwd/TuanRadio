@@ -31,7 +31,10 @@
    dotnet test AIRadio.NativeProviders.Spike.slnx -c Release --no-restore
    ```
 
-## 待实机/在线阶段确认的事项
+## 已验证事项与待实机确认
 
-- **酷狗 3 个遗留 HTTP 上游端点**：Node 源码中 `login_token`（`http://login.user.kugou.com/v5/login_by_token`）、`song_auth`（`http://trackercdngz.kugou.com/v1/authorization`）、`user_verify`（`http://trackercdngz.kugou.com/v1/user_verify`）使用明文 HTTP。`KugouApiOptions.PreferHttpsForLegacyHttpEndpoints` 默认 `false` 以与 Node 100% 对拍，HTTPS 普查阶段需实测这 3 个域名是否支持 HTTPS 升级（或可改经 `https://gateway.kugou.com` + `x-router`）。
+- **酷狗 3 个遗留 HTTP 上游端点（已完成实网 HTTPS 普查，见 `docs/plans/2026-12-11-android-https-reachability-survey.md`）**：
+  - `login_token` 直连 `https://login.user.kugou.com` 会因 `*.kugou.com` 单层通配证书报 `ERR_TLS_CERT_ALTNAME_INVALID`，但改经 `https://gateway.kugou.com/v5/login_by_token` + `x-router: login.user.kugou.com` 实测 HTTPS 200 合法返回；`KugouApiOptions.PreferHttpsForLegacyHttpEndpoints = true` 已按此落地。
+  - `song_auth`（`https://trackercdngz.kugou.com/v1/authorization`）与 `user_verify`（`https://trackercdngz.kugou.com/v1/user_verify`）直连 HTTPS 实测 200 合法返回。
+- **HTTPS 流升级与敏感头不发明文契约**：已实现 `StreamTransportPolicy` 与 `StreamTransportPolicyTests`（全套共 36 条差分与契约测试 Release 全通过）。
 - **在线冒烟（K1/K2 真机）与风控验证桥（K3）**：需使用真实测试账号手动验证扫码登录、搜索、取流与重启恢复登录态，以及酷狗 20028 滑块验证页在 Android 浏览器/WebView 的回写路径。

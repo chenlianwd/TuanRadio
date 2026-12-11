@@ -419,15 +419,19 @@ public sealed class KugouRequestBuilder
                 writer.WriteString("dev", _device.Dev);
         });
 
+        var useGatewayHttps = _options.PreferHttpsForLegacyHttpEndpoints;
         var prepared = BuildCoreRequest(
             HttpMethod.Post,
-            ResolveLegacyBaseUrl(LegacyLoginTokenHttpBaseUrl),
+            useGatewayHttps ? DefaultGatewayBaseUrl : LegacyLoginTokenHttpBaseUrl,
             "/v5/login_by_token",
             extraParams: null,
             bodyJson: bodyJson,
             cookie: cookieMap,
             encryptType: "android",
             encryptKey: false,
+            extraHeaders: useGatewayHttps
+                ? new Dictionary<string, string>(StringComparer.Ordinal) { ["x-router"] = "login.user.kugou.com" }
+                : null,
             contentType: "application/json");
 
         return prepared with { EphemeralSecretKey = tempKey };

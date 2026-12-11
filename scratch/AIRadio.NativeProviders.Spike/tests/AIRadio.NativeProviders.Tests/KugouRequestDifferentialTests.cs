@@ -251,9 +251,12 @@ public sealed class KugouRequestDifferentialTests
             new KugouApiOptions(PreferHttpsForLegacyHttpEndpoints: true));
         using (fixture)
         {
-            Assert.StartsWith("https://", builder.BuildRefreshLoginTokenRequest(cookie).Spec.Url);
-            Assert.StartsWith("https://", builder.BuildSongAuthRequest("AABB", 0, "auth", cookie).Spec.Url);
-            Assert.StartsWith("https://", builder.BuildUserVerifyRequest(cookie).Spec.Url);
+            var loginReq = builder.BuildRefreshLoginTokenRequest(cookie);
+            Assert.StartsWith("https://gateway.kugou.com/v5/login_by_token", loginReq.Spec.Url);
+            Assert.Equal("login.user.kugou.com", loginReq.Spec.Headers["x-router"]);
+
+            Assert.StartsWith("https://trackercdngz.kugou.com/v1/authorization", builder.BuildSongAuthRequest("AABB", 0, "auth", cookie).Spec.Url);
+            Assert.StartsWith("https://trackercdngz.kugou.com/v1/user_verify", builder.BuildUserVerifyRequest(cookie).Spec.Url);
         }
     }
 
