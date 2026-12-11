@@ -53,17 +53,19 @@ public sealed class CustomCharacterStore : ICustomCharacterStore
 
     private readonly object _gate = new();
 
-    public static string DefaultDataDirectory => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "AIRadio");
-
     public string CharactersFilePath { get; }
     public string AssetsRootDirectory { get; }
 
-    public CustomCharacterStore(string? baseDirectory = null)
+    public CustomCharacterStore(IAppPaths paths)
+        : this((paths ?? throw new ArgumentNullException(nameof(paths))).AppDataDirectory)
     {
-        var root = string.IsNullOrWhiteSpace(baseDirectory) ? DefaultDataDirectory : baseDirectory;
-        CharactersFilePath = Path.Combine(root, "characters.json");
-        AssetsRootDirectory = Path.Combine(root, "characters");
+    }
+
+    public CustomCharacterStore(string baseDirectory)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(baseDirectory);
+        CharactersFilePath = Path.Combine(baseDirectory, "characters.json");
+        AssetsRootDirectory = Path.Combine(baseDirectory, "characters");
     }
 
     public static string CreateNewCustomId() => $"custom_{Guid.NewGuid():N}"[..19];

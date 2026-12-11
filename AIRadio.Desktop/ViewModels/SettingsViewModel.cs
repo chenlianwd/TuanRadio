@@ -294,11 +294,10 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
     internal Action<string> OpenExternalUrl { get; set; }
     private AppUpdateCheckResult? _pendingUpdate;
     private int _disposed;
-    private static readonly string SettingsDir = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "AIRadio");
+    private static readonly string SettingsDir = DesktopAppPaths.Instance.AppDataDirectory;
 
     /// <summary>应用真实使用的用户配置路径；仅生产组合根允许落在这里，测试必须显式传临时路径。</summary>
-    public static readonly string DefaultSettingsFile = Path.Combine(SettingsDir, "settings.json");
+    public static readonly string DefaultSettingsFile = DesktopAppPaths.Instance.GetAppDataPath("settings.json");
 
     // Per-character overrides: character id → (voiceId, personalityPrompt)
     private readonly Dictionary<string, (string VoiceId, string Personality)> _overrides = new();

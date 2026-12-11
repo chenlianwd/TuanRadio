@@ -39,14 +39,15 @@ public sealed class PodcastStorage : IPodcastStorage, IDisposable
     private bool _dirty;
     private DateTimeOffset _lastFlushUtc = DateTimeOffset.MinValue;
 
-    public static string DefaultStorageFile => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-        "AIRadio",
-        "podcasts.json");
-
-    public PodcastStorage(string? filePath = null)
+    public PodcastStorage(IAppPaths paths)
+        : this((paths ?? throw new ArgumentNullException(nameof(paths))).GetAppDataPath("podcasts.json"))
     {
-        _filePath = string.IsNullOrWhiteSpace(filePath) ? DefaultStorageFile : filePath;
+    }
+
+    public PodcastStorage(string filePath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
+        _filePath = filePath;
     }
 
     public async Task<IReadOnlyList<PodcastFeed>> LoadFeedsAsync(CancellationToken ct = default)

@@ -1,5 +1,4 @@
 using System;
-using System.Diagnostics;
 using System.Net.Http;
 using System.Text.Json;
 using System.Threading;
@@ -83,6 +82,7 @@ public sealed class KugouVerificationService
     public const int ReloginVerifyType = 38;
 
     private readonly HttpClient _httpClient;
+    private readonly IExternalLauncher? _externalLauncher;
     private readonly object _gate = new();
     private KugouChallenge? _lastChallenge;
     private DateTimeOffset? _lastAutoTrigger;
@@ -121,9 +121,10 @@ public sealed class KugouVerificationService
     /// <summary>命中风控挑战时触发（KugouMusicService 解析响应后调用 RecordChallenge）。</summary>
     public event Action<KugouChallenge>? ChallengeDetected;
 
-    public KugouVerificationService(HttpClient httpClient)
+    public KugouVerificationService(HttpClient httpClient, IExternalLauncher? externalLauncher = null)
     {
         _httpClient = httpClient;
+        _externalLauncher = externalLauncher;
     }
 
     /// <summary>记录挑战并广播。</summary>
@@ -290,7 +291,7 @@ public sealed class KugouVerificationService
                 return KugouVerifyOutcome.NeedsRelogin;
 
             var url = VerifyPageUrl(sessionId!);
-            if (TryOpenInBrowser(url))
+            if (_externalLauncher?.TryOpenUrl(url) == true)
             {
                 onPageOpened?.Invoke();
             }
@@ -401,21 +402,6 @@ public sealed class KugouVerificationService
     /// <summary>浏览器验证页地址（URL 仅含一次性 sessionId，无任何登录态）。</summary>
     public static string VerifyPageUrl(string sessionId)
         => $"{ProxyBase}/verify_auto.html?session={Uri.EscapeDataString(sessionId)}";
-
-    /// <summary>用系统默认浏览器打开验证页。</summary>
-    public static bool TryOpenInBrowser(string url)
-    {
-        try
-        {
-            Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
-            return true;
-        }
-        catch (Exception ex)
-        {
-            Log.Warning(ex, "Failed to open browser for kugou verification");
-            return false;
-        }
-    }
 
     /// <summary>/song/url 响应体的风控分类。</summary>
     public enum KugouPlayUrlShape

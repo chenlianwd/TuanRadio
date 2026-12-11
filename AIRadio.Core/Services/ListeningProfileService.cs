@@ -55,9 +55,6 @@ public sealed class ListeningProfileService : IListeningProfileService, IDisposa
     private static readonly TimeSpan SaveDebounce = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan FlushTimeout = TimeSpan.FromSeconds(2);
 
-    private static readonly string DefaultProfileDir = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "AIRadio");
-
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,
@@ -111,18 +108,25 @@ public sealed class ListeningProfileService : IListeningProfileService, IDisposa
     private long _changeVersion;
     private int _disposed;
 
+    /// <summary>创建本地画像服务（经由跨平台应用目录契约解析默认文件路径）。</summary>
+    public ListeningProfileService(ILLMService llm, IAppPaths paths, Func<DateTime>? clock = null)
+        : this(llm, (paths ?? throw new ArgumentNullException(nameof(paths))).GetAppDataPath("listener-profile.json"), clock, File.WriteAllTextAsync)
+    {
+    }
+
     /// <summary>创建本地画像服务，默认以异步文件写入保存快照。</summary>
-    public ListeningProfileService(ILLMService llm, string? profileFile = null, Func<DateTime>? clock = null)
+    public ListeningProfileService(ILLMService llm, string profileFile, Func<DateTime>? clock = null)
         : this(llm, profileFile, clock, File.WriteAllTextAsync)
     {
     }
 
     /// <summary>注入临时文件写入边界，便于验证慢磁盘与并发保存。</summary>
-    internal ListeningProfileService(ILLMService llm, string? profileFile, Func<DateTime>? clock,
+    internal ListeningProfileService(ILLMService llm, string profileFile, Func<DateTime>? clock,
         Func<string, string, CancellationToken, Task> writeAllTextAsync)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(profileFile);
         _llm = llm;
-        _profileFile = profileFile ?? Path.Combine(DefaultProfileDir, "listener-profile.json");
+        _profileFile = profileFile;
         _clock = clock ?? (() => DateTime.Now);
         _writeAllTextAsync = writeAllTextAsync;
     }

@@ -309,6 +309,8 @@ public partial class App : Application
         var http = new System.Net.Http.HttpClient(resilienceHandler) { Timeout = TimeSpan.FromSeconds(30) };
 #endif
         services.AddSingleton(http);
+        services.AddSingleton<IAppPaths>(DesktopAppPaths.Instance);
+        services.AddSingleton<IExternalLauncher>(DesktopExternalLauncher.Instance);
         services.AddSingleton<IAudioService, AudioService>();
         // LLMService 独立持有无限超时且回环直连的客户端：不能复用上方 30 秒超时的共享 HttpClient，
         // 否则本地模型 3 分钟响应上限会在第 30 秒被强杀并触发无效重试
@@ -320,8 +322,11 @@ public partial class App : Application
         services.AddSingleton<MusicAccountStore>(sp =>
             new MusicAccountStore(sp.GetRequiredService<ISecureStorage>()));
         services.AddSingleton(sp =>
-            new KugouVerificationService(sp.GetRequiredService<System.Net.Http.HttpClient>()));
-        services.AddSingleton<Services.Music.LocalLibraryProvider>();
+            new KugouVerificationService(
+                sp.GetRequiredService<System.Net.Http.HttpClient>(),
+                sp.GetRequiredService<IExternalLauncher>()));
+        services.AddSingleton(sp =>
+            new Services.Music.LocalLibraryProvider(sp.GetRequiredService<IAppPaths>()));
         services.AddSingleton<Services.Music.JamendoProvider>(sp =>
             new Services.Music.JamendoProvider(storage: sp.GetRequiredService<ISecureStorage>()));
         services.AddSingleton<Services.Music.SoundCloudProvider>(sp =>
@@ -378,7 +383,9 @@ public partial class App : Application
                 sp.GetRequiredService<IMusicSearchService>(),
                 sp.GetRequiredService<IListeningProfileService>()));
         services.AddSingleton<IListeningProfileService>(sp =>
-            new ListeningProfileService(sp.GetRequiredService<ILLMService>()));
+            new ListeningProfileService(
+                sp.GetRequiredService<ILLMService>(),
+                sp.GetRequiredService<IAppPaths>()));
         services.AddSingleton<ISttService, WhisperSttService>();
         services.AddSingleton<ILyricService>(sp =>
             new LyricService(sp.GetRequiredService<System.Net.Http.HttpClient>()));
@@ -390,12 +397,14 @@ public partial class App : Application
                 beforeRestart: PrepareForUpdateRestart));
         services.AddSingleton<IRadioBrowserService>(sp =>
             new RadioBrowserClient(sp.GetRequiredService<System.Net.Http.HttpClient>()));
-        services.AddSingleton<ICustomRadioStorage>(_ => new CustomRadioStorage());
+        services.AddSingleton<ICustomRadioStorage>(sp =>
+            new CustomRadioStorage(sp.GetRequiredService<IAppPaths>()));
         services.AddSingleton<IRadioStreamProbeService>(sp =>
             new RadioStreamProbeService(sp.GetRequiredService<System.Net.Http.HttpClient>()));
         services.AddSingleton<IPlaylistFileParser>(_ => new PlaylistFileParser());
         services.AddSingleton<IPodcastRssService>(_ => new PodcastRssService());
-        services.AddSingleton<IPodcastStorage>(_ => new PodcastStorage());
+        services.AddSingleton<IPodcastStorage>(sp =>
+            new PodcastStorage(sp.GetRequiredService<IAppPaths>()));
         services.AddSingleton<IPodcastOpmlService>(_ => new PodcastOpmlService());
         services.AddSingleton<IPodcastTranscriptionService>(sp =>
             new PodcastTranscriptionService(sp.GetRequiredService<ISttService>()));

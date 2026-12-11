@@ -24,14 +24,15 @@ public sealed class CustomRadioStorage : ICustomRadioStorage, IDisposable
     private readonly string _filePath;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
-    public static string DefaultStorageFile => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-        "AIRadio",
-        "custom_stations.json");
-
-    public CustomRadioStorage(string? filePath = null)
+    public CustomRadioStorage(IAppPaths paths)
+        : this((paths ?? throw new ArgumentNullException(nameof(paths))).GetAppDataPath("custom_stations.json"))
     {
-        _filePath = string.IsNullOrWhiteSpace(filePath) ? DefaultStorageFile : filePath;
+    }
+
+    public CustomRadioStorage(string filePath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
+        _filePath = filePath;
     }
 
     public async Task<IReadOnlyList<RadioStation>> LoadStationsAsync(CancellationToken ct = default)

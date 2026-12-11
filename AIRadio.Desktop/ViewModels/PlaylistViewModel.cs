@@ -77,11 +77,10 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
     private int? _pendingLegacyVersion;
     // 读取到未来版本歌单时置位：拒绝本会话内任何回写，防止未知字段被旧版格式静默删除
     private bool _futureFormatSkipped;
-    private static readonly string DefaultPlaylistDir = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "AIRadio");
+    private static readonly string DefaultPlaylistDir = DesktopAppPaths.Instance.AppDataDirectory;
 
     /// <summary>应用真实使用的播放列表路径；仅生产组合根允许落在这里，测试必须显式传临时路径。</summary>
-    public static readonly string DefaultPlaylistFile = Path.Combine(DefaultPlaylistDir, "playlist.json");
+    public static readonly string DefaultPlaylistFile = DesktopAppPaths.Instance.GetAppDataPath("playlist.json");
 
     public ObservableCollection<Track> Tracks { get; } = new();
     public ObservableCollection<Track> Favorites { get; } = new();

@@ -37,11 +37,15 @@ public sealed class LocalLibraryProvider : IMusicProvider
         return Volatile.Read(ref _entries).ContainsKey(BuildId(fullPath));
     }
 
-    public LocalLibraryProvider(string? indexFile = null)
+    public LocalLibraryProvider(IAppPaths paths)
+        : this((paths ?? throw new ArgumentNullException(nameof(paths))).GetAppDataPath("local-library.json"))
     {
-        _indexFile = indexFile ?? Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "AIRadio", "local-library.json");
+    }
+
+    public LocalLibraryProvider(string indexFile)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(indexFile);
+        _indexFile = indexFile;
     }
 
     /// <summary>启动时恢复索引；坏文件按空库处理，避免阻断播放器。</summary>
