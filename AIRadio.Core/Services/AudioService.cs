@@ -2004,7 +2004,9 @@ public class AudioService : IAudioService, IDisposable
                 IsLiveStream: track.IsLiveStream,
                 ResumePositionMs: resumePositionMs,
                 Headers: track.PlaybackHeaders,
-                CollectMediaInfo: !isUrl || CollectMediaInfoForOnlineTracks);
+                CollectMediaInfo: !isUrl || CollectMediaInfoForOnlineTracks,
+                TrackArtist: track.Artist,
+                TrackAlbum: track.Album);
 
             if (!TryPlayerOperation(() => _engine.OpenAndPlay(request)))
             {

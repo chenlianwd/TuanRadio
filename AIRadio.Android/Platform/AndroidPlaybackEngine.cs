@@ -1,0 +1,550 @@
+using Android.Content;
+using Android.Media;
+using Android.OS;
+using AndroidX.Core.Content;
+using AndroidX.Media3.Common;
+using AndroidX.Media3.DataSource;
+using AndroidX.Media3.ExoPlayer;
+using AndroidX.Media3.ExoPlayer.Source;
+using AIRadio.Desktop.Services;
+using NativeAudioAttributes = Android.Media.AudioAttributes;
+using Media3AudioAttributes = AndroidX.Media3.Common.AudioAttributes;
+using MediaMetadata = AndroidX.Media3.Common.MediaMetadata;
+
+namespace AIRadio.Android.Platform;
+
+/// <summary>
+/// Android Media3 ExoPlayer 媒体播放引擎实现（实现 AIRadio.Core 的 IPlaybackEngine）。
+/// 严格保证所有 ExoPlayer 调用在 MainLooper 执行，集成音频焦点、拔耳机防外放、HTTPS 防降级重定向与代次防串台。
+/// </summary>
+public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, IPlayerListener
+{
+    private const string LogTag = "TuanRadioEngine";
+    // Media3 Player.STATE_* 常量
+    internal const int StateIdle = 1;
+    internal const int StateBuffering = 2;
+    internal const int StateReady = 3;
+    internal const int StateEnded = 4;
+
+    private readonly Context _context;
+    private readonly AudioManager _audioManager;
+    private readonly Handler _mainHandler = new(Looper.MainLooper!);
+    private readonly IExoPlayer _player;
+    private readonly NoisyReceiver _noisyReceiver;
+    private readonly Java.Lang.Runnable _positionPollRunnable;
+
+    private AudioFocusRequestClass? _focusRequest;
+    private FocusListener? _focusListener;
+    private bool _noisyRegistered;
+    private bool _suspendedForFocus;
+    private int _currentGeneration;
+    private string _currentTrackId = string.Empty;
+    private string _currentTrackTitle = string.Empty;
+    private bool _currentIsLiveStream;
+    private bool _mediaInfoEmitted;
+    private long _cachedPositionMs;
+    private int _disposed;
+
+    public event Action<int>? Playing;
+    public event Action<int>? Paused;
+    public event Action<int>? Stopped;
+    public event Action<int>? EncounteredError;
+    public event Action<int>? EndReached;
+    public event Action<int, string>? LiveMetadataChanged;
+    public event Action<int, TrackMediaInfo>? MediaInfoParsed;
+
+    internal IExoPlayer UnderlyingPlayer => _player;
+
+    public AndroidPlaybackEngine(Context context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        _context = context.ApplicationContext ?? context;
+        _audioManager = (AudioManager?)_context.GetSystemService(Context.AudioService)
+            ?? throw new InvalidOperationException("Android AudioManager is unavailable.");
+
+        using var http = new DefaultHttpDataSource.Factory();
+        http.SetAllowCrossProtocolRedirects(false);
+        using var dataSource = new DefaultDataSource.Factory(_context, http);
+        using var mediaSources = new DefaultMediaSourceFactory(dataSource);
+        using var builder = new ExoPlayerBuilder(_context);
+        builder.SetMediaSourceFactory(mediaSources);
+        builder.SetAudioAttributes(Media3AudioAttributes.Default, false);
+        _player = builder.Build() ?? throw new InvalidOperationException("Media3 failed to build ExoPlayer.");
+        _player.AddListener(this);
+
+        _noisyReceiver = new NoisyReceiver(this);
+        using var filter = new IntentFilter(AudioManager.ActionAudioBecomingNoisy);
+        ContextCompat.RegisterReceiver(_context, _noisyReceiver, filter, ContextCompat.ReceiverNotExported);
+        _noisyRegistered = true;
+
+        _positionPollRunnable = new Java.Lang.Runnable(PollPositionOnMain);
+        _mainHandler.PostDelayed(_positionPollRunnable, 400);
+    }
+
+    private bool IsDisposed => Volatile.Read(ref _disposed) != 0;
+
+    public void OpenAndPlay(PlaybackMediaRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (IsDisposed)
+            return;
+
+        RunOnMain(() =>
+        {
+            if (IsDisposed)
+                return;
+
+            // 先停旧媒体再推进代次：旧媒体 Stop 期间的回调携带旧代次，可被 AudioService 丢弃
+            _player.Stop();
+            Volatile.Write(ref _currentGeneration, request.Generation);
+            _currentTrackId = request.TrackId;
+            _currentTrackTitle = request.TrackTitle;
+            _currentIsLiveStream = request.IsLiveStream;
+            _mediaInfoEmitted = false;
+            Interlocked.Exchange(ref _cachedPositionMs, request.ResumePositionMs ?? 0);
+
+            if (!RequestAudioFocusOnMain())
+            {
+                global::Android.Util.Log.Warn(LogTag, "Audio focus denied before OpenAndPlay");
+                EncounteredError?.Invoke(request.Generation);
+                return;
+            }
+
+            try
+            {
+                using var metadataBuilder = new MediaMetadata.Builder();
+                metadataBuilder.SetTitle(request.TrackTitle);
+                if (!string.IsNullOrWhiteSpace(request.TrackArtist))
+                    metadataBuilder.SetArtist(request.TrackArtist);
+                if (!string.IsNullOrWhiteSpace(request.TrackAlbum))
+                    metadataBuilder.SetAlbumTitle(request.TrackAlbum);
+                using var itemBuilder = new MediaItem.Builder();
+                itemBuilder.SetUri(request.Source);
+                itemBuilder.SetMediaId(request.TrackId);
+                itemBuilder.SetMediaMetadata(metadataBuilder.Build()!);
+                using var item = itemBuilder.Build()!;
+
+                if (request.IsUrl)
+                {
+                    using var http = new DefaultHttpDataSource.Factory();
+                    http.SetAllowCrossProtocolRedirects(false);
+                    var props = BuildHttpProperties(request.Headers, out var userAgent);
+                    if (!string.IsNullOrWhiteSpace(userAgent))
+                        http.SetUserAgent(userAgent);
+                    if (props.Count > 0)
+                        http.SetDefaultRequestProperties(props);
+
+                    using var ds = new DefaultDataSource.Factory(_context, http);
+                    using var mediaSourceFactory = new DefaultMediaSourceFactory(ds);
+                    using var source = mediaSourceFactory.CreateMediaSource(item);
+                    _player.SetMediaSource(source);
+                }
+                else
+                {
+                    _player.SetMediaItem(item);
+                }
+
+                if (request.ResumePositionMs is > 0)
+                    _player.SeekTo(request.ResumePositionMs.Value);
+
+                _player.Prepare();
+                _player.Play();
+            }
+            catch (Exception ex)
+            {
+                global::Android.Util.Log.Warn(LogTag, $"OpenAndPlay failed: {ex.GetType().Name}");
+                EncounteredError?.Invoke(request.Generation);
+            }
+        });
+    }
+
+    public void Play()
+    {
+        if (IsDisposed)
+            return;
+
+        RunOnMain(() =>
+        {
+            if (IsDisposed || _player.MediaItemCount == 0)
+                return;
+
+            _suspendedForFocus = false;
+            if (!RequestAudioFocusOnMain())
+                return;
+
+            if (_player.PlaybackState == StateIdle)
+                _player.Prepare();
+            else if (_player.PlaybackState == StateEnded)
+                _player.SeekToDefaultPosition();
+
+            _player.Play();
+        });
+    }
+
+    public void Pause()
+    {
+        if (IsDisposed)
+            return;
+
+        RunOnMain(() =>
+        {
+            if (IsDisposed)
+                return;
+
+            _suspendedForFocus = false;
+            _player.Pause();
+            AbandonAudioFocusOnMain();
+        });
+    }
+
+    public void Stop()
+    {
+        if (IsDisposed)
+            return;
+
+        RunOnMain(() =>
+        {
+            if (IsDisposed)
+                return;
+
+            _suspendedForFocus = false;
+            _player.Stop();
+            AbandonAudioFocusOnMain();
+        });
+    }
+
+    public void Seek(long positionMs)
+    {
+        if (IsDisposed)
+            return;
+
+        var clamped = Math.Max(0, positionMs);
+        Interlocked.Exchange(ref _cachedPositionMs, clamped);
+        RunOnMain(() =>
+        {
+            if (!IsDisposed)
+                _player.SeekTo(clamped);
+        });
+    }
+
+    public void SetRate(float rate)
+    {
+        if (IsDisposed)
+            return;
+
+        var safeRate = Math.Clamp(float.IsFinite(rate) && rate > 0f ? rate : 1.0f, 0.5f, 2.5f);
+        RunOnMain(() =>
+        {
+            if (!IsDisposed)
+                _player.SetPlaybackSpeed(safeRate);
+        });
+    }
+
+    public void SetVolume(int volumePercent)
+    {
+        if (IsDisposed)
+            return;
+
+        var gain = Math.Clamp(volumePercent, 0, 100) / 100f;
+        RunOnMain(() =>
+        {
+            if (!IsDisposed)
+                _player.Volume = gain;
+        });
+    }
+
+    public long GetPositionMs() => Math.Max(0, Interlocked.Read(ref _cachedPositionMs));
+
+    public void OnIsPlayingChanged(bool isPlaying)
+    {
+        if (IsDisposed)
+            return;
+
+        var gen = Volatile.Read(ref _currentGeneration);
+        if (isPlaying)
+        {
+            Playing?.Invoke(gen);
+        }
+        else if (_player.PlaybackState == StateReady && !_player.PlayWhenReady)
+        {
+            Paused?.Invoke(gen);
+        }
+    }
+
+    public void OnPlaybackStateChanged(int playbackState)
+    {
+        if (IsDisposed)
+            return;
+
+        var gen = Volatile.Read(ref _currentGeneration);
+        if (playbackState == StateEnded)
+        {
+            AbandonAudioFocusOnMain();
+            EndReached?.Invoke(gen);
+        }
+        else if (playbackState == StateIdle)
+        {
+            Stopped?.Invoke(gen);
+        }
+    }
+
+    public void OnPlayerError(PlaybackException? error)
+    {
+        if (IsDisposed)
+            return;
+
+        global::Android.Util.Log.Warn(LogTag, $"ExoPlayer error code={error?.ErrorCode} msg={error?.Message}");
+        AbandonAudioFocusOnMain();
+        EncounteredError?.Invoke(Volatile.Read(ref _currentGeneration));
+    }
+
+    public void OnMediaMetadataChanged(MediaMetadata? mediaMetadata)
+    {
+        if (IsDisposed || !_currentIsLiveStream || mediaMetadata is null)
+            return;
+
+        var raw = mediaMetadata.Title?.ToString();
+        if (string.IsNullOrWhiteSpace(raw))
+            return;
+
+        var cleaned = PromptHygiene.StripControlMarkers(raw).Trim();
+        if (!string.IsNullOrWhiteSpace(cleaned) &&
+            !string.Equals(cleaned, _currentTrackTitle, StringComparison.OrdinalIgnoreCase))
+        {
+            LiveMetadataChanged?.Invoke(Volatile.Read(ref _currentGeneration), cleaned);
+        }
+    }
+
+    public void OnTracksChanged(Tracks? tracks)
+    {
+        if (IsDisposed || _mediaInfoEmitted || _currentIsLiveStream || tracks is null)
+            return;
+
+        var groups = tracks.Groups;
+        if (groups is null)
+            return;
+
+        var groupCount = groups.Size();
+        for (var i = 0; i < groupCount; i++)
+        {
+            if (groups.Get(i) is not Tracks.Group group || group.Type != C.TrackTypeAudio || !group.IsSelected)
+                continue;
+
+            for (var t = 0; t < group.Length; t++)
+            {
+                if (!group.IsTrackSelected(t))
+                    continue;
+
+                var format = group.GetTrackFormat(t);
+                if (format is null)
+                    continue;
+
+                _mediaInfoEmitted = true;
+                var codec = NormalizeMimeToCodec(format.SampleMimeType);
+                int? bitrateKbps = format.Bitrate > 0 ? (int)Math.Round(format.Bitrate / 1000d) : null;
+                int? sampleRate = format.SampleRate > 0 ? format.SampleRate : null;
+                int? channels = format.ChannelCount > 0 ? format.ChannelCount : null;
+                MediaInfoParsed?.Invoke(
+                    Volatile.Read(ref _currentGeneration),
+                    new TrackMediaInfo(_currentTrackId, codec, bitrateKbps, sampleRate, channels));
+                return;
+            }
+        }
+    }
+
+    private void PollPositionOnMain()
+    {
+        if (IsDisposed)
+            return;
+
+        try
+        {
+            if (_player.IsPlaying)
+                Interlocked.Exchange(ref _cachedPositionMs, Math.Max(0, _player.CurrentPosition));
+        }
+        catch { }
+
+        if (!IsDisposed)
+            _mainHandler.PostDelayed(_positionPollRunnable, 400);
+    }
+
+    private bool RequestAudioFocusOnMain()
+    {
+        if (_focusRequest is not null)
+            return true;
+
+        using var attrBuilder = new NativeAudioAttributes.Builder();
+        attrBuilder.SetUsage(AudioUsageKind.Media);
+        attrBuilder.SetContentType(AudioContentType.Music);
+        using var attrs = attrBuilder.Build();
+        var listener = new FocusListener(this);
+        using var builder = new AudioFocusRequestClass.Builder(AudioFocus.Gain);
+        builder.SetAudioAttributes(attrs!);
+        builder.SetOnAudioFocusChangeListener(listener, _mainHandler);
+        builder.SetWillPauseWhenDucked(false);
+        var req = builder.Build();
+        if (req is null)
+            return false;
+
+        if (_audioManager.RequestAudioFocus(req) != AudioFocusRequest.Granted)
+        {
+            req.Dispose();
+            return false;
+        }
+
+        _focusRequest = req;
+        _focusListener = listener;
+        return true;
+    }
+
+    private void AbandonAudioFocusOnMain()
+    {
+        if (_focusRequest is not { } req)
+            return;
+
+        _focusRequest = null;
+        _focusListener = null;
+        try { _audioManager.AbandonAudioFocusRequest(req); } catch { }
+        req.Dispose();
+    }
+
+    private void OnAudioFocusChanged(FocusListener listener, AudioFocus focus)
+    {
+        if (IsDisposed || !ReferenceEquals(listener, _focusListener))
+            return;
+
+        switch (focus)
+        {
+            case AudioFocus.Loss:
+                _suspendedForFocus = false;
+                _player.Pause();
+                AbandonAudioFocusOnMain();
+                break;
+            case AudioFocus.LossTransient:
+            case AudioFocus.LossTransientCanDuck:
+                if (_player.PlayWhenReady)
+                {
+                    _suspendedForFocus = true;
+                    _player.Pause();
+                }
+                break;
+            case AudioFocus.Gain when _suspendedForFocus:
+                _suspendedForFocus = false;
+                _player.Play();
+                break;
+        }
+    }
+
+    private void OnBecomingNoisy()
+    {
+        if (!IsDisposed)
+            Pause();
+    }
+
+    private void RunOnMain(Action action)
+    {
+        if (ReferenceEquals(Looper.MyLooper(), Looper.MainLooper))
+            action();
+        else
+            _mainHandler.Post(action);
+    }
+
+    private static Dictionary<string, string> BuildHttpProperties(
+        AIRadio.Desktop.Services.Music.PlaybackHeaders? headers,
+        out string? userAgent)
+    {
+        userAgent = null;
+        var props = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (headers is null)
+            return props;
+
+        if (!string.IsNullOrWhiteSpace(headers.UserAgent) && !ContainsCrlf(headers.UserAgent))
+            userAgent = headers.UserAgent.Trim();
+        if (headers.Referer is not null)
+            props["Referer"] = headers.Referer.AbsoluteUri;
+        if (!string.IsNullOrWhiteSpace(headers.Cookie) && !ContainsCrlf(headers.Cookie))
+            props["Cookie"] = headers.Cookie.Trim();
+
+        return props;
+    }
+
+    private static bool ContainsCrlf(string value)
+        => value.Contains('\r') || value.Contains('\n');
+
+    private static string? NormalizeMimeToCodec(string? mime) => mime?.ToLowerInvariant() switch
+    {
+        "audio/mpeg" => "MP3",
+        "audio/mp4a-latm" or "audio/aac" => "AAC",
+        "audio/flac" => "FLAC",
+        "audio/opus" => "OPUS",
+        "audio/vorbis" => "OGG",
+        "audio/raw" => "PCM",
+        null or "" => null,
+        _ => mime.Replace("audio/", string.Empty, StringComparison.OrdinalIgnoreCase).ToUpperInvariant()
+    };
+
+    private void RunOnMainAndWait(Action action, TimeSpan timeout)
+    {
+        if (ReferenceEquals(Looper.MyLooper(), Looper.MainLooper))
+        {
+            action();
+            return;
+        }
+
+        using var done = new ManualResetEventSlim(false);
+        _mainHandler.Post(() =>
+        {
+            try { action(); }
+            finally { done.Set(); }
+        });
+        done.Wait(timeout);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            base.Dispose(disposing);
+            return;
+        }
+
+        if (disposing)
+        {
+            // 等待主线程完成 RemoveListener 与 ExoPlayer 释放，再由 base.Dispose 释放本对象 Java peer
+            RunOnMainAndWait(() =>
+            {
+                _mainHandler.RemoveCallbacks(_positionPollRunnable);
+                _player.RemoveListener(this);
+                if (_noisyRegistered)
+                {
+                    _noisyRegistered = false;
+                    try { _context.UnregisterReceiver(_noisyReceiver); } catch { }
+                }
+                AbandonAudioFocusOnMain();
+                try { _player.Stop(); } catch { }
+                try { _player.Release(); } catch { }
+                _player.Dispose();
+                _positionPollRunnable.Dispose();
+                _noisyReceiver.Dispose();
+                _mainHandler.Dispose();
+            }, TimeSpan.FromSeconds(2));
+        }
+
+        base.Dispose(disposing);
+    }
+
+    private sealed class FocusListener(AndroidPlaybackEngine owner)
+        : Java.Lang.Object, AudioManager.IOnAudioFocusChangeListener
+    {
+        public void OnAudioFocusChange(AudioFocus focusChange) => owner.OnAudioFocusChanged(this, focusChange);
+    }
+
+    private sealed class NoisyReceiver(AndroidPlaybackEngine owner) : BroadcastReceiver
+    {
+        public override void OnReceive(Context? context, Intent? intent)
+        {
+            if (intent?.Action == AudioManager.ActionAudioBecomingNoisy)
+                owner.OnBecomingNoisy();
+        }
+    }
+}

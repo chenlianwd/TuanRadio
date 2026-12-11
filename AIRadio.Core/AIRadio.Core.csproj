@@ -23,6 +23,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="AIRadio" />
+    <InternalsVisibleTo Include="AIRadio.Android" />
     <InternalsVisibleTo Include="AIRadio.Desktop.Tests" />
     <InternalsVisibleTo Include="AIRadio.Core.Tests" />
   </ItemGroup>

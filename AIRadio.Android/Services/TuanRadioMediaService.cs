@@ -1,0 +1,201 @@
+using Android.App;
+using Android.Content;
+using Android.Content.PM;
+using AndroidX.Concurrent.Futures;
+using AndroidX.Lifecycle;
+using AndroidX.Media3.Common;
+using AndroidX.Media3.Session;
+using AIRadio.Desktop.Services;
+using Google.Common.Util.Concurrent;
+
+namespace AIRadio.Android.Services;
+
+/// <summary>
+/// 正式前台 Media3 MediaSessionService：
+/// 托管系统通知栏/锁屏/蓝牙耳机媒体键，并将上一首/下一首/播放/暂停直接路由到 AIRadio.Core.AudioService，
+/// 确保锁屏或 Activity 销毁后 AI 电台仍可持续推荐、串场与播报。
+/// </summary>
+[Service(Exported = true, ForegroundServiceType = ForegroundService.TypeMediaPlayback)]
+[IntentFilter(new[] { "androidx.media3.session.MediaSessionService" })]
+public sealed class TuanRadioMediaService : MediaSessionService
+{
+    private AndroidRadioHost? _host;
+    private RadioSessionPlayer? _sessionPlayer;
+    private MediaSession? _session;
+    private ServiceLifecycle? _lifecycle;
+
+    public override MediaSession? OnGetSession(MediaSession.ControllerInfo? controllerInfo)
+    {
+        if (controllerInfo is null || (controllerInfo.Uid != global::Android.OS.Process.MyUid() && !controllerInfo.IsTrusted))
+            return null;
+
+        if (_session is not null)
+            return _session;
+
+        try
+        {
+            var lifecycle = Lifecycle ?? throw new InvalidOperationException("MediaSessionService lifecycle unavailable.");
+            _lifecycle ??= new ServiceLifecycle(this);
+            lifecycle.AddObserver(_lifecycle);
+            return _session = CreateSession();
+        }
+        catch (Exception ex) when (ex is Java.Lang.RuntimeException or InvalidOperationException)
+        {
+            ReleaseSession();
+            global::Android.Util.Log.Warn("TuanRadioAndroid", $"MediaSession init failed: {ex.GetType().Name}");
+            return null;
+        }
+    }
+
+    private MediaSession CreateSession()
+    {
+        _host = AndroidRadioHost.GetOrCreate(this);
+        _sessionPlayer = new RadioSessionPlayer(_host);
+
+        using var openApp = new Intent(this, typeof(MainActivity));
+        openApp.AddFlags(ActivityFlags.ClearTop | ActivityFlags.SingleTop);
+        using var sessionActivity = PendingIntent.GetActivity(this, 0, openApp, PendingIntentFlags.Immutable);
+
+        using var builder = new MediaSession.Builder(this, _sessionPlayer);
+        if (sessionActivity is not null)
+            builder.SetSessionActivity(sessionActivity);
+
+        return builder.Build() ?? throw new InvalidOperationException("Failed to build MediaSession.");
+    }
+
+    private void ReleaseSession()
+    {
+        if (_session is { } session)
+        {
+            _session = null;
+            session.Release();
+            session.Dispose();
+        }
+
+        if (_sessionPlayer is { } sessionPlayer)
+        {
+            _sessionPlayer = null;
+            sessionPlayer.Detach();
+            sessionPlayer.Dispose();
+        }
+
+        if (_host is { } host)
+        {
+            _host = null;
+            host.Dispose();
+        }
+    }
+
+    private sealed class ServiceLifecycle(TuanRadioMediaService service) : Java.Lang.Object, IDefaultLifecycleObserver
+    {
+        public void OnDestroy(ILifecycleOwner? owner) => service.ReleaseSession();
+    }
+
+    private sealed class RadioSessionPlayer : ForwardingSimpleBasePlayer
+    {
+        private readonly AndroidRadioHost _host;
+
+        internal RadioSessionPlayer(AndroidRadioHost host)
+            : base(host.PlaybackEngine.UnderlyingPlayer)
+        {
+            _host = host;
+            _host.StateUpdated += OnHostStateUpdated;
+        }
+
+        internal void Detach() => _host.StateUpdated -= OnHostStateUpdated;
+
+        private void OnHostStateUpdated()
+        {
+            Android.Platform.AndroidUiDispatcher.Instance.Post(InvalidateState);
+        }
+
+        protected override State? GetState()
+        {
+            var state = base.GetState();
+            using var builder = state?.BuildUpon();
+            if (builder is null)
+                return state;
+
+            var commands = state?.AvailableCommands?.BuildUpon()
+                ?.Add(CommandSeekToNext)
+                ?.Add(CommandSeekToNextMediaItem)
+                ?.Add(CommandSeekToPrevious)
+                ?.Add(CommandSeekToPreviousMediaItem)
+                ?.Build();
+            if (commands is not null)
+                builder.SetAvailableCommands(commands);
+
+            var track = _host.Audio.CurrentTrack;
+            if (track is not null)
+            {
+                using var metaBuilder = new MediaMetadata.Builder();
+                metaBuilder.SetTitle(string.IsNullOrWhiteSpace(_host.LastLiveMetadata) ? track.Title : _host.LastLiveMetadata);
+                metaBuilder.SetArtist(track.Artist);
+                metaBuilder.SetAlbumTitle(string.IsNullOrWhiteSpace(track.Album) ? "TuanRadio FM" : track.Album);
+                builder.SetPlaylistMetadata(metaBuilder.Build()!);
+            }
+
+            return builder.Build();
+        }
+
+        protected override IListenableFuture? HandleSetPlayWhenReady(bool playWhenReady)
+        {
+            if (playWhenReady)
+                _host.Audio.Play();
+            else
+                _host.Audio.Pause();
+            return CompletedFuture.Create();
+        }
+
+        protected override IListenableFuture? HandleStop()
+        {
+            _host.Audio.Stop();
+            return CompletedFuture.Create();
+        }
+
+        // Media3 Player.COMMAND_SEEK_TO_* 标准命令号
+        private const int CommandSeekToPreviousMediaItem = 6;
+        private const int CommandSeekToPrevious = 7;
+        private const int CommandSeekToNextMediaItem = 8;
+        private const int CommandSeekToNext = 9;
+
+        protected override IListenableFuture? HandleSeek(int mediaItemIndex, long positionMs, int seekCommand)
+        {
+            if (seekCommand is CommandSeekToNext or CommandSeekToNextMediaItem)
+            {
+                _host.Audio.Next();
+                return CompletedFuture.Create();
+            }
+
+            if (seekCommand is CommandSeekToPrevious or CommandSeekToPreviousMediaItem)
+            {
+                _host.Audio.Previous();
+                return CompletedFuture.Create();
+            }
+
+            if (positionMs >= 0)
+                _host.Audio.Seek(TimeSpan.FromMilliseconds(positionMs));
+            return CompletedFuture.Create();
+        }
+    }
+
+    private sealed class CompletedFuture : Java.Lang.Object, IListenableFuture
+    {
+        private CompletedFuture() { }
+        public static IListenableFuture Create() => new CompletedFuture();
+        public bool Cancel(bool mayInterruptIfRunning) => false;
+        public Java.Lang.Object? Get() => null;
+        public Java.Lang.Object? Get(long timeout, Java.Util.Concurrent.TimeUnit? unit) => null;
+        public bool IsCancelled => false;
+        public bool IsDone => true;
+        public void AddListener(Java.Lang.IRunnable? listener, Java.Util.Concurrent.IExecutor? executor)
+        {
+            if (listener is null)
+                return;
+            if (executor is not null)
+                executor.Execute(listener);
+            else
+                listener.Run();
+        }
+    }
+}
