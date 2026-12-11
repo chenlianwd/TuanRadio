@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="src/AIRadio.NativeProviders/AIRadio.NativeProviders.csproj" />
+  <Project Path="tests/AIRadio.NativeProviders.Tests/AIRadio.NativeProviders.Tests.csproj" />
+</Solution>
