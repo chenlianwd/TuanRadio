@@ -19,7 +19,6 @@ namespace AIRadio.Android.Services;
 [IntentFilter(new[] { "androidx.media3.session.MediaSessionService" })]
 public sealed class TuanRadioMediaService : MediaSessionService
 {
-    private AndroidRadioHost? _host;
     private RadioSessionPlayer? _sessionPlayer;
     private MediaSession? _session;
     private ServiceLifecycle? _lifecycle;
@@ -49,8 +48,7 @@ public sealed class TuanRadioMediaService : MediaSessionService
 
     private MediaSession CreateSession()
     {
-        _host = AndroidRadioHost.GetOrCreate(this);
-        _sessionPlayer = new RadioSessionPlayer(_host);
+        _sessionPlayer = new RadioSessionPlayer(AndroidRadioHost.GetOrCreate(this));
 
         using var openApp = new Intent(this, typeof(MainActivity));
         openApp.AddFlags(ActivityFlags.ClearTop | ActivityFlags.SingleTop);
@@ -78,12 +76,7 @@ public sealed class TuanRadioMediaService : MediaSessionService
             sessionPlayer.Detach();
             sessionPlayer.Dispose();
         }
-
-        if (_host is { } host)
-        {
-            _host = null;
-            host.Dispose();
-        }
+        // 电台宿主属于应用进程，Activity 解绑后仍保留队列和对话。
     }
 
     private sealed class ServiceLifecycle(TuanRadioMediaService service) : Java.Lang.Object, IDefaultLifecycleObserver
@@ -94,6 +87,7 @@ public sealed class TuanRadioMediaService : MediaSessionService
     private sealed class RadioSessionPlayer : ForwardingSimpleBasePlayer
     {
         private readonly AndroidRadioHost _host;
+        private bool _detached;
 
         internal RadioSessionPlayer(AndroidRadioHost host)
             : base(host.PlaybackEngine.UnderlyingPlayer)
@@ -102,11 +96,19 @@ public sealed class TuanRadioMediaService : MediaSessionService
             _host.StateUpdated += OnHostStateUpdated;
         }
 
-        internal void Detach() => _host.StateUpdated -= OnHostStateUpdated;
+        internal void Detach()
+        {
+            _detached = true;
+            _host.StateUpdated -= OnHostStateUpdated;
+        }
 
         private void OnHostStateUpdated()
         {
-            Android.Platform.AndroidUiDispatcher.Instance.Post(InvalidateState);
+            Android.Platform.AndroidUiDispatcher.Instance.Post(() =>
+            {
+                if (!_detached)
+                    InvalidateState();
+            });
         }
 
         protected override State? GetState()
@@ -150,6 +152,7 @@ public sealed class TuanRadioMediaService : MediaSessionService
         protected override IListenableFuture? HandleStop()
         {
             _host.Audio.Stop();
+            _host.Audio.StopTts();
             return CompletedFuture.Create();
         }
 

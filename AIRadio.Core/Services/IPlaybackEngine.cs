@@ -14,7 +14,9 @@ public sealed record PlaybackMediaRequest(
     AIRadio.Desktop.Services.Music.PlaybackHeaders? Headers,
     bool CollectMediaInfo,
     string? TrackArtist = null,
-    string? TrackAlbum = null);
+    string? TrackAlbum = null,
+    bool IsPodcastEpisode = false,
+    bool IsUserConfiguredRadio = false);
 
 /// <summary>
 /// 跨平台媒体播放引擎契约（Windows 由 LibVLC 实现，Android 由 Media3 ExoPlayer 实现）。

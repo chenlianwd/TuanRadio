@@ -242,6 +242,8 @@ public sealed class NativeMusicServicesIntegrationTests
             kugouMock.Object,
             streamPolicy: new StreamTransportPolicy());
         broker.RedirectGuard = new PlaybackRedirectGuard(fakeProbeClient);
+        broker.MediaUriValidator = (scope, uri, token) => MediaUriPolicy.ValidateAsync(
+            scope, uri, (_, _) => Task.FromResult(new[] { IPAddress.Parse("203.0.113.20") }), token);
 
         var search = await broker.SearchWithReportAsync("稻香", 5, CancellationToken.None);
         Assert.Single(search.Tracks);

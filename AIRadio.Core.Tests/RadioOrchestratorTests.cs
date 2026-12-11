@@ -198,6 +198,59 @@ public class RadioOrchestratorTests
     }
 
     [Fact]
+    public async Task StopDuringRecommendation_DiscardsContinuationForTheSameTrack()
+    {
+        var engine = new StubPlaybackEngine();
+        using var audio = new AudioService(engine, new InstantTtsOutput());
+        using var timer = new SleepTimerService(audio, uiScheduler: ImmediateUiDispatcher.Instance.Scheduler);
+        var current = MakeTrack("Current");
+        audio.PlayTrack(current);
+        var generation = Assert.Single(engine.Opened).Generation;
+        var recommendationStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var recommendation = new TaskCompletionSource<Track?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var rec = new Mock<IRecommendationService>();
+        rec.Setup(x => x.GetNextTrackAsync(It.IsAny<RecommendationRequest>()))
+            .Returns(() =>
+            {
+                recommendationStarted.TrySetResult();
+                return recommendation.Task;
+            });
+
+        using var orchestrator = new RadioOrchestrator(audio, Mock.Of<IDJService>(), rec.Object, timer,
+            uiDispatcher: ImmediateUiDispatcher.Instance);
+        var advance = orchestrator.HandleAutoRadioTrackEndedAsync(current, generation);
+        await recommendationStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+
+        audio.Stop();
+        Assert.Same(current, audio.CurrentTrack);
+        recommendation.SetResult(MakeTrack("Late recommendation"));
+        await advance.WaitAsync(TimeSpan.FromSeconds(3));
+
+        Assert.Single(engine.Opened);
+        Assert.Same(current, audio.CurrentTrack);
+    }
+
+    [Fact]
+    public void PlayAndAutomaticAdvance_UseTheExplicitQueueBeforeRecommendations()
+    {
+        var engine = new StubPlaybackEngine();
+        using var audio = new AudioService(engine, new InstantTtsOutput());
+        var first = MakeTrack("First queued track");
+        var queuedDuringRecommendation = MakeTrack("Second queued track");
+        audio.AddToQueue(first);
+
+        audio.Play();
+        var generation = Assert.Single(engine.Opened).Generation;
+        Assert.Same(first, audio.CurrentTrack);
+
+        audio.AddToQueue(queuedDuringRecommendation);
+        Assert.True(audio.TryAdvanceRadio(MakeTrack("Recommendation"), generation));
+
+        Assert.Same(queuedDuringRecommendation, audio.CurrentTrack);
+        Assert.Equal(new[] { first.Id, queuedDuringRecommendation.Id }, engine.Opened.Select(x => x.TrackId));
+    }
+
+    [Fact]
     public void TryBuildLowWatermarkPrefetchExclusions_DefersWhenTwoOrMoreQueueTracksRemain()
     {
         var engine = new StubPlaybackEngine();

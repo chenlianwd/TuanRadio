@@ -20,7 +20,7 @@ public sealed class RadioOrchestrator : IDisposable
     /// <summary>电台串场话密度：每 N 次换曲开口一次（对齐真实电台 4~5 首一开口节奏）。</summary>
     public const int TransitionSpeechInterval = 4;
 
-    private readonly IAudioService _audioService;
+    private readonly AudioService _audioService;
     private readonly IDJService _djService;
     private readonly IRecommendationService _recommendationService;
     private readonly ISleepTimerService _sleepTimerService;
@@ -55,7 +55,7 @@ public sealed class RadioOrchestrator : IDisposable
     public event Action<RadioProgram>? ProgramUpdated;
 
     public RadioOrchestrator(
-        IAudioService audioService,
+        AudioService audioService,
         IDJService djService,
         IRecommendationService recommendationService,
         ISleepTimerService sleepTimerService,
@@ -258,13 +258,7 @@ public sealed class RadioOrchestrator : IDisposable
         _audioService.SetNextCallback(GetNextTrackAsync);
         _audioService.SetBeforeAutoAdvanceCallback(_ => _sleepTimerService.CheckAndConsumeEndOfTrack());
 
-        _subscriptions.Add(_audioService.TrackEnded
-            .ObserveOn(_uiDispatcher.Scheduler)
-            .Subscribe(track =>
-            {
-                if (track != null && !IsDisposed)
-                    _ = HandleAutoRadioTrackEndedAsync(track);
-            }));
+        _audioService.RadioTrackEnded += OnRadioTrackEnded;
 
         _subscriptions.Add(_audioService.TrackChanged
             .ObserveOn(_uiDispatcher.Scheduler)
@@ -432,9 +426,12 @@ public sealed class RadioOrchestrator : IDisposable
         }
     }
 
-    internal async Task HandleAutoRadioTrackEndedAsync(Track current)
+    private void OnRadioTrackEnded(Track track, int generation)
+        => _uiDispatcher.Post(() => _ = HandleAutoRadioTrackEndedAsync(track, generation));
+
+    internal async Task HandleAutoRadioTrackEndedAsync(Track current, int generation)
     {
-        if (IsDisposed)
+        if (IsDisposed || !_audioService.IsRadioAdvanceCurrent(generation))
             return;
 
         if (_sleepTimerService.CheckAndConsumeEndOfTrack())
@@ -457,7 +454,7 @@ public sealed class RadioOrchestrator : IDisposable
             await _advanceGate.WaitAsync(_lifetimeCts.Token).ConfigureAwait(false);
             try
             {
-                if (IsDisposed || !TrackComparer.IsSameTrack(_audioService.CurrentTrack, current))
+                if (IsDisposed || !_audioService.IsRadioAdvanceCurrent(generation))
                     return;
 
                 _transitionsSinceLastSpeech++;
@@ -468,27 +465,32 @@ public sealed class RadioOrchestrator : IDisposable
                 if (next == null)
                     next = PickPlaylistRotationFallback(current);
 
-                if (next == null || IsDisposed || !TrackComparer.IsSameTrack(_audioService.CurrentTrack, current))
+                if (IsDisposed || !_audioService.IsRadioAdvanceCurrent(generation))
                     return;
+
+                if (next == null)
+                {
+                    _audioService.TryAdvanceRadio(null, generation);
+                    return;
+                }
 
                 next = ResolveExistingTrack?.Invoke(next) ?? next;
 
                 if (ShouldSpeakFor(stationOpening: false))
                 {
                     var script = await GenerateTrackIntroductionAsync(current, next, _lifetimeCts.Token).ConfigureAwait(false);
-                    if (!string.IsNullOrWhiteSpace(script.Text) && !IsDisposed)
+                    if (!string.IsNullOrWhiteSpace(script.Text) && !IsDisposed && _audioService.IsRadioAdvanceCurrent(generation))
                     {
                         MarkTransitionSpoken();
                         DjLineGenerated?.Invoke(script.Text);
-                        await SpeakDjTextAsync(script.Text, _lifetimeCts.Token).ConfigureAwait(false);
+                        await SpeakDjTextAsync(_audioService, _djService, _ttsLock, script.Text,
+                            () => IsDisposed || !_audioService.IsRadioAdvanceCurrent(generation), _lifetimeCts.Token)
+                            .ConfigureAwait(false);
                     }
                 }
 
-                if (IsDisposed || !TrackComparer.IsSameTrack(_audioService.CurrentTrack, current))
-                    return;
-
-                _audioService.PlayTrack(next);
-                TriggerPrefetchIfLow(next);
+                if (!IsDisposed && _audioService.TryAdvanceRadio(next, generation))
+                    TriggerPrefetchIfLow();
             }
             finally
             {
@@ -605,6 +607,7 @@ public sealed class RadioOrchestrator : IDisposable
 
         _lifetimeCts.Cancel();
         _subscriptions.Dispose();
+        _audioService.RadioTrackEnded -= OnRadioTrackEnded;
         if (Volatile.Read(ref _started) != 0)
         {
             _audioService.SetNextCallback(null);

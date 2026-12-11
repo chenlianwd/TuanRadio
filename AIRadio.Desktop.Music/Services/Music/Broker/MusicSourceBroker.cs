@@ -60,6 +60,8 @@ public class MusicSourceBroker : IMusicSourceBroker
     private static readonly TimeSpan RedirectProbeBudget = TimeSpan.FromSeconds(2);
     /// <summary>测试注入口：以受控 HttpClient 替换默认重定向探测。</summary>
     internal PlaybackRedirectGuard? RedirectGuard { get; set; }
+    internal Func<ProviderNetworkScope, Uri, CancellationToken, Task<bool>> MediaUriValidator { get; set; }
+        = MediaUriPolicy.ValidateAsync;
     private PlaybackRedirectGuard EffectiveRedirectGuard
         => RedirectGuard ?? (_defaultRedirectGuard ??= new PlaybackRedirectGuard(_redirectProbeClient));
     private readonly object _reportGate = new();
@@ -1183,14 +1185,14 @@ public class MusicSourceBroker : IMusicSourceBroker
                 : media.RawUrl;
 
     /// <summary>重定向每跳校验器：私有源要求跳转后仍逐字来自配置服务器；其余按公网策略校验。</summary>
-    private static Func<Uri, CancellationToken, Task<bool>> BuildRedirectHopValidator(IMusicProvider provider)
+    private Func<Uri, CancellationToken, Task<bool>> BuildRedirectHopValidator(IMusicProvider provider)
     {
         if (provider.Descriptor.NetworkScope == ProviderNetworkScope.UserConfiguredPrivateNetwork &&
             provider is IPrivateMediaOriginPolicy privateOrigin)
         {
             return (uri, _) => Task.FromResult(privateOrigin.IsAllowedMediaUri(uri));
         }
-        return (uri, token) => MediaUriPolicy.ValidateAsync(ProviderNetworkScope.PublicInternet, uri, token);
+        return (uri, token) => MediaUriValidator(ProviderNetworkScope.PublicInternet, uri, token);
     }
 
     /// <summary>单源解析带硬超时与熔断（自 GetPlayUrlWithTimeout 两个重载合并平移：元数据可空即覆盖原字符串路径）。
@@ -1241,7 +1243,7 @@ public class MusicSourceBroker : IMusicSourceBroker
             bool allowed;
             try
             {
-                allowed = await MediaUriPolicy.ValidateAsync(
+                allowed = await MediaUriValidator(
                         provider.Descriptor.NetworkScope,
                         media.Uri,
                         timeoutCts.Token)

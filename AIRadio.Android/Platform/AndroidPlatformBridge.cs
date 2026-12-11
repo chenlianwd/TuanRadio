@@ -26,6 +26,7 @@ public sealed class AndroidPlatformBridge
 
     public void DetachActivity(Activity activity)
     {
+        TaskCompletionSource<bool>? pending = null;
         lock (_gate)
         {
             if (_activityRef is not null &&
@@ -33,8 +34,11 @@ public sealed class AndroidPlatformBridge
                 ReferenceEquals(current, activity))
             {
                 _activityRef = null;
+                pending = _pendingMicPermission;
+                _pendingMicPermission = null;
             }
         }
+        pending?.TrySetResult(false);
     }
 
     public bool HasRecordAudioPermission(Context context)
@@ -49,12 +53,13 @@ public sealed class AndroidPlatformBridge
         TaskCompletionSource<bool> tcs;
         lock (_gate)
         {
+            if (_pendingMicPermission != null)
+                return _pendingMicPermission.Task;
             activity = _activityRef is not null && _activityRef.TryGetTarget(out var target) ? target : null;
             if (activity is null || activity.IsFinishing || activity.IsDestroyed)
                 return Task.FromResult(false);
 
-            _pendingMicPermission ??= new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            tcs = _pendingMicPermission;
+            tcs = _pendingMicPermission = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         }
 
         activity.RunOnUiThread(() =>
@@ -65,19 +70,27 @@ public sealed class AndroidPlatformBridge
             }
             catch
             {
-                CompletePermissionRequest(false);
+                CompletePermissionRequest(tcs, granted: false);
             }
         });
         return tcs.Task;
     }
 
-    public void OnRequestPermissionsResult(int requestCode, string[] permissions, Permission[] grantResults)
+    public void OnRequestPermissionsResult(Activity activity, int requestCode, Permission[] grantResults)
     {
         if (requestCode != RequestRecordAudioCode)
             return;
 
+        TaskCompletionSource<bool>? pending;
+        lock (_gate)
+        {
+            if (_activityRef is null || !_activityRef.TryGetTarget(out var current) || !ReferenceEquals(current, activity))
+                return;
+            pending = _pendingMicPermission;
+        }
         var granted = grantResults.Length > 0 && grantResults[0] == Permission.Granted;
-        CompletePermissionRequest(granted);
+        if (pending != null)
+            CompletePermissionRequest(pending, granted);
     }
 
     public string? TryReadClipboardText(Context context)
@@ -113,14 +126,13 @@ public sealed class AndroidPlatformBridge
         }
     }
 
-    private void CompletePermissionRequest(bool granted)
+    private void CompletePermissionRequest(TaskCompletionSource<bool> pending, bool granted)
     {
-        TaskCompletionSource<bool>? pending;
         lock (_gate)
         {
-            pending = _pendingMicPermission;
-            _pendingMicPermission = null;
+            if (ReferenceEquals(_pendingMicPermission, pending))
+                _pendingMicPermission = null;
         }
-        pending?.TrySetResult(granted);
+        pending.TrySetResult(granted);
     }
 }

@@ -263,6 +263,7 @@ public class AudioService : IAudioService, IDisposable
     public IObservable<PlaybackState> StateChanged => _stateChangedSubject.AsObservable();
     public IObservable<TimeSpan> PositionChanged => _positionChangedSubject.AsObservable();
     public IObservable<Track?> TrackEnded => _trackEndedSubject.AsObservable();
+    internal event Action<Track, int>? RadioTrackEnded;
     public IObservable<Track?> NaturalTrackCompleted => _naturalTrackCompletedSubject.AsObservable();
     public IObservable<PlaybackRecoveryNotice> PlaybackRecoveryNotices => _playbackRecoverySubject.AsObservable();
     public IObservable<TrackMediaInfo> TrackMediaInfo => _trackMediaInfoSubject.AsObservable();
@@ -775,6 +776,8 @@ public class AudioService : IAudioService, IDisposable
                 // 电台链路可观测：自然结束经 TrackEnded 交由 VM 推荐串场（无此日志=被上下文/单曲循环旁路）
                 Log.Debug("Radio track ended; handing off to auto-radio handler for {Track}", completedTrack?.Title);
                 _trackEndedSubject.OnNext(completedTrack);
+                if (completedTrack is not null)
+                    RadioTrackEnded?.Invoke(completedTrack, requestId);
             }
             else if (_repeatMode == "list" && !hadContext)
             {
@@ -1009,19 +1012,22 @@ public class AudioService : IAudioService, IDisposable
             CancellationTokenSource? supersededNextCts = null;
             lock (_playbackIntentGate)
             {
-                Track? target;
-                lock (_playlistGate)
+                if (!TryAdvancePlaybackContextCore(allowWrap: false, clearOnExhausted: true, out _))
                 {
-                    var canonical = _playlist.Where(track => !_transientContextTracks.Contains(track) && !track.IsLiveStream).ToList();
-                    if (canonical.Count == 0)
-                        return;
-                    target = canonical[_shuffle ? _rng.Next(canonical.Count) : 0];
-                    _sequentialShufflePlayed.Clear();
+                    Track target;
+                    lock (_playlistGate)
+                    {
+                        var canonical = _playlist.Where(track => !_transientContextTracks.Contains(track) && !track.IsLiveStream).ToList();
+                        if (canonical.Count == 0)
+                            return;
+                        target = canonical[_shuffle ? _rng.Next(canonical.Count) : 0];
+                        _sequentialShufflePlayed.Clear();
+                    }
+                    ClearPlaybackContextCore();
+                    PlayTrackInstance(target, isContextTrack: false);
                 }
                 _playbackIntentVersion++;
                 supersededNextCts = DetachActiveNextCallbackUnsafe();
-                ClearPlaybackContextCore();
-                PlayTrackInstance(target, isContextTrack: false);
             }
             CancelSupersededNextCallback(supersededNextCts);
             return;
@@ -1413,12 +1419,31 @@ public class AudioService : IAudioService, IDisposable
     }
 
     public void PlayTrack(Track track)
+        => PlayTrackForRadioOrUser(track, expectedGeneration: null);
+
+    internal bool IsRadioAdvanceCurrent(int generation)
+        => !IsDisposed && !IsStaleGeneration(generation) && _repeatMode == "radio" && _nextGate.CurrentCount != 0;
+
+    internal bool TryAdvanceRadio(Track? track, int generation)
+        => PlayTrackForRadioOrUser(track, generation);
+
+    private bool PlayTrackForRadioOrUser(Track? track, int? expectedGeneration)
     {
-        if (IsDisposed || track == null) return;
-        ResetAutomaticSkipGuard();
+        if (IsDisposed) return false;
         CancellationTokenSource? supersededNextCts;
         lock (_playbackIntentGate)
         {
+            if (expectedGeneration is { } generation)
+            {
+                if (!IsRadioAdvanceCurrent(generation))
+                    return false;
+                if (TryAdvancePlaybackContextCore(allowWrap: false, clearOnExhausted: true, out _))
+                    return true;
+            }
+
+            if (track == null)
+                return false;
+            ResetAutomaticSkipGuard();
             _playbackIntentVersion++;
             supersededNextCts = DetachActiveNextCallbackUnsafe();
             lock (_playlistGate)
@@ -1428,6 +1453,7 @@ public class AudioService : IAudioService, IDisposable
             PlayTrackInstance(track, isContextTrack: track.IsLiveStream);
         }
         CancelSupersededNextCallback(supersededNextCts);
+        return true;
     }
 
     public void StartPlaybackContext(IEnumerable<Track> tracks, int startIndex = 0, bool shuffle = false, string? contextName = null)
@@ -1995,6 +2021,11 @@ public class AudioService : IAudioService, IDisposable
                 Interlocked.Exchange(ref _lastPositionMs, parsedResumeMs);
             }
 
+            bool userConfiguredRadio;
+            lock (track.ProviderMetadata)
+                userConfiguredRadio = track.IsLiveStream && track.ProviderMetadata.TryGetValue("custom_station", out var custom)
+                    && string.Equals(custom, "true", StringComparison.OrdinalIgnoreCase);
+
             var request = new PlaybackMediaRequest(
                 Generation: requestId,
                 TrackId: track.Id,
@@ -2006,7 +2037,9 @@ public class AudioService : IAudioService, IDisposable
                 Headers: track.PlaybackHeaders,
                 CollectMediaInfo: !isUrl || CollectMediaInfoForOnlineTracks,
                 TrackArtist: track.Artist,
-                TrackAlbum: track.Album);
+                TrackAlbum: track.Album,
+                IsPodcastEpisode: track.IsPodcastEpisode,
+                IsUserConfiguredRadio: userConfiguredRadio);
 
             if (!TryPlayerOperation(() => _engine.OpenAndPlay(request)))
             {

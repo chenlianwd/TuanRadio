@@ -96,7 +96,7 @@ public sealed class DiscoverTabView : UserControl
         _queueSummary = new TextBlock { FontSize = 12, Text = "当前队列为空。" };
         var clearQueueBtn = MakeCompactButton("清空队列", () =>
         {
-            _host?.Audio.ClearPlaylist();
+            _host?.Audio.ClearPlaybackContext();
             RefreshQueue();
         });
         var queueHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Children = { _queueSummary, clearQueueBtn } };
@@ -316,7 +316,7 @@ public sealed class DiscoverTabView : UserControl
             return;
 
         _queueList.Children.Clear();
-        var list = host.Audio.Playlist;
+        var list = host.Audio.PlaybackQueue;
         _queueSummary.Text = list.Count == 0 ? "当前播放队列为空。" : $"播放队列共 {list.Count} 首（点击切换）";
         for (var i = 0; i < list.Count; i++)
         {
@@ -327,7 +327,7 @@ public sealed class DiscoverTabView : UserControl
                 (isCurrent ? "♪ " : $"{idx + 1}. ") + track.Title,
                 track.DisplayArtist,
                 isCurrent ? "在播" : "播放",
-                () => { host.Audio.PlayAtIndex(idx); return Task.CompletedTask; });
+                () => { host.Audio.StartPlaybackContext(list, idx, host.Audio.IsShuffled); return Task.CompletedTask; });
             _queueList.Children.Add(card);
         }
     }
@@ -346,7 +346,7 @@ public sealed class DiscoverTabView : UserControl
                 var captured = st;
                 _radioList.Children.Add(MakeRowCard($"★ {captured.Name}", captured.StreamUrl, "调台", () =>
                 {
-                    host.PlayRadioStation(captured);
+                    host.PlayRadioStation(captured, userConfigured: true);
                     return Task.CompletedTask;
                 }));
             }

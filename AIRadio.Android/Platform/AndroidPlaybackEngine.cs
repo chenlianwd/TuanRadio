@@ -32,6 +32,8 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
     private readonly IExoPlayer _player;
     private readonly NoisyReceiver _noisyReceiver;
     private readonly Java.Lang.Runnable _positionPollRunnable;
+    private readonly HttpClient _publicMediaClient = AndroidCheckedMediaDataSource.CreateClient(allowPrivateNetwork: false);
+    private readonly HttpClient _customRadioClient = AndroidCheckedMediaDataSource.CreateClient(allowPrivateNetwork: true);
 
     private AudioFocusRequestClass? _focusRequest;
     private FocusListener? _focusListener;
@@ -124,7 +126,17 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
                 itemBuilder.SetMediaMetadata(metadataBuilder.Build()!);
                 using var item = itemBuilder.Build()!;
 
-                if (request.IsUrl)
+                if (request.IsUrl && (request.IsLiveStream || request.IsPodcastEpisode))
+                {
+                    // 自定义电台是用户显式配置的地址，播客和公共电台一律使用公网策略。
+                    var client = request.IsUserConfiguredRadio && !request.IsPodcastEpisode
+                        ? _customRadioClient : _publicMediaClient;
+                    var factory = new AndroidCheckedMediaDataSource.Factory(client);
+                    using var mediaSourceFactory = new DefaultMediaSourceFactory(factory);
+                    using var source = mediaSourceFactory.CreateMediaSource(item);
+                    _player.SetMediaSource(source);
+                }
+                else if (request.IsUrl)
                 {
                     using var http = new DefaultHttpDataSource.Factory();
                     http.SetAllowCrossProtocolRedirects(false);
@@ -510,6 +522,8 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
 
         if (disposing)
         {
+            _publicMediaClient.Dispose();
+            _customRadioClient.Dispose();
             // 等待主线程完成 RemoveListener 与 ExoPlayer 释放，再由 base.Dispose 释放本对象 Java peer
             RunOnMainAndWait(() =>
             {

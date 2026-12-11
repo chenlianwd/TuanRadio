@@ -212,8 +212,6 @@ public sealed partial class SettingsTabView : UserControl
     {
         if (_host != null)
             _host.WindowResumed -= OnWindowResumed;
-        CancelQrPolling();
-        SetKugouQrBitmap(null);
         _host = null;
     }
 
@@ -476,18 +474,26 @@ public sealed partial class SettingsTabView : UserControl
         }
 
         var kugouCookie = host.Accounts.KugouCookie;
+        if (_kugouQrCts != null)
+            return;
         if (!string.IsNullOrEmpty(kugouCookie))
         {
             var snap = await host.KugouAccount.GetAccountSnapshotAsync(kugouCookie);
             Dispatcher.UIThread.Post(() =>
             {
+                if (_kugouQrCts != null || !string.Equals(host.Accounts.KugouCookie, kugouCookie, StringComparison.Ordinal))
+                    return;
                 var name = string.IsNullOrWhiteSpace(snap.Nickname) ? "已登录" : snap.Nickname;
                 _kugouStatusText.Text = $"酷狗音乐：{name}" + (snap.VipType > 0 ? " · VIP" : string.Empty);
             });
         }
         else
         {
-            Dispatcher.UIThread.Post(() => _kugouStatusText.Text = "酷狗音乐：未登录");
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (_kugouQrCts == null && string.IsNullOrEmpty(host.Accounts.KugouCookie))
+                    _kugouStatusText.Text = "酷狗音乐：未登录";
+            });
         }
     }
 
@@ -497,13 +503,15 @@ public sealed partial class SettingsTabView : UserControl
             return;
 
         CancelNeteaseQrPolling();
-        var cts = _neteaseQrCts = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+        using var cts = _neteaseQrCts = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+        _neteaseQrActions.IsVisible = false;
         _neteaseQrHintText.IsVisible = true;
         _neteaseQrHintText.Text = "正在向网易云申请登录会话...";
 
         try
         {
             var session = await host.NeteaseAccount.CreateQrUrlSessionAsync(cts.Token);
+            cts.Token.ThrowIfCancellationRequested();
             if (session == null)
             {
                 Dispatcher.UIThread.Post(() => _neteaseQrHintText.Text = "创建网易云登录会话失败，请检查网络。");
@@ -517,10 +525,11 @@ public sealed partial class SettingsTabView : UserControl
                 _neteaseQrActions.IsVisible = true;
             });
 
-            while (!cts.IsCancellationRequested)
+            while (true)
             {
                 await Task.Delay(2200, cts.Token);
                 var poll = await host.NeteaseAccount.CheckQrAsync(session.Key, cts.Token);
+                cts.Token.ThrowIfCancellationRequested();
                 if (poll.State == QrState.Scanned)
                 {
                     Dispatcher.UIThread.Post(() => _neteaseQrHintText.Text = "已扫码，请在网易云 App 内点击确认登录...");
@@ -548,7 +557,14 @@ public sealed partial class SettingsTabView : UserControl
                 }
             }
         }
-        catch (OperationCanceledException) { }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+            if (ReferenceEquals(_neteaseQrCts, cts))
+            {
+                _neteaseQrHintText.Text = "登录已超时，请重新点击登录。";
+                _neteaseQrActions.IsVisible = false;
+            }
+        }
         catch (Exception ex)
         {
             Dispatcher.UIThread.Post(() =>
@@ -556,6 +572,11 @@ public sealed partial class SettingsTabView : UserControl
                 _neteaseQrHintText.Text = $"网易云登录异常：{ex.Message}";
                 _neteaseQrActions.IsVisible = false;
             });
+        }
+        finally
+        {
+            if (ReferenceEquals(_neteaseQrCts, cts))
+                _neteaseQrCts = null;
         }
     }
 
@@ -580,12 +601,15 @@ public sealed partial class SettingsTabView : UserControl
             return;
 
         CancelKugouQrPolling();
-        var cts = _kugouQrCts = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+        using var cts = _kugouQrCts = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+        _kugouQrImage.IsVisible = false;
+        SetKugouQrBitmap(null);
         _kugouStatusText.Text = "正在获取酷狗登录二维码...";
 
         try
         {
             var createResult = await host.KugouAccount.CreateQrSessionWithResultAsync(cts.Token);
+            cts.Token.ThrowIfCancellationRequested();
             if (createResult.Session == null)
             {
                 Dispatcher.UIThread.Post(() => _kugouStatusText.Text = "酷狗二维码获取失败，请稍后重试。");
@@ -601,10 +625,11 @@ public sealed partial class SettingsTabView : UserControl
                 _kugouStatusText.Text = "请使用酷狗音乐 App 扫描下方二维码登录...";
             });
 
-            while (!cts.IsCancellationRequested)
+            while (true)
             {
                 await Task.Delay(2200, cts.Token);
                 var poll = await host.KugouAccount.CheckQrAsync(session.Key, cts.Token);
+                cts.Token.ThrowIfCancellationRequested();
                 if (poll.State == QrState.Scanned)
                 {
                     Dispatcher.UIThread.Post(() => _kugouStatusText.Text = "酷狗已扫码，请在手机确认登录...");
@@ -634,7 +659,15 @@ public sealed partial class SettingsTabView : UserControl
                 }
             }
         }
-        catch (OperationCanceledException) { }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+            if (ReferenceEquals(_kugouQrCts, cts))
+            {
+                _kugouQrImage.IsVisible = false;
+                SetKugouQrBitmap(null);
+                _kugouStatusText.Text = "登录已超时，请重新点击登录。";
+            }
+        }
         catch (Exception ex)
         {
             Dispatcher.UIThread.Post(() =>
@@ -643,6 +676,11 @@ public sealed partial class SettingsTabView : UserControl
                 SetKugouQrBitmap(null);
                 _kugouStatusText.Text = $"酷狗登录异常：{ex.Message}";
             });
+        }
+        finally
+        {
+            if (ReferenceEquals(_kugouQrCts, cts))
+                _kugouQrCts = null;
         }
     }
 
@@ -696,22 +734,18 @@ public sealed partial class SettingsTabView : UserControl
         previous?.Dispose();
     }
 
-    private void CancelQrPolling()
-    {
-        CancelNeteaseQrPolling();
-        CancelKugouQrPolling();
-    }
-
     private void CancelNeteaseQrPolling()
     {
-        try { _neteaseQrCts?.Cancel(); _neteaseQrCts?.Dispose(); } catch { }
+        var pending = _neteaseQrCts;
         _neteaseQrCts = null;
+        pending?.Cancel();
     }
 
     private void CancelKugouQrPolling()
     {
-        try { _kugouQrCts?.Cancel(); _kugouQrCts?.Dispose(); } catch { }
+        var pending = _kugouQrCts;
         _kugouQrCts = null;
+        pending?.Cancel();
     }
 
     private static bool LooksLikeApiKey(string text)

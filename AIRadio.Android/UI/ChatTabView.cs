@@ -3,6 +3,8 @@ using AIRadio.Desktop.Models;
 using AIRadio.Desktop.Services;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
@@ -34,6 +36,8 @@ public sealed class ChatTabView : UserControl
     private readonly DispatcherTimer _peakTimer = new() { Interval = TimeSpan.FromMilliseconds(120) };
 
     private AndroidRadioHost? _host;
+    private IPointer? _voicePointer;
+    private CancellationTokenSource? _voiceHold;
     private AndroidThemePalette _palette = AndroidThemePalette.Resolve(true, "amber");
 
     public ChatTabView()
@@ -84,9 +88,11 @@ public sealed class ChatTabView : UserControl
             Padding = new Thickness(10, 9),
             FontSize = 12
         };
-        _holdToTalkButton.PointerPressed += (_, _) => _ = BeginVoiceHoldAsync();
-        _holdToTalkButton.PointerReleased += (_, _) => EndVoiceHold();
-        _holdToTalkButton.PointerCaptureLost += (_, _) => EndVoiceHold();
+        _holdToTalkButton.AddHandler(InputElement.PointerPressedEvent, OnVoicePointerPressed,
+            RoutingStrategies.Bubble, handledEventsToo: true);
+        _holdToTalkButton.AddHandler(InputElement.PointerReleasedEvent, (_, e) => EndVoiceHold(e.Pointer),
+            RoutingStrategies.Bubble, handledEventsToo: true);
+        _holdToTalkButton.PointerCaptureLost += (_, e) => EndVoiceHold(e.Pointer);
 
         _sendButton = new Button
         {
@@ -147,6 +153,7 @@ public sealed class ChatTabView : UserControl
 
     public void Detach()
     {
+        CancelVoiceHold();
         if (_host != null)
             _host.VoiceCaptured -= OnVoiceCaptured;
         _peakTimer.Stop();
@@ -279,24 +286,59 @@ public sealed class ChatTabView : UserControl
         Dispatcher.UIThread.Post(Refresh);
     }
 
-    private async Task BeginVoiceHoldAsync()
+    private void OnVoicePointerPressed(object? sender, PointerPressedEventArgs e)
     {
-        if (_host is not { } host)
+        if (_host is not { } host || _voicePointer is not null || !e.GetCurrentPoint(_holdToTalkButton).Properties.IsLeftButtonPressed)
             return;
 
+        _voicePointer = e.Pointer;
+        e.Pointer.Capture(_holdToTalkButton);
+        _ = BeginVoiceHoldAsync(host);
+    }
+
+    private async Task BeginVoiceHoldAsync(AndroidRadioHost host)
+    {
+        using var hold = new CancellationTokenSource();
+        _voiceHold = hold;
         _voiceStatusText.IsVisible = true;
         _voiceStatusText.Text = "🎙 正在请求麦克风权限并启动录音...";
-        var (started, message) = await host.StartVoiceRecordingAsync();
-        Dispatcher.UIThread.Post(() =>
+        try
         {
+            var (started, message) = await host.StartVoiceRecordingAsync(hold.Token);
+            if (hold.IsCancellationRequested)
+                return;
             _voiceStatusText.Text = message;
             if (started)
                 _peakTimer.Start();
-        });
+        }
+        catch (OperationCanceledException) when (hold.IsCancellationRequested) { }
+        finally
+        {
+            if (ReferenceEquals(_voiceHold, hold))
+                _voiceHold = null;
+        }
     }
 
-    private void EndVoiceHold()
+    private void EndVoiceHold(IPointer pointer)
     {
+        if (ReferenceEquals(_voicePointer, pointer))
+            CancelVoiceHold();
+    }
+
+    internal void CancelVoiceHold()
+    {
+        var pointer = _voicePointer;
+        if (pointer is null)
+            return;
+
+        _voicePointer = null;
+        if (_voiceHold is { } hold)
+        {
+            hold.Cancel();
+            _voiceStatusText.Text = "按住麦克风按钮开始录音。";
+        }
+        if (ReferenceEquals(pointer.Captured, _holdToTalkButton))
+            pointer.Capture(null);
         _peakTimer.Stop();
         _host?.StopVoiceRecording();
     }

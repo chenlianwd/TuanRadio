@@ -511,27 +511,30 @@ public sealed partial class AndroidRadioHost : IDisposable
         }
     }
 
-    public async Task<(bool Started, string Message)> StartVoiceRecordingAsync()
+    public async Task<(bool Started, string Message)> StartVoiceRecordingAsync(CancellationToken cancellationToken)
     {
-        if (_activeRecorder != null)
-            return (true, "正在录音...");
-
-        var granted = await PlatformBridge.EnsureRecordAudioPermissionAsync(_appContext).ConfigureAwait(false);
+        var granted = await PlatformBridge.EnsureRecordAudioPermissionAsync(_appContext)
+            .WaitAsync(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         if (!granted)
             return (false, "未获得麦克风权限，无法按住说话。");
+        if (_activeRecorder != null)
+            return (false, "上一段录音正在结束，请重新按住说话。");
 
         try
         {
             var wavPath = Paths.GetCachePath("voice_capture.wav");
             Audio.SetVoiceCaptureActive(true);
-            _activeRecorder = VoiceRecorder.StartRecording(wavPath, result =>
+            _activeRecorder = VoiceRecorder.StartRecording(wavPath, result => AndroidUiDispatcher.Instance.Post(() =>
             {
                 _activeRecorder = null;
+                if (Volatile.Read(ref _disposed) != 0)
+                    return;
                 Audio.SetVoiceCaptureActive(false);
                 AppendLog($"Voice captured: {result.RecordedBytes} bytes, peak={result.PeakAmplitude}");
                 VoiceCaptured?.Invoke(result);
                 NotifyUpdated();
-            });
+            }));
             NotifyUpdated();
             return (true, "正在聆听，松开发送...");
         }
@@ -547,7 +550,7 @@ public sealed partial class AndroidRadioHost : IDisposable
 
     public void StopVoiceRecording()
     {
-        var session = Interlocked.Exchange(ref _activeRecorder, null);
+        var session = _activeRecorder;
         if (session == null)
             return;
         try
@@ -571,24 +574,22 @@ public sealed partial class AndroidRadioHost : IDisposable
         });
     }
 
-    public bool PlayRadioStation(RadioStation station)
+    public bool PlayRadioStation(RadioStation station, bool userConfigured = false)
     {
         if (string.IsNullOrWhiteSpace(station.StreamUrl))
             return false;
 
         var effectiveUrl = station.StreamUrl.Trim();
-        if (Uri.TryCreate(effectiveUrl, UriKind.Absolute, out var uri))
+        Uri.TryCreate(effectiveUrl, UriKind.Absolute, out var uri);
+        var decision = StreamPolicy.Evaluate(uri);
+        if (!decision.IsAllowed || decision.EffectiveUri == null)
         {
-            var decision = StreamPolicy.Evaluate(uri);
-            if (!decision.IsAllowed || decision.EffectiveUri == null)
-            {
-                HasFailure = true;
-                AppendLog($"Radio stream rejected (non-HTTPS): {station.Name}");
-                NotifyUpdated();
-                return false;
-            }
-            effectiveUrl = decision.EffectiveUri.AbsoluteUri;
+            HasFailure = true;
+            AppendLog($"Radio stream rejected (non-HTTPS): {station.Name}");
+            NotifyUpdated();
+            return false;
         }
+        effectiveUrl = decision.EffectiveUri.AbsoluteUri;
 
         HasFailure = false;
         var track = new Track
@@ -606,6 +607,8 @@ public sealed partial class AndroidRadioHost : IDisposable
                 ["stream_url"] = effectiveUrl
             }
         };
+        if (userConfigured && station.IsCustom)
+            track.ProviderMetadata["custom_station"] = "true";
         Audio.PlayTrack(track);
         AppendLog($"Tune live: {station.Name}");
         NotifyUpdated();
@@ -617,23 +620,19 @@ public sealed partial class AndroidRadioHost : IDisposable
         if (string.IsNullOrWhiteSpace(episode.AudioUrl))
             return false;
 
-        var effectiveUrl = episode.AudioUrl.Trim();
-        if (Uri.TryCreate(effectiveUrl, UriKind.Absolute, out var uri))
+        Uri.TryCreate(episode.AudioUrl.Trim(), UriKind.Absolute, out var uri);
+        var decision = StreamPolicy.Evaluate(uri);
+        if (!decision.IsAllowed || decision.EffectiveUri == null)
         {
-            var decision = StreamPolicy.Evaluate(uri);
-            if (!decision.IsAllowed || decision.EffectiveUri == null)
-            {
-                HasFailure = true;
-                AppendLog($"Podcast stream rejected (non-HTTPS): {episode.Title}");
-                NotifyUpdated();
-                return false;
-            }
-            effectiveUrl = decision.EffectiveUri.AbsoluteUri;
+            HasFailure = true;
+            AppendLog($"Podcast stream rejected (non-HTTPS): {episode.Title}");
+            NotifyUpdated();
+            return false;
         }
 
         HasFailure = false;
         var track = episode.ToTrack();
-        track.FilePath = effectiveUrl;
+        track.FilePath = decision.EffectiveUri.AbsoluteUri;
         Audio.PlayTrack(track);
         if (episode.HasResumePosition)
             Audio.Seek(TimeSpan.FromMilliseconds(episode.ResumePositionMs));
@@ -739,7 +738,7 @@ public sealed partial class AndroidRadioHost : IDisposable
             if (track == null)
                 return false;
 
-            Audio.AddTracks([track]);
+            Audio.AddToQueue(track);
             AppendLog($"Queued: {track.Title}");
             NotifyUpdated();
             return true;

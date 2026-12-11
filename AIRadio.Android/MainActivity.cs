@@ -65,7 +65,7 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
 #pragma warning disable CA1416
         base.OnRequestPermissionsResult(requestCode, permissions, grantResults);
 #pragma warning restore CA1416
-        AndroidRadioHost.GetOrCreate(this).PlatformBridge.OnRequestPermissionsResult(requestCode, permissions, grantResults);
+        AndroidRadioHost.GetOrCreate(this).PlatformBridge.OnRequestPermissionsResult(this, requestCode, grantResults);
     }
 
     private void BindMediaService()
