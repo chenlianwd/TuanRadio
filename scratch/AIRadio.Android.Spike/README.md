@@ -8,7 +8,7 @@ S2 在后台服务中增加串场播放器。选择「播放串场测试伴奏�
 
 两路播放器共用后台服务的一份系统音频焦点。临时抢占时暂停音频输出并取消串场，已有的音乐取流重试沿用原定延迟和次数。焦点归还时继续仍有播放意图的音乐。用户暂停、系统停止、耳机断开、永久丢失焦点或重试耗尽都会清除续播意图。切歌、缓冲中断或主动取消会丢弃当前曲目的串场及未完成的合成。原型手动触发串场，自动选曲及曲间编排由 S3 验证。
 
-在本目录运行，使用 `global.json` 的 .NET 10 SDK，并安装对应的 Android workload、Android API 36 SDK 和 JDK。
+在本目录运行，使用 `global.json` 的 .NET 10 SDK，并安装对应的 Android workload、Android API 36 SDK、JDK 和 PowerShell 7.4 或更高版本（`pwsh`）。
 
 ```powershell
 dotnet workload restore
@@ -18,13 +18,19 @@ dotnet build -c Release --no-restore
 
 可通过 `-p:AndroidSdkDirectory=…` 和 `-p:JavaSdkDirectory=…` 指定已安装的工具链。构建的 `*-Signed.apk` 位于 `bin/Release/net10.0-android36.0/android-arm64/`，使用开发签名。
 
-构建使用 .NET SDK 10.0.404、Android workload 36.1.2、Android API 36 和 JDK 21.0.8。S2 APK 位于仓库的 `release/android-spike/TuanRadio-Android-S2-arm64.apk`。
+构建使用 .NET SDK 10.0.404、Android workload 36.1.2、Android API 36、Build Tools 37.0.0 和 JDK 21.0.8。S4 APK 位于仓库的 `release/android-spike/TuanRadio-Android-S4-arm64.apk`。
 
-Release APK 使用与 S0/S1 相同的开发签名，包含内置测试音、串场伴奏、语音样本、媒体前台服务和 HLS 组件。ZIP 与 arm64 原生库通过 16 KB 对齐检查。实际安装、运行和后台行为在真机阶段验证。
+## Release 裁剪与 JNI 检查
+
+Release 显式启用部分裁剪和裁剪告警。arm64 APK 签名后，构建会运行 `Verify-ReleaseApk.ps1`，核对应用 ID 和版本号，并逐项比较签名包与本次构建签名前包的内容，签名条目除外。检查也覆盖启动 Activity、Mono 启动 Provider、媒体前台服务、内置音频、HLS 和原生库的 ELF/ZIP 16 KB 对齐。脚本对照裁剪后的程序集、生成的 JNI 类型映射和 APK 中实际定义的方法，检查 Avalonia 启动、Media3 会话、音频焦点与串场回调。任一检查失败都会使构建失败。
+
+Android 原型的 Release 会裁掉未使用的 `Avalonia.DesignerSupport`。Avalonia 11.3.9 的 Android 无障碍层仍报告一条包级 `IL2104`，展开后是通过反射枚举控件接口、读取选中状态的两条 `IL2075`。保留该依赖告警，应用自身的裁剪告警仍使构建失败。S7 用 TalkBack 复验原型控件和开关的朗读及操作。
+
+S4 APK 使用与 S0 至 S2 相同的开发签名。签名与回调检查可以在构建机上完成。安装、实际出声、后台行为和回调运行结果在集中验收时验证。
 
 ## 集中真机验收
 
-S0 至 S2 真机验收统一安排在开发完成后，记录魅族 20 与中低端测试机的 Android 及系统版本。
+S0、S1、S2 和 S4 的运行时验收统一安排在开发完成后，记录魅族 20 与中低端测试机的 Android 及系统版本。
 
 1. 安装并冷启动 APK，播放两秒内置测试音。检查实际出声和「播放完成」状态。
 2. 输入两条以上可播放、时长短于验收窗口的 HTTPS 音频直链。测试循环连播、无效地址提示、插播、1×/1.5× 和 HLS/AAC。另用会更新 ICY 曲名的电台，确认新曲名能随节目更新，无曲名时应用显示队列序号。
@@ -33,6 +39,7 @@ S0 至 S2 真机验收统一安排在开发完成后，记录魅族 20 与中低
 5. 用内置伴奏分别触发离线样本与在线 Edge TTS。听辨语音开始前音乐平滑压低、语音结束后恢复原音量且无爆音。Edge TTS 合成期间音乐维持音量。播放串场后立即熄屏或重建 Activity，确认服务可独立播完并恢复音量。
 6. 分别在 Edge TTS 合成中和语音播出时取消串场、暂停、停止、切歌、再次触发串场或断开耳机。检查过期语音没有晚到起播。若通过 Media3 控制器在串场中改变音乐音量或静音，串场结束时应按最后的设置还原。用内置伴奏断网后触发 Edge TTS，确认页面显示合成失败，伴奏维持设定音量。
 7. 串场时分别接入来电和另一个音频应用，覆盖临时抢占、可闪避抢占和永久抢占。临时焦点归还时只恢复仍有播放意图的音乐。抢占期间分别从应用和系统媒体控件暂停或停止，再结束抢占，检查音乐与旧串场均不续播。另在取流重试等待期间抢占，核对恢复焦点时沿用原定的重试延迟和次数，耗尽后需手动播放。永久丢失后通过显式播放重新请求焦点。
+8. 使用通过构建检查的同一份 Release APK 跑上述路径，核对冷启动、Media3 会话命令与两路语音的运行结果。在 16 KB 页镜像复测安装和冷启动，查看 `adb logcat` 中是否有 JNI、类型加载或方法缺失异常。结合 S7 的控件验证检查 TalkBack 朗读和操作。
 
 使用 `adb logcat -v time -s TuanRadioS1` 对照曲目切换、Media3 请求及开始传输、`.NET` HTTPS HEAD 探针和播放重试。探针返回 405 等状态也说明服务器已响应，音频是否成功取流以 Media3 的记录为准。日志省略直链和查询参数。
 
