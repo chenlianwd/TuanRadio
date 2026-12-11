@@ -15,12 +15,6 @@ namespace AIRadio.Desktop.Services.Music;
 /// </summary>
 public sealed class CustomRadioStorage : ICustomRadioStorage, IDisposable
 {
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        WriteIndented = true,
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
-    };
-
     private readonly string _filePath;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
@@ -174,7 +168,7 @@ public sealed class CustomRadioStorage : ICustomRadioStorage, IDisposable
             if (string.IsNullOrWhiteSpace(json))
                 return [];
 
-            var records = JsonSerializer.Deserialize<List<CustomStationRecord>>(json, JsonOptions);
+            var records = JsonSerializer.Deserialize(json, MusicIndentedCamelJsonContext.Default.ListCustomStationRecord);
             if (records == null)
                 return [];
 
@@ -228,7 +222,7 @@ public sealed class CustomRadioStorage : ICustomRadioStorage, IDisposable
             s.Codec,
             s.Bitrate)).ToList();
 
-        var json = JsonSerializer.Serialize(records, JsonOptions);
+        var json = JsonSerializer.Serialize(records, MusicIndentedCamelJsonContext.Default.ListCustomStationRecord);
         var tempPath = _filePath + ".tmp";
         await File.WriteAllTextAsync(tempPath, json, ct).ConfigureAwait(false);
 
@@ -295,7 +289,7 @@ public sealed class CustomRadioStorage : ICustomRadioStorage, IDisposable
         _gate.Dispose();
     }
 
-    private sealed record CustomStationRecord(
+    internal sealed record CustomStationRecord(
         string StationUuid,
         string Name,
         string StreamUrl,

@@ -44,12 +44,6 @@ public sealed class CustomCharacterStore : ICustomCharacterStore
     {
         "haru", "hiyori", "mao", "mark", "natori", "ren"
     };
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        WriteIndented = true,
-        PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
-        PropertyNameCaseInsensitive = true
-    };
 
     private readonly object _gate = new();
 
@@ -94,7 +88,7 @@ public sealed class CustomCharacterStore : ICustomCharacterStore
             try
             {
                 var json = File.ReadAllText(CharactersFilePath);
-                var doc = JsonSerializer.Deserialize<CustomCharacterFilePayload>(json, JsonOptions);
+                var doc = JsonSerializer.Deserialize(json, CoreSnakeCaseJsonContext.Default.CustomCharacterFilePayload);
                 if (doc?.Characters == null || doc.Characters.Count == 0)
                     return Array.Empty<CharacterProfile>();
 
@@ -160,7 +154,7 @@ public sealed class CustomCharacterStore : ICustomCharacterStore
             var tmpPath = CharactersFilePath + $".{Guid.NewGuid():N}.tmp";
             try
             {
-                var json = JsonSerializer.Serialize(payload, JsonOptions);
+                var json = JsonSerializer.Serialize(payload, CoreSnakeCaseJsonContext.Default.CustomCharacterFilePayload);
                 File.WriteAllText(tmpPath, json);
                 File.Move(tmpPath, CharactersFilePath, overwrite: true);
             }
@@ -458,13 +452,13 @@ public sealed class CustomCharacterStore : ICustomCharacterStore
         return Path.GetFileName(trimmed);
     }
 
-    private sealed class CustomCharacterFilePayload
+    internal sealed class CustomCharacterFilePayload
     {
         public int FormatVersion { get; set; } = 1;
         public List<CustomCharacterDto> Characters { get; set; } = new();
     }
 
-    private sealed class CustomCharacterDto
+    internal sealed class CustomCharacterDto
     {
         public string Id { get; set; } = string.Empty;
         public string DisplayName { get; set; } = string.Empty;
@@ -476,7 +470,7 @@ public sealed class CustomCharacterStore : ICustomCharacterStore
         public CharacterTtsDto? TtsConfig { get; set; }
     }
 
-    private sealed class CharacterAvatarDto
+    internal sealed class CharacterAvatarDto
     {
         public bool Pixelate { get; set; }
         public string IdleImageFile { get; set; } = string.Empty;
@@ -484,7 +478,7 @@ public sealed class CustomCharacterStore : ICustomCharacterStore
         public string BlinkImageFile { get; set; } = string.Empty;
     }
 
-    private sealed class CharacterTtsDto
+    internal sealed class CharacterTtsDto
     {
         public string Engine { get; set; } = TtsEngineKinds.Edge;
         public string BaseUrl { get; set; } = string.Empty;

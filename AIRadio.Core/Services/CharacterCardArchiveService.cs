@@ -27,13 +27,6 @@ public sealed class CharacterCardArchiveService
     public const long MaxUncompressedBytes = 8 * 1024 * 1024;
     private const int MaxManifestBytes = 256 * 1024;
 
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        WriteIndented = true,
-        PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
-        PropertyNameCaseInsensitive = true
-    };
-
     private readonly ICustomCharacterStore _store;
 
     public CharacterCardArchiveService(ICustomCharacterStore store)
@@ -109,7 +102,7 @@ public sealed class CharacterCardArchiveService
             using (var fs = new FileStream(tmpPath, FileMode.Create, FileAccess.ReadWrite, FileShare.None))
             using (var archive = new ZipArchive(fs, ZipArchiveMode.Create, leaveOpen: false))
             {
-                var manifestJson = JsonSerializer.Serialize(manifest, JsonOptions);
+                var manifestJson = JsonSerializer.Serialize(manifest, CoreSnakeCaseJsonContext.Default.CharacterCardManifest);
                 var manifestBytes = Encoding.UTF8.GetBytes(manifestJson);
                 var manifestEntry = archive.CreateEntry("manifest.json", CompressionLevel.Optimal);
                 using (var entryStream = manifestEntry.Open())
@@ -154,7 +147,7 @@ public sealed class CharacterCardArchiveService
 
             long totalRead = 0;
             var manifestBytes = ReadEntryBounded(manifestEntry, MaxManifestBytes, ref totalRead);
-            var manifest = JsonSerializer.Deserialize<CharacterCardManifest>(manifestBytes, JsonOptions)
+            var manifest = JsonSerializer.Deserialize(manifestBytes, CoreSnakeCaseJsonContext.Default.CharacterCardManifest)
                 ?? throw new InvalidOperationException("Invalid character card manifest.");
 
             if (manifest.FormatVersion < 1 || manifest.FormatVersion > CurrentFormatVersion)
@@ -353,7 +346,7 @@ public sealed class CharacterCardArchiveService
         return trimmed.Length <= maxLen ? trimmed : trimmed[..maxLen];
     }
 
-    private sealed class CharacterCardManifest
+    internal sealed class CharacterCardManifest
     {
         public int FormatVersion { get; set; } = CurrentFormatVersion;
         public string DisplayName { get; set; } = string.Empty;
@@ -365,7 +358,7 @@ public sealed class CharacterCardArchiveService
         public CharacterCardTts? Tts { get; set; }
     }
 
-    private sealed class CharacterCardAvatar
+    internal sealed class CharacterCardAvatar
     {
         public bool Pixelate { get; set; }
         public string IdleAsset { get; set; } = string.Empty;
@@ -373,7 +366,7 @@ public sealed class CharacterCardArchiveService
         public string BlinkAsset { get; set; } = string.Empty;
     }
 
-    private sealed class CharacterCardTts
+    internal sealed class CharacterCardTts
     {
         public string Engine { get; set; } = TtsEngineKinds.Edge;
         public string BaseUrl { get; set; } = string.Empty;

@@ -55,12 +55,6 @@ public sealed class ListeningProfileService : IListeningProfileService, IDisposa
     private static readonly TimeSpan SaveDebounce = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan FlushTimeout = TimeSpan.FromSeconds(2);
 
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        WriteIndented = true,
-        Converters = { new JsonStringEnumConverter() },
-    };
-
     private readonly ILLMService _llm;
     private readonly string _profileFile;
     private readonly Func<DateTime> _clock;
@@ -347,7 +341,7 @@ public sealed class ListeningProfileService : IListeningProfileService, IDisposa
             if (File.Exists(_profileFile))
             {
                 var json = await File.ReadAllTextAsync(_profileFile, cancellationToken);
-                data = JsonSerializer.Deserialize<ListenerProfileData>(json, JsonOptions);
+                data = JsonSerializer.Deserialize(json, CoreProfileJsonContext.Default.ListenerProfileData);
             }
 
             lock (_gate)
@@ -1097,7 +1091,7 @@ public sealed class ListeningProfileService : IListeningProfileService, IDisposa
             };
         }
 
-        var json = JsonSerializer.Serialize(data, JsonOptions);
+        var json = JsonSerializer.Serialize(data, CoreProfileJsonContext.Default.ListenerProfileData);
         Directory.CreateDirectory(Path.GetDirectoryName(_profileFile)!);
         // 同目录临时文件 + 原子替换，避免应用退出/磁盘异常时留下半份 JSON（沿用 playlist/settings 先例）
         var tempPath = _profileFile + ".tmp";
@@ -1380,7 +1374,7 @@ public sealed class ListeningProfileService : IListeningProfileService, IDisposa
         public DateTime Time { get; set; }
     }
 
-    private class ListenerProfileData
+    internal sealed class ListenerProfileData
     {
         public int Version { get; set; } = CurrentVersion;
         public long TotalEventsIngested { get; set; }

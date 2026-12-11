@@ -4,8 +4,8 @@ using System.IO;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
-using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using AIRadio.Desktop.Models;
@@ -26,10 +26,6 @@ public sealed class TtsRouterService : ITtsService, IDisposable
     public const int MaxAudioResponseBytes = 15 * 1024 * 1024;
     private static readonly TimeSpan ExternalSynthesisTimeout = TimeSpan.FromSeconds(35);
     public const string DefaultFishAudioBaseUrl = "https://api.fish.audio";
-    private static readonly JsonSerializerOptions PayloadJsonOptions = new()
-    {
-        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
-    };
 
     private readonly ITtsService _edgeTts;
     private readonly HttpClient _httpClient;
@@ -314,14 +310,14 @@ public sealed class TtsRouterService : ITtsService, IDisposable
     {
         var model = string.IsNullOrWhiteSpace(config.Model) ? "tts-1" : config.Model.Trim();
         var voice = string.IsNullOrWhiteSpace(config.Voice) ? "alloy" : config.Voice.Trim();
-        return JsonSerializer.Serialize(new
+        return JsonSerializer.Serialize(new OpenAiTtsRequest
         {
-            model,
-            input = text,
-            voice,
-            response_format = "mp3",
-            speed
-        }, PayloadJsonOptions);
+            Model = model,
+            Input = text,
+            Voice = voice,
+            ResponseFormat = "mp3",
+            Speed = speed
+        }, CoreRelaxedJsonContext.Relaxed.OpenAiTtsRequest);
     }
 
     private static string BuildGptSovitsPayload(string text, CharacterTtsConfig config, double speed)
@@ -338,39 +334,29 @@ public sealed class TtsRouterService : ITtsService, IDisposable
         var textLang = string.IsNullOrWhiteSpace(config.TextLang) ? "auto" : config.TextLang.Trim();
         var promptText = config.PromptText?.Trim() ?? string.Empty;
 
-        return JsonSerializer.Serialize(new
+        return JsonSerializer.Serialize(new GptSovitsTtsRequest
         {
-            text,
-            text_lang = textLang,
-            ref_audio_path = refAudio,
-            prompt_lang = promptLang,
-            prompt_text = promptText,
-            media_type = "wav",
-            streaming_mode = false,
-            speed_factor = speed
-        }, PayloadJsonOptions);
+            Text = text,
+            TextLang = textLang,
+            RefAudioPath = refAudio,
+            PromptLang = promptLang,
+            PromptText = promptText,
+            MediaType = "wav",
+            StreamingMode = false,
+            SpeedFactor = speed
+        }, CoreRelaxedJsonContext.Relaxed.GptSovitsTtsRequest);
     }
 
     private static string BuildFishAudioPayload(string text, CharacterTtsConfig config)
     {
         var referenceId = config.Voice?.Trim() ?? string.Empty;
-        if (string.IsNullOrEmpty(referenceId))
+        return JsonSerializer.Serialize(new FishAudioTtsRequest
         {
-            return JsonSerializer.Serialize(new
-            {
-                text,
-                format = "mp3",
-                normalize = true
-            }, PayloadJsonOptions);
-        }
-
-        return JsonSerializer.Serialize(new
-        {
-            text,
-            reference_id = referenceId,
-            format = "mp3",
-            normalize = true
-        }, PayloadJsonOptions);
+            Text = text,
+            ReferenceId = string.IsNullOrEmpty(referenceId) ? null : referenceId,
+            Format = "mp3",
+            Normalize = true
+        }, CoreRelaxedJsonContext.Relaxed.FishAudioTtsRequest);
     }
 
     private static async Task<byte[]> ReadBoundedBytesAsync(
@@ -429,5 +415,66 @@ public sealed class TtsRouterService : ITtsService, IDisposable
 
         if (_edgeTts is IDisposable disposable)
             disposable.Dispose();
+    }
+
+    internal sealed class OpenAiTtsRequest
+    {
+        [JsonPropertyName("model")]
+        public string Model { get; init; } = string.Empty;
+
+        [JsonPropertyName("input")]
+        public string Input { get; init; } = string.Empty;
+
+        [JsonPropertyName("voice")]
+        public string Voice { get; init; } = string.Empty;
+
+        [JsonPropertyName("response_format")]
+        public string ResponseFormat { get; init; } = "mp3";
+
+        [JsonPropertyName("speed")]
+        public double Speed { get; init; } = 1.0;
+    }
+
+    internal sealed class GptSovitsTtsRequest
+    {
+        [JsonPropertyName("text")]
+        public string Text { get; init; } = string.Empty;
+
+        [JsonPropertyName("text_lang")]
+        public string TextLang { get; init; } = "auto";
+
+        [JsonPropertyName("ref_audio_path")]
+        public string RefAudioPath { get; init; } = string.Empty;
+
+        [JsonPropertyName("prompt_lang")]
+        public string PromptLang { get; init; } = "zh";
+
+        [JsonPropertyName("prompt_text")]
+        public string PromptText { get; init; } = string.Empty;
+
+        [JsonPropertyName("media_type")]
+        public string MediaType { get; init; } = "wav";
+
+        [JsonPropertyName("streaming_mode")]
+        public bool StreamingMode { get; init; }
+
+        [JsonPropertyName("speed_factor")]
+        public double SpeedFactor { get; init; } = 1.0;
+    }
+
+    internal sealed class FishAudioTtsRequest
+    {
+        [JsonPropertyName("text")]
+        public string Text { get; init; } = string.Empty;
+
+        [JsonPropertyName("reference_id")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? ReferenceId { get; init; }
+
+        [JsonPropertyName("format")]
+        public string Format { get; init; } = "mp3";
+
+        [JsonPropertyName("normalize")]
+        public bool Normalize { get; init; } = true;
     }
 }

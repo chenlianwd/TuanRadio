@@ -30,7 +30,7 @@ public sealed record KugouDeviceIdentity(
             Guid.NewGuid().ToString("N")[..10].ToUpperInvariant(),
             CreateWebGlFingerprint());
 
-    public string Serialize() => JsonSerializer.Serialize(this);
+    public string Serialize() => JsonSerializer.Serialize(this, MusicCompactJsonContext.Default.KugouDeviceIdentity);
 
     /// <summary>
     /// 本地代理身份握手使用的非敏感摘要。代理和桌面端必须基于同一组稳定设备字段计算，
@@ -81,7 +81,7 @@ public sealed record KugouDeviceIdentity(
 
         try
         {
-            var parsed = JsonSerializer.Deserialize<KugouDeviceIdentity>(json);
+            var parsed = JsonSerializer.Deserialize(json, MusicCompactJsonContext.Default.KugouDeviceIdentity);
             if (parsed == null ||
                 parsed.Version != CurrentVersion ||
                 !Hex32.IsMatch(parsed.DeviceGuid) ||

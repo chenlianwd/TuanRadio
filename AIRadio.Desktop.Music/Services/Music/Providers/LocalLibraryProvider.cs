@@ -56,7 +56,10 @@ public sealed class LocalLibraryProvider : IMusicProvider
         {
             if (!File.Exists(_indexFile)) return;
             await using var stream = File.OpenRead(_indexFile);
-            var index = await JsonSerializer.DeserializeAsync<LocalLibraryIndex>(stream, cancellationToken: cancellationToken)
+            var index = await JsonSerializer.DeserializeAsync(
+                    stream,
+                    MusicCompactJsonContext.Default.LocalLibraryIndex,
+                    cancellationToken)
                 .ConfigureAwait(false);
             _index = index ?? new LocalLibraryIndex();
             _index.Folders ??= new List<string>();
@@ -210,7 +213,11 @@ public sealed class LocalLibraryProvider : IMusicProvider
         try
         {
             await using (var stream = File.Create(temporary))
-                await JsonSerializer.SerializeAsync(stream, index, cancellationToken: cancellationToken)
+                await JsonSerializer.SerializeAsync(
+                        stream,
+                        index,
+                        MusicCompactJsonContext.Default.LocalLibraryIndex,
+                        cancellationToken)
                     .ConfigureAwait(false);
             File.Move(temporary, _indexFile, overwrite: true);
         }

@@ -61,7 +61,7 @@ public sealed class OpenSubsonicProvider : IMusicProvider, IPrivateMediaOriginPo
         if (string.IsNullOrWhiteSpace(json)) return;
         try
         {
-            var loaded = JsonSerializer.Deserialize<ServerConfig>(json);
+            var loaded = JsonSerializer.Deserialize(json, MusicCompactJsonContext.Default.ServerConfig);
             if (loaded != null && TryNormalizeServer(loaded.ServerUrl, out var uri) &&
                 !string.IsNullOrWhiteSpace(loaded.Username) && !string.IsNullOrEmpty(loaded.Password))
             {
@@ -89,7 +89,10 @@ public sealed class OpenSubsonicProvider : IMusicProvider, IPrivateMediaOriginPo
             throw new ArgumentException("OpenSubsonic password is required");
         var candidate = new ServerConfig(server!.AbsoluteUri.TrimEnd('/'), username.Trim(), password);
         using var response = await GetJsonAsync(candidate, "ping", null, cancellationToken).ConfigureAwait(false);
-        await _storage.SaveApiKeyAsync(CredentialService, JsonSerializer.Serialize(candidate)).ConfigureAwait(false);
+        await _storage.SaveApiKeyAsync(
+                CredentialService,
+                JsonSerializer.Serialize(candidate, MusicCompactJsonContext.Default.ServerConfig))
+            .ConfigureAwait(false);
         Volatile.Write(ref _config, candidate);
         ConfigurationChanged?.Invoke(this, EventArgs.Empty);
     }

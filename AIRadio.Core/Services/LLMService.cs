@@ -6,6 +6,7 @@ using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using AIRadio.Desktop.Models;
@@ -255,10 +256,10 @@ public class LLMService : ILLMService
         return true;
     }
 
-    internal List<object> BuildRawMessages(string userMessage)
+    internal List<LlmMessagePayload> BuildRawMessages(string userMessage)
     {
         // 不注入 DJ 人设；Anthropic 首条非 system 消息必须是 user，此处无 system 直接以 user 开头
-        return [new { role = "user", content = userMessage }];
+        return [new LlmMessagePayload("user", userMessage)];
     }
 
     public async Task<string> ChatAsync(
@@ -290,9 +291,9 @@ public class LLMService : ILLMService
         }
     }
 
-    internal List<object> BuildMessages(List<ChatMessage> history, string userMessage)
+    internal List<LlmMessagePayload> BuildMessages(List<ChatMessage> history, string userMessage)
     {
-        var messages = new List<object>();
+        var messages = new List<LlmMessagePayload>();
 
         // 内置兜底人设只服务空历史调用（连接测试、歌曲故事、接口 mock 分支——提示词全在
         // user 消息里，无 system 会完全无人格语境）。history 自带 system（DJ 聊天恒以角色
@@ -300,7 +301,7 @@ public class LLMService : ILLMService
         var hasOwnSystem = history.Count > 0 && history[0].Role == MessageRole.System;
         if (!hasOwnSystem)
         {
-            messages.Add(new { role = "system", content = AppLanguage.T("你是一个中文电台 DJ，名叫小音。用温暖自然的语气和听众交流。", "You are an English-speaking AI radio DJ. Talk to listeners in a warm, natural tone.") });
+            messages.Add(new LlmMessagePayload("system", AppLanguage.T("你是一个中文电台 DJ，名叫小音。用温暖自然的语气和听众交流。", "You are an English-speaking AI radio DJ. Talk to listeners in a warm, natural tone.")));
         }
 
         // 历史满 21 条（DJService 裁剪上限 = system + 10 对）时，直接 TakeLast(20) 会丢掉
@@ -325,15 +326,15 @@ public class LLMService : ILLMService
                 MessageRole.System => "system",
                 _ => "assistant"
             };
-            messages.Add(new { role, content = msg.Content });
+            messages.Add(new LlmMessagePayload(role, msg.Content));
         }
 
-        messages.Add(new { role = "user", content = userMessage });
+        messages.Add(new LlmMessagePayload("user", userMessage));
         return messages;
     }
 
     private async Task<string> CallChatCompletionAsync(
-        List<object> messages,
+        List<LlmMessagePayload> messages,
         CancellationToken cancellationToken)
     {
         // 全部字段从同一次 config 快照派生：分多次读 _config 会看到"新 provider + 旧
@@ -355,23 +356,43 @@ public class LLMService : ILLMService
             // 仅对 local 注入，云端 OpenAI 兼容服务不认这个取值会 400。
             // 留档：local≠必是 Ollama——严格校验未知字段的本地兼容层（vLLM 类）
             // 可能因此 400，届时再裁决按端点收窄或加开关，llama.cpp/LM Studio 已知容忍
-            object requestBody;
+            OpenAiChatRequest requestBody;
             if (config.Provider == "local")
             {
-                requestBody = new { model, messages, max_tokens = MaxOutputTokens, temperature = 0.8, reasoning_effort = "none" };
+                requestBody = new OpenAiChatRequest
+                {
+                    Model = model,
+                    Messages = messages,
+                    MaxTokens = MaxOutputTokens,
+                    Temperature = 0.8,
+                    ReasoningEffort = "none"
+                };
             }
             else if (LlmProviderCatalog.ShouldDisableThinking(baseUrl, model))
             {
                 // 智谱免费模型默认开启思考：一两句话的 DJ 台词也要先推理两三百 token、耗时 3.5~10 秒，
                 // 关闭后 0.8~2.4 秒且正文正常（2026-12-04 实测）。开台与串场只有几秒预算，等不起
-                requestBody = new { model, messages, max_tokens = MaxOutputTokens, temperature = 0.8, thinking = new { type = "disabled" } };
+                requestBody = new OpenAiChatRequest
+                {
+                    Model = model,
+                    Messages = messages,
+                    MaxTokens = MaxOutputTokens,
+                    Temperature = 0.8,
+                    Thinking = new LlmThinkingOption("disabled")
+                };
             }
             else
             {
-                requestBody = new { model, messages, max_tokens = MaxOutputTokens, temperature = 0.8 };
+                requestBody = new OpenAiChatRequest
+                {
+                    Model = model,
+                    Messages = messages,
+                    MaxTokens = MaxOutputTokens,
+                    Temperature = 0.8
+                };
             }
 
-            var json = JsonSerializer.Serialize(requestBody);
+            var json = JsonSerializer.Serialize(requestBody, CoreCompactJsonContext.Default.OpenAiChatRequest);
             using var content = new StringContent(json, Encoding.UTF8, "application/json");
 
             using var request = new HttpRequestMessage(HttpMethod.Post, BuildOpenAiChatCompletionsEndpoint(baseUrl))
@@ -425,20 +446,18 @@ public class LLMService : ILLMService
     }
 
     private async Task<string> CallAnthropicApiAsync(
-        List<object> messages,
+        List<LlmMessagePayload> messages,
         CancellationToken cancellationToken)
     {
         // Extract system message and convert to Claude format.
         // 多条 system 必须合并而不是相互覆盖（当前生产聊天恒单 system=角色人设；
         // BuildMessages 空历史兜底与角色人设不再并存，合并逻辑保留为防御）
         var systemParts = new List<string>();
-        var claudeMessages = new List<object>();
+        var claudeMessages = new List<LlmMessagePayload>();
         foreach (var msg in messages)
         {
-            var msgDict = JsonSerializer.Deserialize<Dictionary<string, object>>(JsonSerializer.Serialize(msg));
-            if (msgDict == null) continue;
-            var role = msgDict.GetValueOrDefault("role")?.ToString() ?? "user";
-            var msgContent = msgDict.GetValueOrDefault("content")?.ToString() ?? "";
+            var role = string.IsNullOrEmpty(msg.role) ? "user" : msg.role;
+            var msgContent = msg.content ?? string.Empty;
             if (role == "system")
             {
                 if (!string.IsNullOrWhiteSpace(msgContent))
@@ -446,7 +465,7 @@ public class LLMService : ILLMService
             }
             else
             {
-                claudeMessages.Add(new { role, content = msgContent });
+                claudeMessages.Add(new LlmMessagePayload(role, msgContent));
             }
         }
 
@@ -463,11 +482,15 @@ public class LLMService : ILLMService
             // 无 system（如 ChatRawAsync 的纯指令调用）时整个省略字段：
             // 官方 API 把空串视为省略，但部分 Anthropic 兼容代理严格校验非空
             var systemText = string.Join("\n\n", systemParts);
-            var requestBody = systemText.Length == 0
-                ? (object)new { model, messages = claudeMessages, max_tokens = MaxOutputTokens }
-                : new { model, system = systemText, messages = claudeMessages, max_tokens = MaxOutputTokens };
+            var requestBody = new AnthropicMessagesRequest
+            {
+                Model = model,
+                System = systemText.Length == 0 ? null : systemText,
+                Messages = claudeMessages,
+                MaxTokens = MaxOutputTokens
+            };
 
-            var json = JsonSerializer.Serialize(requestBody);
+            var json = JsonSerializer.Serialize(requestBody, CoreCompactJsonContext.Default.AnthropicMessagesRequest);
             using var content = new StringContent(json, Encoding.UTF8, "application/json");
 
             using var request = new HttpRequestMessage(HttpMethod.Post, BuildAnthropicMessagesEndpoint(baseUrl))
@@ -621,5 +644,48 @@ public class LLMService : ILLMService
             return $"{normalized}/messages";
 
         return $"{normalized}/v1/messages";
+    }
+
+    internal sealed record LlmMessagePayload(string role, string content);
+
+    internal sealed record LlmThinkingOption(string type);
+
+    internal sealed class OpenAiChatRequest
+    {
+        [JsonPropertyName("model")]
+        public string Model { get; init; } = string.Empty;
+
+        [JsonPropertyName("messages")]
+        public List<LlmMessagePayload> Messages { get; init; } = new();
+
+        [JsonPropertyName("max_tokens")]
+        public int MaxTokens { get; init; }
+
+        [JsonPropertyName("temperature")]
+        public double Temperature { get; init; }
+
+        [JsonPropertyName("reasoning_effort")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? ReasoningEffort { get; init; }
+
+        [JsonPropertyName("thinking")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public LlmThinkingOption? Thinking { get; init; }
+    }
+
+    internal sealed class AnthropicMessagesRequest
+    {
+        [JsonPropertyName("model")]
+        public string Model { get; init; } = string.Empty;
+
+        [JsonPropertyName("system")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? System { get; init; }
+
+        [JsonPropertyName("messages")]
+        public List<LlmMessagePayload> Messages { get; init; } = new();
+
+        [JsonPropertyName("max_tokens")]
+        public int MaxTokens { get; init; }
     }
 }

@@ -18,13 +18,7 @@ public sealed class PodcastStorage : IPodcastStorage, IDisposable
     internal const int MaxProgressEntries = 500;
     private static readonly TimeSpan FlushInterval = TimeSpan.FromSeconds(10);
 
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        WriteIndented = true,
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
-    };
-
-    private sealed class PodcastStoreSnapshot
+    internal sealed class PodcastStoreSnapshot
     {
         public int Version { get; set; } = 1;
         public bool InitializedCurated { get; set; }
@@ -283,7 +277,7 @@ public sealed class PodcastStorage : IPodcastStorage, IDisposable
                 Directory.CreateDirectory(dir);
 
             var tmpPath = _filePath + ".tmp";
-            var json = JsonSerializer.Serialize(store, JsonOptions);
+            var json = JsonSerializer.Serialize(store, MusicIndentedCamelJsonContext.Default.PodcastStoreSnapshot);
             File.WriteAllText(tmpPath, json);
             File.Move(tmpPath, _filePath, overwrite: true);
             _cachedSnapshot = store;
@@ -318,7 +312,7 @@ public sealed class PodcastStorage : IPodcastStorage, IDisposable
             var json = await File.ReadAllTextAsync(_filePath, ct).ConfigureAwait(false);
             if (!string.IsNullOrWhiteSpace(json))
             {
-                var loaded = JsonSerializer.Deserialize<PodcastStoreSnapshot>(json, JsonOptions);
+                var loaded = JsonSerializer.Deserialize(json, MusicIndentedCamelJsonContext.Default.PodcastStoreSnapshot);
                 if (loaded != null)
                 {
                     loaded.Feeds ??= new List<PodcastFeed>();
@@ -366,7 +360,7 @@ public sealed class PodcastStorage : IPodcastStorage, IDisposable
                 Directory.CreateDirectory(dir);
 
             var tmpPath = _filePath + ".tmp";
-            var json = JsonSerializer.Serialize(store, JsonOptions);
+            var json = JsonSerializer.Serialize(store, MusicIndentedCamelJsonContext.Default.PodcastStoreSnapshot);
             await File.WriteAllTextAsync(tmpPath, json, ct).ConfigureAwait(false);
             File.Move(tmpPath, _filePath, overwrite: true);
             _cachedSnapshot = store;

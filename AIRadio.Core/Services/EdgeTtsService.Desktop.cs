@@ -54,7 +54,7 @@ public partial class EdgeTtsService : ITtsService
                 return _voiceCache;
 
             var response = await _httpClient.GetStringAsync(VoiceListUrl, _lifetimeCts.Token);
-            var voices = JsonSerializer.Deserialize<List<EdgeVoice>>(response) ?? new();
+            var voices = JsonSerializer.Deserialize(response, CoreCompactJsonContext.Default.ListEdgeVoice) ?? new();
 
             _voiceCache = voices
                 .Where(v => v.Locale?.StartsWith("zh-") == true ||
@@ -90,7 +90,7 @@ public partial class EdgeTtsService : ITtsService
         }
     }
 
-    private class EdgeVoice
+    internal sealed class EdgeVoice
     {
         public string? ShortName { get; set; }
         public string? FriendlyName { get; set; }
