@@ -6,6 +6,7 @@ namespace TuanRadio.AndroidSpike;
 public sealed class App : Avalonia.Application
 {
     private PlaybackView? _view;
+    private MainActivity? _activity;
 
     public override void Initialize() => Styles.Add(new FluentTheme());
 
@@ -20,5 +21,18 @@ public sealed class App : Avalonia.Application
         base.OnFrameworkInitializationCompleted();
     }
 
-    internal void StopPlayback() => _view?.StopPlayback();
+    internal void AttachPlayback(MainActivity activity)
+    {
+        _activity = activity;
+        _view?.Connect();
+    }
+
+    internal void DetachPlayback(MainActivity activity)
+    {
+        if (_activity != activity)
+            return;
+
+        _activity = null;
+        _view?.Disconnect();
+    }
 }
