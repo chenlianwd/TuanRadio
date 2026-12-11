@@ -1,0 +1,426 @@
+using AIRadio.Android.Services;
+using AIRadio.Desktop.Models;
+using AIRadio.Desktop.Services;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Threading;
+using Button = Avalonia.Controls.Button;
+using Orientation = Avalonia.Layout.Orientation;
+
+namespace AIRadio.Android.UI;
+
+/// <summary>
+/// 电台主控页签：复古双模舞台、进度条、播控、AI 电台开台、场景与睡眠定时及未配置引导横幅。
+/// </summary>
+public sealed class RadioTabView : UserControl
+{
+    private readonly Border _aiBanner;
+    private readonly TextBlock _aiBannerText;
+    private readonly Button _aiBannerAction;
+    private readonly Button _aiBannerDismiss;
+
+    private readonly RetroVisualStageView _stage = new();
+    private readonly Border _nowPlayingCard;
+    private readonly TextBlock _titleText;
+    private readonly TextBlock _artistText;
+    private readonly Slider _progressSlider;
+    private readonly TextBlock _elapsedText;
+    private readonly TextBlock _totalText;
+
+    private readonly Button _prevButton;
+    private readonly Button _playPauseButton;
+    private readonly Button _nextButton;
+    private readonly Button _startStationButton;
+    private readonly Button _ttsButton;
+    private readonly Button _sceneButton;
+    private readonly Button _sleepButton;
+    private readonly Button _shuffleButton;
+
+    private readonly Border _djCard;
+    private readonly TextBlock _djTitleText;
+    private readonly TextBlock _djLineText;
+
+    private AndroidRadioHost? _host;
+    private AndroidThemePalette _palette = AndroidThemePalette.Resolve(true, "amber");
+    private bool _isUserSeeking;
+    private bool _suppressSliderCallback;
+
+    public event Action? OpenFreeAiSetupRequested;
+
+    public RadioTabView()
+    {
+        _aiBannerText = new TextBlock
+        {
+            Text = "AI DJ 尚未开启，可免费领取智谱 GLM 启用",
+            FontSize = 12,
+            TextWrapping = TextWrapping.Wrap,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        _aiBannerAction = MakeButton("免费开启", () => OpenFreeAiSetupRequested?.Invoke());
+        _aiBannerAction.Padding = new Thickness(10, 5);
+        _aiBannerDismiss = MakeButton("×", OnDismissAiBanner);
+        _aiBannerDismiss.Padding = new Thickness(8, 4);
+
+        var bannerGrid = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"),
+            ColumnSpacing = 6,
+            Children = { _aiBannerText, _aiBannerAction, _aiBannerDismiss }
+        };
+        Grid.SetColumn(_aiBannerText, 0);
+        Grid.SetColumn(_aiBannerAction, 1);
+        Grid.SetColumn(_aiBannerDismiss, 2);
+
+        _aiBanner = new Border
+        {
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(12, 8),
+            BorderThickness = new Thickness(1),
+            Child = bannerGrid
+        };
+
+        _stage.SpectrumStyleCycled += style =>
+        {
+            if (_host is { } host)
+                _ = host.UpdateAppearanceAsync(spectrumStyle: style);
+        };
+
+        _titleText = new TextBlock
+        {
+            Text = "TuanRadio FM",
+            FontSize = 19,
+            FontWeight = FontWeight.Bold,
+            TextWrapping = TextWrapping.Wrap
+        };
+        _artistText = new TextBlock
+        {
+            Text = "点击「开启 AI 电台」或前往「发现」选台",
+            FontSize = 13,
+            TextWrapping = TextWrapping.Wrap
+        };
+
+        _progressSlider = new Slider
+        {
+            Minimum = 0,
+            Maximum = 1,
+            Value = 0,
+            Margin = new Thickness(0, 4, 0, 0)
+        };
+        _progressSlider.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == RangeBase.ValueProperty && !_suppressSliderCallback && _isUserSeeking)
+                _elapsedText!.Text = FormatTime(TimeSpan.FromSeconds(_progressSlider.Value));
+        };
+        _progressSlider.PointerPressed += (_, _) => _isUserSeeking = true;
+        _progressSlider.PointerReleased += (_, _) =>
+        {
+            if (_isUserSeeking && _host is { } host && host.Audio.Duration > TimeSpan.Zero)
+                host.Audio.Seek(TimeSpan.FromSeconds(_progressSlider.Value));
+            _isUserSeeking = false;
+        };
+
+        _elapsedText = new TextBlock { Text = "00:00", FontSize = 11, FontFamily = FontFamily.Parse("monospace") };
+        _totalText = new TextBlock
+        {
+            Text = "00:00",
+            FontSize = 11,
+            FontFamily = FontFamily.Parse("monospace"),
+            HorizontalAlignment = HorizontalAlignment.Right
+        };
+        var timeRow = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,*"),
+            Children = { _elapsedText, _totalText }
+        };
+        Grid.SetColumn(_elapsedText, 0);
+        Grid.SetColumn(_totalText, 1);
+
+        _prevButton = MakeButton("⏮ 上一首", () => _host?.Audio.Previous());
+        _playPauseButton = MakeButton("▶ 播放", OnPlayPause);
+        _nextButton = MakeButton("下一首 ⏭", () => _host?.Audio.Next());
+
+        var transportGrid = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,1.3*,*"),
+            ColumnSpacing = 8,
+            Margin = new Thickness(0, 6, 0, 0),
+            Children = { _prevButton, _playPauseButton, _nextButton }
+        };
+        Grid.SetColumn(_prevButton, 0);
+        Grid.SetColumn(_playPauseButton, 1);
+        Grid.SetColumn(_nextButton, 2);
+
+        _nowPlayingCard = new Border
+        {
+            CornerRadius = new CornerRadius(14),
+            Padding = new Thickness(14),
+            BorderThickness = new Thickness(1),
+            Child = new StackPanel
+            {
+                Spacing = 4,
+                Children = { _titleText, _artistText, _progressSlider, timeRow, transportGrid }
+            }
+        };
+
+        _startStationButton = MakeButton("✦ 开启 AI 电台", () =>
+        {
+            if (_host is { } h) _ = h.StartAiRadioStationAsync();
+        });
+        _ttsButton = MakeButton("🎙 DJ 串场", () =>
+        {
+            if (_host is { } h) _ = h.SpeakTestNarrationAsync();
+        });
+        _sceneButton = MakeButton("场景：日常", CycleSceneMode);
+        _sleepButton = MakeButton("定时：关", CycleSleepTimer);
+        _shuffleButton = MakeButton("顺序播放", ToggleShuffle);
+
+        var quickActions = new WrapPanel
+        {
+            Orientation = Orientation.Horizontal,
+            ItemSpacing = 8,
+            LineSpacing = 8,
+            Children = { _startStationButton, _ttsButton, _sceneButton, _sleepButton, _shuffleButton }
+        };
+
+        _djTitleText = new TextBlock { Text = "AI DJ · Lumen", FontSize = 12, FontWeight = FontWeight.SemiBold };
+        _djLineText = new TextBlock
+        {
+            Text = "电台已就绪，随时陪伴你的每一段旋律。",
+            FontSize = 13,
+            TextWrapping = TextWrapping.Wrap
+        };
+        _djCard = new Border
+        {
+            CornerRadius = new CornerRadius(14),
+            Padding = new Thickness(14, 10),
+            BorderThickness = new Thickness(1),
+            Child = new StackPanel { Spacing = 4, Children = { _djTitleText, _djLineText } }
+        };
+
+        Content = new ScrollViewer
+        {
+            Content = new StackPanel
+            {
+                Margin = new Thickness(14, 10, 14, 18),
+                Spacing = 12,
+                Children = { _aiBanner, _stage, _nowPlayingCard, quickActions, _djCard }
+            }
+        };
+    }
+
+    public void Attach(AndroidRadioHost host)
+    {
+        _host = host;
+        Refresh();
+    }
+
+    public void Detach() => _host = null;
+
+    public void SetForegroundActive(bool active) => _stage.SetForegroundActive(active);
+
+    public void ApplyTheme(AndroidThemePalette palette)
+    {
+        _palette = palette;
+        _stage.ApplyTheme(palette);
+
+        _aiBanner.Background = palette.BrushSurface;
+        _aiBanner.BorderBrush = palette.BrushAccent;
+        _aiBannerText.Foreground = palette.BrushTextPrimary;
+        StylePrimaryButton(_aiBannerAction, palette);
+        StyleSecondaryButton(_aiBannerDismiss, palette);
+
+        _nowPlayingCard.Background = palette.BrushSurface;
+        _nowPlayingCard.BorderBrush = palette.BrushBorder;
+        _titleText.Foreground = palette.BrushTextPrimary;
+        _artistText.Foreground = palette.BrushTextSecondary;
+        _elapsedText.Foreground = palette.BrushTextMuted;
+        _totalText.Foreground = palette.BrushTextMuted;
+
+        StyleSecondaryButton(_prevButton, palette);
+        StylePrimaryButton(_playPauseButton, palette);
+        StyleSecondaryButton(_nextButton, palette);
+        StylePrimaryButton(_startStationButton, palette);
+        StyleSecondaryButton(_ttsButton, palette);
+        StyleSecondaryButton(_sceneButton, palette);
+        StyleSecondaryButton(_sleepButton, palette);
+        StyleSecondaryButton(_shuffleButton, palette);
+
+        _djCard.Background = palette.BrushSurface;
+        _djCard.BorderBrush = palette.BrushBorder;
+        _djTitleText.Foreground = palette.BrushAccent;
+        _djLineText.Foreground = palette.BrushTextSecondary;
+    }
+
+    public void Refresh()
+    {
+        if (_host is not { } host)
+            return;
+
+        var s = host.SettingsStore.Current;
+        _aiBanner.IsVisible = !host.IsAiConfigured && !s.AiSetupPromptDismissed;
+        _stage.ApplyVisualConfig(s.SpectrumStyle, s.StarfieldEnabled, s.VisualPerformanceTier);
+
+        var track = host.Audio.CurrentTrack;
+        var quality = track?.DisplayQuality;
+        _stage.UpdatePlaybackState(host.CurrentRadioState, host.SceneMode.CurrentMode, host.Audio.IsPlaying, quality, host.LastLiveMetadata);
+        _stage.UpdateLyrics(host.CurrentLyrics, host.Audio.CurrentPosition);
+
+        _titleText.Text = track?.Title ?? "TuanRadio FM";
+        _artistText.Text = track is null
+            ? "点击「开启 AI 电台」或前往「发现」选台"
+            : string.IsNullOrWhiteSpace(track.Album) ? track.DisplayArtist : $"{track.DisplayArtist} · {track.Album}";
+
+        _playPauseButton.Content = host.Audio.IsPlaying ? "⏸ 暂停" : "▶ 播放";
+        _startStationButton.Content = host.IsProcessing ? "调台中..." : "✦ 开启 AI 电台";
+        _sceneButton.Content = host.SceneMode.CurrentMode switch
+        {
+            RadioSceneMode.Focus => "场景：专注",
+            RadioSceneMode.Sleep => "场景：伴眠",
+            _ => "场景：日常"
+        };
+        _sleepButton.Content = host.SleepTimer.Mode switch
+        {
+            SleepTimerMode.Duration => $"定时：{Math.Ceiling(host.SleepTimer.RemainingTime.TotalMinutes)}分",
+            SleepTimerMode.EndOfTrack => "定时：播完停",
+            _ => "定时：关"
+        };
+        _shuffleButton.Content = host.Audio.IsShuffled ? "随机播放" : "顺序播放";
+
+        _djTitleText.Text = $"AI DJ · {host.Dj.DjName}" + (host.IsTtsSpeaking ? "（播报中）" : string.Empty);
+        _djLineText.Text = string.IsNullOrWhiteSpace(host.LastDjLine)
+            ? "电台已就绪，随时陪伴你的每一段旋律。"
+            : host.LastDjLine;
+
+        RefreshPosition();
+    }
+
+    public void RefreshPosition()
+    {
+        if (_host is not { } host)
+            return;
+
+        var pos = host.Audio.CurrentPosition;
+        var dur = host.Audio.Duration;
+        var isLive = host.Audio.CurrentTrack?.IsLiveStream == true || dur <= TimeSpan.Zero;
+
+        _stage.UpdatePosition(pos);
+        if (_isUserSeeking)
+            return;
+
+        _suppressSliderCallback = true;
+        try
+        {
+            _progressSlider.IsEnabled = !isLive;
+            _progressSlider.Maximum = isLive ? 1 : Math.Max(1, dur.TotalSeconds);
+            _progressSlider.Value = isLive ? 0 : Math.Clamp(pos.TotalSeconds, 0, _progressSlider.Maximum);
+            _elapsedText.Text = FormatTime(pos);
+            _totalText.Text = isLive ? "LIVE" : FormatTime(dur);
+        }
+        finally
+        {
+            _suppressSliderCallback = false;
+        }
+    }
+
+    public void RefreshLyrics()
+    {
+        if (_host is { } host)
+            _stage.UpdateLyrics(host.CurrentLyrics, host.Audio.CurrentPosition);
+    }
+
+    private void OnPlayPause()
+    {
+        if (_host is not { } host)
+            return;
+        if (host.Audio.IsPlaying)
+            host.Audio.Pause();
+        else
+            host.Audio.Play();
+    }
+
+    private void CycleSceneMode()
+    {
+        if (_host is not { } host)
+            return;
+        var next = host.SceneMode.CurrentMode switch
+        {
+            RadioSceneMode.Default => RadioSceneMode.Focus,
+            RadioSceneMode.Focus => RadioSceneMode.Sleep,
+            _ => RadioSceneMode.Default
+        };
+        host.SceneMode.SetManualMode(next == RadioSceneMode.Default ? null : next);
+        Refresh();
+    }
+
+    private void CycleSleepTimer()
+    {
+        if (_host is not { } host)
+            return;
+
+        if (host.SleepTimer.Mode == SleepTimerMode.Disabled)
+            host.SleepTimer.StartDurationTimer(TimeSpan.FromMinutes(15));
+        else if (host.SleepTimer.Mode == SleepTimerMode.Duration && host.SleepTimer.RemainingTime <= TimeSpan.FromMinutes(16))
+            host.SleepTimer.StartDurationTimer(TimeSpan.FromMinutes(30));
+        else if (host.SleepTimer.Mode == SleepTimerMode.Duration)
+            host.SleepTimer.StartEndOfTrackTimer();
+        else
+            host.SleepTimer.CancelTimer();
+        Refresh();
+    }
+
+    private void ToggleShuffle()
+    {
+        if (_host is not { } host)
+            return;
+        host.Audio.SetShuffle(!host.Audio.IsShuffled);
+        Refresh();
+    }
+
+    private void OnDismissAiBanner()
+    {
+        if (_host is { } host)
+            _ = host.UpdateAppearanceAsync(dismissAiBanner: true);
+    }
+
+    private static Button MakeButton(string text, Action onClick)
+    {
+        var btn = new Button
+        {
+            Content = text,
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(12, 9),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            FontSize = 13
+        };
+        btn.Click += (_, _) => onClick();
+        return btn;
+    }
+
+    private static void StylePrimaryButton(Button btn, AndroidThemePalette p)
+    {
+        btn.Background = p.BrushAccent;
+        btn.Foreground = p.BrushAccentFg;
+        btn.BorderThickness = new Thickness(0);
+    }
+
+    private static void StyleSecondaryButton(Button btn, AndroidThemePalette p)
+    {
+        btn.Background = p.BrushElevated;
+        btn.Foreground = p.BrushTextPrimary;
+        btn.BorderBrush = p.BrushBorder;
+        btn.BorderThickness = new Thickness(1);
+    }
+
+    private static string FormatTime(TimeSpan value)
+    {
+        if (value <= TimeSpan.Zero)
+            return "00:00";
+        return value.TotalHours >= 1
+            ? $"{(int)value.TotalHours}:{value.Minutes:D2}:{value.Seconds:D2}"
+            : $"{value.Minutes:D2}:{value.Seconds:D2}";
+    }
+}

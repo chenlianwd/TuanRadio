@@ -1,0 +1,482 @@
+using System.Diagnostics;
+using System.Globalization;
+using AIRadio.Desktop.Models;
+using AIRadio.Desktop.Services;
+using AIRadio.Desktop.Views;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Threading;
+using Button = Avalonia.Controls.Button;
+using Orientation = Avalonia.Layout.Orientation;
+
+namespace AIRadio.Android.UI;
+
+/// <summary>
+/// 复古电台双模舞台：时钟/点阵/星空/9种频谱 + 同步歌词视图切换。
+/// 支持前后台自动启停渲染器与性能档位降级（60 / 30 / 20 FPS / 静态）。
+/// </summary>
+public sealed class RetroVisualStageView : UserControl
+{
+    public static readonly string[] SpectrumStyles =
+        ["bars", "mirror", "wave", "particles", "vfd", "vu", "crt", "aurora", "off"];
+
+    private readonly Border _stageCard;
+    private readonly StarfieldCanvas _starfield = new();
+    private readonly SpectrumRenderer _spectrum = new()
+    {
+        StyleName = "bars",
+        Height = 56,
+    };
+    private readonly TextBlock _statePill;
+    private readonly TextBlock _qualityBadge;
+    private readonly Button _modeToggleButton;
+    private readonly Button _spectrumCycleButton;
+
+    // 时钟模式层
+    private readonly StackPanel _clockPanel;
+    private readonly TextBlock _clockTime;
+    private readonly TextBlock _clockDate;
+    private readonly TextBlock _liveTicker;
+
+    // 歌词模式层
+    private readonly StackPanel _lyricsPanel;
+    private readonly TextBlock _lyricPrev;
+    private readonly TextBlock _lyricCurrent;
+    private readonly TextBlock _lyricNext;
+
+    private readonly DispatcherTimer _renderTimer = new();
+    private readonly DispatcherTimer _clockTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
+    private readonly float[] _bands = new float[32];
+
+    private LyricResult? _lyrics;
+    private TimeSpan _position;
+    private bool _isPlaying;
+    private bool _lyricsMode;
+    private bool _starfieldEnabled = true;
+    private int _visualTier = 1; // 1 = Balanced30
+    private string _spectrumStyle = "bars";
+    private bool _isForeground = true;
+    private bool _isAttached;
+    private long _lastTickTimestamp;
+    private double _simTime;
+
+    public event Action<string>? SpectrumStyleCycled;
+
+    public RetroVisualStageView()
+    {
+        var clockDots = new TextBlock
+        {
+            Text = BuildDotsText(),
+            FontSize = 10,
+            FontFamily = FontFamily.Parse("monospace"),
+            Foreground = new SolidColorBrush(Color.FromArgb(24, 210, 225, 255)),
+            IsHitTestVisible = false,
+            ClipToBounds = true,
+            Margin = new Thickness(8),
+        };
+
+        _statePill = new TextBlock
+        {
+            Text = "ON AIR · IDLE",
+            FontSize = 11,
+            FontWeight = FontWeight.SemiBold,
+            Foreground = new SolidColorBrush(Color.Parse("#4ADE80")),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        _qualityBadge = new TextBlock
+        {
+            Text = string.Empty,
+            FontSize = 10,
+            Foreground = new SolidColorBrush(Color.Parse("#93C5FD")),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(8, 0, 0, 0)
+        };
+
+        _modeToggleButton = MakeMiniChip("歌词", ToggleLyricsMode);
+        _spectrumCycleButton = MakeMiniChip("频谱: bars", CycleSpectrumStyle);
+
+        var topBar = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            Margin = new Thickness(12, 10, 12, 0),
+            VerticalAlignment = VerticalAlignment.Top,
+        };
+        var leftMeta = new StackPanel { Orientation = Orientation.Horizontal, Children = { _statePill, _qualityBadge } };
+        var rightActions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            Children = { _spectrumCycleButton, _modeToggleButton }
+        };
+        Grid.SetColumn(leftMeta, 0);
+        Grid.SetColumn(rightActions, 1);
+        topBar.Children.Add(leftMeta);
+        topBar.Children.Add(rightActions);
+
+        _clockTime = new TextBlock
+        {
+            FontSize = 42,
+            FontWeight = FontWeight.SemiBold,
+            FontFamily = FontFamily.Parse("monospace"),
+            Foreground = new SolidColorBrush(Color.Parse("#F8FAFC")),
+            HorizontalAlignment = HorizontalAlignment.Center,
+        };
+        _clockDate = new TextBlock
+        {
+            FontSize = 12,
+            Foreground = new SolidColorBrush(Color.Parse("#94A3B8")),
+            HorizontalAlignment = HorizontalAlignment.Center,
+        };
+        _liveTicker = new TextBlock
+        {
+            FontSize = 12,
+            Foreground = new SolidColorBrush(Color.Parse("#FDE68A")),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            TextAlignment = TextAlignment.Center,
+            TextWrapping = TextWrapping.NoWrap,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            MaxWidth = 320,
+            Margin = new Thickness(0, 4, 0, 0),
+        };
+        _clockPanel = new StackPanel
+        {
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Spacing = 2,
+            Margin = new Thickness(12, 16, 12, 52),
+            Children = { _clockTime, _clockDate, _liveTicker }
+        };
+
+        _lyricPrev = new TextBlock
+        {
+            FontSize = 12,
+            Foreground = new SolidColorBrush(Color.Parse("#7C8DA8")),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            TextAlignment = TextAlignment.Center,
+            TextWrapping = TextWrapping.Wrap,
+            MaxLines = 1
+        };
+        _lyricCurrent = new TextBlock
+        {
+            FontSize = 16,
+            FontWeight = FontWeight.SemiBold,
+            Foreground = new SolidColorBrush(Color.Parse("#F8FAFC")),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            TextAlignment = TextAlignment.Center,
+            TextWrapping = TextWrapping.Wrap,
+            MaxLines = 2
+        };
+        _lyricNext = new TextBlock
+        {
+            FontSize = 12,
+            Foreground = new SolidColorBrush(Color.Parse("#7C8DA8")),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            TextAlignment = TextAlignment.Center,
+            TextWrapping = TextWrapping.Wrap,
+            MaxLines = 1
+        };
+        _lyricsPanel = new StackPanel
+        {
+            IsVisible = false,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Spacing = 6,
+            Margin = new Thickness(16, 22, 16, 56),
+            Children = { _lyricPrev, _lyricCurrent, _lyricNext }
+        };
+
+        var spectrumWrap = new Border
+        {
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Margin = new Thickness(12, 0, 12, 8),
+            IsHitTestVisible = false,
+            Child = _spectrum
+        };
+
+        var grid = new Grid
+        {
+            Height = 212,
+            ClipToBounds = true,
+            Children =
+            {
+                clockDots,
+                _starfield,
+                _clockPanel,
+                _lyricsPanel,
+                spectrumWrap,
+                topBar
+            }
+        };
+
+        _stageCard = new Border
+        {
+            Background = new SolidColorBrush(Color.Parse("#0B1020")),
+            BorderBrush = new SolidColorBrush(Color.Parse("#2B3548")),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(16),
+            ClipToBounds = true,
+            Child = grid
+        };
+
+        _renderTimer.Tick += (_, _) => StepFrame();
+        _clockTimer.Tick += (_, _) => UpdateClockText();
+
+        AttachedToVisualTree += (_, _) => { _isAttached = true; SyncTimers(); };
+        DetachedFromVisualTree += (_, _) => { _isAttached = false; SyncTimers(); };
+
+        Content = _stageCard;
+        UpdateClockText();
+        ApplyVisualConfig("bars", true, 1);
+    }
+
+    public void ApplyTheme(AndroidThemePalette palette)
+    {
+        _stageCard.Background = palette.BrushStage;
+        _stageCard.BorderBrush = palette.BrushBorder;
+        _starfield.SetBaseColor(palette.StarTint);
+        _starfield.SnowfallMode = palette.Key == "winter";
+        _spectrum.PrimaryBrush = palette.BrushAccent;
+        _spectrum.SecondaryBrush = palette.BrushAccentSecondary;
+        _spectrum.PeakBrush = palette.BrushPeak;
+        _statePill.Foreground = palette.BrushLive;
+        _lyricCurrent.Foreground = new SolidColorBrush(Color.Parse("#F8FAFC"));
+    }
+
+    public void ApplyVisualConfig(string spectrumStyle, bool starfieldEnabled, int visualTier)
+    {
+        _spectrumStyle = SpectrumStyles.Contains(spectrumStyle, StringComparer.OrdinalIgnoreCase)
+            ? spectrumStyle.ToLowerInvariant()
+            : "bars";
+        _starfieldEnabled = starfieldEnabled;
+        _visualTier = Math.Clamp(visualTier, 0, 3);
+
+        var isStatic = _visualTier == 3;
+        var starCount = _visualTier switch
+        {
+            0 => StarfieldCanvas.StandardStarCount,
+            1 => StarfieldCanvas.StandardStarCount,
+            2 => StarfieldCanvas.LowPowerStarCount,
+            _ => 0
+        };
+        var effectiveStars = !isStatic && _starfieldEnabled ? starCount : 0;
+        _starfield.ActiveStarCount = effectiveStars;
+        _starfield.IsVisible = effectiveStars > 0;
+
+        var activeStyle = isStatic ? "off" : _spectrumStyle;
+        _spectrum.StyleName = activeStyle;
+        _spectrum.IsVisible = !string.Equals(activeStyle, "off", StringComparison.Ordinal);
+        _spectrumCycleButton.Content = $"频谱: {activeStyle}";
+
+        _renderTimer.Interval = _visualTier switch
+        {
+            0 => TimeSpan.FromMilliseconds(16),
+            1 => TimeSpan.FromMilliseconds(33),
+            2 => TimeSpan.FromMilliseconds(50),
+            _ => TimeSpan.FromMilliseconds(1000),
+        };
+
+        SyncTimers();
+    }
+
+    public void UpdatePlaybackState(RadioState radioState, RadioSceneMode sceneMode, bool isPlaying, string? qualityText, string? liveMeta)
+    {
+        _isPlaying = isPlaying;
+        var sceneLabel = sceneMode switch
+        {
+            RadioSceneMode.Focus => "专注",
+            RadioSceneMode.Sleep => "伴眠",
+            _ => "日常"
+        };
+        _statePill.Text = $"{radioState.ToString().ToUpperInvariant()} · {sceneLabel}";
+        _qualityBadge.Text = string.IsNullOrWhiteSpace(qualityText) ? string.Empty : qualityText;
+        _liveTicker.Text = string.IsNullOrWhiteSpace(liveMeta) ? string.Empty : $"♪ {liveMeta}";
+        SyncTimers();
+    }
+
+    public void UpdateLyrics(LyricResult? lyrics, TimeSpan position)
+    {
+        _lyrics = lyrics;
+        _position = position;
+        RenderLyricLines();
+    }
+
+    public void UpdatePosition(TimeSpan position)
+    {
+        _position = position;
+        if (_lyricsMode)
+            RenderLyricLines();
+    }
+
+    public void SetForegroundActive(bool active)
+    {
+        if (_isForeground == active)
+            return;
+        _isForeground = active;
+        if (active)
+        {
+            _lastTickTimestamp = 0;
+            UpdateClockText();
+        }
+        SyncTimers();
+    }
+
+    private void ToggleLyricsMode()
+    {
+        _lyricsMode = !_lyricsMode;
+        _clockPanel.IsVisible = !_lyricsMode;
+        _lyricsPanel.IsVisible = _lyricsMode;
+        _modeToggleButton.Content = _lyricsMode ? "时钟" : "歌词";
+        if (_lyricsMode)
+            RenderLyricLines();
+    }
+
+    private void CycleSpectrumStyle()
+    {
+        var idx = Array.FindIndex(SpectrumStyles, s => string.Equals(s, _spectrumStyle, StringComparison.OrdinalIgnoreCase));
+        var next = SpectrumStyles[(idx + 1 + SpectrumStyles.Length) % SpectrumStyles.Length];
+        ApplyVisualConfig(next, _starfieldEnabled, _visualTier);
+        SpectrumStyleCycled?.Invoke(next);
+    }
+
+    private void RenderLyricLines()
+    {
+        if (_lyrics == null)
+        {
+            _lyricPrev.Text = string.Empty;
+            _lyricCurrent.Text = "暂无同步歌词";
+            _lyricNext.Text = "点播网易云歌曲时自动加载歌词";
+            return;
+        }
+
+        if (_lyrics.IsInstrumental || _lyrics.Lines.Count == 0)
+        {
+            _lyricPrev.Text = string.Empty;
+            _lyricCurrent.Text = "纯音乐，请静静欣赏";
+            _lyricNext.Text = string.Empty;
+            return;
+        }
+
+        var lines = _lyrics.Lines;
+        var active = 0;
+        for (var i = 0; i < lines.Count; i++)
+        {
+            if (lines[i].Time <= _position)
+                active = i;
+            else
+                break;
+        }
+
+        _lyricPrev.Text = active > 0 ? lines[active - 1].Text : string.Empty;
+        _lyricCurrent.Text = lines[active].Text;
+        _lyricNext.Text = active + 1 < lines.Count ? lines[active + 1].Text : string.Empty;
+    }
+
+    private void SyncTimers()
+    {
+        var running = _isAttached && _isForeground;
+        var animate = running &&
+            _visualTier != 3 &&
+            (_starfield.ActiveStarCount > 0 || !string.Equals(_spectrum.StyleName, "off", StringComparison.Ordinal));
+
+        if (animate)
+        {
+            if (!_renderTimer.IsEnabled)
+            {
+                _lastTickTimestamp = 0;
+                _renderTimer.Start();
+            }
+        }
+        else if (_renderTimer.IsEnabled)
+        {
+            _renderTimer.Stop();
+        }
+
+        if (running)
+        {
+            if (!_clockTimer.IsEnabled)
+                _clockTimer.Start();
+        }
+        else if (_clockTimer.IsEnabled)
+        {
+            _clockTimer.Stop();
+        }
+    }
+
+    private void StepFrame()
+    {
+        var now = Stopwatch.GetTimestamp();
+        var dt = _lastTickTimestamp == 0
+            ? _renderTimer.Interval.TotalSeconds
+            : Math.Clamp((now - _lastTickTimestamp) / (double)Stopwatch.Frequency, 0.004, 0.12);
+        _lastTickTimestamp = now;
+        _simTime += dt;
+
+        if (_isPlaying)
+        {
+            FillSimulatedSpectrum(_simTime, _bands);
+        }
+        else
+        {
+            for (var i = 0; i < _bands.Length; i++)
+                _bands[i] = Math.Max(0.02f, _bands[i] * 0.86f);
+        }
+
+        if (_starfield.ActiveStarCount > 0)
+            _starfield.StepAndInvalidate(dt, _bands);
+
+        if (!string.Equals(_spectrum.StyleName, "off", StringComparison.Ordinal))
+            _spectrum.SetBands(_bands);
+    }
+
+    private void UpdateClockText()
+    {
+        var now = DateTime.Now;
+        _clockTime.Text = now.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+        _clockDate.Text = now.ToString("yyyy-MM-dd · ddd", CultureInfo.CurrentCulture);
+    }
+
+    private static void FillSimulatedSpectrum(double time, float[] target)
+    {
+        var beat = 0.5 + 0.5 * Math.Sin(time * 3.2);
+        var bassPulse = Math.Pow(Math.Max(0, Math.Sin(time * 5.8)), 2);
+        var midPulse = 0.5 + 0.5 * Math.Sin(time * 2.1 + Math.Sin(time * 0.7));
+        var treblePulse = 0.2 + 0.2 * (0.5 + 0.5 * Math.Sin(time * 8.7));
+
+        for (var i = 0; i < target.Length; i++)
+        {
+            var band = i / (double)(target.Length - 1);
+            var envelope = band < 0.25
+                ? 0.55 * bassPulse
+                : band < 0.7
+                    ? 0.38 * midPulse
+                    : 0.24 * treblePulse;
+            var wave = 0.24 * Math.Sin(time * (7 + band * 12) + i * 0.55);
+            target[i] = (float)Math.Clamp(0.10 + envelope + beat * 0.18 + wave, 0.04, 1.0);
+        }
+    }
+
+    private static string BuildDotsText()
+    {
+        var line = string.Join("  ", Enumerable.Repeat(".", 34));
+        return string.Join(Environment.NewLine, Enumerable.Repeat(line, 11));
+    }
+
+    private static Button MakeMiniChip(string text, Action onClick)
+    {
+        var btn = new Button
+        {
+            Content = text,
+            FontSize = 11,
+            Padding = new Thickness(8, 3),
+            CornerRadius = new CornerRadius(10),
+            Background = new SolidColorBrush(Color.FromArgb(140, 30, 41, 59)),
+            Foreground = new SolidColorBrush(Color.Parse("#E2E8F0")),
+            BorderThickness = new Thickness(0)
+        };
+        btn.Click += (_, _) => onClick();
+        return btn;
+    }
+}

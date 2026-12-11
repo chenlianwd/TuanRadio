@@ -1,0 +1,786 @@
+using System.Text.RegularExpressions;
+using AIRadio.Android.Services;
+using AIRadio.Desktop.Services;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Threading;
+using Button = Avalonia.Controls.Button;
+using Image = Avalonia.Controls.Image;
+using Orientation = Avalonia.Layout.Orientation;
+
+namespace AIRadio.Android.UI;
+
+/// <summary>
+/// 设置页签：免费开启 AI DJ 向导、12 家大模型多端点配置、网易云/酷狗原生扫码登录、深浅色与 5 套主题、视觉性能与诊断日志。
+/// </summary>
+public sealed partial class SettingsTabView : UserControl
+{
+    private readonly Border _freeCard;
+    private readonly TextBox _freeKeyBox;
+    private readonly TextBlock _freeStatusText;
+    private readonly Button _freeGetKeyBtn;
+    private readonly Button _freeVerifyBtn;
+
+    private readonly Border _llmCard;
+    private readonly WrapPanel _presetWrap;
+    private readonly WrapPanel _endpointWrap;
+    private readonly WrapPanel _modelWrap;
+    private readonly TextBox _baseUrlBox;
+    private readonly TextBox _modelBox;
+    private readonly TextBox _apiKeyBox;
+    private readonly TextBlock _llmStatusText;
+    private readonly Button _llmTestSaveBtn;
+
+    private readonly Border _accountsCard;
+    private readonly TextBlock _neteaseStatusText;
+    private readonly TextBlock _neteaseQrHintText;
+    private readonly StackPanel _neteaseQrActions;
+    private readonly Button _neteaseLoginBtn;
+    private readonly Button _neteaseLogoutBtn;
+    private readonly TextBlock _kugouStatusText;
+    private readonly Image _kugouQrImage;
+    private readonly Button _kugouLoginBtn;
+    private readonly Button _kugouLogoutBtn;
+
+    private readonly Border _themeCard;
+    private readonly Button _darkLightBtn;
+    private readonly WrapPanel _accentWrap;
+    private readonly Button _starfieldBtn;
+    private readonly Button _tierBtn;
+    private readonly Button _ttsToggleBtn;
+
+    private readonly Border _logCard;
+    private readonly TextBlock _logText;
+
+    private AndroidRadioHost? _host;
+    private AndroidThemePalette _palette = AndroidThemePalette.Resolve(true, "amber");
+    private string _selectedPresetId = LlmProviderCatalog.FreeCloudPresetId;
+    private string _selectedEndpointId = LlmProviderCatalog.FreeCloudEndpointId;
+    private string _selectedProtocol = "openai";
+    private bool _awaitingFreeKeyClipboard;
+    private string? _activeNeteaseQrUrl;
+    private Bitmap? _kugouQrBitmap;
+    private CancellationTokenSource? _neteaseQrCts;
+    private CancellationTokenSource? _kugouQrCts;
+
+    public SettingsTabView()
+    {
+        // 1. 免费开启 AI DJ 向导卡片
+        var freeHeader = MakeSectionTitle("✦ 免费开启 AI DJ（智谱 GLM 标准 API）");
+        var freeDesc = new TextBlock
+        {
+            Text = "无需付费订阅，登录智谱开放平台创建「模型标准 API」Key（非 Coding Plan 套餐 Key），粘贴下方即可验证并加密保存。",
+            FontSize = 12,
+            TextWrapping = TextWrapping.Wrap
+        };
+        _freeGetKeyBtn = MakeButton("1. 前往智谱领取免费 Key", OnOpenFreeKeyPage);
+        _freeKeyBox = new TextBox { Watermark = "2. 粘贴智谱 API Key（返回应用自动检测剪贴板）", PasswordChar = '•' };
+        _freeVerifyBtn = MakeButton("3. 验证并免费开启", () => _ = OnVerifyFreeKeyAsync());
+        _freeStatusText = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
+        _freeCard = WrapCard(new StackPanel
+        {
+            Spacing = 8,
+            Children = { freeHeader, freeDesc, _freeGetKeyBtn, _freeKeyBox, _freeVerifyBtn, _freeStatusText }
+        });
+
+        // 2. 多服务商多端点大模型配置
+        var llmHeader = MakeSectionTitle("大模型服务配置（12 家预设 / 自定义）");
+        _presetWrap = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 6, LineSpacing = 6 };
+        _endpointWrap = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 6, LineSpacing = 6 };
+        _modelWrap = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 6, LineSpacing = 6 };
+        _baseUrlBox = new TextBox { Watermark = "API Base URL（如 https://api.openai.com/v1）" };
+        _modelBox = new TextBox { Watermark = "模型名称" };
+        _apiKeyBox = new TextBox { Watermark = "API Key（加密存入 Android Keystore）", PasswordChar = '•' };
+        _llmTestSaveBtn = MakeButton("测试连接并保存", () => _ = OnSaveLlmAsync(testFirst: true));
+        var llmSaveOnlyBtn = MakeButton("直接保存配置", () => _ = OnSaveLlmAsync(testFirst: false));
+        _llmStatusText = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
+        var llmBtnRow = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,*"),
+            ColumnSpacing = 8,
+            Children = { _llmTestSaveBtn, llmSaveOnlyBtn }
+        };
+        Grid.SetColumn(_llmTestSaveBtn, 0);
+        Grid.SetColumn(llmSaveOnlyBtn, 1);
+
+        _llmCard = WrapCard(new StackPanel
+        {
+            Spacing = 8,
+            Children = { llmHeader, _presetWrap, _endpointWrap, _modelWrap, _baseUrlBox, _modelBox, _apiKeyBox, llmBtnRow, _llmStatusText }
+        });
+
+        // 3. 音源账号管理（网易云 + 酷狗原生扫码）
+        var accountsHeader = MakeSectionTitle("音源账号管理（纯原生直连，无需代理）");
+        _neteaseStatusText = new TextBlock { Text = "网易云音乐：未登录（匿名可搜歌）", FontSize = 13, TextWrapping = TextWrapping.Wrap };
+        _neteaseLoginBtn = MakeButton("网易云扫码登录", () => _ = StartNeteaseQrLoginAsync());
+        _neteaseLogoutBtn = MakeButton("退出网易云", () => _ = LogoutNeteaseAsync());
+        _neteaseQrHintText = new TextBlock { FontSize = 11, TextWrapping = TextWrapping.Wrap, IsVisible = false };
+        var copyNeteaseUrlBtn = MakeButton("复制登录链接", () =>
+        {
+            if (_host != null && !string.IsNullOrEmpty(_activeNeteaseQrUrl))
+            {
+                _host.TryCopyClipboard("NetEase Login URL", _activeNeteaseQrUrl);
+                _neteaseQrHintText.Text = "已复制登录链接，可发给另一设备或用网易云 App 扫码确认。";
+            }
+        });
+        var openNeteaseUrlBtn = MakeButton("在浏览器打开", () =>
+        {
+            if (_host != null && !string.IsNullOrEmpty(_activeNeteaseQrUrl))
+                _host.ExternalLauncher.TryOpenUrl(_activeNeteaseQrUrl);
+        });
+        _neteaseQrActions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            IsVisible = false,
+            Children = { copyNeteaseUrlBtn, openNeteaseUrlBtn }
+        };
+        var neteaseRow = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 6, Children = { _neteaseLoginBtn, _neteaseLogoutBtn } };
+
+        _kugouStatusText = new TextBlock { Text = "酷狗音乐：未登录", FontSize = 13, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0) };
+        _kugouLoginBtn = MakeButton("酷狗扫码登录", () => _ = StartKugouQrLoginAsync());
+        _kugouLogoutBtn = MakeButton("退出酷狗", () => _ = LogoutKugouAsync());
+        _kugouQrImage = new Image { Width = 176, Height = 176, IsVisible = false, HorizontalAlignment = HorizontalAlignment.Center };
+        var kugouRow = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 6, Children = { _kugouLoginBtn, _kugouLogoutBtn } };
+
+        _accountsCard = WrapCard(new StackPanel
+        {
+            Spacing = 8,
+            Children =
+            {
+                accountsHeader,
+                _neteaseStatusText,
+                neteaseRow,
+                _neteaseQrHintText,
+                _neteaseQrActions,
+                _kugouStatusText,
+                kugouRow,
+                _kugouQrImage
+            }
+        });
+
+        // 4. 外观、视觉性能与播报
+        var themeHeader = MakeSectionTitle("主题外观与视觉性能");
+        _darkLightBtn = MakeButton("切换浅色/深色模式", ToggleDarkLight);
+        _accentWrap = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 8 };
+        _starfieldBtn = MakeButton("星空粒子：开", ToggleStarfield);
+        _tierBtn = MakeButton("视觉帧率：均衡 30FPS", CycleVisualTier);
+        _ttsToggleBtn = MakeButton("Edge TTS 播报：开", ToggleTts);
+        var perfRow = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 8, Children = { _darkLightBtn, _starfieldBtn, _tierBtn, _ttsToggleBtn } };
+        _themeCard = WrapCard(new StackPanel
+        {
+            Spacing = 8,
+            Children = { themeHeader, _accentWrap, perfRow }
+        });
+
+        // 5. 运行日志
+        var logHeader = MakeSectionTitle("运行诊断日志");
+        _logText = new TextBlock
+        {
+            FontSize = 11,
+            FontFamily = FontFamily.Parse("monospace"),
+            TextWrapping = TextWrapping.Wrap
+        };
+        _logCard = WrapCard(new StackPanel { Spacing = 6, Children = { logHeader, _logText } });
+
+        Content = new ScrollViewer
+        {
+            Content = new StackPanel
+            {
+                Margin = new Thickness(14, 10, 14, 20),
+                Spacing = 12,
+                Children = { _freeCard, _llmCard, _accountsCard, _themeCard, _logCard }
+            }
+        };
+    }
+
+    public void Attach(AndroidRadioHost host)
+    {
+        if (_host != null)
+            _host.WindowResumed -= OnWindowResumed;
+        _host = host;
+        _host.WindowResumed += OnWindowResumed;
+        SyncFormFromSettings(host);
+        Refresh();
+        _ = RefreshAccountStatusAsync();
+    }
+
+    public void Detach()
+    {
+        if (_host != null)
+            _host.WindowResumed -= OnWindowResumed;
+        CancelQrPolling();
+        SetKugouQrBitmap(null);
+        _host = null;
+    }
+
+    public void ApplyTheme(AndroidThemePalette palette)
+    {
+        _palette = palette;
+        foreach (var card in new[] { _freeCard, _llmCard, _accountsCard, _themeCard, _logCard })
+        {
+            card.Background = palette.BrushSurface;
+            card.BorderBrush = palette.BrushBorder;
+        }
+
+        StylePrimary(_freeVerifyBtn, palette);
+        StylePrimary(_llmTestSaveBtn, palette);
+        StyleSecondary(_freeGetKeyBtn, palette);
+        StyleSecondary(_neteaseLoginBtn, palette);
+        StyleSecondary(_neteaseLogoutBtn, palette);
+        StyleSecondary(_kugouLoginBtn, palette);
+        StyleSecondary(_kugouLogoutBtn, palette);
+        StyleSecondary(_darkLightBtn, palette);
+        StyleSecondary(_starfieldBtn, palette);
+        StyleSecondary(_tierBtn, palette);
+        StyleSecondary(_ttsToggleBtn, palette);
+
+        _freeStatusText.Foreground = palette.BrushAccent;
+        _llmStatusText.Foreground = palette.BrushAccent;
+        _neteaseStatusText.Foreground = palette.BrushTextPrimary;
+        _neteaseQrHintText.Foreground = palette.BrushTextSecondary;
+        _kugouStatusText.Foreground = palette.BrushTextPrimary;
+        _logText.Foreground = palette.BrushTextMuted;
+
+        RebuildPresetAndAccentChips();
+    }
+
+    public void Refresh()
+    {
+        if (_host is not { } host)
+            return;
+
+        var s = host.SettingsStore.Current;
+        _darkLightBtn.Content = s.IsDarkTheme ? "主题：深色模式" : "主题：浅色模式";
+        _starfieldBtn.Content = s.StarfieldEnabled ? "星空粒子：开" : "星空粒子：关";
+        _tierBtn.Content = s.VisualPerformanceTier switch
+        {
+            0 => "视觉帧率：标准 60FPS",
+            1 => "视觉帧率：均衡 30FPS",
+            2 => "视觉帧率：省电 20FPS",
+            _ => "视觉帧率：静态省电"
+        };
+        _ttsToggleBtn.Content = s.TtsEnabled ? "Edge TTS 播报：开" : "Edge TTS 播报：关";
+
+        _neteaseLogoutBtn.IsVisible = !string.IsNullOrEmpty(host.Accounts.NeteaseCookie);
+        _kugouLogoutBtn.IsVisible = !string.IsNullOrEmpty(host.Accounts.KugouCookie);
+
+        var logs = host.GetEventLogSnapshot();
+        _logText.Text = string.Join(Environment.NewLine, logs.Reverse().Take(12));
+        RebuildPresetAndAccentChips();
+    }
+
+    private void SyncFormFromSettings(AndroidRadioHost host)
+    {
+        var s = host.SettingsStore.Current;
+        _selectedPresetId = s.LlmPresetId;
+        _selectedEndpointId = s.LlmEndpointId;
+        _selectedProtocol = s.LlmProtocol;
+        _baseUrlBox.Text = s.LlmBaseUrl;
+        _modelBox.Text = s.LlmModel;
+        _ = LoadApiKeyIntoFormAsync(host, _selectedPresetId, _selectedEndpointId);
+    }
+
+    private async Task LoadApiKeyIntoFormAsync(AndroidRadioHost host, string presetId, string endpointId)
+    {
+        var preset = LlmProviderCatalog.FindPreset(presetId);
+        var endpoint = preset != null ? LlmProviderCatalog.FindEndpoint(preset, endpointId) : null;
+        var saved = await host.LoadSavedLlmApiKeyAsync(presetId, endpoint?.CredentialDomain ?? string.Empty);
+        Dispatcher.UIThread.Post(() => _apiKeyBox.Text = saved ?? string.Empty);
+    }
+
+    private void RebuildPresetAndAccentChips()
+    {
+        _presetWrap.Children.Clear();
+        foreach (var preset in LlmProviderCatalog.All)
+        {
+            var captured = preset;
+            var isSelected = string.Equals(captured.Id, _selectedPresetId, StringComparison.OrdinalIgnoreCase);
+            var label = captured.HasFreeModel ? $"{captured.DisplayName} · 免费" : captured.DisplayName;
+            var btn = MakeChip(label, isSelected, () => SelectPreset(captured));
+            _presetWrap.Children.Add(btn);
+        }
+
+        _endpointWrap.Children.Clear();
+        _modelWrap.Children.Clear();
+        var activePreset = LlmProviderCatalog.FindPreset(_selectedPresetId);
+        if (activePreset != null)
+        {
+            foreach (var ep in activePreset.Endpoints)
+            {
+                var capturedEp = ep;
+                var isSelected = string.Equals(capturedEp.Id, _selectedEndpointId, StringComparison.OrdinalIgnoreCase);
+                _endpointWrap.Children.Add(MakeChip(capturedEp.DisplayName, isSelected, () => SelectEndpoint(activePreset, capturedEp)));
+            }
+
+            var activeEndpoint = LlmProviderCatalog.FindEndpoint(activePreset, _selectedEndpointId) ?? activePreset.Endpoints.FirstOrDefault();
+            if (activeEndpoint != null)
+            {
+                foreach (var model in activeEndpoint.Models.Take(6))
+                {
+                    var capturedModel = model;
+                    var isFree = activeEndpoint.IsFreeModel(capturedModel);
+                    var isSelected = string.Equals(_modelBox.Text?.Trim(), capturedModel, StringComparison.OrdinalIgnoreCase);
+                    _modelWrap.Children.Add(MakeChip(isFree ? $"{capturedModel} · 免费" : capturedModel, isSelected, () =>
+                    {
+                        _modelBox.Text = capturedModel;
+                        RebuildPresetAndAccentChips();
+                    }));
+                }
+            }
+        }
+
+        _accentWrap.Children.Clear();
+        var activeAccent = _host?.SettingsStore.Current.AccentPalette ?? "amber";
+        foreach (var (key, name) in AndroidThemePalette.AccentPresets)
+        {
+            var capturedKey = key;
+            var selected = string.Equals(capturedKey, activeAccent, StringComparison.OrdinalIgnoreCase);
+            _accentWrap.Children.Add(MakeChip(name, selected, () =>
+            {
+                if (_host is { } h)
+                    _ = h.UpdateAppearanceAsync(accentPalette: capturedKey);
+            }));
+        }
+    }
+
+    private void SelectPreset(LlmPresetSpec preset)
+    {
+        _selectedPresetId = preset.Id;
+        var ep = preset.Endpoints.FirstOrDefault();
+        if (ep != null)
+            SelectEndpoint(preset, ep);
+        else
+            RebuildPresetAndAccentChips();
+    }
+
+    private void SelectEndpoint(LlmPresetSpec preset, LlmEndpointSpec endpoint)
+    {
+        _selectedEndpointId = endpoint.Id;
+        _selectedProtocol = endpoint.Protocol;
+        _baseUrlBox.Text = endpoint.BaseUrl;
+        if (endpoint.Models.Count > 0)
+            _modelBox.Text = endpoint.Models[0];
+        if (_host is { } host)
+            _ = LoadApiKeyIntoFormAsync(host, preset.Id, endpoint.Id);
+        RebuildPresetAndAccentChips();
+    }
+
+    private void OnOpenFreeKeyPage()
+    {
+        if (_host is not { } host)
+            return;
+
+        _awaitingFreeKeyClipboard = true;
+        host.ExternalLauncher.TryOpenUrl(LlmProviderCatalog.FreeCloudKeyPageUrl);
+        _freeStatusText.Text = "已打开智谱 API Keys 页面。创建并复制「模型标准 API」Key 后切回本应用将自动填入。";
+    }
+
+    private void OnWindowResumed()
+    {
+        if (!_awaitingFreeKeyClipboard || _host is not { } host)
+            return;
+
+        var clip = host.TryReadClipboard();
+        if (!string.IsNullOrWhiteSpace(clip) && LooksLikeApiKey(clip))
+        {
+            _awaitingFreeKeyClipboard = false;
+            Dispatcher.UIThread.Post(() =>
+            {
+                _freeKeyBox.Text = clip;
+                _freeStatusText.Text = "已从剪贴板识别到 API Key，点击「验证并免费开启」即可完成配置。";
+            });
+        }
+    }
+
+    private async Task OnVerifyFreeKeyAsync()
+    {
+        if (_host is not { } host)
+            return;
+
+        _freeVerifyBtn.IsEnabled = false;
+        _freeStatusText.Text = "正在验证智谱免费模型连接...";
+        try
+        {
+            var result = await host.VerifyAndSaveFreeCloudKeyAsync(_freeKeyBox.Text ?? string.Empty);
+            Dispatcher.UIThread.Post(() =>
+            {
+                _freeStatusText.Text = result.Message;
+                if (result.Success)
+                {
+                    _awaitingFreeKeyClipboard = false;
+                    _freeKeyBox.Text = string.Empty;
+                    SyncFormFromSettings(host);
+                    Refresh();
+                }
+            });
+        }
+        finally
+        {
+            Dispatcher.UIThread.Post(() => _freeVerifyBtn.IsEnabled = true);
+        }
+    }
+
+    private async Task OnSaveLlmAsync(bool testFirst)
+    {
+        if (_host is not { } host)
+            return;
+
+        _llmTestSaveBtn.IsEnabled = false;
+        _llmStatusText.Text = testFirst ? "正在测试连接..." : "正在保存配置...";
+        try
+        {
+            var (ok, msg) = await host.ConfigureAndSaveLlmAsync(
+                _selectedPresetId,
+                _selectedEndpointId,
+                _selectedProtocol,
+                _baseUrlBox.Text ?? string.Empty,
+                _modelBox.Text ?? string.Empty,
+                _apiKeyBox.Text,
+                testFirst);
+            Dispatcher.UIThread.Post(() =>
+            {
+                _llmStatusText.Text = msg;
+                if (ok)
+                    Refresh();
+            });
+        }
+        finally
+        {
+            Dispatcher.UIThread.Post(() => _llmTestSaveBtn.IsEnabled = true);
+        }
+    }
+
+    private async Task RefreshAccountStatusAsync()
+    {
+        if (_host is not { } host)
+            return;
+
+        var neteaseCookie = host.Accounts.NeteaseCookie;
+        if (!string.IsNullOrEmpty(neteaseCookie))
+        {
+            var snap = await host.NeteaseAccount.GetAccountSnapshotAsync(neteaseCookie);
+            Dispatcher.UIThread.Post(() =>
+            {
+                _neteaseStatusText.Text = snap.IsValid
+                    ? $"网易云音乐：已登录（{snap.Nickname}" + (snap.VipType > 0 ? " · VIP" : string.Empty) + "）"
+                    : "网易云音乐：已保存凭据（状态待刷新）";
+            });
+        }
+        else
+        {
+            Dispatcher.UIThread.Post(() => _neteaseStatusText.Text = "网易云音乐：未登录（匿名可搜歌）");
+        }
+
+        var kugouCookie = host.Accounts.KugouCookie;
+        if (!string.IsNullOrEmpty(kugouCookie))
+        {
+            var snap = await host.KugouAccount.GetAccountSnapshotAsync(kugouCookie);
+            Dispatcher.UIThread.Post(() =>
+            {
+                var name = string.IsNullOrWhiteSpace(snap.Nickname) ? "已登录" : snap.Nickname;
+                _kugouStatusText.Text = $"酷狗音乐：{name}" + (snap.VipType > 0 ? " · VIP" : string.Empty);
+            });
+        }
+        else
+        {
+            Dispatcher.UIThread.Post(() => _kugouStatusText.Text = "酷狗音乐：未登录");
+        }
+    }
+
+    private async Task StartNeteaseQrLoginAsync()
+    {
+        if (_host is not { } host)
+            return;
+
+        CancelNeteaseQrPolling();
+        var cts = _neteaseQrCts = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+        _neteaseQrHintText.IsVisible = true;
+        _neteaseQrHintText.Text = "正在向网易云申请登录会话...";
+
+        try
+        {
+            var session = await host.NeteaseAccount.CreateQrUrlSessionAsync(cts.Token);
+            if (session == null)
+            {
+                Dispatcher.UIThread.Post(() => _neteaseQrHintText.Text = "创建网易云登录会话失败，请检查网络。");
+                return;
+            }
+
+            _activeNeteaseQrUrl = session.LoginUrl;
+            Dispatcher.UIThread.Post(() =>
+            {
+                _neteaseQrHintText.Text = $"请在浏览器或另一台设备使用网易云 App 打开/扫码确认：\n{session.LoginUrl}\n等待扫码确认中...";
+                _neteaseQrActions.IsVisible = true;
+            });
+
+            while (!cts.IsCancellationRequested)
+            {
+                await Task.Delay(2200, cts.Token);
+                var poll = await host.NeteaseAccount.CheckQrAsync(session.Key, cts.Token);
+                if (poll.State == QrState.Scanned)
+                {
+                    Dispatcher.UIThread.Post(() => _neteaseQrHintText.Text = "已扫码，请在网易云 App 内点击确认登录...");
+                }
+                else if (poll.State == QrState.Confirmed && !string.IsNullOrWhiteSpace(poll.Cookie))
+                {
+                    await host.Accounts.SetNeteaseCookieAsync(poll.Cookie);
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        _neteaseQrHintText.Text = "网易云登录成功，凭据已加密保存！";
+                        _neteaseQrActions.IsVisible = false;
+                        Refresh();
+                    });
+                    await RefreshAccountStatusAsync();
+                    return;
+                }
+                else if (poll.State is QrState.Expired or QrState.Failed)
+                {
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        _neteaseQrHintText.Text = "登录二维码已过期或失败，请重新点击登录。";
+                        _neteaseQrActions.IsVisible = false;
+                    });
+                    return;
+                }
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                _neteaseQrHintText.Text = $"网易云登录异常：{ex.Message}";
+                _neteaseQrActions.IsVisible = false;
+            });
+        }
+    }
+
+    private async Task LogoutNeteaseAsync()
+    {
+        if (_host is not { } host)
+            return;
+        CancelNeteaseQrPolling();
+        await host.Accounts.SetNeteaseCookieAsync(null);
+        Dispatcher.UIThread.Post(() =>
+        {
+            _neteaseQrHintText.IsVisible = false;
+            _neteaseQrActions.IsVisible = false;
+            Refresh();
+        });
+        await RefreshAccountStatusAsync();
+    }
+
+    private async Task StartKugouQrLoginAsync()
+    {
+        if (_host is not { } host)
+            return;
+
+        CancelKugouQrPolling();
+        var cts = _kugouQrCts = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+        _kugouStatusText.Text = "正在获取酷狗登录二维码...";
+
+        try
+        {
+            var createResult = await host.KugouAccount.CreateQrSessionWithResultAsync(cts.Token);
+            if (createResult.Session == null)
+            {
+                Dispatcher.UIThread.Post(() => _kugouStatusText.Text = "酷狗二维码获取失败，请稍后重试。");
+                return;
+            }
+
+            var session = createResult.Session;
+            Dispatcher.UIThread.Post(() =>
+            {
+                using var ms = new MemoryStream(session.QrPng);
+                SetKugouQrBitmap(new Bitmap(ms));
+                _kugouQrImage.IsVisible = true;
+                _kugouStatusText.Text = "请使用酷狗音乐 App 扫描下方二维码登录...";
+            });
+
+            while (!cts.IsCancellationRequested)
+            {
+                await Task.Delay(2200, cts.Token);
+                var poll = await host.KugouAccount.CheckQrAsync(session.Key, cts.Token);
+                if (poll.State == QrState.Scanned)
+                {
+                    Dispatcher.UIThread.Post(() => _kugouStatusText.Text = "酷狗已扫码，请在手机确认登录...");
+                }
+                else if (poll.State == QrState.Confirmed && !string.IsNullOrWhiteSpace(poll.Cookie))
+                {
+                    await host.Accounts.SetKugouCookieAsync(poll.Cookie);
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        _kugouQrImage.IsVisible = false;
+                        SetKugouQrBitmap(null);
+                        _kugouStatusText.Text = "酷狗登录成功，完整会话已加密保存！";
+                        Refresh();
+                    });
+                    await RefreshAccountStatusAsync();
+                    return;
+                }
+                else if (poll.State is QrState.Expired or QrState.Failed)
+                {
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        _kugouQrImage.IsVisible = false;
+                        SetKugouQrBitmap(null);
+                        _kugouStatusText.Text = "酷狗二维码已过期或失败，请重试。";
+                    });
+                    return;
+                }
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                _kugouQrImage.IsVisible = false;
+                SetKugouQrBitmap(null);
+                _kugouStatusText.Text = $"酷狗登录异常：{ex.Message}";
+            });
+        }
+    }
+
+    private async Task LogoutKugouAsync()
+    {
+        if (_host is not { } host)
+            return;
+        CancelKugouQrPolling();
+        await host.Accounts.SetKugouCookieAsync(null);
+        Dispatcher.UIThread.Post(() =>
+        {
+            _kugouQrImage.IsVisible = false;
+            SetKugouQrBitmap(null);
+            Refresh();
+        });
+        await RefreshAccountStatusAsync();
+    }
+
+    private void ToggleDarkLight()
+    {
+        if (_host is { } host)
+            _ = host.UpdateAppearanceAsync(isDark: !host.SettingsStore.Current.IsDarkTheme);
+    }
+
+    private void ToggleStarfield()
+    {
+        if (_host is { } host)
+            _ = host.UpdateAppearanceAsync(starfieldEnabled: !host.SettingsStore.Current.StarfieldEnabled);
+    }
+
+    private void CycleVisualTier()
+    {
+        if (_host is { } host)
+        {
+            var next = (host.SettingsStore.Current.VisualPerformanceTier + 1) % 4;
+            _ = host.UpdateAppearanceAsync(visualTier: next);
+        }
+    }
+
+    private void ToggleTts()
+    {
+        if (_host is { } host)
+            _ = host.SetTtsEnabledAsync(!host.SettingsStore.Current.TtsEnabled);
+    }
+
+    private void SetKugouQrBitmap(Bitmap? next)
+    {
+        var previous = _kugouQrBitmap;
+        _kugouQrBitmap = next;
+        _kugouQrImage.Source = next;
+        previous?.Dispose();
+    }
+
+    private void CancelQrPolling()
+    {
+        CancelNeteaseQrPolling();
+        CancelKugouQrPolling();
+    }
+
+    private void CancelNeteaseQrPolling()
+    {
+        try { _neteaseQrCts?.Cancel(); _neteaseQrCts?.Dispose(); } catch { }
+        _neteaseQrCts = null;
+    }
+
+    private void CancelKugouQrPolling()
+    {
+        try { _kugouQrCts?.Cancel(); _kugouQrCts?.Dispose(); } catch { }
+        _kugouQrCts = null;
+    }
+
+    private static bool LooksLikeApiKey(string text)
+        => text.Length is >= 24 and <= 200 &&
+           !text.Contains(' ') &&
+           !text.Contains('\n') &&
+           ApiKeyShapeRegex().IsMatch(text);
+
+    private Button MakeChip(string text, bool selected, Action onClick)
+    {
+        var btn = new Button
+        {
+            Content = text,
+            FontSize = 11,
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(10, 5),
+            Background = selected ? _palette.BrushAccent : _palette.BrushElevated,
+            Foreground = selected ? _palette.BrushAccentFg : _palette.BrushTextPrimary,
+            BorderBrush = selected ? _palette.BrushAccent : _palette.BrushBorder,
+            BorderThickness = new Thickness(1)
+        };
+        btn.Click += (_, _) => onClick();
+        return btn;
+    }
+
+    private static TextBlock MakeSectionTitle(string text) => new()
+    {
+        Text = text,
+        FontSize = 14,
+        FontWeight = FontWeight.Bold
+    };
+
+    private static Border WrapCard(Control content) => new()
+    {
+        CornerRadius = new CornerRadius(14),
+        Padding = new Thickness(14),
+        BorderThickness = new Thickness(1),
+        Child = content
+    };
+
+    private static Button MakeButton(string text, Action onClick)
+    {
+        var btn = new Button
+        {
+            Content = text,
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(12, 8),
+            FontSize = 12,
+            HorizontalContentAlignment = HorizontalAlignment.Center
+        };
+        btn.Click += (_, _) => onClick();
+        return btn;
+    }
+
+    private static void StylePrimary(Button btn, AndroidThemePalette p)
+    {
+        btn.Background = p.BrushAccent;
+        btn.Foreground = p.BrushAccentFg;
+        btn.BorderThickness = new Thickness(0);
+    }
+
+    private static void StyleSecondary(Button btn, AndroidThemePalette p)
+    {
+        btn.Background = p.BrushElevated;
+        btn.Foreground = p.BrushTextPrimary;
+        btn.BorderBrush = p.BrushBorder;
+        btn.BorderThickness = new Thickness(1);
+    }
+
+    [GeneratedRegex(@"^[A-Za-z0-9._\-]{24,200}$")]
+    private static partial Regex ApiKeyShapeRegex();
+}

@@ -30,15 +30,42 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
         base.OnStart();
 
         var host = AndroidRadioHost.GetOrCreate(this);
+        host.PlatformBridge.AttachActivity(this);
         (Avalonia.Application.Current as App)?.AttachHost(host);
+        (Avalonia.Application.Current as App)?.SetForegroundActive(true);
         BindMediaService();
+    }
+
+    protected override void OnResume()
+    {
+        base.OnResume();
+        var host = AndroidRadioHost.GetOrCreate(this);
+        host.PlatformBridge.AttachActivity(this);
+        (Avalonia.Application.Current as App)?.SetForegroundActive(true);
+        host.NotifyWindowResumed();
+    }
+
+    protected override void OnPause()
+    {
+        (Avalonia.Application.Current as App)?.SetForegroundActive(false);
+        base.OnPause();
     }
 
     protected override void OnStop()
     {
+        (Avalonia.Application.Current as App)?.SetForegroundActive(false);
         (Avalonia.Application.Current as App)?.DetachHost();
+        AndroidRadioHost.GetOrCreate(this).PlatformBridge.DetachActivity(this);
         ReleaseController();
         base.OnStop();
+    }
+
+    public override void OnRequestPermissionsResult(int requestCode, string[] permissions, Permission[] grantResults)
+    {
+#pragma warning disable CA1416
+        base.OnRequestPermissionsResult(requestCode, permissions, grantResults);
+#pragma warning restore CA1416
+        AndroidRadioHost.GetOrCreate(this).PlatformBridge.OnRequestPermissionsResult(requestCode, permissions, grantResults);
     }
 
     private void BindMediaService()

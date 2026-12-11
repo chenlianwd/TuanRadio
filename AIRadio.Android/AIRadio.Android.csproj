@@ -8,8 +8,8 @@
     <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">android-arm64</RuntimeIdentifier>
     <ApplicationId>fm.tuanradio.android</ApplicationId>
     <ApplicationTitle>TuanRadio FM</ApplicationTitle>
-    <ApplicationVersion>1</ApplicationVersion>
-    <ApplicationDisplayVersion>0.1.0-s3</ApplicationDisplayVersion>
+    <ApplicationVersion>2</ApplicationVersion>
+    <ApplicationDisplayVersion>0.2.0</ApplicationDisplayVersion>
     <AndroidPackageFormats>apk</AndroidPackageFormats>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
@@ -41,6 +41,11 @@
   <ItemGroup>
     <ProjectReference Include="..\AIRadio.Core\AIRadio.Core.csproj" GlobalPropertiesToRemove="RuntimeIdentifier;SelfContained" />
     <ProjectReference Include="..\AIRadio.Desktop.Music\AIRadio.Desktop.Music.csproj" GlobalPropertiesToRemove="RuntimeIdentifier;SelfContained" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 复用桌面端 9 种复古频谱渲染器，保持双端视觉风格一致且无重复代码 -->
+    <Compile Include="..\AIRadio.Desktop\Views\SpectrumRenderer.cs" Link="UI\SpectrumRenderer.cs" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(Configuration)' == 'Release'">

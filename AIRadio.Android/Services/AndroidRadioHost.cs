@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
 using System.Reactive.Disposables;
+using System.Text.Json;
+using System.Text.RegularExpressions;
 using Android.Content;
 using AIRadio.Android.Platform;
 using AIRadio.Desktop.Models;
@@ -11,11 +13,16 @@ using AIRadio.NativeProviders.Netease;
 
 namespace AIRadio.Android.Services;
 
+public sealed record FreeCloudVerifyResult(
+    bool Success,
+    string Message,
+    bool UsedFallbackModel = false);
+
 /// <summary>
 /// 进程级 Android 电台核心运行时（由前台 MediaSessionService 持有生命周期，Activity 销毁不中断播放）。
-/// 直接组装 AIRadio.Core 与 AIRadio.Desktop.Music 跨平台服务栈。
+/// 完整组装 AIRadio.Core、AIRadio.Desktop.Music（原生网易云/酷狗 + 开放曲库 + 网络电台 + 播客）与 Media3/AudioRecord。
 /// </summary>
-public sealed class AndroidRadioHost : IDisposable
+public sealed partial class AndroidRadioHost : IDisposable
 {
     private static readonly object SingletonGate = new();
     private static AndroidRadioHost? _instance;
@@ -27,17 +34,29 @@ public sealed class AndroidRadioHost : IDisposable
         ("Radio Swiss Classic", "Classical", "https://stream.srg-ssr.ch/srgssr/rsc_de/mp3/128"),
         ("Radio Swiss Pop", "Pop", "https://stream.srg-ssr.ch/srgssr/rsp/mp3/128"),
         ("SomaFM Groove Salad", "Ambient", "https://ice1.somafm.com/groovesalad-128-mp3"),
+        ("SomaFM Beat Blender", "Lofi", "https://ice2.somafm.com/beatblender-128-mp3"),
+        ("SomaFM Secret Agent", "Lounge", "https://ice2.somafm.com/secretagent-128-mp3"),
     ];
 
+    private readonly Context _appContext;
     private readonly CompositeDisposable _subscriptions = new();
     private readonly ConcurrentQueue<string> _eventLog = new();
+    private readonly ConcurrentDictionary<string, LyricResult?> _lyricCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<ChatMessage> _chatMessages = new();
+    private readonly object _chatGate = new();
     private readonly HttpClient _httpClient;
     private readonly HttpClient _llmHttpClient;
+    private IVoiceRecorderSession? _activeRecorder;
+    private CancellationTokenSource? _lyricCts;
+    private long _lastPodcastProgressTickMs;
     private int _disposed;
 
     public AndroidAppPaths Paths { get; }
     public AndroidSecureStorage SecureStorage { get; }
     public AndroidExternalLauncher ExternalLauncher { get; }
+    public AndroidSettingsStore SettingsStore { get; }
+    public AndroidPlatformBridge PlatformBridge { get; } = new();
+    public AndroidVoiceRecorder VoiceRecorder { get; } = new();
     public AndroidPlaybackEngine PlaybackEngine { get; }
     public AndroidTtsOutput TtsOutput { get; }
     public AudioService Audio { get; }
@@ -54,6 +73,10 @@ public sealed class AndroidRadioHost : IDisposable
     public KugouPlaylistService KugouPlaylists { get; }
     public KugouVerificationService KugouVerification { get; }
     public MusicSourceBroker MusicBroker { get; }
+    public CustomRadioStorage CustomRadio { get; }
+    public RadioBrowserClient RadioBrowser { get; }
+    public PodcastStorage Podcasts { get; }
+    public PodcastRssService PodcastRss { get; }
     public ListeningProfileService ListeningProfile { get; }
     public DJService Dj { get; }
     public RecommendationService Recommendation { get; }
@@ -64,20 +87,30 @@ public sealed class AndroidRadioHost : IDisposable
 
     public string LastDjLine { get; private set; } = string.Empty;
     public string LastLiveMetadata { get; private set; } = string.Empty;
+    public LyricResult? CurrentLyrics { get; private set; }
     public bool IsSearching { get; private set; }
     public bool IsProcessing { get; private set; }
+    public bool IsChatBusy { get; private set; }
+    public bool IsRecordingVoice => _activeRecorder != null;
     public bool IsTtsSpeaking { get; private set; }
     public bool HasFailure { get; private set; }
+    public bool IsAiConfigured => Llm.IsConfigured();
+    public string CurrentCharacterId => SettingsStore.Current.CharacterId;
 
     public RadioState CurrentRadioState => RadioOrchestrator.DeriveRadioState(
         HasFailure,
         IsTtsSpeaking,
         IsSearching,
-        IsProcessing,
+        IsProcessing || IsChatBusy,
         Audio.IsPlaying);
 
     public event Action? StateUpdated;
     public event Action? PositionUpdated;
+    public event Action? LyricsUpdated;
+    public event Action? ChatUpdated;
+    public event Action? SettingsUpdated;
+    public event Action? WindowResumed;
+    public event Action<VoiceCaptureResult>? VoiceCaptured;
 
     public static AndroidRadioHost GetOrCreate(Context context)
     {
@@ -93,11 +126,13 @@ public sealed class AndroidRadioHost : IDisposable
 
     private AndroidRadioHost(Context appContext)
     {
+        _appContext = appContext;
         UiDispatchers.RegisterDefault(AndroidUiDispatcher.Instance);
 
         Paths = new AndroidAppPaths(appContext);
         SecureStorage = new AndroidSecureStorage(appContext);
         ExternalLauncher = new AndroidExternalLauncher(appContext);
+        SettingsStore = new AndroidSettingsStore(Paths);
 
         _httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
         _llmHttpClient = LLMService.CreateHttpClient();
@@ -131,8 +166,14 @@ public sealed class AndroidRadioHost : IDisposable
             supplementalProviders: new IMusicProvider[] { Audius, jamendo, soundCloud },
             streamPolicy: StreamPolicy);
 
+        CustomRadio = new CustomRadioStorage(Paths);
+        RadioBrowser = new RadioBrowserClient();
+        Podcasts = new PodcastStorage(Paths);
+        PodcastRss = new PodcastRssService();
+
         ListeningProfile = new ListeningProfileService(Llm, Paths);
         Dj = new DJService(Llm, Tts, MusicBroker, ListeningProfile);
+        ApplyCharacterProfile(SettingsStore.Current.CharacterId, SettingsStore.Current.TtsEnabled);
         Recommendation = new RecommendationService(Llm, MusicBroker, ListeningProfile);
 
         PlaybackEngine = new AndroidPlaybackEngine(appContext);
@@ -165,7 +206,11 @@ public sealed class AndroidRadioHost : IDisposable
         _subscriptions.Add(Audio.TrackChanged.Subscribe(track =>
         {
             LastLiveMetadata = string.Empty;
+            CurrentLyrics = null;
+            LyricsUpdated?.Invoke();
             AppendLog(track is null ? "Track cleared" : $"Track: {track.Title} - {track.Artist}");
+            if (track is not null && !track.IsLiveStream && !track.IsPodcastEpisode)
+                _ = LoadLyricsForTrackAsync(track);
             NotifyUpdated();
         }));
         _subscriptions.Add(Audio.StateChanged.Subscribe(state =>
@@ -173,7 +218,11 @@ public sealed class AndroidRadioHost : IDisposable
             AppendLog($"State: {state}");
             NotifyUpdated();
         }));
-        _subscriptions.Add(Audio.PositionChanged.Subscribe(_ => PositionUpdated?.Invoke()));
+        _subscriptions.Add(Audio.PositionChanged.Subscribe(pos =>
+        {
+            PositionUpdated?.Invoke();
+            TrackPodcastProgressIfApplicable(pos);
+        }));
         _subscriptions.Add(Audio.TtsStateChanged.Subscribe(speaking =>
         {
             IsTtsSpeaking = speaking;
@@ -189,35 +238,408 @@ public sealed class AndroidRadioHost : IDisposable
         }));
         _subscriptions.Add(Audio.TrackMediaInfo.Subscribe(info =>
         {
-            AppendLog($"Media: {info.Codec ?? "?"} {info.BitrateKbps?.ToString() ?? "?"}kbps {info.SampleRateHz?.ToString() ?? "?"}Hz");
+            AppendLog($"Media: {info.Codec ?? "?"} {info.BitrateKbps?.ToString() ?? "?"}kbps");
             NotifyUpdated();
         }));
 
         _ = InitializeStoresAsync();
-        AppendLog("AndroidRadioHost ready (AIRadio.Core + Media3)");
+        AppendLog("AndroidRadioHost ready (AIRadio.Core + Native Providers + Media3)");
     }
 
     public IReadOnlyList<string> GetEventLogSnapshot() => _eventLog.ToArray();
 
+    public IReadOnlyList<ChatMessage> GetChatMessagesSnapshot()
+    {
+        lock (_chatGate)
+            return _chatMessages.ToArray();
+    }
+
+    public void NotifyWindowResumed() => WindowResumed?.Invoke();
+
+    public string? TryReadClipboard() => PlatformBridge.TryReadClipboardText(_appContext);
+
+    public bool TryCopyClipboard(string label, string text) => PlatformBridge.TryCopyClipboardText(_appContext, label, text);
+
+    public static string GetLlmApiKeySlot(string presetId, string credentialDomain)
+    {
+        var p = string.IsNullOrWhiteSpace(presetId) ? LlmProviderCatalog.CustomId : presetId.Trim().ToLowerInvariant();
+        var d = string.IsNullOrWhiteSpace(credentialDomain) ? "default" : credentialDomain.Trim().ToLowerInvariant();
+        return $"android_llm_key_{p}_{d}";
+    }
+
+    public async Task<string?> LoadSavedLlmApiKeyAsync(string presetId, string credentialDomain)
+        => await SecureStorage.GetApiKeyAsync(GetLlmApiKeySlot(presetId, credentialDomain)).ConfigureAwait(false);
+
+    public async Task<FreeCloudVerifyResult> VerifyAndSaveFreeCloudKeyAsync(
+        string rawApiKey,
+        CancellationToken cancellationToken = default)
+    {
+        var key = (rawApiKey ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(key))
+            return new FreeCloudVerifyResult(false, "请先粘贴智谱 API Key。");
+
+        var preset = LlmProviderCatalog.FindPreset(LlmProviderCatalog.FreeCloudPresetId)!;
+        var endpoint = LlmProviderCatalog.FindEndpoint(preset, LlmProviderCatalog.FreeCloudEndpointId)!;
+        var previous = Llm.CurrentConfig;
+
+        var primaryConfig = new LLMConfig
+        {
+            Provider = endpoint.Protocol,
+            ApiKey = key,
+            BaseUrl = endpoint.BaseUrl,
+            Model = LlmProviderCatalog.FreeCloudModelId
+        };
+
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        cts.CancelAfter(TimeSpan.FromSeconds(60));
+
+        try
+        {
+            Llm.Configure(primaryConfig);
+            await Llm.ChatRawAsync("Reply OK.", cts.Token).ConfigureAwait(false);
+            await PersistFreeCloudConfigAsync(preset.Id, endpoint, key).ConfigureAwait(false);
+            return new FreeCloudVerifyResult(true, $"已验证并开启智谱免费模型（{LlmProviderCatalog.FreeCloudModelId}）。");
+        }
+        catch (LlmApiException ex) when (ex.Failure.IsPlatformOverload)
+        {
+            // 首选模型遇到智谱 1305 平台过载时自动切换备选免费模型验证，保存仍保持首选模型
+            try
+            {
+                Llm.Configure(new LLMConfig
+                {
+                    Provider = endpoint.Protocol,
+                    ApiKey = key,
+                    BaseUrl = endpoint.BaseUrl,
+                    Model = LlmProviderCatalog.FreeCloudFallbackModelId
+                });
+                await Llm.ChatRawAsync("Reply OK.", cts.Token).ConfigureAwait(false);
+                Llm.Configure(primaryConfig);
+                await PersistFreeCloudConfigAsync(preset.Id, endpoint, key).ConfigureAwait(false);
+                return new FreeCloudVerifyResult(
+                    true,
+                    $"已通过备选模型（{LlmProviderCatalog.FreeCloudFallbackModelId}）验证并开启智谱免费模型。",
+                    UsedFallbackModel: true);
+            }
+            catch (Exception fallbackEx)
+            {
+                Llm.Configure(previous);
+                return new FreeCloudVerifyResult(false, FormatLlmError(fallbackEx));
+            }
+        }
+        catch (Exception ex)
+        {
+            Llm.Configure(previous);
+            return new FreeCloudVerifyResult(false, FormatLlmError(ex));
+        }
+    }
+
+    public async Task<(bool Success, string Message)> ConfigureAndSaveLlmAsync(
+        string presetId,
+        string endpointId,
+        string protocol,
+        string baseUrl,
+        string model,
+        string? apiKey,
+        bool testBeforeSave,
+        CancellationToken cancellationToken = default)
+    {
+        var preset = LlmProviderCatalog.FindPreset(presetId);
+        var endpoint = preset != null ? LlmProviderCatalog.FindEndpoint(preset, endpointId) : null;
+        var domain = endpoint?.CredentialDomain ?? string.Empty;
+        var trimmedKey = (apiKey ?? string.Empty).Trim();
+        var trimmedUrl = (baseUrl ?? string.Empty).Trim();
+        var trimmedModel = (model ?? string.Empty).Trim();
+        var effectiveProtocol = string.IsNullOrWhiteSpace(protocol) ? "openai" : protocol.Trim().ToLowerInvariant();
+
+        if (string.IsNullOrWhiteSpace(trimmedUrl) || string.IsNullOrWhiteSpace(trimmedModel))
+            return (false, "请填写完整的接口地址与模型名称。");
+        if (effectiveProtocol != "local" && string.IsNullOrWhiteSpace(trimmedKey))
+            return (false, "云端服务需要填写 API Key。");
+
+        var previous = Llm.CurrentConfig;
+        var nextConfig = new LLMConfig
+        {
+            Provider = effectiveProtocol,
+            ApiKey = trimmedKey,
+            BaseUrl = trimmedUrl,
+            Model = trimmedModel
+        };
+
+        try
+        {
+            Llm.Configure(nextConfig);
+            if (testBeforeSave)
+            {
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                cts.CancelAfter(TimeSpan.FromSeconds(45));
+                await Llm.ChatRawAsync("Reply OK.", cts.Token).ConfigureAwait(false);
+            }
+
+            var slot = GetLlmApiKeySlot(presetId, domain);
+            if (!string.IsNullOrEmpty(trimmedKey))
+                await SecureStorage.SaveApiKeyAsync(slot, trimmedKey).ConfigureAwait(false);
+            else
+                SecureStorage.DeleteApiKey(slot);
+
+            var s = SettingsStore.Current;
+            s.LlmPresetId = presetId;
+            s.LlmEndpointId = endpointId;
+            s.LlmProtocol = effectiveProtocol;
+            s.LlmBaseUrl = trimmedUrl;
+            s.LlmModel = trimmedModel;
+            s.AiSetupPromptDismissed = false;
+            await SettingsStore.SaveAsync(cancellationToken).ConfigureAwait(false);
+
+            AppendLog($"LLM configured: {presetId}/{trimmedModel}");
+            SettingsUpdated?.Invoke();
+            NotifyUpdated();
+            return (true, testBeforeSave ? $"连接测试通过并已保存（{trimmedModel}）。" : $"配置已保存（{trimmedModel}）。");
+        }
+        catch (Exception ex)
+        {
+            Llm.Configure(previous);
+            return (false, FormatLlmError(ex));
+        }
+    }
+
+    public async Task SelectCharacterAsync(string characterId)
+    {
+        var profile = CharacterProfile.Presets.FirstOrDefault(p =>
+            string.Equals(p.Id, characterId, StringComparison.OrdinalIgnoreCase)) ?? CharacterProfile.Presets[0];
+        SettingsStore.Current.CharacterId = profile.Id;
+        ApplyCharacterProfile(profile.Id, SettingsStore.Current.TtsEnabled);
+        await SettingsStore.SaveAsync().ConfigureAwait(false);
+        AppendLog($"DJ character: {profile.DisplayName}");
+        SettingsUpdated?.Invoke();
+        NotifyUpdated();
+    }
+
+    public async Task SetTtsEnabledAsync(bool enabled)
+    {
+        SettingsStore.Current.TtsEnabled = enabled;
+        Dj.SetTtsEnabled(enabled);
+        await SettingsStore.SaveAsync().ConfigureAwait(false);
+        SettingsUpdated?.Invoke();
+        NotifyUpdated();
+    }
+
+    public async Task UpdateAppearanceAsync(
+        bool? isDark = null,
+        string? accentPalette = null,
+        string? spectrumStyle = null,
+        bool? starfieldEnabled = null,
+        int? visualTier = null,
+        bool? dismissAiBanner = null)
+    {
+        var s = SettingsStore.Current;
+        if (isDark.HasValue) s.IsDarkTheme = isDark.Value;
+        if (!string.IsNullOrWhiteSpace(accentPalette)) s.AccentPalette = accentPalette;
+        if (!string.IsNullOrWhiteSpace(spectrumStyle)) s.SpectrumStyle = spectrumStyle;
+        if (starfieldEnabled.HasValue) s.StarfieldEnabled = starfieldEnabled.Value;
+        if (visualTier.HasValue) s.VisualPerformanceTier = Math.Clamp(visualTier.Value, 0, 3);
+        if (dismissAiBanner.HasValue) s.AiSetupPromptDismissed = dismissAiBanner.Value;
+
+        await SettingsStore.SaveAsync().ConfigureAwait(false);
+        SettingsUpdated?.Invoke();
+        NotifyUpdated();
+    }
+
+    public async Task<string> SendChatAsync(string userText, CancellationToken cancellationToken = default)
+    {
+        var trimmed = (userText ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(trimmed) || IsChatBusy)
+            return string.Empty;
+
+        AddChatMessage(new ChatMessage
+        {
+            Role = MessageRole.User,
+            Content = trimmed,
+            Timestamp = DateTime.Now
+        });
+
+        if (!IsAiConfigured)
+        {
+            var hint = "尚未配置 AI 大模型。请前往「设置」一键免费领取智谱 GLM，或填写你自己的 API Key。";
+            AddChatMessage(new ChatMessage
+            {
+                Role = MessageRole.Assistant,
+                AuthorName = Dj.DjName,
+                AuthorId = Dj.DjId,
+                Content = hint,
+                Timestamp = DateTime.Now
+            });
+            return hint;
+        }
+
+        IsChatBusy = true;
+        NotifyUpdated();
+        try
+        {
+            var rawReply = await Dj.GenerateChatResponseAsync(trimmed, cancellationToken).ConfigureAwait(false);
+            var cleanReply = await HandleDjDirectivesAndStripAsync(rawReply, cancellationToken).ConfigureAwait(false);
+
+            AddChatMessage(new ChatMessage
+            {
+                Role = MessageRole.Assistant,
+                AuthorName = Dj.DjName,
+                AuthorId = Dj.DjId,
+                Content = cleanReply,
+                Timestamp = DateTime.Now
+            });
+
+            LastDjLine = cleanReply;
+            if (Dj.TtsEnabled && !string.IsNullOrWhiteSpace(cleanReply))
+                _ = Orchestrator.SpeakDjTextAsync(cleanReply, CancellationToken.None);
+
+            return cleanReply;
+        }
+        catch (Exception ex)
+        {
+            var err = $"回复失败：{FormatLlmError(ex)}";
+            AddChatMessage(new ChatMessage
+            {
+                Role = MessageRole.System,
+                Content = err,
+                Timestamp = DateTime.Now
+            });
+            return err;
+        }
+        finally
+        {
+            IsChatBusy = false;
+            NotifyUpdated();
+        }
+    }
+
+    public async Task<(bool Started, string Message)> StartVoiceRecordingAsync()
+    {
+        if (_activeRecorder != null)
+            return (true, "正在录音...");
+
+        var granted = await PlatformBridge.EnsureRecordAudioPermissionAsync(_appContext).ConfigureAwait(false);
+        if (!granted)
+            return (false, "未获得麦克风权限，无法按住说话。");
+
+        try
+        {
+            var wavPath = Paths.GetCachePath("voice_capture.wav");
+            Audio.SetVoiceCaptureActive(true);
+            _activeRecorder = VoiceRecorder.StartRecording(wavPath, result =>
+            {
+                _activeRecorder = null;
+                Audio.SetVoiceCaptureActive(false);
+                AppendLog($"Voice captured: {result.RecordedBytes} bytes, peak={result.PeakAmplitude}");
+                VoiceCaptured?.Invoke(result);
+                NotifyUpdated();
+            });
+            NotifyUpdated();
+            return (true, "正在聆听，松开发送...");
+        }
+        catch (Exception ex)
+        {
+            _activeRecorder = null;
+            Audio.SetVoiceCaptureActive(false);
+            return (false, $"录音启动失败：{ex.Message}");
+        }
+    }
+
+    public int GetCurrentVoicePeakAmplitude() => _activeRecorder?.PeakAmplitude ?? 0;
+
+    public void StopVoiceRecording()
+    {
+        var session = Interlocked.Exchange(ref _activeRecorder, null);
+        if (session == null)
+            return;
+        try
+        {
+            session.StopRecording();
+        }
+        catch
+        {
+            Audio.SetVoiceCaptureActive(false);
+        }
+    }
+
     public void PlayCuratedStation(string name, string streamUrl)
     {
+        PlayRadioStation(new RadioStation
+        {
+            StationUuid = $"curated:{name}",
+            Name = name,
+            StreamUrl = streamUrl,
+            Tags = "HTTPS Live"
+        });
+    }
+
+    public bool PlayRadioStation(RadioStation station)
+    {
+        if (string.IsNullOrWhiteSpace(station.StreamUrl))
+            return false;
+
+        var effectiveUrl = station.StreamUrl.Trim();
+        if (Uri.TryCreate(effectiveUrl, UriKind.Absolute, out var uri))
+        {
+            var decision = StreamPolicy.Evaluate(uri);
+            if (!decision.IsAllowed || decision.EffectiveUri == null)
+            {
+                HasFailure = true;
+                AppendLog($"Radio stream rejected (non-HTTPS): {station.Name}");
+                NotifyUpdated();
+                return false;
+            }
+            effectiveUrl = decision.EffectiveUri.AbsoluteUri;
+        }
+
         HasFailure = false;
         var track = new Track
         {
-            Id = $"radio:{name}",
-            SourceId = $"radio:{name}",
-            Title = name,
-            Artist = "TuanRadio HTTPS Live",
-            FilePath = streamUrl,
+            Id = string.IsNullOrWhiteSpace(station.StationUuid) ? $"radio:{station.Name}" : $"radio-browser:{station.StationUuid}",
+            SourceId = string.IsNullOrWhiteSpace(station.StationUuid) ? $"radio:{station.Name}" : $"radio-browser:{station.StationUuid}",
+            Title = station.Name,
+            Artist = string.IsNullOrWhiteSpace(station.Tags) ? "TuanRadio HTTPS Live" : station.Tags,
+            FilePath = effectiveUrl,
+            DeclaredCodec = string.IsNullOrWhiteSpace(station.Codec) ? null : station.Codec.ToUpperInvariant(),
+            DeclaredBitrateKbps = station.Bitrate > 0 ? station.Bitrate : null,
             ProviderMetadata = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
             {
                 ["is_live"] = "true",
-                ["stream_url"] = streamUrl
+                ["stream_url"] = effectiveUrl
             }
         };
         Audio.PlayTrack(track);
-        AppendLog($"Tune live: {name}");
+        AppendLog($"Tune live: {station.Name}");
         NotifyUpdated();
+        return true;
+    }
+
+    public bool PlayPodcastEpisode(PodcastEpisode episode)
+    {
+        if (string.IsNullOrWhiteSpace(episode.AudioUrl))
+            return false;
+
+        var effectiveUrl = episode.AudioUrl.Trim();
+        if (Uri.TryCreate(effectiveUrl, UriKind.Absolute, out var uri))
+        {
+            var decision = StreamPolicy.Evaluate(uri);
+            if (!decision.IsAllowed || decision.EffectiveUri == null)
+            {
+                HasFailure = true;
+                AppendLog($"Podcast stream rejected (non-HTTPS): {episode.Title}");
+                NotifyUpdated();
+                return false;
+            }
+            effectiveUrl = decision.EffectiveUri.AbsoluteUri;
+        }
+
+        HasFailure = false;
+        var track = episode.ToTrack();
+        track.FilePath = effectiveUrl;
+        Audio.PlayTrack(track);
+        if (episode.HasResumePosition)
+            Audio.Seek(TimeSpan.FromMilliseconds(episode.ResumePositionMs));
+        AppendLog($"Play podcast: {episode.Title}");
+        NotifyUpdated();
+        return true;
     }
 
     public async Task StartAiRadioStationAsync(CancellationToken cancellationToken = default)
@@ -234,7 +656,6 @@ public sealed class AndroidRadioHost : IDisposable
             var ok = await Orchestrator.StartStationAsync(cancellationToken).ConfigureAwait(false);
             if (!ok)
             {
-                // 若当前无可用在线推荐结果，先回退到首个已验证 HTTPS 精选台保证开声
                 AppendLog("No recommended track returned; falling back to verified HTTPS Jazz");
                 var fallback = VerifiedHttpsStations[0];
                 PlayCuratedStation(fallback.Name, fallback.StreamUrl);
@@ -263,7 +684,7 @@ public sealed class AndroidRadioHost : IDisposable
         try
         {
             AppendLog($"Search: {query}");
-            var results = await MusicBroker.SearchAsync(query.Trim(), 10).WaitAsync(cancellationToken).ConfigureAwait(false);
+            var results = await MusicBroker.SearchAsync(query.Trim(), 15).WaitAsync(cancellationToken).ConfigureAwait(false);
             AppendLog($"Search hits: {results.Count}");
             return results;
         }
@@ -287,35 +708,16 @@ public sealed class AndroidRadioHost : IDisposable
         NotifyUpdated();
         try
         {
-            var resolved = await MusicBroker.ResolveTrackAsync(onlineTrack, forceRefresh: false, cancellationToken).ConfigureAwait(false);
-            if (resolved == null || string.IsNullOrWhiteSpace(resolved.Url))
+            var track = await ResolveOnlineTrackToTrackAsync(onlineTrack, cancellationToken).ConfigureAwait(false);
+            if (track == null)
             {
                 HasFailure = true;
                 AppendLog($"Resolve URL failed: {onlineTrack.Title}");
                 return;
             }
 
-            var resolvedId = resolved.Track.ToSourceId();
-            var track = new Track
-            {
-                Id = resolvedId,
-                SourceId = resolvedId,
-                Title = onlineTrack.Title,
-                Artist = onlineTrack.Artist,
-                Album = onlineTrack.Album,
-                Duration = TimeSpan.FromMilliseconds(Math.Max(0, onlineTrack.DurationMs)),
-                FilePath = resolved.Url,
-                ResolvedAtUtc = resolved.FellBack ? null : DateTimeOffset.UtcNow,
-                PlaybackHeaders = resolved.Headers,
-                ProviderMetadata = resolved.ProviderMetadata is null
-                    ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-                    : new Dictionary<string, string>(resolved.ProviderMetadata, StringComparer.OrdinalIgnoreCase),
-                DeclaredCodec = resolved.Codec,
-                DeclaredBitrateKbps = resolved.BitrateKbps,
-                IsPreviewStream = resolved.IsPreview
-            };
             Audio.PlayTrack(track);
-            AppendLog($"Play online ({resolved.SourceName}): {track.Title}");
+            AppendLog($"Play online: {track.Title}");
         }
         catch (Exception ex)
         {
@@ -329,13 +731,225 @@ public sealed class AndroidRadioHost : IDisposable
         }
     }
 
+    public async Task<bool> EnqueueOnlineTrackAsync(OnlineTrack onlineTrack, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var track = await ResolveOnlineTrackToTrackAsync(onlineTrack, cancellationToken).ConfigureAwait(false);
+            if (track == null)
+                return false;
+
+            Audio.AddTracks([track]);
+            AppendLog($"Queued: {track.Title}");
+            NotifyUpdated();
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     public async Task SpeakTestNarrationAsync(CancellationToken cancellationToken = default)
     {
-        var line = "欢迎收听团子电台 Android 独立版，接下来继续为你播放好音乐。";
+        var line = $"这里是团子电台，我是 {Dj.DjName}，接下来继续为你播放好音乐。";
         LastDjLine = line;
         AppendLog("Requesting Edge TTS narration...");
         NotifyUpdated();
         await Orchestrator.SpeakDjTextAsync(line, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<Track?> ResolveOnlineTrackToTrackAsync(OnlineTrack onlineTrack, CancellationToken cancellationToken)
+    {
+        var resolved = await MusicBroker.ResolveTrackAsync(onlineTrack, forceRefresh: false, cancellationToken).ConfigureAwait(false);
+        if (resolved == null || string.IsNullOrWhiteSpace(resolved.Url))
+            return null;
+
+        var resolvedId = resolved.Track.ToSourceId();
+        return new Track
+        {
+            Id = resolvedId,
+            SourceId = resolvedId,
+            Title = onlineTrack.Title,
+            Artist = onlineTrack.Artist,
+            Album = onlineTrack.Album,
+            Duration = TimeSpan.FromMilliseconds(Math.Max(0, onlineTrack.DurationMs)),
+            FilePath = resolved.Url,
+            ResolvedAtUtc = resolved.FellBack ? null : DateTimeOffset.UtcNow,
+            PlaybackHeaders = resolved.Headers,
+            ProviderMetadata = resolved.ProviderMetadata is null
+                ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, string>(resolved.ProviderMetadata, StringComparer.OrdinalIgnoreCase),
+            DeclaredCodec = resolved.Codec,
+            DeclaredBitrateKbps = resolved.BitrateKbps,
+            IsPreviewStream = resolved.IsPreview
+        };
+    }
+
+    private async Task<string> HandleDjDirectivesAndStripAsync(string rawReply, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(rawReply))
+            return string.Empty;
+
+        var match = PlayDirectiveRegex().Match(rawReply);
+        if (match.Success)
+        {
+            var query = match.Groups[1].Value.Trim();
+            if (!string.IsNullOrWhiteSpace(query))
+            {
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        var hits = await SearchOpenCatalogAsync(query, CancellationToken.None).ConfigureAwait(false);
+                        if (hits.Count > 0)
+                            await PlayOnlineTrackAsync(hits[0], CancellationToken.None).ConfigureAwait(false);
+                    }
+                    catch { }
+                }, cancellationToken);
+            }
+        }
+
+        var cleaned = AnyDirectiveRegex().Replace(rawReply, string.Empty).Trim();
+        return string.IsNullOrWhiteSpace(cleaned) ? rawReply.Trim() : cleaned;
+    }
+
+    private async Task LoadLyricsForTrackAsync(Track track)
+    {
+        var sourceId = track.SourceId ?? string.Empty;
+        if (!sourceId.StartsWith("netease:", StringComparison.OrdinalIgnoreCase))
+            return;
+
+        if (_lyricCache.TryGetValue(sourceId, out var cached))
+        {
+            if (ReferenceEquals(Audio.CurrentTrack, track))
+            {
+                CurrentLyrics = cached;
+                LyricsUpdated?.Invoke();
+            }
+            return;
+        }
+
+        var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var prev = Interlocked.Exchange(ref _lyricCts, cts);
+        try { prev?.Cancel(); prev?.Dispose(); } catch { }
+
+        try
+        {
+            var songId = sourceId["netease:".Length..];
+            var url = $"https://music.163.com/api/song/lyric?id={Uri.EscapeDataString(songId)}&lv=1&tv=1";
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.TryAddWithoutValidation("Referer", "https://music.163.com");
+            req.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Android 14; Mobile) TuanRadio/0.2");
+            using var resp = await _httpClient.SendAsync(req, cts.Token).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode)
+                return;
+
+            var body = await resp.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(body);
+            var root = doc.RootElement;
+            if (root.TryGetProperty("nolyric", out var noLyric) && noLyric.ValueKind == JsonValueKind.True)
+            {
+                var inst = new LyricResult { IsInstrumental = true };
+                _lyricCache[sourceId] = inst;
+                if (ReferenceEquals(Audio.CurrentTrack, track))
+                {
+                    CurrentLyrics = inst;
+                    LyricsUpdated?.Invoke();
+                }
+                return;
+            }
+
+            if (root.TryGetProperty("lrc", out var lrcObj) &&
+                lrcObj.ValueKind == JsonValueKind.Object &&
+                lrcObj.TryGetProperty("lyric", out var lrcText) &&
+                lrcText.ValueKind == JsonValueKind.String)
+            {
+                var lines = LrcParser.Parse(lrcText.GetString());
+                if (lines.Count > 0)
+                {
+                    var result = new LyricResult { Lines = lines };
+                    _lyricCache[sourceId] = result;
+                    if (ReferenceEquals(Audio.CurrentTrack, track))
+                    {
+                        CurrentLyrics = result;
+                        LyricsUpdated?.Invoke();
+                    }
+                }
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            global::Android.Util.Log.Debug("TuanRadioAndroid", $"Lyrics fetch skipped: {ex.GetType().Name}");
+        }
+    }
+
+    private void TrackPodcastProgressIfApplicable(TimeSpan position)
+    {
+        var track = Audio.CurrentTrack;
+        if (track is null || !track.IsPodcastEpisode)
+            return;
+        if (!track.ProviderMetadata.TryGetValue("episode_key", out var key) || string.IsNullOrWhiteSpace(key))
+            return;
+        var posMs = (long)Math.Max(0, position.TotalMilliseconds);
+        var durMs = (long)Math.Max(0, Audio.Duration.TotalMilliseconds);
+        if (posMs > 3000)
+        {
+            var nowMs = Environment.TickCount64;
+            var prevMs = Volatile.Read(ref _lastPodcastProgressTickMs);
+            if (nowMs - prevMs < 5000)
+                return;
+            Volatile.Write(ref _lastPodcastProgressTickMs, nowMs);
+
+            var isCompleted = durMs > 0 && posMs >= durMs - 15_000;
+            _ = Podcasts.UpdateEpisodeProgressAsync(key, posMs, durMs, isCompleted);
+        }
+    }
+
+    private async Task PersistFreeCloudConfigAsync(string presetId, LlmEndpointSpec endpoint, string key)
+    {
+        var slot = GetLlmApiKeySlot(presetId, endpoint.CredentialDomain);
+        await SecureStorage.SaveApiKeyAsync(slot, key).ConfigureAwait(false);
+
+        var s = SettingsStore.Current;
+        s.LlmPresetId = presetId;
+        s.LlmEndpointId = endpoint.Id;
+        s.LlmProtocol = endpoint.Protocol;
+        s.LlmBaseUrl = endpoint.BaseUrl;
+        s.LlmModel = LlmProviderCatalog.FreeCloudModelId;
+        s.AiSetupPromptDismissed = false;
+        await SettingsStore.SaveAsync().ConfigureAwait(false);
+
+        AppendLog($"Free cloud AI enabled ({LlmProviderCatalog.FreeCloudModelId})");
+        SettingsUpdated?.Invoke();
+        NotifyUpdated();
+    }
+
+    private void ApplyCharacterProfile(string characterId, bool ttsEnabled)
+    {
+        var preset = CharacterProfile.Presets.FirstOrDefault(p =>
+            string.Equals(p.Id, characterId, StringComparison.OrdinalIgnoreCase)) ?? CharacterProfile.Presets[0];
+        Dj.Initialize(new DJProfile
+        {
+            Id = preset.Id,
+            Name = preset.DisplayName,
+            Description = preset.Description,
+            VoiceId = preset.VoiceId,
+            TtsEnabled = ttsEnabled,
+            SystemPrompt = preset.PersonalityPrompt,
+            Language = "zh"
+        });
+    }
+
+    private void AddChatMessage(ChatMessage msg)
+    {
+        lock (_chatGate)
+        {
+            _chatMessages.Add(msg);
+            if (_chatMessages.Count > 60)
+                _chatMessages.RemoveAt(0);
+        }
+        ChatUpdated?.Invoke();
     }
 
     private async Task<TrackUrlResolution?> ResolveTrackUrlForAudioAsync(
@@ -377,13 +991,39 @@ public sealed class AndroidRadioHost : IDisposable
             mac: null,
             webGl: identity.DeviceWebGl);
 
+    private static string FormatLlmError(Exception ex)
+    {
+        if (ex is LlmApiException apiEx)
+            return $"{apiEx.Failure.Title}：{apiEx.Failure.Detail}";
+        return ex.Message;
+    }
+
     private async Task InitializeStoresAsync()
     {
         try
         {
+            var settings = await SettingsStore.LoadAsync().ConfigureAwait(false);
+            ApplyCharacterProfile(settings.CharacterId, settings.TtsEnabled);
+
+            var preset = LlmProviderCatalog.FindPreset(settings.LlmPresetId);
+            var endpoint = preset != null ? LlmProviderCatalog.FindEndpoint(preset, settings.LlmEndpointId) : null;
+            var savedKey = await LoadSavedLlmApiKeyAsync(settings.LlmPresetId, endpoint?.CredentialDomain ?? string.Empty).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(savedKey) || settings.LlmProtocol == "local")
+            {
+                Llm.Configure(new LLMConfig
+                {
+                    Provider = settings.LlmProtocol,
+                    ApiKey = savedKey ?? string.Empty,
+                    BaseUrl = settings.LlmBaseUrl,
+                    Model = settings.LlmModel
+                });
+            }
+
             await Accounts.LoadAsync().ConfigureAwait(false);
             await LocalLibrary.LoadAsync().ConfigureAwait(false);
             await ListeningProfile.LoadAsync(CancellationToken.None).ConfigureAwait(false);
+            SettingsUpdated?.Invoke();
+            NotifyUpdated();
         }
         catch (Exception ex)
         {
@@ -407,6 +1047,8 @@ public sealed class AndroidRadioHost : IDisposable
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
 
+        StopVoiceRecording();
+        try { _lyricCts?.Cancel(); _lyricCts?.Dispose(); } catch { }
         _subscriptions.Dispose();
         Orchestrator.Dispose();
         Preflight.Dispose();
@@ -414,6 +1056,10 @@ public sealed class AndroidRadioHost : IDisposable
         SleepTimer.Dispose();
         Audio.Dispose();
         (Tts as IDisposable)?.Dispose();
+        PodcastRss.Dispose();
+        Podcasts.Dispose();
+        RadioBrowser.Dispose();
+        CustomRadio.Dispose();
         ListeningProfile.Dispose();
         _llmHttpClient.Dispose();
         _httpClient.Dispose();
@@ -424,4 +1070,10 @@ public sealed class AndroidRadioHost : IDisposable
                 _instance = null;
         }
     }
+
+    [GeneratedRegex(@"\[(?:PLAY|QUEUE)\s*:\s*([^\]]+)\]", RegexOptions.IgnoreCase)]
+    private static partial Regex PlayDirectiveRegex();
+
+    [GeneratedRegex(@"\[[A-Z_]+(?:\s*:[^\]]*)?\]", RegexOptions.IgnoreCase)]
+    private static partial Regex AnyDirectiveRegex();
 }

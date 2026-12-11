@@ -41,4 +41,14 @@ public sealed class App : Avalonia.Application
     {
         _view?.Detach();
     }
+
+    internal void SetForegroundActive(bool active)
+    {
+        _view?.SetForegroundActive(active);
+    }
+
+    internal void ApplyThemeVariant(bool isDark)
+    {
+        RequestedThemeVariant = isDark ? ThemeVariant.Dark : ThemeVariant.Light;
+    }
 }
