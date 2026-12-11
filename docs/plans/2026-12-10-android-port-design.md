@@ -1,0 +1,283 @@
+# Android 独立版（脱离电脑运行）设计方案
+
+> 状态：S0 至 S2、S4（`375ae45`）已提交；S5 视觉性能原型与 Track B（K1/K2 离线原生差分原型）已完成构建校验（待提交）。S0、S1、S2、S4 和 S5 的运行时验收在开发完成后集中进行。更新日期 2026-12-11。
+> 目标：做出可在安卓手机上独立运行的 TuanRadio（AI DJ、串场、点歌、后台连播），不依赖桌面主机。iOS 不在本方案范围，待 Android 主链路通过后另行评估。
+
+## 1. 目标与非目标
+
+**目标（Android v1）**
+- 后台连播、锁屏/通知栏控制、蓝牙耳机按键。
+- AI DJ 闭环：云端 LLM 推荐 → 云端 TTS 串场 → 音乐淡出/闪避 → 下一首。
+- 音源：纯 C# 音源（酷我、咪咕、OpenSubsonic、Audius、Jamendo、SoundCloud、本地曲库、网络电台、播客 RSS），**加网易云与酷狗（用 C# 原生重写，见 §5.1，作为与 Phase 1 并行的 Track B）**。
+- 云端「免费开启」向导（智谱免费模型）。
+- 按住说话（云端 STT，需可用的转写配置）。
+- 触屏界面：竖屏为主，保留复古电台视觉（时钟舞台、星空、频谱，性能可降级）。
+
+**非目标（v1 不做）**
+- YouTube Music（依赖 yt-dlp 子进程，v2 另行评估）。
+- 本机 Ollama、本机 Whisper。
+- 应用商店上架（先 APK 分发）、iOS、Wear/Auto。
+- 桌面端远程控制页（WebRemote）在手机端不启用。
+- Android v1 的音源、播客与 AI 服务只走 HTTPS（已经普查确认不支持 HTTPS 的音频流 CDN 域名除外，见 §5.3）。用户自填的仅 HTTP 地址暂不支持。
+
+## 2. 现状摘要（已核对代码）
+
+| 项 | 现状 |
+|---|---|
+| 主工程 | `AIRadio.Desktop`，`net10.0-windows10.0.19041.0`，`WinExe`，RID 仅 `win-x64` |
+| 音乐域 | `AIRadio.Desktop.Music`，目标 `net10.0`，当前声明 `win-x64` RID；`ISecureStorage` 接口已抽出，库内仍有 Windows 安全存储和 yt-dlp 进程代码 |
+| 播放 | `AudioService`（约 132KB / 3100 行）把「歌单/队列/随机/循环/续播逻辑」与 LibVLC 播放器揉在一起，实现 `IAudioService` |
+| 电台续播 | `MainWindowViewModel` 注册换曲回调并触发低水位预排，回调使用 UI Dispatcher 和窗口生命周期令牌 |
+| TTS 播放 | 与音乐**独立的第二条通路**：`EdgeTtsService`/`TtsRouterService` 产出 mp3 `byte[]`，由 `AudioService` 用 NAudio `WaveOutEvent` 播放，并有电平监听 `TtsLevelTap` |
+| 频谱 | `SpectrumAnalyzer` 基于 NAudio WASAPI loopback，失败回退模拟 |
+| 子进程 | Node 音乐代理（网易/酷狗）、`OllamaManagedServer`、yt-dlp、`KillOnCloseJob`（Win32 Job） |
+| Windows 专属 | SMTC、任务栏缩略图按钮、托盘、`WindowsSecureStorage`（P/Invoke）、`HardwareProbe`（注册表）、Velopack |
+| 注入入口 | `App.axaml.cs` 集中注册约 40 个单例；多数服务已有 `I*` 接口 |
+| 视图 | 13 个 axaml + 大量自绘 Control，按桌面大窗口/鼠标设计 |
+
+## 3. 总体架构
+
+```
+AIRadio.Core            (net10.0)         无平台依赖：Models、LLM、DJ、推荐、画像、歌单、
+                                          电台编排、调度/队列逻辑、TTS 路由与 Edge TTS、歌词、天气、接口定义
+AIRadio.Desktop.Music   (net10.0)         现有，音源与账号域（不改命名空间）
+AIRadio.Desktop         (net10-windows)   Windows 宿主：现有 UI + Windows 专属实现
+AIRadio.Android         (net10.0-android) Android 宿主：入口、前台服务、MediaSession、安全存储、
+                                          Media3 ExoPlayer 引擎、系统权限和 SAF
+AIRadio.Mobile.UI       (net10.0)         Avalonia 移动视图与移动 ViewModel，消费 Core 状态和命令
+```
+
+> 依赖方向为宿主与 UI 引用 Core，Core 可引用 Music。共享 ViewModel 按依赖审计逐项提取。录音、文件选择与界面调度由宿主或 UI 层提供，Core 不依赖 Avalonia。
+
+原则：
+1. **桌面端行为零回归**：搬迁、适配和生命周期拆分以原入口的可观察行为为基准，桌面全量测试（2200+）必须保持全绿。
+2. **平台能力一律走接口**，由宿主在 DI 中注册实现；Core 不得出现 `Windows`/`Android` 命名空间。
+3. **命名空间保持不变**（沿用音乐域拆分的做法），降低 diff 与测试改动。
+4. 移动视图单独写，不去「响应式改造」桌面视图。
+
+### 3.1 技术路线决策（2026-12-10，用户确认）
+- **语言与 UI**：继续 C#（.NET Android + Avalonia）。共享 DJ、推荐、画像、LLM、队列和音源域，按 S5/S7 结果复用自绘控件。Android 平台能力由 .NET Android SDK 和相应绑定接入。
+- **播放引擎**：Android 默认 Media3 ExoPlayer，LibVLC 作备选（理由见 §4.1）。
+- **退路**：Avalonia 在输入法/滚动/耗电上不达标（S5/S7）时，先做针对性修复（原生输入框、降帧、虚拟化），仍不达标才评估「Compose 原生 UI 壳 + C# 核心」，且该路线需先单独 Spike（见 §6）。
+
+## 4. 平台抽象清单
+
+| 新接口 | Windows 实现 | Android 实现 |
+|---|---|---|
+| `IPlaybackEngine`（见 §4.1） | LibVLC（现有逻辑迁入） | **Media3 ExoPlayer**（.NET Android 绑定 `Xamarin.AndroidX.Media3.*`）；LibVLCSharp Android 作备选实现 |
+| `ITtsOutput`（播放 mp3 字节、音量、峰值回调、停止事件） | NAudio `WaveOutEvent` | 第二个 ExoPlayer 实例（内存 `DataSource` 读 mp3 字节），见 §4.2 |
+| `ISpectrumSource` | WASAPI loopback / 模拟回退 | ExoPlayer `AudioProcessor` 取 PCM 做 FFT / 模拟回退，见 §4.3 |
+| `IMediaSessionBridge`（元数据、播放状态、远程命令） | SMTC | 一个 `MediaSession`，发布 Core 播放状态并把系统命令转回 Core，见 §4.1 |
+| `ISecureStorage`（已有） | `WindowsSecureStorage` | AES-GCM 加密，密钥保存在 Android Keystore，凭据密文排除于备份 |
+| `IAppPaths`（配置/缓存/日志根目录） | `%AppData%` | `Context.FilesDir` / `CacheDir` |
+| `IExternalLauncher`（打开浏览器等） | `Process.Start` | `Intent.ACTION_VIEW` |
+| `IClipboardService` | Avalonia 剪贴板 | 同左，Android 10+ 需前台读取 |
+| `IStartupService` / `IUpdateService` | Velopack | 空实现（后续做 APK 内检查更新提示） |
+| `IPlatformCapabilities`（哪些音源/功能可用） | 全开 | 关闭 yt-dlp、Ollama、本机 Whisper（含依赖它的播客转写 `PodcastTranscriptionService`）、WebRemote、托盘/缩略图按钮 |
+
+### 4.1 播放引擎拆分（最大的一块重构）
+
+现状：`AudioService` 同时承担「队列语义」与「引擎调用」。
+
+目标：
+- `AudioService` 迁入 Core，保持队列、上下文、随机/循环、续播、睡眠定时拦截和恢复语义。另从 `MainWindowViewModel` 抽出电台编排，接管曲终续播、播前串场、低水位预排、播放状态订阅及相应取消令牌。桌面和 Android 宿主各注册一次，界面只订阅状态和发命令。
+- `IPlaybackEngine` 最小面：打开媒体定位符及本次请求头、起始位置，支持 Play/Pause/Stop/Seek、音量、倍速和位置/时长快照。提供已起播、缓冲、暂停、停止、完播、失败、编码/码率和直播元数据事件。每次打开关联播放请求代次，快速切歌后丢弃上一代的迟到事件。
+- 现有 LibVLC 相关逻辑（含 `MediaHttpOptions`、`MediaCodecNames`、UA/Cookie/Referer 头投递、码率徽标）下沉为 `LibVlcPlaybackEngine`，仅 Windows 使用（Android 保留为备选，不默认启用）。
+- **Android 默认引擎为 `ExoPlayerPlaybackEngine`**。Media3 提供会话、数据源和音频处理扩展点，实际包体和 Flyme 后台表现由 Spike 测量。
+- 码率/编码展示使用 ExoPlayer 的 `Format`，沿用来源声明值兜底。播放地址刷新与跨源回退由 Core 处理，每次打开都携带对应的播放头。分别验收 UA/Cookie/Referer、换源后的头隔离和真实取流重定向。Android 会话层及播放器保留音源 URI 策略，敏感头限于音源允许的目标，HLS 子请求同样受约束。
+- **线程模型**：ExoPlayer 调用经其 Looper 串行执行。Core 使用状态快照和异步命令交接，持歌单锁时不等待 Looper，播放器回调从适配层排队回 Core。契约测试覆盖事件代次、快速切歌、关闭和线程交接。
+- **MediaSession 命令**：会话使用 Media3 的 Player 适配层发布当前曲目、队列能力和播放状态。通知、锁屏和耳机的播放/暂停/跳转/切歌经同一套 Core 命令执行，Core 是队列唯一所有者。契约包含插播优先与手动暂停行为。[Media3 默认命令分派](https://developer.android.com/media/media3/session/control-playback#customize-default-player-commands)
+- 迁移前先为现有行为补特征测试（队列/随机/循环/插播/续播已有大量用例，作为护栏），迁移后全绿才算完成。
+
+### 4.2 TTS 通路与「闪避」
+
+现状：`AudioService` 在音乐暂停/恢复、TTS 播放中混合管理（`_ttsWasPlayingWhenMusicPaused` 等）。
+Android 方案：
+- TTS 用独立的第二个播放器实例，音乐音量做淡出/闪避，TTS 结束后淡回；不做 PCM 级混音。
+- **音频焦点**由前台播放服务统一管理，音乐和 TTS 播放器均关闭自动焦点。内部串场只调整音乐音量。系统临时抢占时按会话状态暂停或降音量，恢复时核对用户最新意图。永久丢失或用户主动暂停后不自动恢复。音乐结束到下一首之间的 TTS 仍属于同一会话，媒体控制继续对整个会话生效。[Android 音频焦点](https://developer.android.com/media/optimize/audio-focus)
+- `RadioSoundFxService`（电台音效）：v1 改为预渲染的短音频资源 + 第二播放器播放，不用实时合成。
+
+### 4.3 频谱
+
+- v1：默认**模拟频谱**（已有回退路径），保证视觉不空。
+- 真实频谱：在 ExoPlayer 的 `AudioSink` 链中插入自定义 `AudioProcessor`，旁路读取 PCM 送入现有 FFT 分析（不改变解码/输出路径，不需要录音权限）；需实测高码率/不同格式下的 CPU 与功耗，处理线程与 UI 线程分离。`Visualizer` API 需要 `RECORD_AUDIO` 且在新系统上受限，不采用。
+
+## 5. 难点与决策
+
+### 5.1 音源：网易云与酷狗的 C# 原生化（Track B）
+
+**关键发现：桌面端实际调用的接口很少**，需要移植的不是整个 Node 库，而是下面这个子集（已按 C# 调用点与 `csproj` 的 Content 清单核对）：
+
+| 源 | 桌面实际使用的接口 | Node 侧加密依赖 |
+|---|---|---|
+| 网易云 | `/search`、`/song/url/v1`（level=exhigh）、`/login/qr/key`、`/login/qr/create`、`/login/qr/check`、`/login/status` | `NeteaseCloudMusicApi` 的 `crypto.js`（约 4KB：weapi 的 AES-CBC 双重加密 + RSA；eapi 的 AES-ECB + MD5）、`request.js`（约 11KB：UA、Cookie、`os`/`appver` 等参数拼装） |
+| 酷狗 | `/search`、`/song/url`、`/song/url/auth/merge`、`/playlist/track/all/new`、`/user/playlist`、`/login/qr/key`+`check`、`/login/token`、`/register/dev`、`/user/detail`、`/user/vip/detail`、`/user/verify` 与 `verify_bridge_*`（滑块验证会话） | `crypto-js`（MD5/AES）+ `node-forge`（RSA）；`util/helper.js`（signature/signKey 计算）、`util/request.js`（dfid/mid/clienttime 与头部）、`register_dev.js`（设备注册） |
+
+以上算法在 .NET 里全部有等价原语（`MD5`、`Aes`、`RSA`、`HttpClient`），无需第三方库。
+
+**架构：**
+- 在 Music 库引入 `INeteaseApiClient` / `IKugouApiClient`（只含上表接口），现有 `NeteaseMusicService`、`KugouMusicService` 等改为依赖接口，不再关心传输层。
+- 两种实现并存：`ProxyXxxApiClient`（现有本地 HTTP 代理，桌面保留，作为对照基准与回退）和 `NativeXxxApiClient`（纯 C#）。Android 只注册 Native；桌面先继续用 Proxy，Native 验证充分后再灰度切换（这样桌面也最终能去掉 Node 依赖，但**不在本期强行去掉**）。
+- `LocalProxyTransport`、`LocalProxyResilienceHandler`、`MusicApiServer` 仅与 Proxy 实现绑定。
+
+**验证方法（差分测试，本方案的核心保障）：**
+1. **金向量**：用 Node 侧的 `crypto`/`helper` 对固定输入（含固定随机数/时间戳/设备信息）生成加密与签名结果，存成测试夹具；C# 实现必须逐字节一致（网易 weapi/eapi 的 `params`/`encSecKey`、酷狗 `signature`/`signKey`）。
+2. **请求级对拍**：把 Native 与 Proxy 的出站请求（URL、头、体）在同一输入下录下来逐项比较，只允许时间戳/随机量不同。
+3. **在线冒烟**（需真实账号，手动）：搜索、取播放地址、扫码登录、歌单读取，Native 与 Proxy 返回对比。
+4. 凭据存储沿用现有 `MusicAccountStore`/`ISecureStorage`，日志脱敏沿用 `SensitiveDataSanitizer`。
+
+**酷狗的难点单独列出：**
+- **设备注册与指纹**（`register_dev`、dfid、mid）：算法可移植，但字段取值与上游版本强相关，固定基线（现为 KuGouMusicApi `1.6.2`/`bcf4b8a`），升级需重做金向量。
+- **滑块/风控验证（`verify_bridge`）**：K3 验证用户能否在浏览器或应用内 `WebView` 完成上游验证并回写当前会话。若 K3 未通过，只有从全新安装能够扫码登录并正常连播的账号场景，才算通过酷狗降级验收。遇到上游要求验证时提示并回退到其他源。若干净安装无法建立可播放会话，酷狗未达 v1 门槛。
+- **上游风控升级的不可控风险**：接口随时可能变更，两个源都需要保留「自愈/降级」路径（桌面版已有 `SourceHealthRegistry`，复用）。
+
+**YouTube Music**：依赖 yt-dlp 可执行文件，v1 不做，Android 上不出现在源列表（`IPlatformCapabilities` 门控 + `ProviderManifest`）。集成后的 Release APK 验证未注册音源不会触发 Node/yt-dlp 调用。
+
+**合规提示**：网易云、酷狗为非官方接口，侧载分发的法律与封禁风险与桌面版一致，沿用现有免责说明。
+
+### 5.2 语音输入
+- 桌面端沿用本机 Whisper。Android 由前台界面触发 `AudioRecord`，生成 16 kHz 单声道 PCM/WAV，录音结束后上传所选转写服务。共享聊天逻辑经录音接口接入，`ChatViewModel` 的 NAudio 录音会话留在 Windows 实现。
+- STT 有自己的端点、转写模型和能力配置。已验证支持同一凭据的服务商可默认复用 LLM 的 Base URL 与 Key。首选 OpenAI 兼容 `/audio/transcriptions`，其他端点需显式适配。智谱标准端点用专用模型 `glm-asr-2512`，录音时长按其 30 秒上限截停。免费聊天 Key 的转写权限与计费单独确认。[智谱转写文档](https://docs.bigmodel.cn/cn/guide/models/sound-and-video/glm-asr-2512) · [DeepSeek 转写端点](https://api-docs.deepseek.com/guides/asr/)
+- 领取向导照常开通聊天。只有配置了可用转写能力才启用按住说话，首次使用说明录音会上传并按需申请 `RECORD_AUDIO`。权限拒绝、转写未配置或鉴权失败时保留文字输入。页面失去前台时结束或取消当次录音，不从媒体前台服务启动录音。
+
+### 5.3 后台运行
+- `Application` 持有进程级 DI 和可恢复的队列、位置快照。`MediaSessionService` 持有单个活动播放会话及其 Core 编排、两个播放输出和会话令牌。从用户在前台触发的播放操作启动，声明 `mediaPlayback`、`FOREGROUND_SERVICE` 和 `FOREGROUND_SERVICE_MEDIA_PLAYBACK`。Activity 重建时重新附着到已有会话。停止会话时保存快照，取消预排与 TTS，释放焦点、锁和播放器。[MediaSessionService](https://developer.android.com/media/media3/session/background-playback)
+- 媒体会话通知享有 Android 13+ `POST_NOTIFICATIONS` 豁免，创建媒体通知渠道并实测拒绝该权限后的播放控制。若后续增加普通通知，再按对应场景申请权限。[通知权限豁免](https://developer.android.com/develop/ui/views/notifications/notification-permission#exemptions)
+- **Doze 与厂商省电**：前台服务和 WakeLock/WifiLock 无法保证换曲网络请求可用。优先在播放期间预排下一组并预先合成串场，按流地址有效期安排取流。串场超时先播可用曲目，网络中断时先用仍可播放的缓冲或本地曲目。耗尽后保存进度。活动会话按有界重试恢复，前台服务已退出时等待用户重新播放。仅在测试证明有收益时持有必要的锁，并随暂停或停止释放。省电白名单引导仅用于实测发现受限的设备。[Doze 限制](https://developer.android.com/training/monitoring-device-state/doze-standby#restrictions)
+- **网络**：v1 保持平台明文流量关闭，并在 .NET 请求和 Media3 音频数据源分别落实 HTTPS 策略。
+- **HTTPS 可达性普查（须在 K1/K2 与 Phase 2 前完成）**：现有网易、酷狗、酷我、咪咕的取流代码对 `http://` 与 `https://` 流地址一视同仁，没有升级逻辑，这些国内 CDN 常返回 `http://` 地址。需逐源测试：把 scheme 换成 `https` 后是否可达、证书是否有效、重定向是否仍为 HTTPS。**已决策（2026-12-10）：**
+  1. 可升级的域名：在取流层把 scheme 升级为 `https`，不放行明文。
+  2. 确实不支持 HTTPS 的 CDN 域名：在 `networkSecurityConfig` 的 domain-config 中仅对该域名放行明文（静态白名单，只覆盖已验证的音频流域名）。全局明文始终关闭，不因 CDN 不支持 HTTPS 而放弃音源。
+  3. 鉴权信息（UA/Cookie/Referer/Authorization 等请求头）只发给 HTTPS 目标，不得发往白名单明文域名，写入契约测试。
+  4. 白名单是静态资源，CDN 域名变化需发版更新；每个源保留「取流失败 → 回退其他源」路径，复用 `SourceHealthRegistry`。
+  5. 例外：若某源的 API 请求本身也仅支持明文（不只是流地址），则该源不进 v1。
+  6. 用户自填的 `http://` 地址（自建 OpenSubsonic、本地 LLM）仍不支持。用户填写 `http://` 时提示改用 HTTPS。包含明文跳转、HLS 子地址或明文音频地址的在线源不可播放。替换或隐藏仅支持 HTTP 的内置电台，并逐源验收剩余目录。APK 内的 `networkSecurityConfig` 是静态资源，用户配置由应用校验。[Android 网络安全配置](https://developer.android.com/privacy-and-security/security-config)
+- 进程退出：持久化队列与位置，用户再次启动应用时恢复为待机态。区分 Activity 销毁、服务停止和进程死亡，后两者的验收需覆盖重新进入与手动播放。
+
+### 5.4 存储与路径
+- 审计所有直接取 `Environment.SpecialFolder.*`/硬编码路径的代码，统一经 `IAppPaths`。
+- **本地曲库 v1**：通过 `ACTION_OPEN_DOCUMENT_TREE` 选择单个目录，持久化读取授权。Android 适配层经 `ContentResolver` 枚举文档并打开流，用于标签与封面读取。索引保存稳定的本地条目标识与文档 URI，歌单、收藏和恢复快照保存条目标识。[SAF 目录授权](https://developer.android.com/training/data-storage/shared/documents-files#persist-permissions)
+- 本地音源解析与播放预检按平台验证可读性。Windows 继续检查文件路径，Android 仅接受当前授权目录中经本地音源解析出的 `content://`，再交给 ExoPlayer。Broker 保持在线源原有 URI 范围，在线来源和导入的任意 URI 无法获得本地文档访问权。授权撤销或文件删除时标记缺失并提供重新授权或重扫入口，保留歌单和收藏记录。
+
+### 5.5 构建与裁剪（AOT/Trim）
+- Android Release 默认启用 trimmer（可选 R8）。需排查：ReactiveUI 反射、`System.Text.Json` 是否均使用源生成、`ReactiveUI.SourceGenerators` 产物、Avalonia 编译绑定。
+- `TreatWarningsAsErrors` 保持，trim 警告（IL2026/IL3050 等）要逐条处理或标注。
+- ABI：`arm64-v8a`（发布）+ `x86_64`（模拟器，开发期）。S0 固定通过验证的 .NET 10 SDK、Android workload、JDK、Android API、Avalonia 和 Media3 包版本。minSdk 26 为候选，下限由绑定包声明及实际安装验证决定。发布 targetSdk 取选定工具链支持并已验证的稳定 API。
+- 发布目标 ≤ 100 MB，以签名 arm64 APK 实测为准。使用 16 KB 页的系统镜像验证包内原生库 ELF/ZIP 对齐与冷启动。
+
+### 5.6 UI
+- 新建移动主界面：底部导航（正在播放 / 电台·推荐 / 聊天 / 歌单 / 设置），竖屏优先，处理刘海/手势条安全区、软键盘避让。
+- 复用：主题与配色（含五套配色、冬日圣诞）、`DjPixelAvatarView`、`SpectrumRenderer`、`StarfieldView`（需降帧/降粒子的「性能档」）。
+- 不复用：`MainWindow`、`TitleBar`、`CompactPlayer`、`PlayerDeck`、抽屉布局。
+- ViewModel：优先复用 `PlayerViewModel`/`ChatViewModel`/`PlaylistViewModel`，但 `MainWindowViewModel`（133KB）、`SettingsViewModel`（276KB）体量过大且含桌面专属项，**不直接复用**，移动端另建精简 VM，把可共享部分逐步抽到共享层。
+- Phase 0 审计 ViewModel 对 NAudio、环境路径、Avalonia 调度和文件选择的依赖。共享的业务流程进 Core，仍依赖 Avalonia 的共享呈现逻辑留在 UI 层。
+
+## 6. 分阶段计划与验收门禁
+
+### 执行顺序（评审后调整）
+
+1. **启动 Phase 0 的门禁**：先用独立工程完成 S0、S1、S2、S4、S5、S7，S5/S7 按下文的 UI 退路复验。可并行只读审计 Core 依赖，并开展 K1–K3 的独立音源验证。Spike 使用临时工程，桌面调用点的改动留到验证后。
+2. **进入 Phase 2 的门禁**：Phase 0 桌面验证通过后，用一个薄 Android 宿主接入已抽出的 Core 和现有纯 C# 音源，通过 S3。S3 无需依赖正式移动页面或网易云/酷狗接入。
+3. **v1 发布门禁**：完成 Phase 2–4 的集成回归。K1、K2 分别决定网易云与酷狗能否纳入 v1。K3 未通过可按 §5.1 降级，仍需通过 K2 的全新安装验收。若 K1 或 K2 未通过，暂缓完整 v1 发布，或另行确认缩减音源范围。S6 失败时保留模拟频谱。
+
+### Phase 0 — 依赖审计与核心拆分（桌面零回归）
+1. 建 `AIRadio.Core`，按依赖图自底向上搬迁（Models → 工具类 → LLM/TTS/DJ/推荐/画像 → 队列逻辑）。以「编译通过且不引用 Windows/Avalonia 程序集」为准入。
+2. 引入 §4 的接口，Windows 端补实现并在 `App.axaml.cs` 注册。
+3. 拆出 `IPlaybackEngine`/`ITtsOutput`，将 `AudioService` 与电台编排迁入 Core。先跑通桌面原入口，通过无 UI 的 Core 测试验证曲终、插播、睡眠定时、预排和串场被打断的语义。
+4. Music 保持 `net10.0`。把 Windows 凭据和进程实现留在桌面平台边界，审计当前固定的 `win-x64` RID 与 NuGet 锁文件，验证 Android 还原及 Windows 双变体构建均正常。
+5. `AudioService` 拆分期间在**独立分支**进行，并与桌面功能开发约定冻结窗口（或频繁合并主线），避免大文件长期冲突。
+- **门禁**：Core 与 Windows 测试见 §7。桌面 Release 双变体构建 0 警告 0 错误，现有行为用例保持通过，并完成播放、DJ 串场、频谱和 SMTC 的 Windows 实机冒烟。
+
+### Phase 1 — Android 可行性验证（S3 在 Phase 0 后执行）
+| Spike | 验证内容 | 通过标准 |
+|---|---|---|
+| S0 工程脚手架 | .NET 10 Android workload + Avalonia.Android 11.3.9 + 同版本的 `Xamarin.AndroidX.Media3.*` 绑定包，验证 SkiaSharp 与 AndroidX 传递依赖 | 记录锁定的工具链和包版本。arm64 Release APK 可安装，魅族 20 冷启动并实际播出一段音频 |
+| S1 后台播放 | `MediaSessionService` + ExoPlayer + 最小插播队列。默认省电设置和强制 Doze 下，在熄屏换曲时用探针发起新的 HTTPS 请求，覆盖 .NET HttpClient 和 Media3 取流 | 默认省电设置下熄屏连播 ≥ 60 分钟，期间发生新请求。销毁/重建 Activity 后仍可播。锁屏、拒绝通知权限、蓝牙耳机走同一队列。强制 Doze 或 Wi‑Fi/蜂窝切换后记录新请求成败，受限时按 §5.3 继续播可用曲目，网络恢复后验证续播 |
+| S2 TTS 闪避 | 第二播放器播 Edge TTS MP3，与音乐共用系统音频焦点 | 淡出/淡回无爆音。覆盖串场中来电、其他应用抢占、手动暂停及取消串场。恢复焦点后仅恢复仍有效的播放意图 |
+| S3 电台闭环 | 薄宿主接入 Core。云端 LLM 推荐 → 纯 C# 音源解析 → TTS 串场 → 播放 → 低水位预排 | 默认省电下熄屏连续 ≥ 10 首含 ≥ 3 次串场，中途销毁 Activity 并确认销毁后仍发出新请求。网络受限时走 §5.3 的降级与恢复路径 |
+| S4 基础 Release 裁剪 | 最小工程开启 Release 裁剪，走真实 Avalonia 启动、Media3 回调和 JNI 绑定 | 以安装后的 APK 执行上述路径，无裁剪或链接导致的运行错误。业务、存储与可选依赖在 Phase 2 集成后验收 |
+| S5 视觉性能 | 星空/频谱/时钟舞台在中低端机 | 目标机型（建议骁龙 6 系/8GB 以内）稳定 ≥ 30fps；记录功耗，必要时降级 |
+| S6 真实频谱 | `AudioProcessor` 旁路取 PCM 做 FFT | 不引入卡顿/断音，功耗增量可接受；否则维持模拟 |
+| S7 输入法与滚动 | Avalonia 在 Android 上的中文输入法（聊天框、设置里的 Key 粘贴框）、长歌单滚动、深浅色切换 | 魅族 20 与中低端机均无输入错位/丢字/卡顿 |
+| K1 网易云原生 | 固定输入对照验证。真机从全新安装扫码、搜索并取流 | 对照一致并通过 HTTPS 播放，有对应权益的账号验证 exhigh。应用运行无需桌面代理 |
+| K2 酷狗原生（取流） | 设备注册、搜索、取流、歌单读取、登录态恢复，Android 真机 | 对照一致。从全新安装完成扫码、HTTPS 连播及重启后登录态恢复，无需预置桌面凭据 |
+| K3 酷狗验证桥 | 用户在 Android 完成上游要求的验证并回写会话 | 验证后恢复取流。失败时按 §5.1 验证降级路径 |
+
+- **S1 媒体兼容性**：用受控样本验证 HTTPS 音频中的 UA/Cookie/Referer、换源隔离及重定向，确认编码与码率能读取或正确兜底。验证 ICY 元数据、HLS/AAC 电台和播客倍速。通过 Media3 控制入口验证 TTS 过渡期间的暂停和切歌。
+- **S1 实现进度**：独立原型已接入后台播放服务、共享队列、系统媒体控制、HTTPS/HLS 播放及断网恢复。复审后，暂停和系统停止都会取消旧重试，手动续播或稳定播放后可重新获得重试机会。网络流优先使用内嵌曲名，播放服务记录 Media3 取流与换曲时的 .NET HTTPS 探针结果。音源级请求头使用受控样本随音源接入验证，串场过渡随 S2 验证。[原型构建与验收说明](../../scratch/AIRadio.Android.Spike/README.md)
+- **S2 实现进度**：后台服务持有音乐与串场两个播放器，共用一份系统音频焦点。提供离线语音与在线 Edge TTS，MP3 从内存播放。复审后，串场结束或取消时按最新设定恢复音量，页面可从服务读取合成、播放和失败状态。临时抢占会取消串场并暂停音频输出，已有的音乐取流重试沿用原定延迟和次数。焦点归还时仅恢复尚未撤销的音乐播放意图。永久抢占、手动暂停、停止、耳机断开或重试耗尽会清除意图。原型手动触发，自动曲间编排在 S3 验证。[原型构建与验收说明](../../scratch/AIRadio.Android.Spike/README.md)
+- **S4 实现进度**：独立原型在 Release 启用部分裁剪和告警检查，裁掉设计器组件。复审后，签名 APK 必须与本次构建的签名前包内容一致，并核对应用 ID、版本号、启动 Activity、Mono 启动 Provider 和运行库、媒体前台服务、音频资源、HLS 及 ELF/ZIP 16 KB 对齐。JNI 检查对照裁剪后程序集、类型映射和签名 APK 的 DEX 方法定义。Avalonia 11.3.9 Android 无障碍层的反射裁剪告警仍显示，随 S7 用 TalkBack 验证。集中验收时用同一 APK 验证安装、启动、实际播放和运行时回调，再用 16 KB 页镜像复测安装与冷启动。[原型构建与验收说明](../../scratch/AIRadio.Android.Spike/README.md)
+- **S5 实现进度**：原型顶部接入复古时钟舞台、星空粒子层（复刻桌面 55 颗上升星光与 16 档预分配画刷桶）及复用桌面 `SpectrumRenderer` 的 32 频段模拟频谱（覆盖全部 8 种风格 + `off`）。内置 4 档性能降级开关（60 FPS / 30 FPS / 20 FPS 24★ / 静态关闭）、星空独立开关与基于真实 `Render()` 回调的帧率采样器（FPS、均/P95 帧耗时、`<30 FPS` 占比、`BatteryManager` 只读电量与电流 mA，`TuanRadioS5` 日志输出），退后台自动挂起视觉渲染定时器。构建后校验已升级为零依赖 `.NET 10` 工具（`VerifyReleaseApk`）并新增 S5 视觉控件裁剪留存校验，已产出约 19.3 MB 签名 arm64 APK（`TuanRadio-Android-S5-arm64.apk`）。[原型构建与验收说明](../../scratch/AIRadio.Android.Spike/README.md)
+- **Track B 离线进度**：已在独立目录 [scratch/AIRadio.NativeProviders.Spike](../../scratch/AIRadio.NativeProviders.Spike/README.md) 完成网易云（对齐 `NeteaseCloudMusicApi 4.32.0`）与酷狗（对齐 `KuGouMusicApi 1.6.2` / `bcf4b8a`）纯 C# 加密、签名、请求构造与客户端原型，以及 `INeteaseApiClient`/`IKugouApiClient` 契约草案。基于仓库内真实 Node 模块生成纯合成输入金向量，28 条加密与全量请求级差分测试全通过（0 警告 0 错误，启用 Trim 分析器）。另识别酷狗 3 个遗留 HTTP 端点（`login.user.kugou.com`、`trackercdngz.kugou.com`）待 HTTPS 普查确认。
+- **S5/S7 不通过的退路（UI 技术路线，分两级）**：
+  1. 先做针对性修复：输入框改用 `NativeControlHost` 嵌入原生 `EditText`（解决输入法问题）、降低动画帧率/粒子数、虚拟化长列表。
+  2. 仍不达标才考虑「Kotlin/Compose 原生 UI 壳 + C# 核心」。**该路线本身的可行性尚未验证**（C# 核心如何以库形式被 Kotlin 调用：.NET Android 库 + JNI 桥，或 NativeAOT；.NET 10 对 Android NativeAOT 仍属实验性），启用前必须单独做可行性 Spike，不预先投入。
+- **测试设备**：魅族 20（Flyme，记录当前版本）和一台中低端机。S1/S2 验证两台目标机，S5/S7 也需双机通过。模拟器覆盖最低支持 API、16 KB 页镜像及两台真机未覆盖的新版本前台服务限制，后台可靠性以真机为准。
+
+### Track B — 网易云/酷狗原生化（独立验证与 Phase 1 并行）
+1. 用现有 Node 代码从合成输入生成对照片段和夹具。独立工程先跑 K1、K2，再验证 K3。记录全新安装的扫码路径及是否需要另一部设备，凭据与真实会话数据不进入夹具。
+2. 独立验证达到源对应的门槛后，再抽 `INeteaseApiClient`/`IKugouApiClient` 与 Proxy 实现并接入 Android。桌面保留 Proxy。更新 `providers-manifest.json` 核对与精简构建门禁，分别记载 Node 代理版本和移植基线。
+- **门禁**：集成后复跑对应 K 项真机验收、差分测试和 Windows 双变体回归。K3 的降级及 v1 音源范围按本节执行顺序的发布门禁处理。
+
+### Phase 2 — 功能接入
+`AIRadio.Android` 宿主 + 安全存储 + `IAppPaths` + 云端 STT + SAF 本地曲库 + 平台能力门控 + 向导（仅云端路线）。用简单测试界面走 §7 的功能入口，Phase 3 再切正式页面。
+- **门禁**：安装集成 Release APK，验证 DI 启动、配置和凭据读取、歌单及曲库索引读写、音源解析、DJ 请求和聊天。修复所用业务类型的裁剪及 JSON 序列化问题，验证无 Node/yt-dlp/Whisper/Ollama 的调用与随包资源。逐源实测 HTTPS 音频及重定向请求，完成 §7 的功能回归。
+
+### Phase 3 — 移动 UI
+五页导航、安全区/键盘、触摸手势（滑动切歌、下拉歌词）、深浅色与配色、无障碍文本缩放。
+- **门禁**：目标机型上无布局溢出；字体缩放到 1.3× 仍可用。
+
+### Phase 4 — 加固与发布
+- 省电策略引导页、崩溃日志导出（Serilog 文件，经 `IAppPaths`）、权限拒绝路径、进程被杀恢复。
+- 签名密钥本地保管，不入库。APK 经 GitHub Release 分发，Android 建议使用独立 `android-v*` tag。验证同一应用 ID 和签名、递增 `versionCode` 的 APK 能覆盖安装并保留数据。
+- CI 见 §7，先在无桌面依赖的环境还原并构建 Android 项目，再验证发布 APK 的 16 KB 页兼容性和安装。
+
+## 7. 验证策略
+
+- **单元测试与 CI**：现有测试工程为 `net10.0-windows10.0.19041.0`，保留 Windows 双变体门禁。将可迁移的业务用例、假引擎和事件契约放入独立 `net10.0` 的 Core 测试工程。桌面 CI 显式构建桌面项目或桌面解决方案筛选器。Android 作业单独还原并构建 Android 项目（安装锁定的 .NET Android workload、JDK 与 SDK），另跑 Core 测试。
+- **平台适配层**：Android 项目内用真机/模拟器 instrumented 冒烟（启动、起播、前台服务存活、权限拒绝）。
+- **手工回归**：Phase 2 用测试界面，Phase 3–4 用正式界面。冷启动、免费向导、搜索点歌、AI 聊天点歌、DJ 串场、熄屏按 S1/S3 验收、来电打断、蓝牙切歌、睡眠定时、杀进程后待机恢复。SAF 跑目录选择、搜索、封面、收藏、重启播放，分别模拟删除文件与撤销授权。STT 从免费向导开始验收，覆盖转写可用与仅文字两条路径。
+- **负面用例**：权限拒绝、凭据不支持 STT、录音到达时长上限、无网络、网络切换、LLM 过载（复用现有分类与重试）、TTS 超时、HTTP 地址或重定向被拒。
+- 涉及变体分支的新测试，**精简变体与完整变体各跑一遍**（历史教训）。
+
+## 8. 风险登记
+
+| 风险 | 等级 | 对策 |
+|---|---|---|
+| `AudioService` 拆分与电台编排（自 `MainWindowViewModel` 抽出）引入桌面行为回归 | 高 | 先补特征测试，再迁移；电台编排抽取单独成步并有无 UI 的 Core 测试；逐步搬迁，小步提交（提交须经用户确认） |
+| 网易/酷狗/酷我/咪咕的流地址常为 `http://`，v1 HTTPS-only 策略可能直接导致不可播 | 高 | 见 §5.3「HTTPS 可达性普查」的已决策方案：能升级则升级，确实不支持的流域名做限定明文白名单，鉴权头不发明文；K1/K2/Phase 2 逐源验收 |
+| 国产 ROM 或 Doze 限制后台进程和网络 | 高 | S1 先测跨曲新请求，S3 再测真实预排与串场，按 §5.3 验收降级和恢复 |
+| Media3 ExoPlayer 的 .NET 绑定不稳定或版本滞后 | 中 | S0 先锁定可运行的依赖组合。启用 LibVLCSharp Android 备选前复验 S0–S2，重新核对包体 |
+| Avalonia 在 Android 的输入法/滚动/耗电不达标 | 中 | S5/S7 双机验证；先做针对性修复，再评估 Compose 原生壳（该路线需单独 Spike，见 §6） |
+| trim/反射导致运行期问题 | 中 | 独立工程通过 S4 后，集成 Release APK 复测业务序列化、绑定与启动 |
+| 星空/频谱在低端机卡顿 | 中 | 性能档与自动降级 |
+| ViewModel 对桌面类型耦合超预期 | 中 | Phase 0 用编译暴露，必要时先做小型接口化 |
+| 云端免费模型平台过载 | 低 | 已有分类/重试/备选型号，复用 |
+| 网易/酷狗 C# 原生化后上游接口/风控变更 | 高 | 金向量 + 差分测试守住当前行为；`SourceHealthRegistry` 降级回退；固定上游基线并记录升级流程 |
+| 酷狗验证桥在 Android 上无法落地 | 中 | K3 失败后验证干净安装的可播放范围，无法完成登录和起播时按 v1 发布门禁处理 |
+| 魅族 20 性能过强，掩盖低端机问题 | 中 | S5/S7 要求两台机器都通过（已有中低端机） |
+| Phase 0 大重构期间与桌面功能开发冲突 | 中 | 独立分支 + 冻结窗口/频繁合并；先 Spike 后重构，降低无效投入 |
+| Compose 原生壳退路本身未经验证 | 中 | 先走 `NativeControlHost` 等针对性修复；启用前单独 Spike |
+| 16 KB 内存页设备的原生库对齐问题 | 中 | S0/S4 检查原生依赖，Phase 4 用 16 KB 页镜像验收签名 APK |
+| ExoPlayer 线程模型与 `AudioService` 锁交互导致死锁/卡顿 | 中 | 契约测试约束事件线程；S1 做压力切歌 |
+
+## 9. 待用户决策
+
+已决策（2026-12-10，用户确认）：
+1. v1 **包含网易云与酷狗**，通过 C# 原生重写实现（§5.1）；YouTube Music 不在 v1。
+2. 云端 STT 优先复用 OpenAI 兼容配置，复用条件与未配置时的体验见 §5.2。
+3. 分发仅用 GitHub Release 侧载 APK。
+4. 测试真机：魅族 20（Flyme）。
+5. 已决策：音源 CDN 不支持 HTTPS 时，不放弃音源，而是对已验证的流域名做限定明文白名单（鉴权头不发明文，全局明文保持关闭），见 §5.3。
+6. 同仓库新建 `AIRadio.Core`。
+
+仍待确认：
+- 魅族 20 当前 Android 与 Flyme 版本。
+- 中低端机的型号与 Android 版本（用户确认有，待记录）。
+- 酷狗/网易的真实测试账号（含需要触发风控验证的场景）由用户在 Spike 阶段手动配合。
+
+## 10. 下一步
+
+1. 继续完成 S7 的中文输入法、长歌单滚动、深浅色切换与 TalkBack 原型。开发完成后，用通过构建检查的同一套 Release APK 集中验收 S0 冷启动与出声、S1 默认省电下熄屏连播、S2 音量淡入淡出与打断恢复、S4 运行时回调、S5 双机帧率与功耗，以及 S7 输入法/滚动/TalkBack。
+2. 推进国内音源 CDN 与酷狗 3 个遗留 HTTP 端点的 HTTPS 可达性普查，并准备 K1/K2 真机在线冒烟与 K3 验证桥验证；可同时只读审计 Phase 0 Core 候选依赖。
+3. 每个阶段完成后核对门禁。涉及 Git 的写操作先展示变更与拟定提交信息，待用户明确确认后执行。

@@ -24,6 +24,7 @@ public sealed class App : Avalonia.Application
     internal void AttachPlayback(MainActivity activity)
     {
         _activity = activity;
+        _view?.SetForegroundActive(true);
         _view?.Connect();
     }
 
@@ -33,6 +34,7 @@ public sealed class App : Avalonia.Application
             return;
 
         _activity = null;
+        _view?.SetForegroundActive(false);
         _view?.Disconnect();
     }
 }

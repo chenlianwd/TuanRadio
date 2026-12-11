@@ -16,6 +16,7 @@ namespace TuanRadio.AndroidSpike;
 
 internal sealed class PlaybackView : UserControl
 {
+    private readonly VisualStagePanel _visualStage = new();
     private readonly TextBox _url = new() { Watermark = "每行一个 HTTPS 音频地址", AcceptsReturn = true };
     private readonly TextBlock _urlError = new()
     {
@@ -61,6 +62,7 @@ internal sealed class PlaybackView : UserControl
                 Children =
                 {
                     new TextBlock { Text = "TuanRadio", FontSize = 28, FontWeight = FontWeight.Bold },
+                    _visualStage,
                     playTone,
                     _url,
                     _urlError,
@@ -76,6 +78,9 @@ internal sealed class PlaybackView : UserControl
             }
         };
     }
+
+    internal void SetForegroundActive(bool active)
+        => _visualStage.SetForegroundActive(active);
 
     internal void Connect()
     {

@@ -8,11 +8,12 @@
     <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">android-arm64</RuntimeIdentifier>
     <ApplicationId>fm.tuanradio.androidspike</ApplicationId>
     <ApplicationTitle>TuanRadio Android Spike</ApplicationTitle>
-    <ApplicationVersion>4</ApplicationVersion>
-    <ApplicationDisplayVersion>0.4</ApplicationDisplayVersion>
+    <ApplicationVersion>5</ApplicationVersion>
+    <ApplicationDisplayVersion>0.5</ApplicationDisplayVersion>
     <AndroidPackageFormats>apk</AndroidPackageFormats>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <DefaultItemExcludes>$(DefaultItemExcludes);VerifyReleaseApk\**</DefaultItemExcludes>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)' == 'Release'">
     <PublishTrimmed>true</PublishTrimmed>
@@ -35,10 +36,11 @@
     <PackageReference Include="Xamarin.AndroidX.Media3.Session" Version="1.11.1" />
   </ItemGroup>
   <ItemGroup>
-    <!-- Reuse the synthesis client without pulling in the desktop host or voice catalog. -->
+    <!-- Reuse the synthesis client and spectrum renderer without pulling in the desktop host. -->
     <Compile Include="../../AIRadio.Desktop/Services/EdgeTtsService.cs" Link="EdgeTtsService.cs" />
     <Compile Include="../../AIRadio.Desktop/Services/TtsEmptyAudioException.cs" Link="TtsEmptyAudioException.cs" />
     <Compile Include="../../AIRadio.Desktop.Music/Models/CustomCharacterModels.cs" Link="CustomCharacterModels.cs" />
+    <Compile Include="../../AIRadio.Desktop/Views/SpectrumRenderer.cs" Link="SpectrumRenderer.cs" />
   </ItemGroup>
   <ItemGroup Condition="'$(Configuration)' == 'Release'">
     <!-- The standalone player has no design-time entry point. -->
@@ -49,7 +51,7 @@
           Condition="'$(Configuration)' == 'Release' and '$(AndroidPackageFormat)' == 'apk' and '$(RuntimeIdentifier)' == 'android-arm64'">
     <Error Condition="'$(PublishTrimmed)' != 'true' or '$(TrimMode)' != 'partial'"
            Text="The Android spike Release APK requires partial trimming." />
-    <Exec Command="pwsh -NoLogo -NoProfile -NonInteractive -File &quot;$(MSBuildProjectDirectory)/Verify-ReleaseApk.ps1&quot; -Apk &quot;$(ApkFileSigned)&quot; -BuildApk &quot;$(ApkFileIntermediate)&quot; -ApplicationId &quot;$(ApplicationId)&quot; -VersionCode &quot;$(ApplicationVersion)&quot; -LinkedDirectory &quot;$(IntermediateOutputPath)linked&quot; -BuildTools &quot;$([MSBuild]::NormalizePath('$(AndroidSdkBuildToolsPath)', '.'))&quot; -JavaBin &quot;$([MSBuild]::NormalizePath('$(JavaToolPath)', '.'))&quot;"
+    <Exec Command="&quot;$(DOTNET_HOST_PATH)&quot; run --project &quot;$(MSBuildProjectDirectory)/VerifyReleaseApk/VerifyReleaseApk.csproj&quot; -c Release -- -Apk &quot;$(ApkFileSigned)&quot; -BuildApk &quot;$(ApkFileIntermediate)&quot; -ApplicationId &quot;$(ApplicationId)&quot; -VersionCode &quot;$(ApplicationVersion)&quot; -LinkedDirectory &quot;$(IntermediateOutputPath)linked&quot; -BuildTools &quot;$([MSBuild]::NormalizePath('$(AndroidSdkBuildToolsPath)', '.'))&quot; -JavaBin &quot;$([MSBuild]::NormalizePath('$(JavaToolPath)', '.'))&quot;"
           WorkingDirectory="$(MSBuildProjectDirectory)" StandardOutputImportance="high" />
   </Target>
 </Project>
