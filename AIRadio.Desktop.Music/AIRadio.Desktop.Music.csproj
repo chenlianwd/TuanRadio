@@ -19,6 +19,9 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="AIRadio.Core" />
+    <InternalsVisibleTo Include="AIRadio.Core.Tests" />
+    <InternalsVisibleTo Include="AIRadio" />
     <InternalsVisibleTo Include="AIRadio.Desktop.Tests" />
   </ItemGroup>
 

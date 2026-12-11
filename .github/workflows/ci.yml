@@ -21,5 +21,8 @@ jobs:
       - name: Build (slim core)
         run: dotnet build -c Release -p:TuanRadioEnableNodeProviders=false
 
+      - name: Test (core)
+        run: dotnet test AIRadio.Core.Tests/AIRadio.Core.Tests.csproj -c Release
+
       - name: Test (slim core)
         run: dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests/AIRadio.Desktop.Tests.csproj -c Release -p:TuanRadioEnableNodeProviders=false

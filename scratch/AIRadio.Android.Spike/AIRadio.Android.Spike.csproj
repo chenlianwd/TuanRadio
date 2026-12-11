@@ -37,8 +37,8 @@
   </ItemGroup>
   <ItemGroup>
     <!-- Reuse the synthesis client and spectrum renderer without pulling in the desktop host. -->
-    <Compile Include="../../AIRadio.Desktop/Services/EdgeTtsService.cs" Link="EdgeTtsService.cs" />
-    <Compile Include="../../AIRadio.Desktop/Services/TtsEmptyAudioException.cs" Link="TtsEmptyAudioException.cs" />
+    <Compile Include="../../AIRadio.Core/Services/EdgeTtsService.cs" Link="EdgeTtsService.cs" />
+    <Compile Include="../../AIRadio.Core/Services/TtsEmptyAudioException.cs" Link="TtsEmptyAudioException.cs" />
     <Compile Include="../../AIRadio.Desktop.Music/Models/CustomCharacterModels.cs" Link="CustomCharacterModels.cs" />
     <Compile Include="../../AIRadio.Desktop/Views/SpectrumRenderer.cs" Link="SpectrumRenderer.cs" />
   </ItemGroup>

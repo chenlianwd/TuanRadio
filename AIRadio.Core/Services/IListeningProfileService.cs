@@ -120,10 +120,13 @@ public sealed class ListenerProfileSnapshot
 
     public ListenerImpressionData? Impression { get; init; }
 
+    public const int InjectionMinEvents = 30;
+    public const int InjectionMinArtists = 3;
+
     /// <summary>推荐注入门槛（冷启动防护）：累计 ≥30 事件且 ≥3 个歌手。</summary>
     public bool MeetsInjectionThreshold
-        => TotalEventsIngested >= ListeningProfileService.InjectionMinEvents &&
-           TopArtists.Count >= ListeningProfileService.InjectionMinArtists;
+        => TotalEventsIngested >= InjectionMinEvents &&
+           TopArtists.Count >= InjectionMinArtists;
 }
 
 /// <summary>歌手亲和度：衰减加权累计分，见设计文档 §4.2。</summary>

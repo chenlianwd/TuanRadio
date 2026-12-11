@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <AssemblyName>AIRadio.Core</AssemblyName>
+    <Product>TuanRadio FM</Product>
+    <Description>Cross-platform core domain library: radio models, LLM, DJ, recommendations, TTS, lyrics, weather and shared utilities</Description>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <!-- 与主工程/音乐类库对齐 RID 图，避免日常还原与锁定模式校验时回洗 win-x64 目标段 -->
+    <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Serilog" Version="4.3.1" />
+    <PackageReference Include="System.Reactive" Version="6.1.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\AIRadio.Desktop.Music\AIRadio.Desktop.Music.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="AIRadio" />
+    <InternalsVisibleTo Include="AIRadio.Desktop.Tests" />
+    <InternalsVisibleTo Include="AIRadio.Core.Tests" />
+  </ItemGroup>
+
+</Project>

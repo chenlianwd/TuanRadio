@@ -18,8 +18,8 @@ namespace AIRadio.Desktop.Services;
 public sealed class ListeningProfileService : IListeningProfileService, IDisposable
 {
     public const int MaxEvents = 1000;
-    public const int InjectionMinEvents = 30;
-    public const int InjectionMinArtists = 3;
+    public const int InjectionMinEvents = ListenerProfileSnapshot.InjectionMinEvents;
+    public const int InjectionMinArtists = ListenerProfileSnapshot.InjectionMinArtists;
     private const double HalfLifeDays = 30.0;
     private const int BlacklistExpiryDays = 180;
     private const int BlacklistMaxEntries = 100;

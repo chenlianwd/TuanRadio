@@ -1346,7 +1346,7 @@ public class DJServiceTests
 
     private static ListenerProfileSnapshot BuildThresholdSnapshot(string digestText) => new()
     {
-        TotalEventsIngested = ListeningProfileService.InjectionMinEvents,
+        TotalEventsIngested = ListenerProfileSnapshot.InjectionMinEvents,
         TopArtists = new[]
         {
             new ArtistAffinity { Artist = "周杰伦", Score = 5, PlayCount = 10 },

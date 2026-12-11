@@ -28,6 +28,9 @@ jobs:
           "version=$v" >> $env:GITHUB_OUTPUT
 
       # Test gate before packaging: a tag must never ship an untested build.
+      - name: Test gate (core)
+        run: dotnet test AIRadio.Core.Tests/AIRadio.Core.Tests.csproj -c Release
+
       - name: Test gate (slim core)
         run: dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests/AIRadio.Desktop.Tests.csproj -c Release -p:TuanRadioEnableNodeProviders=false
 

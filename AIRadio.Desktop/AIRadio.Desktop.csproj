@@ -35,6 +35,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\AIRadio.Core\AIRadio.Core.csproj" />
     <ProjectReference Include="..\AIRadio.Desktop.Music\AIRadio.Desktop.Music.csproj" />
   </ItemGroup>
 

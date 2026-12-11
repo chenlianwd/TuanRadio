@@ -605,6 +605,7 @@
       "AIRadio": {
         "type": "Project",
         "dependencies": {
+          "AIRadio.Core": "[1.0.0, )",
           "AIRadio.Desktop.Music": "[1.0.0, )",
           "Avalonia": "[11.3.9, )",
           "Avalonia.Desktop": "[11.3.9, )",
@@ -627,6 +628,14 @@
           "VideoLAN.LibVLC.Windows": "[3.0.23.1, )",
           "Whisper.net": "[1.7.4, )",
           "Whisper.net.Runtime": "[1.7.4, )"
+        }
+      },
+      "airadio.core": {
+        "type": "Project",
+        "dependencies": {
+          "AIRadio.Desktop.Music": "[1.0.0, )",
+          "Serilog": "[4.3.1, )",
+          "System.Reactive": "[6.1.0, )"
         }
       },
       "airadio.desktop.music": {
