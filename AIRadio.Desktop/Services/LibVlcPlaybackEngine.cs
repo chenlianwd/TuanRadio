@@ -1,0 +1,299 @@
+using System;
+using System.Globalization;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using LibVLCSharp.Shared;
+using Serilog;
+
+namespace AIRadio.Desktop.Services;
+
+/// <summary>
+/// Windows 桌面端媒体播放引擎实现（基于 LibVLCSharp）。
+/// 保留原有 LibVLC 全局串行初始化/销毁、旧 Media 延迟释放、HTTP 播放头与轨道信息采集机制。
+/// </summary>
+public sealed class LibVlcPlaybackEngine : IPlaybackEngine
+{
+    private static readonly object LibVlcLifecycleGate = new();
+    private const int LocalMediaParseTimeoutMs = 2500;
+    private const int NetworkMediaParseTimeoutMs = 8000;
+
+    private readonly LibVLC _libVLC;
+    private readonly MediaPlayer _player;
+    private readonly CancellationTokenSource _lifetimeCts = new();
+    private int _currentGeneration;
+    private int _disposed;
+
+    public event Action<int>? Playing;
+    public event Action<int>? Paused;
+    public event Action<int>? Stopped;
+    public event Action<int>? EncounteredError;
+    public event Action<int>? EndReached;
+    public event Action<int, string>? LiveMetadataChanged;
+    public event Action<int, TrackMediaInfo>? MediaInfoParsed;
+
+    public LibVlcPlaybackEngine()
+    {
+        // LibVLC 的全局 native 初始化/销毁不是并发安全的；测试、重启窗口或
+        // 多个宿主同时创建 AudioService 时必须串行化，否则会在 LibVLCNew 处直接
+        // 触发 0xC0000005，而不是一个可捕获的托管异常。
+        lock (LibVlcLifecycleGate)
+        {
+            Core.Initialize();
+            _libVLC = new LibVLC();
+            _player = new MediaPlayer(_libVLC);
+        }
+
+        _player.Playing += OnPlayerPlaying;
+        _player.Paused += OnPlayerPaused;
+        _player.Stopped += OnPlayerStopped;
+        _player.EncounteredError += OnPlayerEncounteredError;
+        _player.EndReached += OnPlayerEndReached;
+    }
+
+    private bool IsDisposed => Volatile.Read(ref _disposed) != 0;
+
+    public void OpenAndPlay(PlaybackMediaRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (IsDisposed)
+            return;
+
+        Media? newMedia = null;
+        Media? oldMedia = null;
+        var mediaAssigned = false;
+        try
+        {
+            // getter 返回需调用方释放的新包装：立即逃逸到外层 oldMedia，使后续
+            // Stop/new Media 抛出时 finally 的延迟释放也能覆盖
+            oldMedia = _player.Media;
+            // 先停止旧媒体再推进代次：旧媒体 Stop() 触发的 Stopped 回调仍携带旧代次，
+            // 可被 AudioService 代次守卫精准丢弃，不污染新曲目状态。
+            _player.Stop();
+
+            newMedia = new Media(_libVLC, request.Source, request.IsUrl ? FromType.FromLocation : FromType.FromPath);
+            if (request.IsUrl)
+            {
+                newMedia.AddOption(":network-caching=5000");
+                newMedia.AddOption(":http-reconnect");
+                foreach (var headerOption in MediaHttpOptions.Build(request.Headers))
+                    newMedia.AddOption(headerOption);
+            }
+
+            if (request.ResumePositionMs is > 0)
+            {
+                var startSeconds = request.ResumePositionMs.Value / 1000.0;
+                newMedia.AddOption(string.Create(CultureInfo.InvariantCulture, $":start-time={startSeconds:0.###}"));
+            }
+
+            if (request.IsLiveStream && request.IsUrl)
+            {
+                var mediaRef = newMedia;
+                var generation = request.Generation;
+                var title = request.TrackTitle;
+                mediaRef.MetaChanged += (_, e) =>
+                {
+                    if (IsDisposed || generation != Volatile.Read(ref _currentGeneration))
+                        return;
+                    try
+                    {
+                        if (e.MetadataType is MetadataType.NowPlaying or MetadataType.Title)
+                        {
+                            var nowPlaying = mediaRef.Meta(MetadataType.NowPlaying);
+                            var metaText = string.IsNullOrWhiteSpace(nowPlaying) ? mediaRef.Meta(MetadataType.Title) : nowPlaying;
+                            if (!string.IsNullOrWhiteSpace(metaText))
+                            {
+                                var cleaned = PromptHygiene.StripControlMarkers(metaText).Trim();
+                                if (!string.IsNullOrWhiteSpace(cleaned) &&
+                                    !string.Equals(cleaned, title, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    LiveMetadataChanged?.Invoke(generation, cleaned);
+                                }
+                            }
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Debug(ex, "Failed to read live metadata for {Track}", title);
+                    }
+                };
+            }
+
+            Volatile.Write(ref _currentGeneration, request.Generation);
+            _player.Media = newMedia;
+            mediaAssigned = true;
+            _player.Play();
+
+            if (request.CollectMediaInfo && !request.IsLiveStream)
+                _ = CollectTrackMediaInfoAsync(newMedia, request);
+        }
+        catch
+        {
+            if (!mediaAssigned)
+            {
+                try { newMedia?.Dispose(); } catch { }
+            }
+            throw;
+        }
+        finally
+        {
+            if (oldMedia != null)
+                _ = DisposeMediaAfterDelayAsync(oldMedia, _lifetimeCts.Token);
+        }
+    }
+
+    public void Play() => _player.Play();
+    public void Pause() => _player.Pause();
+    public void Stop() => _player.Stop();
+    public void Seek(long positionMs) => _player.Time = positionMs;
+    public void SetRate(float rate) => _player.SetRate(rate);
+    public void SetVolume(int volumePercent) => _player.Volume = Math.Clamp(volumePercent, 0, 100);
+    public long GetPositionMs() => Math.Max(0, _player.Time);
+
+    private void OnPlayerPlaying(object? sender, EventArgs e)
+    {
+        if (!IsDisposed)
+            Playing?.Invoke(Volatile.Read(ref _currentGeneration));
+    }
+
+    private void OnPlayerPaused(object? sender, EventArgs e)
+    {
+        if (!IsDisposed)
+            Paused?.Invoke(Volatile.Read(ref _currentGeneration));
+    }
+
+    private void OnPlayerStopped(object? sender, EventArgs e)
+    {
+        if (!IsDisposed)
+            Stopped?.Invoke(Volatile.Read(ref _currentGeneration));
+    }
+
+    private void OnPlayerEncounteredError(object? sender, EventArgs e)
+    {
+        if (!IsDisposed)
+            EncounteredError?.Invoke(Volatile.Read(ref _currentGeneration));
+    }
+
+    private void OnPlayerEndReached(object? sender, EventArgs e)
+    {
+        if (!IsDisposed)
+            EndReached?.Invoke(Volatile.Read(ref _currentGeneration));
+    }
+
+    private async Task CollectTrackMediaInfoAsync(Media media, PlaybackMediaRequest request)
+    {
+        try
+        {
+            var options = request.IsUrl ? MediaParseOptions.ParseNetwork : MediaParseOptions.ParseLocal;
+            var timeoutMs = request.IsUrl ? NetworkMediaParseTimeoutMs : LocalMediaParseTimeoutMs;
+            await media.Parse(options, timeoutMs, _lifetimeCts.Token);
+            if (IsDisposed || request.Generation != Volatile.Read(ref _currentGeneration))
+                return;
+
+            var audioTrack = media.Tracks.FirstOrDefault(t => t.TrackType == TrackType.Audio);
+            if (audioTrack.Codec == 0)
+                return;
+
+            var codec = MediaCodecNames.ToShortName(audioTrack.Codec);
+            if (codec == null)
+            {
+                var description = media.CodecDescription(TrackType.Audio, audioTrack.Codec);
+                codec = string.IsNullOrWhiteSpace(description) ? $"0x{audioTrack.Codec:X8}" : description;
+            }
+
+            var bitrateKbps = audioTrack.Bitrate > 0
+                ? (int)Math.Round(audioTrack.Bitrate / 1000d)
+                : (int?)null;
+            var audio = audioTrack.Data.Audio;
+            MediaInfoParsed?.Invoke(
+                request.Generation,
+                new TrackMediaInfo(
+                    request.TrackId,
+                    codec,
+                    bitrateKbps,
+                    audio.Rate > 0 ? (int)audio.Rate : null,
+                    audio.Channels > 0 ? (int)audio.Channels : null));
+        }
+        catch (Exception ex)
+        {
+            Log.Debug(ex, "Skipped collecting media info for {Track}", request.TrackTitle);
+        }
+    }
+
+    private async Task DisposeMediaAfterDelayAsync(Media media, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (IsDisposed)
+        {
+        }
+        finally
+        {
+            try { media.Dispose(); } catch { }
+        }
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+
+        _lifetimeCts.Cancel();
+        _player.Playing -= OnPlayerPlaying;
+        _player.Paused -= OnPlayerPaused;
+        _player.Stopped -= OnPlayerStopped;
+        _player.EncounteredError -= OnPlayerEncounteredError;
+        _player.EndReached -= OnPlayerEndReached;
+
+        Log.Information("Shutdown trace: audio player dispose entered, waiting for locks");
+        var lockSw = System.Diagnostics.Stopwatch.StartNew();
+        lock (LibVlcLifecycleGate)
+        {
+            lockSw.Stop();
+            Log.Information("Shutdown trace: audio player locks acquired in {Ms}ms", lockSw.ElapsedMilliseconds);
+            var stopSw = System.Diagnostics.Stopwatch.StartNew();
+            try
+            {
+                _player.Stop();
+            }
+            catch (Exception ex)
+            {
+                Log.Debug(ex, "LibVLC player stop failed during shutdown");
+            }
+            finally
+            {
+                stopSw.Stop();
+                Log.Information("Shutdown trace: libvlc player stopped in {Ms}ms (audio ends here)", stopSw.ElapsedMilliseconds);
+            }
+
+            try
+            {
+                _player.Media?.Dispose();
+            }
+            catch (Exception ex)
+            {
+                Log.Debug(ex, "LibVLC current media dispose failed during shutdown");
+            }
+
+            try
+            {
+                _player.Dispose();
+            }
+            catch (Exception ex)
+            {
+                Log.Debug(ex, "LibVLC player dispose failed during shutdown");
+            }
+
+            try
+            {
+                _libVLC.Dispose();
+            }
+            catch (Exception ex)
+            {
+                Log.Debug(ex, "LibVLC instance dispose failed during shutdown");
+            }
+        }
+    }
+}

@@ -5,12 +5,9 @@ using System.IO;
 using System.Linq;
 using System.Reactive.Linq;
 using System.Reactive.Subjects;
-using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using AIRadio.Desktop.Models;
-using LibVLCSharp.Shared;
-using NAudio.Wave;
 using Serilog;
 using PlaybackState = AIRadio.Desktop.Models.PlaybackState;
 
@@ -35,12 +32,12 @@ public sealed record TrackMediaInfo(
 
 public class AudioService : IAudioService, IDisposable
 {
-    private static readonly object LibVlcLifecycleGate = new();
-    private readonly LibVLC _libVLC;
-    private readonly MediaPlayer _player;
-    private WaveOutEvent? _ttsOutput;
-    private WaveStream? _ttsReader;
+    private static Func<IRadioSoundFxService?, (IPlaybackEngine Engine, ITtsOutput TtsOutput, IRadioSoundFxService SoundFx, ISpectrumSource Spectrum)>? _defaultPlatformBackendFactory;
+
+    private readonly IPlaybackEngine _engine;
+    private readonly ITtsOutput _ttsOutput;
     private readonly IRadioSoundFxService _soundFxService;
+    private readonly ISpectrumSource _spectrumSource;
     private readonly Subject<float[]> _spectrumSubject = new();
     private readonly Subject<Track?> _trackChangedSubject = new();
     private readonly Subject<PlaybackState> _stateChangedSubject = new();
@@ -94,7 +91,6 @@ public class AudioService : IAudioService, IDisposable
     private readonly object _ttsStateGate = new();
     private int _ttsSessionId;
     private readonly System.Threading.Timer _positionTimer;
-    private readonly SpectrumAnalyzer _spectrumAnalyzer;
     private long _lastPositionMs;
     private int _positionCallbackActive;
     private int _positionOverlapWarningLogged;
@@ -140,9 +136,6 @@ public class AudioService : IAudioService, IDisposable
     // 省一次后台 CDN 请求与 forceRefresh 缓存逐出；窗口远小于 CDN 签名 URL 常见有效期。
     // 回退结果保守地不标记新鲜（ToTrack 重载），仍由后台刷新对实际生效源再校验一次
     private static readonly TimeSpan FreshResolveSkipWindow = TimeSpan.FromMinutes(2);
-    // 实际轨道信息解析预算：在线流要经网络预解析（对音源 CDN 多发一次 GET），本地文件快速返回
-    private const int LocalMediaParseTimeoutMs = 2500;
-    private const int NetworkMediaParseTimeoutMs = 8000;
     // 收缩点：若诊断显示在线采集与音源风控/播放故障相关，置 false 后仅本地文件采集，声明值兜底
     private const bool CollectMediaInfoForOnlineTracks = true;
     // 0.4：单曲恢复总预算（刷新当前源 + 替代源共享）；到期后明确进入下一首，
@@ -155,7 +148,6 @@ public class AudioService : IAudioService, IDisposable
     private bool _isFading;
     private readonly System.Threading.Timer _fadeTimer;
     private Func<CancellationToken, Task<Track?>>? _nextCallback;
-    private EventHandler<StoppedEventArgs>? _ttsPlaybackStoppedHandler;
 
     public IReadOnlyList<Track> PlaybackQueue
     {
@@ -234,14 +226,7 @@ public class AudioService : IAudioService, IDisposable
             if (!_isFading)
                 QueuePlayerVolume((int)(_userVolume * GetEffectiveVolumeRatio() * 100));
 
-            lock (_ttsStateGate)
-            {
-                if (_ttsOutput != null)
-                {
-                    TrySetTtsVolume(_ttsOutput, _userVolume);
-                }
-            }
-
+            _ttsOutput.SetVolume(_userVolume);
             _soundFxService.Volume = _userVolume;
         }
     }
@@ -334,32 +319,65 @@ public class AudioService : IAudioService, IDisposable
         _soundFxService.PlayFx(kind);
     }
 
-    public AudioService(IRadioSoundFxService? soundFxService = null)
+    /// <summary>注册平台默认音频后端工厂（桌面宿主模块初始化时调用）。</summary>
+    internal static void RegisterDefaultPlatformBackend(
+        Func<IRadioSoundFxService?, (IPlaybackEngine Engine, ITtsOutput TtsOutput, IRadioSoundFxService SoundFx, ISpectrumSource Spectrum)> factory)
     {
-        _soundFxService = soundFxService ?? new RadioSoundFxService();
+        ArgumentNullException.ThrowIfNull(factory);
+        Volatile.Write(ref _defaultPlatformBackendFactory, factory);
+    }
+
+    private static (IPlaybackEngine Engine, ITtsOutput TtsOutput, IRadioSoundFxService SoundFx, ISpectrumSource Spectrum)
+        CreateDefaultBackend(IRadioSoundFxService? soundFxService)
+    {
+        var factory = Volatile.Read(ref _defaultPlatformBackendFactory);
+        if (factory != null)
+            return factory(soundFxService);
+
+        return (
+            new NullPlaybackEngine(),
+            new NullTtsOutput(),
+            soundFxService ?? new NullRadioSoundFxService(),
+            new NullSpectrumSource());
+    }
+
+    public AudioService(IRadioSoundFxService? soundFxService = null)
+        : this(CreateDefaultBackend(soundFxService))
+    {
+    }
+
+    private AudioService((IPlaybackEngine Engine, ITtsOutput TtsOutput, IRadioSoundFxService SoundFx, ISpectrumSource Spectrum) backend)
+        : this(backend.Engine, backend.TtsOutput, backend.SoundFx, backend.Spectrum)
+    {
+    }
+
+    public AudioService(
+        IPlaybackEngine playbackEngine,
+        ITtsOutput ttsOutput,
+        IRadioSoundFxService? soundFxService = null,
+        ISpectrumSource? spectrumSource = null)
+    {
+        _engine = playbackEngine ?? throw new ArgumentNullException(nameof(playbackEngine));
+        _ttsOutput = ttsOutput ?? throw new ArgumentNullException(nameof(ttsOutput));
+        _soundFxService = soundFxService ?? new NullRadioSoundFxService();
+        _spectrumSource = spectrumSource ?? new NullSpectrumSource();
         _soundFxService.Volume = _userVolume;
 
-        // LibVLC 的全局 native 初始化/销毁不是并发安全的；测试、重启窗口或
-        // 多个宿主同时创建 AudioService 时必须串行化，否则会在 LibVLCNew 处直接
-        // 触发 0xC0000005，而不是一个可捕获的托管异常。
-        lock (LibVlcLifecycleGate)
-        {
-            Core.Initialize();
-            _libVLC = new LibVLC();
-            _player = new MediaPlayer(_libVLC);
-        }
+        _engine.Playing += OnEnginePlaying;
+        _engine.Paused += OnEnginePaused;
+        _engine.Stopped += OnEngineStopped;
+        _engine.EncounteredError += OnEngineEncounteredError;
+        _engine.EndReached += OnEngineEndReached;
+        _engine.LiveMetadataChanged += OnEngineLiveMetadataChanged;
+        _engine.MediaInfoParsed += OnEngineMediaInfoParsed;
 
-        _player.Playing += OnPlayerPlaying;
-        _player.Paused += OnPlayerPaused;
-        _player.Stopped += OnPlayerStopped;
-        _player.EncounteredError += OnPlayerEncounteredError;
-        _player.EndReached += OnPlayerEndReached;
+        _ttsOutput.LevelChanged += OnTtsOutputLevelChanged;
+        _ttsOutput.PlaybackStopped += OnTtsOutputPlaybackStopped;
 
-        // 优先使用系统输出的真实 FFT；回环设备不可用或暂时没有回调时，
-        // 仅在播放态启用视觉兜底，避免频谱区域冻结在最小高度。
-        _spectrumAnalyzer = new SpectrumAnalyzer(() => _currentState == PlaybackState.Playing);
-        _spectrumAnalyzer.SpectrumReady += OnSpectrumReady;
-        _spectrumAnalyzer.Start();
+        // 优先使用平台频谱源；仅在播放态启用视觉兜底，避免频谱区域冻结在最小高度。
+        _spectrumSource.SetPlaybackActiveProvider(() => _currentState == PlaybackState.Playing);
+        _spectrumSource.SpectrumReady += OnSpectrumReady;
+        _spectrumSource.Start();
 
         // Duck main player volume when TTS is speaking
         _ttsDuckSub = _ttsStateSubject.Subscribe(ttsPlaying =>
@@ -369,10 +387,12 @@ public class AudioService : IAudioService, IDisposable
 
             if (ttsPlaying)
             {
-                if (_speechMixMode == "pause" && _currentState == PlaybackState.Playing)
+                if (_speechMixMode == "pause" && (_currentState == PlaybackState.Playing || _resumeAfterTts))
                 {
+                    var shouldPauseMusic = _currentState == PlaybackState.Playing;
                     _resumeAfterTts = true;
-                    TryPlayerOperation(() => _player.Pause());
+                    if (shouldPauseMusic)
+                        TryPlayerOperation(() => _engine.Pause());
                 }
                 else
                 {
@@ -385,7 +405,7 @@ public class AudioService : IAudioService, IDisposable
                 if (_speechMixMode == "pause" && _resumeAfterTts)
                 {
                     _resumeAfterTts = false;
-                    TryPlayerOperation(() => _player.Play());
+                    TryPlayerOperation(() => _engine.Play());
                 }
 
                 if (!_isFading)
@@ -405,55 +425,44 @@ public class AudioService : IAudioService, IDisposable
             if (state == PlaybackState.Paused)
             {
                 // pause 串场模式下音乐暂停由 TTS 自己发起（先 OnNext(true) 再开播语音），
-                // LibVLC 的 Paused 事件晚于 TTS 启动到达；此时反手暂停 TTS 会让两者
+                // 引擎 Paused 事件晚于 TTS 启动到达；此时反手暂停 TTS 会让两者
                 // 互相等待对方恢复（音乐等 tts=false，TTS 等音乐 Playing），双双卡死。
                 if (_resumeAfterTts)
                     return;
 
-                WaveOutEvent? output;
+                bool shouldPause;
                 lock (_ttsStateGate)
                 {
-                    output = _ttsOutput;
-                    _ttsWasPlayingWhenMusicPaused = output?.PlaybackState == NAudio.Wave.PlaybackState.Playing;
+                    _ttsWasPlayingWhenMusicPaused = _ttsOutput.IsPlaying;
+                    shouldPause = _ttsWasPlayingWhenMusicPaused;
                 }
 
-                if (_ttsWasPlayingWhenMusicPaused)
+                if (shouldPause)
                 {
-                    try { output?.Pause(); } catch (Exception ex) { Log.Debug(ex, "TTS pause failed"); }
-                    // 暂停后探针不再被读、事件停发（且 IsSpeaking 保持 true）：
-                    // 显式归零让徽章辉光落回基线呼吸暂停，而非冻结在暂停前峰值恒亮
-                    TtsLevelChanged?.Invoke(0f);
+                    _ttsOutput.Pause();
                 }
             }
             else if (state == PlaybackState.Playing)
             {
-                WaveOutEvent? output = null;
+                bool shouldResume;
                 lock (_ttsStateGate)
                 {
-                    if (_ttsWasPlayingWhenMusicPaused)
-                    {
-                        _ttsWasPlayingWhenMusicPaused = false;
-                        output = _ttsOutput;
-                    }
+                    shouldResume = _ttsWasPlayingWhenMusicPaused;
+                    _ttsWasPlayingWhenMusicPaused = false;
                 }
 
-                try { output?.Play(); } catch (Exception ex) { Log.Debug(ex, "TTS resume failed"); }
+                if (shouldResume)
+                    _ttsOutput.Resume();
             }
         });
     }
 
     private bool IsDisposed => Volatile.Read(ref _disposed) != 0;
 
-    private bool IsTtsPlaybackActive
-    {
-        get
-        {
-            lock (_ttsStateGate)
-            {
-                return _ttsOutput?.PlaybackState == NAudio.Wave.PlaybackState.Playing;
-            }
-        }
-    }
+    private bool IsTtsPlaybackActive => _ttsOutput.IsPlaying;
+
+    private bool IsStaleGeneration(int generation)
+        => generation != 0 && generation != Volatile.Read(ref _playRequestId);
 
     private long GetLastKnownPositionMs() => Math.Max(0, Interlocked.Read(ref _lastPositionMs));
 
@@ -509,12 +518,12 @@ public class AudioService : IAudioService, IDisposable
 
             try
             {
-                // 音量请求在专用后台线程串行执行；即使 LibVLC 原生调用异常或变慢，
-                // 也不会把 Avalonia UI 线程和定时器线程一起拖住。
+                // 音量请求在专用后台线程串行执行；即使底层播放引擎调用异常或变慢，
+                // 也不会把 UI 线程和定时器线程一起拖住。
                 lock (_playerOperationGate)
                 {
                     if (!IsDisposed)
-                        _player.Volume = volume;
+                        _engine.SetVolume(volume);
                 }
             }
             catch (Exception ex)
@@ -614,13 +623,16 @@ public class AudioService : IAudioService, IDisposable
         _nativeCallbacksDrained.Dispose();
     }
 
-    private void OnPlayerPlaying(object? sender, EventArgs e)
+    private void OnEnginePlaying(int generation)
     {
+        if (IsDisposed || IsStaleGeneration(generation))
+            return;
+
         SetState(PlaybackState.Playing);
         MarkRecoveryPlaybackStarted();
         var requestId = Volatile.Read(ref _playRequestId);
         var targetRate = Volatile.Read(ref _effectivePlaybackRate);
-        // 严禁在 LibVLC 原生事件回调线程同步调用 _player.SetRate，改为后台安全补设确保网络流起播后维持目标倍速
+        // 严禁在底层引擎事件回调线程同步调用 SetRate，改为后台安全补设确保网络流起播后维持目标倍速
         ThreadPool.QueueUserWorkItem(_ =>
         {
             if (IsDisposed || requestId != Volatile.Read(ref _playRequestId))
@@ -628,17 +640,41 @@ public class AudioService : IAudioService, IDisposable
             var latestRate = Volatile.Read(ref _effectivePlaybackRate);
             if (Math.Abs(latestRate - targetRate) > 0.001f)
                 targetRate = latestRate;
-            TryPlayerOperation(() => _player.SetRate(targetRate));
+            TryPlayerOperation(() => _engine.SetRate(targetRate));
         });
     }
 
-    private void OnPlayerPaused(object? sender, EventArgs e) => SetState(PlaybackState.Paused);
-
-    private void OnPlayerStopped(object? sender, EventArgs e) => SetState(PlaybackState.Stopped);
-
-    private void OnPlayerEncounteredError(object? sender, EventArgs e)
+    private void OnEnginePaused(int generation)
     {
-        if (IsDisposed)
+        if (IsDisposed || IsStaleGeneration(generation))
+            return;
+        SetState(PlaybackState.Paused);
+    }
+
+    private void OnEngineStopped(int generation)
+    {
+        if (IsDisposed || IsStaleGeneration(generation))
+            return;
+        SetState(PlaybackState.Stopped);
+    }
+
+    private void OnEngineLiveMetadataChanged(int generation, string metadata)
+    {
+        if (IsDisposed || IsStaleGeneration(generation))
+            return;
+        _liveMetadataSubject.OnNext(metadata);
+    }
+
+    private void OnEngineMediaInfoParsed(int generation, TrackMediaInfo info)
+    {
+        if (IsDisposed || IsStaleGeneration(generation))
+            return;
+        _trackMediaInfoSubject.OnNext(info);
+    }
+
+    private void OnEngineEncounteredError(int generation)
+    {
+        if (IsDisposed || IsStaleGeneration(generation))
             return;
 
         Track? track;
@@ -650,7 +686,7 @@ public class AudioService : IAudioService, IDisposable
             index = _currentIndex;
             track = index >= 0 && index < _playlist.Count ? _playlist[index] : null;
         }
-        var requestId = Volatile.Read(ref _playRequestId);
+        var requestId = generation != 0 ? generation : Volatile.Read(ref _playRequestId);
         Log.Warning("Playback error on track: {Track}", track?.Title);
         SetState(PlaybackState.Stopped);
         if (track == null || index < 0)
@@ -683,14 +719,18 @@ public class AudioService : IAudioService, IDisposable
         }
     }
 
+    // 兼容既有反射测试入口（RepeatModeRemediationTests.SimulateNaturalEnd）
     private void OnPlayerEndReached(object? sender, EventArgs e)
+        => OnEngineEndReached(Volatile.Read(ref _playRequestId));
+
+    private void OnEngineEndReached(int generation)
     {
-        if (IsDisposed || SuppressEarlyTrackEnd())
+        if (IsDisposed || IsStaleGeneration(generation) || SuppressEarlyTrackEnd())
             return;
 
         SetState(PlaybackState.Ended);
-        // LibVLC 的事件回调中不能同步 Stop/Play；延迟到回调返回后再处理续播。
-        var requestId = Volatile.Read(ref _playRequestId);
+        // 底层引擎的事件回调中不能同步 Stop/Play；延迟到回调返回后再处理续播。
+        var requestId = generation != 0 ? generation : Volatile.Read(ref _playRequestId);
         long endReachedIntentVersion;
         lock (_playbackIntentGate)
         {
@@ -989,7 +1029,7 @@ public class AudioService : IAudioService, IDisposable
 
         if (_currentState == PlaybackState.Paused)
         {
-            TryPlayerOperation(() => _player.Play());
+            TryPlayerOperation(() => _engine.Play());
         }
         else
         {
@@ -1000,7 +1040,7 @@ public class AudioService : IAudioService, IDisposable
     public void Pause()
     {
         if (!IsDisposed)
-            TryPlayerOperation(() => _player.Pause());
+            TryPlayerOperation(() => _engine.Pause());
     }
 
     public void Stop()
@@ -1009,7 +1049,7 @@ public class AudioService : IAudioService, IDisposable
             return;
 
         CancelPendingPlayback();
-        TryPlayerOperation(() => _player.Stop());
+        TryPlayerOperation(() => _engine.Stop());
         SetState(PlaybackState.Stopped);
     }
 
@@ -1020,7 +1060,7 @@ public class AudioService : IAudioService, IDisposable
         if (_currentState == PlaybackState.Playing || _currentState == PlaybackState.Paused)
         {
             var positionMs = Math.Max(0, (long)position.TotalMilliseconds);
-            if (TryPlayerOperation(() => _player.Time = positionMs))
+            if (TryPlayerOperation(() => _engine.Seek(positionMs)))
             {
                 Interlocked.Exchange(ref _lastPositionMs, positionMs);
                 if (CurrentTrack is { IsPodcastEpisode: true } podTrack)
@@ -1089,7 +1129,7 @@ public class AudioService : IAudioService, IDisposable
         var previous = Volatile.Read(ref _effectivePlaybackRate);
         Volatile.Write(ref _effectivePlaybackRate, targetRate);
         if (applyToPlayer)
-            TryPlayerOperation(() => _player.SetRate(targetRate));
+            TryPlayerOperation(() => _engine.SetRate(targetRate));
         if (!IsDisposed && Math.Abs(previous - targetRate) > 0.001f)
             _playbackRateSubject.OnNext(targetRate);
     }
@@ -1900,12 +1940,8 @@ public class AudioService : IAudioService, IDisposable
             Volatile.Write(ref _recoveryPlaybackStartedAtMs, 0);
             _liveMetadataSubject.OnNext(null);
         }
-        Media? newMedia = null;
-        Media? oldMedia = null;
-        var mediaAssigned = false;
         try
         {
-            // Delayed dispose of old media — LibVLC may still reference it during cleanup
             string filePath = track.FilePath;
 
             // Online tracks may have stale URLs — always refresh before playing to avoid 403.
@@ -1922,7 +1958,7 @@ public class AudioService : IAudioService, IDisposable
                     // 恢复歌单的在线曲目（FilePath 懒解析）非重试点播时旧曲可能仍在出声：
                     // 先停播放器再进刷新流程，避免最长 8s 的"声音与 Stopped 状态/新曲信息不一致"
                     if (!isRetry)
-                        TryPlayerOperation(() => _player.Stop());
+                        TryPlayerOperation(() => _engine.Stop());
                     _ = RefreshAndPlayTrackAsync(index, track, requestId, isRetry);
                     SetState(PlaybackState.Stopped);
                     NotifyTrackChanged();
@@ -1952,66 +1988,26 @@ public class AudioService : IAudioService, IDisposable
                 return;
             }
 
-            Media? previousMedia = null;
-            if (!TryPlayerOperation(() =>
+            long? resumePositionMs = null;
+            if (TryBuildPodcastStartTimeOption(track, out var parsedResumeMs, out _))
             {
-                previousMedia = _player.Media;
-                // getter 返回需调用方释放的新包装：立即逃逸到外层 oldMedia，使后续
-                // Stop/new Media 抛出时 finally 的延迟释放也能覆盖（播放器此刻已拿不到
-                // 新媒体，旧 Media 即便仍挂在 player 上也已 Stop，2s 后释放安全）
-                oldMedia = previousMedia;
-                _player.Stop();
-                newMedia = new Media(_libVLC, filePath, isUrl ? FromType.FromLocation : FromType.FromPath);
-                if (isUrl)
-                {
-                    newMedia.AddOption(":network-caching=5000");
-                    newMedia.AddOption(":http-reconnect");
-                    // 音源声明的播放头（UA 可靠投递/Cookie 通道/Referer 尽力，见 MediaHttpOptions）
-                    foreach (var headerOption in MediaHttpOptions.Build(track.PlaybackHeaders))
-                        newMedia.AddOption(headerOption);
-                }
+                resumePositionMs = parsedResumeMs;
+                Interlocked.Exchange(ref _lastPositionMs, parsedResumeMs);
+            }
 
-                if (TryBuildPodcastStartTimeOption(track, out var resumeMs, out var startTimeOption))
-                {
-                    newMedia.AddOption(startTimeOption);
-                    Interlocked.Exchange(ref _lastPositionMs, resumeMs);
-                }
+            var request = new PlaybackMediaRequest(
+                Generation: requestId,
+                TrackId: track.Id,
+                TrackTitle: track.Title,
+                Source: filePath,
+                IsUrl: isUrl,
+                IsLiveStream: track.IsLiveStream,
+                ResumePositionMs: resumePositionMs,
+                Headers: track.PlaybackHeaders,
+                CollectMediaInfo: !isUrl || CollectMediaInfoForOnlineTracks);
 
-                if (track.IsLiveStream && isUrl)
-                {
-                    newMedia.MetaChanged += (s, e) =>
-                    {
-                        if (IsDisposed || requestId != Volatile.Read(ref _playRequestId))
-                            return;
-                        try
-                        {
-                            if (e.MetadataType is MetadataType.NowPlaying or MetadataType.Title)
-                            {
-                                var nowPlaying = newMedia.Meta(MetadataType.NowPlaying);
-                                var metaText = string.IsNullOrWhiteSpace(nowPlaying) ? newMedia.Meta(MetadataType.Title) : nowPlaying;
-                                if (!string.IsNullOrWhiteSpace(metaText))
-                                {
-                                    var cleaned = PromptHygiene.StripControlMarkers(metaText).Trim();
-                                    if (!string.IsNullOrWhiteSpace(cleaned) && !string.Equals(cleaned, track.Title, StringComparison.OrdinalIgnoreCase))
-                                    {
-                                        _liveMetadataSubject.OnNext(cleaned);
-                                    }
-                                }
-                            }
-                        }
-                        catch (Exception ex)
-                        {
-                            Log.Debug(ex, "Failed to read live metadata for {Track}", track);
-                        }
-                    };
-                }
-
-                _player.Media = newMedia;
-                mediaAssigned = true;
-                _player.Play();
-            }))
+            if (!TryPlayerOperation(() => _engine.OpenAndPlay(request)))
             {
-                newMedia?.Dispose();
                 return;
             }
 
@@ -2022,75 +2018,12 @@ public class AudioService : IAudioService, IDisposable
             NotifyTrackChanged();
             StartFadeIn();
             Log.Information("Playing: {Track}", track);
-            if (mediaAssigned && newMedia != null)
-                _ = CollectTrackMediaInfoAsync(newMedia, track, requestId, isUrl);
         }
         catch (Exception ex)
         {
-            if (!mediaAssigned)
-            {
-                try { newMedia?.Dispose(); } catch { }
-            }
             Log.Error(ex, "Failed to play track: {Track}", track);
             // 同上：锁外延迟派发，避免与播放入口形成反向锁序。
             ScheduleNextTrack(requestId, "play track failed");
-        }
-        finally
-        {
-            // 换曲中途抛异常（或 TryPlayerOperation 失败返回）时旧 Media 也要走延迟释放，
-            // 不能只覆盖正常路径，否则最后一次换曲的旧 Media 悬挂到进程结束
-            if (oldMedia != null)
-                _ = DisposeMediaAfterDelayAsync(oldMedia, _lifetimeCts.Token);
-        }
-    }
-
-    /// <summary>
-    /// 解析在播媒体的实际音频轨道信息（编码/码率/采样率/声道）。在线流经
-    /// ParseNetwork 预解析（对音源多一次 GET）；采集尽力而为，任何异常不影响播放。
-    /// </summary>
-    private async Task CollectTrackMediaInfoAsync(Media media, Track track, int requestId, bool isUrl)
-    {
-        if (track.IsLiveStream)
-            return;
-        if (isUrl && !CollectMediaInfoForOnlineTracks)
-            return;
-        // await 前快照曲目身份：解析等待期间跨源回退可能改写 track.Id，
-        // 媒体信息必须绑定启动采集时的那份身份（requestId 守卫之外的补充）
-        var trackId = track.Id;
-        try
-        {
-            var options = isUrl ? MediaParseOptions.ParseNetwork : MediaParseOptions.ParseLocal;
-            var timeoutMs = isUrl ? NetworkMediaParseTimeoutMs : LocalMediaParseTimeoutMs;
-            await media.Parse(options, timeoutMs, _lifetimeCts.Token);
-            if (IsDisposed || requestId != Volatile.Read(ref _playRequestId))
-                return;
-
-            var audioTrack = media.Tracks.FirstOrDefault(t => t.TrackType == TrackType.Audio);
-            if (audioTrack.Codec == 0)
-                return;
-
-            var codec = MediaCodecNames.ToShortName(audioTrack.Codec);
-            if (codec == null)
-            {
-                var description = media.CodecDescription(TrackType.Audio, audioTrack.Codec);
-                codec = string.IsNullOrWhiteSpace(description) ? $"0x{audioTrack.Codec:X8}" : description;
-            }
-
-            var bitrateKbps = audioTrack.Bitrate > 0
-                ? (int)Math.Round(audioTrack.Bitrate / 1000d)
-                : (int?)null;
-            var audio = audioTrack.Data.Audio;
-            _trackMediaInfoSubject.OnNext(new TrackMediaInfo(
-                trackId,
-                codec,
-                bitrateKbps,
-                audio.Rate > 0 ? (int)audio.Rate : null,
-                audio.Channels > 0 ? (int)audio.Channels : null));
-        }
-        catch (Exception ex)
-        {
-            // 媒体可能在解析等待期间被换曲延迟释放；只记录不上抛
-            Log.Debug(ex, "Skipped collecting media info for {Track}", track.Title);
         }
     }
 
@@ -2747,22 +2680,6 @@ public class AudioService : IAudioService, IDisposable
         CancelSupersededNextCallback(supersededNextCts);
     }
 
-    private async Task DisposeMediaAfterDelayAsync(Media media, CancellationToken cancellationToken)
-    {
-        try
-        {
-            await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (IsDisposed)
-        {
-            // 关闭时立即进入 finally，避免旧 Media 被保留到进程结束。
-        }
-        finally
-        {
-            try { media.Dispose(); } catch { }
-        }
-    }
-
     private void StartFadeIn()
     {
         _isFading = true;
@@ -2980,7 +2897,7 @@ public class AudioService : IAudioService, IDisposable
 
                 pos = CurrentTrack?.IsLiveStream == true
                     ? Math.Max(0, Environment.TickCount64 - _trackStartedAtMs)
-                    : Math.Max(0, _player.Time);
+                    : Math.Max(0, _engine.GetPositionMs());
             }
 
             if (pos != Interlocked.Read(ref _lastPositionMs))
@@ -3053,18 +2970,23 @@ public class AudioService : IAudioService, IDisposable
             () =>
             {
                 StopTtsInternal(notifyState: false);
+                try { _ttsOutput.Dispose(); } catch (Exception ex) { Log.Debug(ex, "TTS output dispose failed during shutdown"); }
                 _soundFxService?.Dispose();
             },
             CancellationToken.None,
             TaskCreationOptions.LongRunning,
             TaskScheduler.Default);
 
-        _player.Playing -= OnPlayerPlaying;
-        _player.Paused -= OnPlayerPaused;
-        _player.Stopped -= OnPlayerStopped;
-        _player.EncounteredError -= OnPlayerEncounteredError;
-        _player.EndReached -= OnPlayerEndReached;
-        _spectrumAnalyzer.SpectrumReady -= OnSpectrumReady;
+        _engine.Playing -= OnEnginePlaying;
+        _engine.Paused -= OnEnginePaused;
+        _engine.Stopped -= OnEngineStopped;
+        _engine.EncounteredError -= OnEngineEncounteredError;
+        _engine.EndReached -= OnEngineEndReached;
+        _engine.LiveMetadataChanged -= OnEngineLiveMetadataChanged;
+        _engine.MediaInfoParsed -= OnEngineMediaInfoParsed;
+        _ttsOutput.LevelChanged -= OnTtsOutputLevelChanged;
+        _ttsOutput.PlaybackStopped -= OnTtsOutputPlaybackStopped;
+        _spectrumSource.SpectrumReady -= OnSpectrumReady;
         BeginNativeCleanup();
 
         // LibVLC 和 WASAPI 都可能在原生 Dispose 中等待设备/回调线程。
@@ -3135,53 +3057,15 @@ public class AudioService : IAudioService, IDisposable
 
     private void DisposePlayerResources()
     {
-        Log.Information("Shutdown trace: audio player dispose entered, waiting for locks");
-        var lockSw = System.Diagnostics.Stopwatch.StartNew();
-        lock (LibVlcLifecycleGate)
         lock (_playerOperationGate)
         {
-            lockSw.Stop();
-            Log.Information("Shutdown trace: audio player locks acquired in {Ms}ms", lockSw.ElapsedMilliseconds);
-            var stopSw = System.Diagnostics.Stopwatch.StartNew();
             try
             {
-                _player.Stop();
+                _engine.Dispose();
             }
             catch (Exception ex)
             {
-                Log.Debug(ex, "LibVLC player stop failed during shutdown");
-            }
-            finally
-            {
-                stopSw.Stop();
-                Log.Information("Shutdown trace: libvlc player stopped in {Ms}ms (audio ends here)", stopSw.ElapsedMilliseconds);
-            }
-
-            try
-            {
-                _player.Media?.Dispose();
-            }
-            catch (Exception ex)
-            {
-                Log.Debug(ex, "LibVLC current media dispose failed during shutdown");
-            }
-
-            try
-            {
-                _player.Dispose();
-            }
-            catch (Exception ex)
-            {
-                Log.Debug(ex, "LibVLC player dispose failed during shutdown");
-            }
-
-            try
-            {
-                _libVLC.Dispose();
-            }
-            catch (Exception ex)
-            {
-                Log.Debug(ex, "LibVLC instance dispose failed during shutdown");
+                Log.Debug(ex, "Playback engine dispose failed during shutdown");
             }
         }
     }
@@ -3190,16 +3074,15 @@ public class AudioService : IAudioService, IDisposable
     {
         try
         {
-            _spectrumAnalyzer.Dispose();
+            _spectrumSource.Dispose();
         }
         catch (Exception ex)
         {
-            Log.Debug(ex, "Spectrum analyzer dispose failed during shutdown");
+            Log.Debug(ex, "Spectrum source dispose failed during shutdown");
         }
     }
 
     private readonly Subject<bool> _ttsStateSubject = new();
-    private string? _currentTtsFile;
 
     public void PlayTtsAudio(byte[] audioData)
     {
@@ -3214,20 +3097,12 @@ public class AudioService : IAudioService, IDisposable
         if (IsDisposed)
             return;
 
-        var tempPath = string.Empty;
         try
         {
             StopTtsInternalCore(notifyState: false);
-            tempPath = WriteTtsTempFile(audioData);
+            var ext = DetectTtsAudioExtension(audioData);
             var sessionId = Interlocked.Increment(ref _ttsSessionId);
 
-            lock (_ttsStateGate)
-            {
-                _currentTtsFile = tempPath;
-            }
-
-            InitTtsPlayback(tempPath, sessionId, tempPath);
-            var signature = BitConverter.ToString(audioData.Take(Math.Min(8, audioData.Length)).ToArray());
             if (IsDisposed)
             {
                 StopTtsInternalCore(notifyState: false);
@@ -3240,19 +3115,22 @@ public class AudioService : IAudioService, IDisposable
             }
 
             _ttsStateSubject.OnNext(true);
-            _ttsOutput!.Play();
-            Log.Information("TTS NAudio playback started: {Bytes} bytes, header={Header}, file={File}", audioData.Length, signature, tempPath);
+            _ttsOutput.Start(audioData, ext, sessionId, _userVolume);
+
+            if (IsDisposed)
+            {
+                StopTtsInternalCore(notifyState: false);
+            }
         }
         catch (Exception ex)
         {
             StopTtsInternalCore(notifyState: false);
-            CleanupTtsFile(tempPath);
             if (!IsDisposed)
             {
                 _ttsStateSubject.OnNext(false);
                 _ttsErrorSubject.OnNext(AppLanguage.T(
-                    "语音播放设备不可用，请检查 Windows 默认输出设备或关闭语音播报。",
-                    "The voice playback device is unavailable. Check the default Windows output device or turn off voice playback."));
+                    "语音播放设备不可用，请检查系统默认输出设备或关闭语音播报。",
+                    "The voice playback device is unavailable. Check the default output device or turn off voice playback."));
             }
             Log.Warning(ex, "Failed to play TTS audio");
         }
@@ -3286,123 +3164,29 @@ public class AudioService : IAudioService, IDisposable
         return ".mp3";
     }
 
-    private string WriteTtsTempFile(byte[] audioData)
+    private void OnTtsOutputLevelChanged(float level)
     {
-        var ext = DetectTtsAudioExtension(audioData);
-        var path = Path.Combine(Path.GetTempPath(), $"tts_{Guid.NewGuid():N}{ext}");
-        File.WriteAllBytes(path, audioData);
-        return path;
+        if (!IsDisposed)
+            TtsLevelChanged?.Invoke(level);
     }
 
-    private static WaveStream CreateTtsReader(string filePath)
-    {
-        if (filePath.EndsWith(".wav", StringComparison.OrdinalIgnoreCase))
-        {
-            try
-            {
-                var wavReader = new WaveFileReader(filePath);
-                if (wavReader.WaveFormat.Encoding is WaveFormatEncoding.Pcm or WaveFormatEncoding.IeeeFloat)
-                    return wavReader;
-                wavReader.Dispose();
-            }
-            catch
-            {
-                // 压缩格式 WAV 回退给 MediaFoundationReader 解码
-            }
-        }
-
-        return new MediaFoundationReader(filePath);
-    }
-
-    private void InitTtsPlayback(string filePath, int sessionId, string tempPath)
-    {
-        WaveStream? reader = null;
-        WaveOutEvent? output = null;
-        try
-        {
-            reader = CreateTtsReader(filePath);
-            // 播放链内嵌音量探针：徽章辉光跟随真实音量，不依赖系统 loopback（蓝牙 HFP 下频谱采不到数据）
-            var tap = new TtsLevelTap(reader, level => TtsLevelChanged?.Invoke(level));
-            output = new WaveOutEvent { DesiredLatency = 120 };
-            output.Init(tap);
-            TrySetTtsVolume(output, _userVolume);
-            EventHandler<StoppedEventArgs> stoppedHandler = (_, e) => OnTtsPlaybackStopped(e, sessionId, tempPath);
-            output.PlaybackStopped += stoppedHandler;
-
-            lock (_ttsStateGate)
-            {
-                _ttsReader = reader;
-                _ttsOutput = output;
-                _ttsPlaybackStoppedHandler = stoppedHandler;
-            }
-        }
-        catch
-        {
-            try { output?.Dispose(); } catch { }
-            try { reader?.Dispose(); } catch { }
-            throw;
-        }
-    }
-
-    private void OnTtsPlaybackStopped(StoppedEventArgs e, int sessionId, string tempPath)
+    private void OnTtsOutputPlaybackStopped(int sessionId, Exception? exception)
     {
         if (IsDisposed)
             return;
 
-        WaveOutEvent? output;
-        WaveStream? reader;
         lock (_ttsStateGate)
         {
-            // StopTtsInternal detaches the handler and clears the active file.
-            // A late callback from that old output must not affect the new TTS session.
-            if (_ttsSessionId != sessionId || _currentTtsFile != tempPath)
+            // StopTtsInternal increments _ttsSessionId so any late callback from an older
+            // session cannot corrupt a newer TTS session.
+            if (_ttsSessionId != sessionId)
                 return;
 
-            output = _ttsOutput;
-            reader = _ttsReader;
-            if (output != null && _ttsPlaybackStoppedHandler != null)
-                output.PlaybackStopped -= _ttsPlaybackStoppedHandler;
-            _ttsPlaybackStoppedHandler = null;
-            _ttsOutput = null;
-            _ttsReader = null;
-            _currentTtsFile = null;
             _ttsWasPlayingWhenMusicPaused = false;
-        }
-
-        if (e.Exception != null)
-        {
-            Log.Warning(e.Exception, "TTS NAudio playback failed");
-        }
-        else
-        {
-            Log.Information("TTS playback ended");
         }
 
         if (!IsDisposed)
             _ttsStateSubject.OnNext(false);
-
-        // NAudio raises PlaybackStopped from its playback thread or the captured
-        // synchronization context. Release native resources after the callback
-        // has returned so the event path stays short and non-reentrant.
-        _ = Task.Run(() => DisposeTtsResources(output, reader, tempPath));
-    }
-
-    private static void CleanupTtsFile(string path)
-    {
-        if (!string.IsNullOrWhiteSpace(path))
-            try { File.Delete(path); } catch { }
-    }
-
-    private static void TrySetTtsVolume(WaveOutEvent output, float volume)
-    {
-        try
-        {
-            output.Volume = Math.Clamp(volume, 0f, 1f);
-        }
-        catch (Exception ex)
-        {
-            Log.Warning(ex, "Failed to set TTS output volume; continuing with device default volume");
-        }
     }
 
     public void StopTts()
@@ -3424,64 +3208,15 @@ public class AudioService : IAudioService, IDisposable
 
     private void StopTtsInternalCore(bool notifyState)
     {
-        WaveOutEvent? output;
-        WaveStream? reader;
-        string? ttsFile;
-
         lock (_ttsStateGate)
         {
-            output = _ttsOutput;
-            reader = _ttsReader;
-            ttsFile = _currentTtsFile;
-            if (output != null && _ttsPlaybackStoppedHandler != null)
-                output.PlaybackStopped -= _ttsPlaybackStoppedHandler;
-            _ttsPlaybackStoppedHandler = null;
-            _ttsOutput = null;
-            _ttsReader = null;
-            _currentTtsFile = null;
+            Interlocked.Increment(ref _ttsSessionId);
             _ttsWasPlayingWhenMusicPaused = false;
         }
 
-        DisposeTtsResources(output, reader, ttsFile);
-        // 强停路径没有 EOF 读，探针停在最后峰值：显式归零，防残留电平带入下一说话段首帧
-        TtsLevelChanged?.Invoke(0f);
+        _ttsOutput.Stop();
 
         if (notifyState && !IsDisposed)
             _ttsStateSubject.OnNext(false);
-    }
-
-    private static void DisposeTtsResources(
-        WaveOutEvent? output,
-        WaveStream? reader,
-        string? ttsFile)
-    {
-        try
-        {
-            output?.Stop();
-        }
-        catch (Exception ex)
-        {
-            Log.Debug(ex, "TTS output stop failed during cleanup");
-        }
-
-        try
-        {
-            output?.Dispose();
-        }
-        catch (Exception ex)
-        {
-            Log.Debug(ex, "TTS output dispose failed during cleanup");
-        }
-
-        try
-        {
-            reader?.Dispose();
-        }
-        catch (Exception ex)
-        {
-            Log.Debug(ex, "TTS reader dispose failed during cleanup");
-        }
-
-        CleanupTtsFile(ttsFile ?? string.Empty);
     }
 }

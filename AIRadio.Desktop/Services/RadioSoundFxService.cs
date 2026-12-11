@@ -8,23 +8,6 @@ using Serilog;
 
 namespace AIRadio.Desktop.Services;
 
-public enum RadioFxKind
-{
-    /// <summary>FM 调频扫频：快速频率滑动与带通白噪声脉冲，用于 DJ 串场播报前过渡。</summary>
-    TuningSweep,
-
-    /// <summary>台呼微鸣音：双音清脆复古提示音，用于换台/节目单刷新。</summary>
-    StationChime
-}
-
-public interface IRadioSoundFxService : IDisposable
-{
-    bool IsEnabled { get; set; }
-    float Volume { get; set; }
-    void PlayFx(RadioFxKind kind);
-    byte[] GetSynthesizedPcm(RadioFxKind kind);
-}
-
 /// <summary>
 /// 复古电台声音质感引擎：纯程序化合成（NAudio 44.1kHz 16-bit PCM），零外部音频大资产依赖。
 /// </summary>

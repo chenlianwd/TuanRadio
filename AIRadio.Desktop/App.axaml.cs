@@ -311,7 +311,13 @@ public partial class App : Application
         services.AddSingleton(http);
         services.AddSingleton<IAppPaths>(DesktopAppPaths.Instance);
         services.AddSingleton<IExternalLauncher>(DesktopExternalLauncher.Instance);
-        services.AddSingleton<IAudioService, AudioService>();
+        // 由 AudioService 独占各底层音频后端生命周期，确保退出时统一经由有界后台清理排空，
+        // 不被 DI 容器在 UI 线程绕过回调排空屏障直接同步释放原生句柄。
+        services.AddSingleton<IAudioService>(_ => new AudioService(
+            new LibVlcPlaybackEngine(),
+            new NaudioTtsOutput(),
+            new RadioSoundFxService(),
+            new SpectrumAnalyzer()));
         // LLMService 独立持有无限超时且回环直连的客户端：不能复用上方 30 秒超时的共享 HttpClient，
         // 否则本地模型 3 分钟响应上限会在第 30 秒被强杀并触发无效重试
         services.AddSingleton<ILLMService>(_ => new LLMService(LLMService.CreateHttpClient()));

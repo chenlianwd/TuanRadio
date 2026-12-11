@@ -7,7 +7,7 @@ using Serilog;
 namespace AIRadio.Desktop.Services;
 
 /// <summary>用 WasapiLoopbackCapture 抓系统输出 + FFT，产生 32 频段频谱（子项目 3，替换 EmitSimulatedSpectrum）。</summary>
-public sealed class SpectrumAnalyzer : IDisposable
+public sealed class SpectrumAnalyzer : ISpectrumSource
 {
     private const int BandCount = 32;
     private const int FftSize = 1024;
@@ -21,7 +21,7 @@ public sealed class SpectrumAnalyzer : IDisposable
     private WasapiLoopbackCapture? _capture;
     private long _lastCaptureRebindAtMs;
     private Timer? _rebindRetryTimer;
-    private readonly Func<bool>? _isPlaybackActive;
+    private volatile Func<bool>? _isPlaybackActive;
     private readonly Func<long> _getTimestamp;
     private readonly Timer _fallbackTimer;
     private readonly object _publishGate = new();
@@ -53,6 +53,9 @@ public sealed class SpectrumAnalyzer : IDisposable
     private const int MaxRebindRetries = 5;
 
     public event Action<float[]>? SpectrumReady;
+
+    public void SetPlaybackActiveProvider(Func<bool>? isPlaybackActive)
+        => _isPlaybackActive = isPlaybackActive;
 
     public SpectrumAnalyzer(Func<bool>? isPlaybackActive = null)
         : this(isPlaybackActive, () => Environment.TickCount64, initializeCapture: true)
