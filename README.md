@@ -59,7 +59,8 @@ dotnet run --project AIRadio.Desktop/AIRadio.Desktop.csproj
 # 或构建不含 Node / 实验性流媒体代理的轻量纯净核心版本：
 dotnet build AIRadio.Desktop/AIRadio.Desktop.csproj -p:TuanRadioEnableNodeProviders=false -v:minimal
 
-# 3. 运行自动化测试套件（2200+ xUnit 与 Avalonia Headless 测试）
+# 3. 运行自动化测试套件（2300+ xUnit 与 Avalonia Headless 测试）
+dotnet test AIRadio.Core.Tests/AIRadio.Core.Tests.csproj -v:minimal
 dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests/AIRadio.Desktop.Tests.csproj -v:minimal -p:UseSharedCompilation=false
 ```
 
@@ -128,21 +129,28 @@ dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests/AIRadio.Desktop.Tests.cs
 ## 项目结构
 
 ```text
-AIRadio.Desktop/            宿主应用（Avalonia 11.3.9 + ReactiveUI + Velopack）
+AIRadio.Core/               跨平台核心领域类库（net10.0，零平台依赖，全面 JSON 源生成）
+  Models/                   RadioState、TrackComparer、VoiceOption 等共享模型
+  Services/                 AudioService 编排内核、RadioOrchestrator、AI DJ、LLM、Edge TTS、歌词、长期收听画像、睡眠定时与专注/伴眠场景
+AIRadio.Desktop/            Windows 桌面宿主应用（Avalonia 11.3.9 + ReactiveUI + Velopack）
   Assets/                   应用图标与矢量资源
   Converters/               共享 XAML Converter
-  Models/                   RadioState、VoiceOption 等桌面数据模型
-  Services/                 播放中枢 (AudioService)、AI DJ、LLM、Edge TTS、歌词、Whisper ASR、播客转写、天气、睡眠定时、专注/伴眠场景、局域网 Web 遥控器 (WebRemote/)、系统托盘与 SMTC 等
-  Services/Music/Playback/  播放队列预检与调度
+  Services/                 LibVLC 播放引擎、NAudio TTS 输出、WASAPI 频谱、Whisper ASR、播客转写、局域网 Web 遥控器 (WebRemote/)、系统托盘与 SMTC 等
   Themes/                   Colors.axaml 主题 token + Palettes/ 五套调色板叠加层（含冬日圣诞主题）
   ViewModels/ Views/        ReactiveUI ViewModel 与 Avalonia 视图（主界面/设置/简洁模式/曲库抽屉/独立搜索浮层）
   server/ server-kugou/     网易 / 酷狗 Node.js 代理进程与补丁基线（精简核心构建不打包）
-AIRadio.Desktop.Music/      音乐领域独立类库（宿主单向引用）
+AIRadio.Desktop.Music/      音乐领域独立类库（net10.0，桌面与 Android 共享）
   Models/                   Track、RadioStation、PodcastFeed、PodcastEpisode、RadioSceneMode 等核心实体
   Services/Music/           Contracts、Broker（中枢聚合、策略编排与解析缓存）、
+                            Native（纯 C# 原生网易云/酷狗客户端与 HTTPS 优先流传输策略）、
                             Providers（本地/OpenSubsonic/Audius/Jamendo/SoundCloud、Radio/ 网络电台、Podcast/ RSS 与 OPML）、
                             Adapters、Playback（MediaUriPolicy 安全白名单与重定向复检）
-AIRadio.Desktop.Tests/      xUnit 自动化测试套件（2200+ 测试用例）
+AIRadio.Android/            Android 独立移动版（net10.0-android36.0，Avalonia.Android + Media3 ExoPlayer，预览开发阶段）
+  Platform/                 Media3 播放/TTS 引擎、AndroidKeyStore 安全存储、AudioRecord 录音、权限与偏好持久化
+  Services/                 MediaSession 前台服务与进程级电台运行时
+  UI/                       深浅色 × 5 套主题、星空/9 种频谱/时钟歌词双模舞台与 4 页签移动界面
+AIRadio.Core.Tests/         跨平台核心与原生音源差分测试套件（680+ 用例）
+AIRadio.Desktop.Tests/      Windows 桌面与 Avalonia Headless 测试套件（1620+ 用例）
 tools/                      publish.ps1 自动化出包流水线、品牌图标导出与截图工具
 ```
 

@@ -58,7 +58,8 @@ dotnet run --project AIRadio.Desktop/AIRadio.Desktop.csproj
 # Or build the slim core variant without Node.js / experimental streaming proxies:
 dotnet build AIRadio.Desktop/AIRadio.Desktop.csproj -p:TuanRadioEnableNodeProviders=false -v:minimal
 
-# 3. Run the automated test suite (2,200+ xUnit & Avalonia headless tests)
+# 3. Run the automated test suites (2,300+ xUnit & Avalonia headless tests)
+dotnet test AIRadio.Core.Tests/AIRadio.Core.Tests.csproj -v:minimal
 dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests/AIRadio.Desktop.Tests.csproj -v:minimal -p:UseSharedCompilation=false
 ```
 
@@ -127,22 +128,30 @@ dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests/AIRadio.Desktop.Tests.cs
 ## Project Structure
 
 ```text
-AIRadio.Desktop/            Host app (Avalonia 11.3.9 + ReactiveUI + Velopack)
+AIRadio.Core/               Cross-platform core domain library (net10.0, platform-free, source-generated JSON)
+  Models/                   RadioState, TrackComparer, VoiceOption, and shared models
+  Services/                 AudioService core, RadioOrchestrator, AI DJ, LLM, Edge TTS, Lyrics,
+                            Listening Profile, Sleep Timer, and Scene Modes
+AIRadio.Desktop/            Windows desktop host app (Avalonia 11.3.9 + ReactiveUI + Velopack)
   Assets/                   App icons and vector assets
   Converters/               Shared XAML value converters
-  Models/                   RadioState, VoiceOption, and desktop models
-  Services/                 AudioService (LibVLC), AI DJ, LLM, Edge TTS, Lyrics, Whisper STT,
-                            Podcast transcription, Weather, Sleep Timer, Scene Modes,
-                            LAN Web Remote (WebRemote/), System Tray & SMTC
+  Services/                 LibVLC playback engine, NAudio TTS output, WASAPI spectrum, Whisper STT,
+                            Podcast transcription, LAN Web Remote (WebRemote/), System Tray & SMTC
   Themes/                   Colors.axaml tokens + 5 WCAG-checked accent palettes (incl. Winter Christmas)
   ViewModels/ Views/        ReactiveUI ViewModels & Avalonia views (Main, Settings, Compact, Search, Drawer)
   server/ server-kugou/     Optional Node.js music source proxies (excluded in slim core builds)
-AIRadio.Desktop.Music/      Standalone music domain library (one-way reference from host)
+AIRadio.Desktop.Music/      Standalone music domain library (net10.0, shared by Windows & Android)
   Models/                   Track, RadioStation, PodcastFeed, PodcastEpisode, RadioSceneMode
   Services/Music/           Contracts, Broker (orchestration, policy, cache),
+                            Native (pure C# NetEase & KuGou clients + HTTPS-first stream transport policy),
                             Providers (Local, OpenSubsonic, Audius, Jamendo, SoundCloud, Radio, Podcast),
                             Adapters, and Playback security (MediaUriPolicy & redirect guard)
-AIRadio.Desktop.Tests/      xUnit & Avalonia headless test suite (2,200+ tests)
+AIRadio.Android/            Standalone Android app (net10.0-android36.0, Avalonia.Android + Media3 ExoPlayer, preview)
+  Platform/                 Media3 playback/TTS engines, AndroidKeyStore storage, AudioRecord capture, permissions & settings
+  Services/                 Foreground MediaSession service and process-scoped radio host
+  UI/                       Dark/Light × 5 palettes, starfield/9-style spectrum/clock-lyrics stage, and 4-tab mobile UI
+AIRadio.Core.Tests/         Cross-platform core & native provider differential tests (680+ tests)
+AIRadio.Desktop.Tests/      Windows desktop & Avalonia headless test suite (1,620+ tests)
 tools/                      Release pipeline (publish.ps1), branding scripts, screenshot utilities
 ```
 

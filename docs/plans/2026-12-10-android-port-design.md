@@ -1,6 +1,6 @@
 # Android 独立版（脱离电脑运行）设计方案
 
-> 状态：Phase 0 前置独立原型（S0–S2、S4 `375ae45`、S5 `6b2c979`、S7 `382ba7d`）与 Track B 离线差分原型（`447d779`）均已提交推送；HTTPS 可达性普查、鉴权头不发明文契约测试与 Phase 0 依赖审计蓝图已完成（待提交）。合体 Release APK（`TuanRadio-Android-S7-arm64.apk`）待集中真机验收。更新日期 2026-12-11。
+> 状态：**Phase 0（`a25d932`..`9211dd3`）、Phase 1（`d775572`）与 Phase 2（`15bc125`、`b675b55`、`d17d04f`）已全部落地并推送 `origin/master`**。`AIRadio.Core` 跨平台拆分、纯 C# 原生网易云/酷狗客户端、全量 JSON 源生成（Android 严格裁剪 0 条 `IL2026`）、Media3 前台播放与锁屏播控、AudioRecord 按住说话录音、复古时钟/歌词/星空/9 种频谱舞台、4 页签移动 UI、免费智谱向导、多端点大模型与网易云/酷狗原生扫码登录均已完成。签名包 `release/android-spike/TuanRadio-Android-v0.2.0-arm64.apk`（20.21 MB，v2/v3 签名 + 16 KB 对齐）已生成，待真机集中验收、Android STT 转写接入与 CI 打包流水线收尾。更新日期 2026-12-11。
 > 目标：做出可在安卓手机上独立运行的 TuanRadio（AI DJ、串场、点歌、后台连播），不依赖桌面主机。iOS 不在本方案范围，待 Android 主链路通过后另行评估。
 
 ## 1. 目标与非目标
