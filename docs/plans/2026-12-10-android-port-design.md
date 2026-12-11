@@ -1,6 +1,6 @@
 # Android 独立版（脱离电脑运行）设计方案
 
-> 状态：S0 至 S2、S4（`375ae45`）已提交；S5 视觉性能原型与 Track B（K1/K2 离线原生差分原型）已完成构建校验（待提交）。S0、S1、S2、S4 和 S5 的运行时验收在开发完成后集中进行。更新日期 2026-12-11。
+> 状态：S0–S2、S4（`375ae45`）、S5（`6b2c979`）与 Track B 离线差分原型（`447d779`）已提交；S7 原型已完成构建校验（待提交）。Phase 0 前置原型（S0/S1/S2/S4/S5/S7）已全部合入同一份 Release APK（`TuanRadio-Android-S7-arm64.apk`），待集中真机验收。更新日期 2026-12-11。
 > 目标：做出可在安卓手机上独立运行的 TuanRadio（AI DJ、串场、点歌、后台连播），不依赖桌面主机。iOS 不在本方案范围，待 Android 主链路通过后另行评估。
 
 ## 1. 目标与非目标
@@ -207,7 +207,8 @@ Android 方案：
 - **S1 实现进度**：独立原型已接入后台播放服务、共享队列、系统媒体控制、HTTPS/HLS 播放及断网恢复。复审后，暂停和系统停止都会取消旧重试，手动续播或稳定播放后可重新获得重试机会。网络流优先使用内嵌曲名，播放服务记录 Media3 取流与换曲时的 .NET HTTPS 探针结果。音源级请求头使用受控样本随音源接入验证，串场过渡随 S2 验证。[原型构建与验收说明](../../scratch/AIRadio.Android.Spike/README.md)
 - **S2 实现进度**：后台服务持有音乐与串场两个播放器，共用一份系统音频焦点。提供离线语音与在线 Edge TTS，MP3 从内存播放。复审后，串场结束或取消时按最新设定恢复音量，页面可从服务读取合成、播放和失败状态。临时抢占会取消串场并暂停音频输出，已有的音乐取流重试沿用原定延迟和次数。焦点归还时仅恢复尚未撤销的音乐播放意图。永久抢占、手动暂停、停止、耳机断开或重试耗尽会清除意图。原型手动触发，自动曲间编排在 S3 验证。[原型构建与验收说明](../../scratch/AIRadio.Android.Spike/README.md)
 - **S4 实现进度**：独立原型在 Release 启用部分裁剪和告警检查，裁掉设计器组件。复审后，签名 APK 必须与本次构建的签名前包内容一致，并核对应用 ID、版本号、启动 Activity、Mono 启动 Provider 和运行库、媒体前台服务、音频资源、HLS 及 ELF/ZIP 16 KB 对齐。JNI 检查对照裁剪后程序集、类型映射和签名 APK 的 DEX 方法定义。Avalonia 11.3.9 Android 无障碍层的反射裁剪告警仍显示，随 S7 用 TalkBack 验证。集中验收时用同一 APK 验证安装、启动、实际播放和运行时回调，再用 16 KB 页镜像复测安装与冷启动。[原型构建与验收说明](../../scratch/AIRadio.Android.Spike/README.md)
-- **S5 实现进度**：原型顶部接入复古时钟舞台、星空粒子层（复刻桌面 55 颗上升星光与 16 档预分配画刷桶）及复用桌面 `SpectrumRenderer` 的 32 频段模拟频谱（覆盖全部 8 种风格 + `off`）。内置 4 档性能降级开关（60 FPS / 30 FPS / 20 FPS 24★ / 静态关闭）、星空独立开关与基于真实 `Render()` 回调的帧率采样器（FPS、均/P95 帧耗时、`<30 FPS` 占比、`BatteryManager` 只读电量与电流 mA，`TuanRadioS5` 日志输出），退后台自动挂起视觉渲染定时器。构建后校验已升级为零依赖 `.NET 10` 工具（`VerifyReleaseApk`）并新增 S5 视觉控件裁剪留存校验，已产出约 19.3 MB 签名 arm64 APK（`TuanRadio-Android-S5-arm64.apk`）。[原型构建与验收说明](../../scratch/AIRadio.Android.Spike/README.md)
+- **S5 实现进度**：原型顶部接入复古时钟舞台、星空粒子层（复刻桌面 55 颗上升星光与 16 档预分配画刷桶）及复用桌面 `SpectrumRenderer` 的 32 频段模拟频谱（覆盖全部 8 种风格 + `off`）。内置 4 档性能降级开关（60 FPS / 30 FPS / 20 FPS 24★ / 静态关闭）、星空独立开关与基于真实 `Render()` 回调的帧率采样器（FPS、均/P95 帧耗时、`<30 FPS` 占比、`BatteryManager` 只读电量与电流 mA，`TuanRadioS5` 日志输出），退后台或切页自动挂起视觉渲染定时器。构建后校验已升级为零依赖 `.NET 10` 工具（`VerifyReleaseApk`）。[原型构建与验收说明](../../scratch/AIRadio.Android.Spike/README.md)
+- **S7 实现进度**：原型新增顶部双页切换与 `SoftInput.AdjustResize` 软键盘避让，S7 页覆盖中文聊天输入法、API Key 粘贴框（含掩码与前台剪贴板读取）、300/800/1500 条带中文搜索与全屏折叠开关的虚拟化长歌单、深浅色/跟随系统运行时切换，以及带无障碍名称的开关、复选框与列表选中态（直击 S4 `Avalonia.Android` 无障碍反射裁剪告警）。已通过完整裁剪与 JNI 校验并产出合体 APK（`TuanRadio-Android-S7-arm64.apk`）。[原型构建与验收说明](../../scratch/AIRadio.Android.Spike/README.md)
 - **Track B 离线进度**：已在独立目录 [scratch/AIRadio.NativeProviders.Spike](../../scratch/AIRadio.NativeProviders.Spike/README.md) 完成网易云（对齐 `NeteaseCloudMusicApi 4.32.0`）与酷狗（对齐 `KuGouMusicApi 1.6.2` / `bcf4b8a`）纯 C# 加密、签名、请求构造与客户端原型，以及 `INeteaseApiClient`/`IKugouApiClient` 契约草案。基于仓库内真实 Node 模块生成纯合成输入金向量，28 条加密与全量请求级差分测试全通过（0 警告 0 错误，启用 Trim 分析器）。另识别酷狗 3 个遗留 HTTP 端点（`login.user.kugou.com`、`trackercdngz.kugou.com`）待 HTTPS 普查确认。
 - **S5/S7 不通过的退路（UI 技术路线，分两级）**：
   1. 先做针对性修复：输入框改用 `NativeControlHost` 嵌入原生 `EditText`（解决输入法问题）、降低动画帧率/粒子数、虚拟化长列表。
@@ -278,6 +279,6 @@ Android 方案：
 
 ## 10. 下一步
 
-1. 继续完成 S7 的中文输入法、长歌单滚动、深浅色切换与 TalkBack 原型。开发完成后，用通过构建检查的同一套 Release APK 集中验收 S0 冷启动与出声、S1 默认省电下熄屏连播、S2 音量淡入淡出与打断恢复、S4 运行时回调、S5 双机帧率与功耗，以及 S7 输入法/滚动/TalkBack。
-2. 推进国内音源 CDN 与酷狗 3 个遗留 HTTP 端点的 HTTPS 可达性普查，并准备 K1/K2 真机在线冒烟与 K3 验证桥验证；可同时只读审计 Phase 0 Core 候选依赖。
+1. 使用通过构建校验的合体 APK（`TuanRadio-Android-S7-arm64.apk`）在魅族 20、中低端测试机及 16 KB 页镜像上集中验收 S0 冷启动与出声、S1 默认省电熄屏连播、S2 音量淡入淡出与打断恢复、S4 运行时回调、S5 双机帧率与功耗，以及 S7 中文输入法、长歌单滚动、深浅色与 TalkBack，并记录双机型号与系统版本。
+2. 推进国内音源 CDN 与酷狗 3 个遗留 HTTP 端点的 HTTPS 可达性普查，配合真实测试账号完成 K1/K2 在线冒烟与 K3 验证桥验证；并行完成 Phase 0 Core 依赖审计并在前置真机门禁通过后启动拆分。
 3. 每个阶段完成后核对门禁。涉及 Git 的写操作先展示变更与拟定提交信息，待用户明确确认后执行。

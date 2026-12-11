@@ -4,6 +4,7 @@ using AndroidX.Core.Content;
 using AndroidX.Media3.Common;
 using AndroidX.Media3.Session;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -17,6 +18,10 @@ namespace TuanRadio.AndroidSpike;
 internal sealed class PlaybackView : UserControl
 {
     private readonly VisualStagePanel _visualStage = new();
+    private readonly InputAndListStagePanel _inputAndListStage = new() { IsVisible = false };
+    private readonly ScrollViewer _playbackPage;
+    private readonly Button _tabPlaybackButton;
+    private readonly Button _tabInputButton;
     private readonly TextBox _url = new() { Watermark = "每行一个 HTTPS 音频地址", AcceptsReturn = true };
     private readonly TextBlock _urlError = new()
     {
@@ -33,6 +38,8 @@ internal sealed class PlaybackView : UserControl
     private MediaController? _controller;
     private string? _narrationCommandError;
     private int _narrationCommandVersion;
+    private bool _isForeground = true;
+    private bool _showingInputTab;
 
     public PlaybackView()
     {
@@ -51,17 +58,35 @@ internal sealed class PlaybackView : UserControl
         _url.TextChanged += (_, _) => _urlError.IsVisible = false;
         _timer.Tick += (_, _) => UpdatePlaybackStatus();
 
-        Content = new ScrollViewer
+        _tabPlaybackButton = new Button { Content = "播放与视觉 (S0–S5)", Margin = new Thickness(0, 0, 8, 6) };
+        AutomationProperties.SetName(_tabPlaybackButton, "切换到播放与视觉性能页面");
+        _tabPlaybackButton.Click += (_, _) => SelectTab(showInputTab: false);
+
+        _tabInputButton = new Button { Content = "输入与列表 (S7)", Margin = new Thickness(0, 0, 8, 6) };
+        AutomationProperties.SetName(_tabInputButton, "切换到输入法与长列表页面");
+        _tabInputButton.Click += (_, _) => SelectTab(showInputTab: true);
+
+        var topBar = new StackPanel
+        {
+            Margin = new Thickness(16, 36, 16, 4),
+            Spacing = 8,
+            Children =
+            {
+                new TextBlock { Text = "TuanRadio", FontSize = 24, FontWeight = FontWeight.Bold },
+                new WrapPanel { Children = { _tabPlaybackButton, _tabInputButton } },
+            }
+        };
+
+        _playbackPage = new ScrollViewer
         {
             Content = new StackPanel
             {
-                Margin = new Thickness(24, 48, 24, 32),
+                Margin = new Thickness(16, 8, 16, 32),
                 MaxWidth = 480,
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 Spacing = 16,
                 Children =
                 {
-                    new TextBlock { Text = "TuanRadio", FontSize = 28, FontWeight = FontWeight.Bold },
                     _visualStage,
                     playTone,
                     _url,
@@ -77,10 +102,47 @@ internal sealed class PlaybackView : UserControl
                 }
             }
         };
+
+        var root = new Grid
+        {
+            RowDefinitions = new RowDefinitions("Auto,*"),
+        };
+        Grid.SetRow(topBar, 0);
+        Grid.SetRow(_playbackPage, 1);
+        Grid.SetRow(_inputAndListStage, 1);
+        root.Children.Add(topBar);
+        root.Children.Add(_playbackPage);
+        root.Children.Add(_inputAndListStage);
+
+        Content = root;
+        UpdateRootBackground(root);
+        ActualThemeVariantChanged += (_, _) => UpdateRootBackground(root);
+        SelectTab(showInputTab: false);
     }
 
+    private static readonly SolidColorBrush DarkPageBackground = new(Color.Parse("#12151E"));
+    private static readonly SolidColorBrush LightPageBackground = new(Color.Parse("#F6F7FB"));
+
+    private void UpdateRootBackground(Grid root)
+        => root.Background = ActualThemeVariant == Avalonia.Styling.ThemeVariant.Dark
+            ? DarkPageBackground
+            : LightPageBackground;
+
     internal void SetForegroundActive(bool active)
-        => _visualStage.SetForegroundActive(active);
+    {
+        _isForeground = active;
+        _visualStage.SetForegroundActive(_isForeground && !_showingInputTab);
+    }
+
+    private void SelectTab(bool showInputTab)
+    {
+        _showingInputTab = showInputTab;
+        _playbackPage.IsVisible = !showInputTab;
+        _inputAndListStage.IsVisible = showInputTab;
+        _tabPlaybackButton.FontWeight = showInputTab ? FontWeight.Normal : FontWeight.Bold;
+        _tabInputButton.FontWeight = showInputTab ? FontWeight.Bold : FontWeight.Normal;
+        _visualStage.SetForegroundActive(_isForeground && !_showingInputTab);
+    }
 
     internal void Connect()
     {

@@ -82,7 +82,7 @@ internal static class Program
                 throw new InvalidOperationException($"Missing linked App.{method}.");
         }
 
-        // Verify S5 visual renderer types survived trimming.
+        // Verify S5 visual renderer and S7 input/list controls survived trimming.
         if (!HasMethod(managedMethods, "AIRadio.Desktop.Views.SpectrumRenderer", "Render:1"))
             throw new InvalidOperationException("Missing linked SpectrumRenderer.Render:1.");
         if (!HasMethod(managedMethods, $"{AppNamespace}.StarfieldCanvas", "Render:1"))
@@ -91,6 +91,8 @@ internal static class Program
             throw new InvalidOperationException("Missing linked VisualStagePanel.");
         if (!managedMethods.ContainsKey($"{AppNamespace}.VisualPerformanceMeter"))
             throw new InvalidOperationException("Missing linked VisualPerformanceMeter.");
+        if (!managedMethods.ContainsKey($"{AppNamespace}.InputAndListStagePanel"))
+            throw new InvalidOperationException("Missing linked InputAndListStagePanel.");
 
         var pendingDex = new Dictionary<string, Dictionary<string, bool>>(StringComparer.Ordinal)
         {
@@ -236,7 +238,7 @@ internal static class Program
                 throw new InvalidOperationException("The APK contains no DEX files.");
 
             VerifyDexDefinitions(dexdump, dexTempFiles, pendingDex);
-            Console.WriteLine($"S4/S5 verified current signed APK payload, launcher, Mono startup, foreground service, S5 visual controls, {callbackCount} JNI callbacks and {libraries.Length} arm64 libraries with 16 KB alignment.");
+            Console.WriteLine($"S4/S5/S7 verified current signed APK payload, launcher, Mono startup, foreground service, S5/S7 UI controls, {callbackCount} JNI callbacks and {libraries.Length} arm64 libraries with 16 KB alignment.");
         }
         finally
         {

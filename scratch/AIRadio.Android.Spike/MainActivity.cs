@@ -1,5 +1,6 @@
 using Android.App;
 using Android.Content.PM;
+using Android.Views;
 using Avalonia.Android;
 
 namespace TuanRadio.AndroidSpike;
@@ -9,6 +10,7 @@ namespace TuanRadio.AndroidSpike;
     Exported = true,
     LaunchMode = LaunchMode.SingleTop,
     Theme = "@style/Theme.AppCompat.DayNight.NoActionBar",
+    WindowSoftInputMode = SoftInput.AdjustResize,
     ConfigurationChanges = ConfigChanges.Orientation | ConfigChanges.ScreenSize | ConfigChanges.UiMode)]
 public sealed class MainActivity : AvaloniaMainActivity<App>
 {
