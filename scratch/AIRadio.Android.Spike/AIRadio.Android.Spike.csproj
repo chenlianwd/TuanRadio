@@ -8,8 +8,8 @@
     <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">android-arm64</RuntimeIdentifier>
     <ApplicationId>fm.tuanradio.androidspike</ApplicationId>
     <ApplicationTitle>TuanRadio Android Spike</ApplicationTitle>
-    <ApplicationVersion>2</ApplicationVersion>
-    <ApplicationDisplayVersion>0.2</ApplicationDisplayVersion>
+    <ApplicationVersion>3</ApplicationVersion>
+    <ApplicationDisplayVersion>0.3</ApplicationDisplayVersion>
     <AndroidPackageFormats>apk</AndroidPackageFormats>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
@@ -17,6 +17,7 @@
   <ItemGroup>
     <PackageReference Include="Avalonia.Android" Version="11.3.9" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.9" />
+    <PackageReference Include="Serilog" Version="4.3.1" />
     <!-- Android 的 Skia 原生库必须支持 16 KB 内存页。该覆盖仅用于独立原型。 -->
     <PackageReference Include="SkiaSharp" Version="3.119.4" />
     <!-- 与媒体会话引入的 AndroidX Core 对齐，避免旧 KTX 和新版 Core 打入相同类。 -->
@@ -24,5 +25,11 @@
     <PackageReference Include="Xamarin.AndroidX.Media3.ExoPlayer" Version="1.11.1" />
     <PackageReference Include="Xamarin.AndroidX.Media3.ExoPlayer.Hls" Version="1.11.1" />
     <PackageReference Include="Xamarin.AndroidX.Media3.Session" Version="1.11.1" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Reuse the synthesis client without pulling in the desktop host or voice catalog. -->
+    <Compile Include="../../AIRadio.Desktop/Services/EdgeTtsService.cs" Link="EdgeTtsService.cs" />
+    <Compile Include="../../AIRadio.Desktop/Services/TtsEmptyAudioException.cs" Link="TtsEmptyAudioException.cs" />
+    <Compile Include="../../AIRadio.Desktop.Music/Models/CustomCharacterModels.cs" Link="CustomCharacterModels.cs" />
   </ItemGroup>
 </Project>

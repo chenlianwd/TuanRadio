@@ -20,6 +20,10 @@ internal sealed class PlaybackObserver : Java.Lang.Object, IPlayerListener
     private CancellationTokenSource? _probe;
     private bool _probedCurrentItem;
     private string? _retryMediaId;
+    private bool _focusSuspended;
+
+    internal bool HasPendingRetry => _retryMediaId is not null;
+    internal event Action? PlaybackFailedWhileSuspended;
 
     internal PlaybackObserver(IExoPlayer player)
     {
@@ -42,14 +46,15 @@ internal sealed class PlaybackObserver : Java.Lang.Object, IPlayerListener
     {
         if (playWhenReady)
         {
-            if (reason == UserRequest)
+            if (reason == UserRequest && !_focusSuspended)
                 ResetRetries();
 
             StartProbe();
         }
         else
         {
-            CancelRetry();
+            if (!_focusSuspended)
+                CancelRetry();
             StopProbe();
             _probedCurrentItem = false;
         }
@@ -91,7 +96,7 @@ internal sealed class PlaybackObserver : Java.Lang.Object, IPlayerListener
 
         Android.Util.Log.Warn(LogTag, $"Media3 播放失败 code={error.ErrorCode}");
         CancelRetry();
-        if (!_player.PlayWhenReady)
+        if (!_player.PlayWhenReady && !_focusSuspended)
             return;
 
         if (IsConnectionError(error) && _player.CurrentMediaItem is { } item &&
@@ -104,7 +109,19 @@ internal sealed class PlaybackObserver : Java.Lang.Object, IPlayerListener
             _retryMediaId = null;
         }
 
-        _player.Pause();
+        if (_focusSuspended)
+            PlaybackFailedWhileSuspended?.Invoke();
+        else
+            _player.Pause();
+    }
+
+    internal void SuspendForAudioFocus() => _focusSuspended = true;
+
+    internal void EndAudioFocusSuspension(bool resumeMusic)
+    {
+        _focusSuspended = false;
+        if (!resumeMusic)
+            CancelRetry();
     }
 
     internal void Stop()
@@ -121,7 +138,7 @@ internal sealed class PlaybackObserver : Java.Lang.Object, IPlayerListener
         var retryMediaId = _retryMediaId;
         _retryMediaId = null;
         using var error = _player.PlayerError;
-        if (retryMediaId is not null && _player.PlayWhenReady && _player.PlaybackState == SpikeMedia.Idle &&
+        if (retryMediaId is not null && (_player.PlayWhenReady || _focusSuspended) && _player.PlaybackState == SpikeMedia.Idle &&
             error is not null && IsConnectionError(error) &&
             retryMediaId == _player.CurrentMediaItem?.MediaId)
         {

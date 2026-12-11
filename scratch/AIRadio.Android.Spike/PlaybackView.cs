@@ -24,15 +24,19 @@ internal sealed class PlaybackView : UserControl
         TextWrapping = TextWrapping.Wrap
     };
     private readonly TextBlock _status = new() { Text = "正在连接播放服务", TextWrapping = TextWrapping.Wrap };
+    private readonly TextBlock _narrationStatus = new() { TextWrapping = TextWrapping.Wrap };
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private readonly List<Button> _controls = [];
     private readonly Button _toggle;
     private IListenableFuture? _connection;
     private MediaController? _controller;
+    private string? _narrationCommandError;
+    private int _narrationCommandVersion;
 
     public PlaybackView()
     {
         var playTone = AddButton("播放内置测试音", () => PlayQueue([SpikeMedia.BundledTone], repeat: false));
+        var playBed = AddButton("播放串场测试伴奏", () => PlayQueue([SpikeMedia.NarrationBed], repeat: false, "串场测试伴奏"));
         var playNetwork = AddButton("播放 HTTPS 连播队列", PlayNetworkQueue);
         var insert = AddButton("下一首插播测试音", InsertTone);
         _toggle = AddButton("播放 / 暂停", TogglePlayback);
@@ -40,6 +44,9 @@ internal sealed class PlaybackView : UserControl
         var next = AddButton("下一首", () => _controller?.SeekToNextMediaItem());
         var speed = AddButton("切换 1× / 1.5×", ToggleSpeed);
         var stop = AddButton("停止", StopPlayback);
+        var sampleVoice = AddButton("播放内置串场", () => SendNarrationCommand(PlaybackService.SampleNarration));
+        var edgeVoice = AddButton("合成 Edge TTS 串场", () => SendNarrationCommand(PlaybackService.EdgeNarration));
+        var cancelVoice = AddButton("取消串场", () => SendNarrationCommand(PlaybackService.CancelNarration));
         _url.TextChanged += (_, _) => _urlError.IsVisible = false;
         _timer.Tick += (_, _) => UpdatePlaybackStatus();
 
@@ -61,7 +68,10 @@ internal sealed class PlaybackView : UserControl
                     insert,
                     new WrapPanel { Children = { previous, _toggle, next } },
                     new WrapPanel { Children = { speed, stop } },
-                    _status
+                    _status,
+                    playBed,
+                    new WrapPanel { Children = { sampleVoice, edgeVoice, cancelVoice } },
+                    _narrationStatus
                 }
             }
         };
@@ -97,6 +107,8 @@ internal sealed class PlaybackView : UserControl
         var connection = _connection;
         _connection = null;
         _controller = null;
+        _narrationCommandError = null;
+        _narrationStatus.Text = null;
         SetControlsEnabled(false);
 
         if (connection is not null)
@@ -156,7 +168,7 @@ internal sealed class PlaybackView : UserControl
             PlayQueue(queue.Select(uri => uri.AbsoluteUri).ToArray(), repeat: true);
     }
 
-    private void PlayQueue(string[] locations, bool repeat)
+    private void PlayQueue(string[] locations, bool repeat, string? title = null)
     {
         if (_controller is not { IsConnected: true } controller)
             return;
@@ -166,7 +178,7 @@ internal sealed class PlaybackView : UserControl
         try
         {
             for (var index = 0; index < locations.Length; index++)
-                items.Add(BuildMediaItem(locations[index], repeat ? null : "内置测试音"));
+                items.Add(BuildMediaItem(locations[index], repeat ? null : title ?? "内置测试音"));
 
             controller.SetMediaItems(items);
             controller.RepeatMode = repeat ? SpikeMedia.RepeatAll : SpikeMedia.RepeatOff;
@@ -239,6 +251,43 @@ internal sealed class PlaybackView : UserControl
         controller.ClearMediaItems();
     }
 
+    private void SendNarrationCommand(string action)
+    {
+        if (_controller is not { IsConnected: true } controller)
+            return;
+
+        using var command = new SessionCommand(action, Android.OS.Bundle.Empty);
+        _narrationCommandError = null;
+        var version = ++_narrationCommandVersion;
+        var future = controller.SendCustomCommand(command, Android.OS.Bundle.Empty);
+        if (future is null)
+        {
+            _narrationCommandError = "串场请求失败";
+            return;
+        }
+
+        future.AddListener(new Java.Lang.Runnable(() =>
+        {
+            if (version != _narrationCommandVersion || !ReferenceEquals(controller, _controller))
+                return;
+
+            try
+            {
+                using var response = future.Get()?.JavaCast<SessionResult>();
+                _narrationCommandError = response?.ResultCode switch
+                {
+                    SessionResult.ResultSuccess => null,
+                    SessionResult.ResultErrorInvalidState => "请先播放测试伴奏或 HTTPS 音乐",
+                    _ => "串场请求失败"
+                };
+            }
+            catch (Java.Lang.Throwable)
+            {
+                _narrationCommandError = "串场请求失败";
+            }
+        }), ContextCompat.GetMainExecutor(Android.App.Application.Context));
+    }
+
     private void UpdatePlaybackStatus()
     {
         if (_controller is not { IsConnected: true } controller)
@@ -253,6 +302,7 @@ internal sealed class PlaybackView : UserControl
         using var error = controller.PlayerError;
         var state = error is not null ? $"播放失败（{error.ErrorCode}）" : playbackState switch
         {
+            _ when controller.PlaybackSuppressionReason == SpikeMedia.TransientFocusLoss => "等待音频焦点恢复",
             SpikeMedia.Buffering => "正在缓冲",
             SpikeMedia.Ended => "播放完成",
             SpikeMedia.Ready when controller.IsPlaying => $"播放中 · {TimeSpan.FromMilliseconds(controller.CurrentPosition):m\\:ss}",
@@ -266,5 +316,18 @@ internal sealed class PlaybackView : UserControl
 
         _status.Text = controller.MediaItemCount == 0 ? state :
             $"{controller.CurrentMediaItemIndex + 1}/{controller.MediaItemCount} · {title}\n{state}";
+        using var extras = controller.SessionExtras;
+        var narration = (NarrationState)(extras?.GetInt(PlaybackService.NarrationStateKey) ?? 0);
+        _narrationStatus.Text = _narrationCommandError ?? narration switch
+        {
+            NarrationState.Synthesizing => "正在合成 Edge TTS 串场",
+            NarrationState.Preparing => "正在准备串场",
+            NarrationState.Playing => "正在播放串场",
+            NarrationState.Completed => "串场已播完",
+            NarrationState.Cancelled => "串场已取消",
+            NarrationState.SynthesisFailed => "Edge TTS 合成失败",
+            NarrationState.PlaybackFailed => "串场播放失败",
+            _ => null
+        };
     }
 }

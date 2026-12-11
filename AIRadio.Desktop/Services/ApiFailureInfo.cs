@@ -277,11 +277,3 @@ public sealed class LlmApiException : Exception
         Failure = failure;
     }
 }
-
-/// <summary>语音合成请求被接受却没有产出任何声音；单列类型是为了让失败提示指向语音本身，而不是落入"AI 服务异常"兜底。</summary>
-public sealed class TtsEmptyAudioException : InvalidOperationException
-{
-    public TtsEmptyAudioException(string message) : base(message)
-    {
-    }
-}

@@ -4,11 +4,9 @@ using System.Collections.Generic;
 using System.IO;
 using System.Globalization;
 using System.Linq;
-using System.Net.Http;
 using System.Net.WebSockets;
 using System.Numerics;
 using System.Text;
-using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using AIRadio.Desktop.Models;
@@ -20,7 +18,7 @@ namespace AIRadio.Desktop.Services;
 /// Edge TTS 语音合成服务，使用微软免费 TTS 服务。
 /// 通过 WebSocket 连接 speech.platform.bing.com 获取语音。
 /// </summary>
-public class EdgeTtsService : ITtsService, IDisposable
+public partial class EdgeTtsService : IDisposable
 {
     private const string TrustedClientToken = "6A5AA1D4EAFF4E9FB37E23D68491D6F4";
     private const string ChromiumFullVersion = "143.0.3650.75";
@@ -28,7 +26,6 @@ public class EdgeTtsService : ITtsService, IDisposable
     /// <summary>单次 SynthesizeAsync（首试+重试）的总时限，略高于单次 60s 内部超时。</summary>
     private static readonly TimeSpan TotalSynthesisTimeout = TimeSpan.FromSeconds(75);
     private const string WssUrl = "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1";
-    private const string VoiceListUrl = $"https://speech.platform.bing.com/consumer/speech/synthesize/readaloud/voices/list?trustedclienttoken={TrustedClientToken}";
     private const string EdgeUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +
         "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0";
 
@@ -57,9 +54,6 @@ public class EdgeTtsService : ITtsService, IDisposable
         ["female-chengshu"] = (-3, -5)
     };
 
-    private readonly HttpClient _httpClient;
-    private IReadOnlyList<VoiceOption>? _voiceCache;
-    private readonly SemaphoreSlim _voiceCacheLock = new(1, 1);
     private readonly CancellationTokenSource _lifetimeCts = new();
     private int _disposed;
     public bool IsSleepMode { get; set; }
@@ -67,11 +61,6 @@ public class EdgeTtsService : ITtsService, IDisposable
     // Persistent WebSocket connection for TTS synthesis
     private ClientWebSocket? _ws;
     private readonly SemaphoreSlim _wsLock = new(1, 1);
-
-    public EdgeTtsService(HttpClient httpClient)
-    {
-        _httpClient = httpClient;
-    }
 
     public Task<byte[]> SynthesizeAsync(string text, string voiceId, string emotion = "neutral")
         => SynthesizeAsync(text, voiceId, emotion, CancellationToken.None);
@@ -82,21 +71,6 @@ public class EdgeTtsService : ITtsService, IDisposable
         string emotion,
         CancellationToken cancellationToken)
         => SynthesizeCoreAsync(text, voiceId, emotion, 0, 0, IsSleepMode, cancellationToken);
-
-    public Task<byte[]> SynthesizeAsync(TtsSynthesisRequest request, CancellationToken cancellationToken = default)
-    {
-        if (request == null)
-            return Task.FromResult(Array.Empty<byte>());
-
-        return SynthesizeCoreAsync(
-            request.Text,
-            request.VoiceId,
-            request.Emotion,
-            CharacterTtsConfig.ClampEdgePitch(request.EdgePitchHz),
-            CharacterTtsConfig.ClampEdgeRate(request.EdgeRatePct),
-            request.IsSleepMode,
-            cancellationToken);
-    }
 
     private async Task<byte[]> SynthesizeCoreAsync(
         string text,
@@ -151,59 +125,6 @@ public class EdgeTtsService : ITtsService, IDisposable
                 Log.Warning(ex, "Edge TTS synthesis failed for voice {Voice}", voice);
                 throw;
             }
-        }
-    }
-
-    public async Task<IReadOnlyList<VoiceOption>> GetVoicesAsync()
-    {
-        if (Volatile.Read(ref _disposed) != 0)
-            return Array.Empty<VoiceOption>();
-
-        if (_voiceCache != null)
-            return _voiceCache;
-
-        var lockHeld = false;
-        try
-        {
-            await _voiceCacheLock.WaitAsync(_lifetimeCts.Token);
-            lockHeld = true;
-            if (_voiceCache != null)
-                return _voiceCache;
-
-            var response = await _httpClient.GetStringAsync(VoiceListUrl, _lifetimeCts.Token);
-            var voices = JsonSerializer.Deserialize<List<EdgeVoice>>(response) ?? new();
-
-            _voiceCache = voices
-                .Where(v => v.Locale?.StartsWith("zh-") == true ||
-                            v.Locale == "en-US" || v.Locale == "en-GB")
-                .Select(v => new VoiceOption
-                {
-                    Id = v.ShortName ?? "",
-                    DisplayName = v.FriendlyName ?? v.ShortName ?? ""
-                })
-                .OrderBy(v => v.DisplayName)
-                .ToList();
-
-            return _voiceCache;
-        }
-        catch (OperationCanceledException) when (Volatile.Read(ref _disposed) != 0)
-        {
-            return Array.Empty<VoiceOption>();
-        }
-        catch (Exception ex)
-        {
-            Log.Warning(ex, "Failed to fetch Edge TTS voice list");
-            return new List<VoiceOption>
-            {
-                new() { Id = "zh-CN-XiaoxiaoNeural", DisplayName = AppLanguage.T("晓晓（女声）", "Xiaoxiao (female)") },
-                new() { Id = "zh-CN-YunxiNeural", DisplayName = AppLanguage.T("云希（男声）", "Yunxi (male)") },
-                new() { Id = "zh-CN-YunjianNeural", DisplayName = AppLanguage.T("云健（男声）", "Yunjian (male)") }
-            };
-        }
-        finally
-        {
-            if (lockHeld)
-                _voiceCacheLock.Release();
         }
     }
 
@@ -750,12 +671,5 @@ public class EdgeTtsService : ITtsService, IDisposable
         try { _ws?.Abort(); } catch { }
         try { _ws?.Dispose(); } catch { }
         _ws = null;
-    }
-
-    private class EdgeVoice
-    {
-        public string? ShortName { get; set; }
-        public string? FriendlyName { get; set; }
-        public string? Locale { get; set; }
     }
 }
