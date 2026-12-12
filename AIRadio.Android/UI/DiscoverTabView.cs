@@ -121,7 +121,7 @@ public sealed class DiscoverTabView : UserControl
         _queueSummary = new TextBlock { FontSize = 12, Text = "当前队列为空。" };
         var clearQueueBtn = MakeCompactButton("清空队列", () =>
         {
-            _host?.Audio.ClearPlaybackContext();
+            _host?.ClearPlaybackQueue();
             RefreshQueue();
         });
         var queueHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Children = { _queueSummary, clearQueueBtn } };
@@ -495,17 +495,26 @@ public sealed class DiscoverTabView : UserControl
 
         _queueList.Children.Clear();
         var list = host.Audio.PlaybackQueue;
+        var current = host.Audio.CurrentTrack;
+        var currentIndex = host.Audio.PlaybackQueueIndex;
         _queueSummary.Text = list.Count == 0 ? "当前播放队列为空。" : $"播放队列共 {list.Count} 首（点击切换）";
         for (var i = 0; i < list.Count; i++)
         {
             var idx = i;
             var track = list[i];
-            var isCurrent = ReferenceEquals(host.Audio.CurrentTrack, track);
+            var isCurrent = currentIndex == idx && (ReferenceEquals(current, track) ||
+                (current?.SourceId is { } currentId && currentId == track.SourceId));
             var card = MakeRowCard(
                 (isCurrent ? "♪ " : $"{idx + 1}. ") + track.Title,
                 track.DisplayArtist,
-                isCurrent ? "在播" : "播放",
-                () => { host.Audio.StartPlaybackContext(list, idx, host.Audio.IsShuffled); return Task.CompletedTask; });
+                isCurrent && host.Audio.IsPlaying ? "在播" : isCurrent && host.CanResumePlaybackSession ? "续播" : "播放",
+                async () =>
+                {
+                    if (isCurrent && host.CanResumePlaybackSession)
+                        await host.PlayAsync();
+                    else
+                        host.Audio.StartPlaybackContext(list, idx);
+                });
             _queueList.Children.Add(card);
         }
     }

@@ -123,10 +123,10 @@ public sealed class RadioShellView : UserControl
             Padding = new Thickness(10, 5),
             FontSize = 12
         };
-        _miniPlayPauseBtn.Click += (_, _) =>
+        _miniPlayPauseBtn.Click += async (_, _) =>
         {
             if (_host is not { } h) return;
-            if (h.Audio.IsPlaying) h.Audio.Pause(); else h.Audio.Play();
+            if (h.Audio.IsPlaying) h.Pause(); else await h.PlayAsync();
         };
 
         _miniNextBtn = new Button
@@ -136,7 +136,7 @@ public sealed class RadioShellView : UserControl
             Padding = new Thickness(10, 5),
             FontSize = 12
         };
-        _miniNextBtn.Click += (_, _) => _host?.Audio.Next();
+        _miniNextBtn.Click += (_, _) => _host?.Next();
 
         var miniGrid = new Grid
         {

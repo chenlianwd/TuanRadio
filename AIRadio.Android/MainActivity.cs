@@ -53,9 +53,11 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
 
     protected override void OnStop()
     {
+        var host = AndroidRadioHost.GetOrCreate(this);
+        host.CheckpointPlaybackSession();
         (Avalonia.Application.Current as App)?.SetForegroundActive(false);
         (Avalonia.Application.Current as App)?.DetachHost();
-        AndroidRadioHost.GetOrCreate(this).PlatformBridge.DetachActivity(this);
+        host.PlatformBridge.DetachActivity(this);
         ReleaseController();
         base.OnStop();
     }

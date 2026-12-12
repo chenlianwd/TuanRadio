@@ -100,6 +100,7 @@ public sealed class TuanRadioMediaService : MediaSessionService
         {
             _detached = true;
             _host.StateUpdated -= OnHostStateUpdated;
+            _host.CheckpointPlaybackSession();
         }
 
         private void OnHostStateUpdated()
@@ -143,15 +144,15 @@ public sealed class TuanRadioMediaService : MediaSessionService
         protected override IListenableFuture? HandleSetPlayWhenReady(bool playWhenReady)
         {
             if (playWhenReady)
-                _host.Audio.Play();
+                _ = _host.PlayAsync();
             else
-                _host.Audio.Pause();
+                _host.Pause();
             return CompletedFuture.Create();
         }
 
         protected override IListenableFuture? HandleStop()
         {
-            _host.Audio.Stop();
+            _host.Stop();
             _host.Audio.StopTts();
             return CompletedFuture.Create();
         }
@@ -166,18 +167,18 @@ public sealed class TuanRadioMediaService : MediaSessionService
         {
             if (seekCommand is CommandSeekToNext or CommandSeekToNextMediaItem)
             {
-                _host.Audio.Next();
+                _host.Next();
                 return CompletedFuture.Create();
             }
 
             if (seekCommand is CommandSeekToPrevious or CommandSeekToPreviousMediaItem)
             {
-                _host.Audio.Previous();
+                _host.Previous();
                 return CompletedFuture.Create();
             }
 
             if (positionMs >= 0)
-                _host.Audio.Seek(TimeSpan.FromMilliseconds(positionMs));
+                _host.SeekPlayback(TimeSpan.FromMilliseconds(positionMs));
             return CompletedFuture.Create();
         }
     }

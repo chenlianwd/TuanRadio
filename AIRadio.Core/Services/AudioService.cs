@@ -30,7 +30,7 @@ public sealed record TrackMediaInfo(
     int? SampleRateHz = null,
     int? Channels = null);
 
-public class AudioService : IAudioService, IDisposable
+public partial class AudioService : IAudioService, IDisposable
 {
     private static Func<IRadioSoundFxService?, (IPlaybackEngine Engine, ITtsOutput TtsOutput, IRadioSoundFxService SoundFx, ISpectrumSource Spectrum)>? _defaultPlatformBackendFactory;
 
@@ -265,6 +265,10 @@ public class AudioService : IAudioService, IDisposable
     public IObservable<TimeSpan> PositionChanged => _positionChangedSubject.AsObservable();
     public IObservable<Track?> TrackEnded => _trackEndedSubject.AsObservable();
     internal event Action<Track, int>? RadioTrackEnded;
+    /// <summary>
+    /// 播放队列的内容被改动（加入或清空，含播完耗尽后的清空）。在持锁的同步段内发出，订阅方只做非阻塞通知。
+    /// </summary>
+    internal event Action? PlaybackQueueChanged;
     public IObservable<Track?> NaturalTrackCompleted => _naturalTrackCompletedSubject.AsObservable();
     public IObservable<PlaybackRecoveryNotice> PlaybackRecoveryNotices => _playbackRecoverySubject.AsObservable();
     public IObservable<TrackMediaInfo> TrackMediaInfo => _trackMediaInfoSubject.AsObservable();
@@ -630,6 +634,8 @@ public class AudioService : IAudioService, IDisposable
         if (IsDisposed || IsStaleGeneration(generation))
             return;
 
+        if (Volatile.Read(ref _sessionStart) is { } saved && ReferenceEquals(CurrentTrack, saved.Track))
+            Interlocked.CompareExchange(ref _sessionStart, null, saved);
         SetState(PlaybackState.Playing);
         MarkRecoveryPlaybackStarted();
         var requestId = Volatile.Read(ref _playRequestId);
@@ -1050,6 +1056,8 @@ public class AudioService : IAudioService, IDisposable
         if (!IsDisposed)
         {
             InvalidateTrackSelection();
+            if (HasRestoredPlayback)
+                CancelPendingPlayback();
             TryPlayerOperation(() => _engine.Pause());
         }
     }
@@ -1374,6 +1382,8 @@ public class AudioService : IAudioService, IDisposable
 
                         // Stopped/Ended 态下 Seek 的状态门禁不放行：退化为重播当前曲目，
                         // 保证“上一首 >3s 回开头”在这两个状态（自然播完/停止后）仍然生效。
+                        // 显式重播从头开始：恢复到待机时记下的断点只留给「续播」
+                        Volatile.Write(ref _sessionStart, null);
                         if (TryMovePlaybackContext(0))
                             return;
 
@@ -1523,6 +1533,7 @@ public class AudioService : IAudioService, IDisposable
                 _playbackQueue.AddRange(items.Select(track => new PlaybackQueueEntry(track)));
                 _playbackQueueIndex = startIndex;
                 _playbackContextName = contextName ?? string.Empty;
+                PlaybackQueueChanged?.Invoke();
             }
             Log.Information(
                 "Playback context started: {Name} ({Count} tracks from index {StartIndex}, shuffle={Shuffle})",
@@ -1560,6 +1571,7 @@ public class AudioService : IAudioService, IDisposable
                 var insertAt = Math.Clamp(_playbackQueueIndex + 1, 0, _playbackQueue.Count);
                 _playbackQueue.Insert(insertAt, new PlaybackQueueEntry(track));
                 _playNextPendingCount++;
+                PlaybackQueueChanged?.Invoke();
             }
         }
     }
@@ -1582,6 +1594,7 @@ public class AudioService : IAudioService, IDisposable
                     }
                 }
                 _playbackQueue.Add(new PlaybackQueueEntry(track));
+                PlaybackQueueChanged?.Invoke();
             }
         }
     }
@@ -1611,6 +1624,7 @@ public class AudioService : IAudioService, IDisposable
         _contextShufflePlayed.Clear();
         _contextPlaybackHistory.Clear();
         _playNextPendingCount = 0;
+        PlaybackQueueChanged?.Invoke();
     }
 
     private bool TryReplayCurrentTrackForSingleLoop(Track? completedTrack)
@@ -1996,7 +2010,13 @@ public class AudioService : IAudioService, IDisposable
 
         var requestId = Interlocked.Increment(ref _playRequestId);
         Interlocked.Exchange(ref _recoveryScheduled, 0);
-        Interlocked.Exchange(ref _lastPositionMs, 0);
+        var saved = Volatile.Read(ref _sessionStart);
+        if (saved is not null && !ReferenceEquals(saved.Track, track))
+        {
+            Interlocked.CompareExchange(ref _sessionStart, null, saved);
+            saved = null;
+        }
+        Interlocked.Exchange(ref _lastPositionMs, saved?.PositionMs ?? 0);
         _trackStartedAtMs = Environment.TickCount64;
         if (!isRetry)
         {
@@ -2057,8 +2077,8 @@ public class AudioService : IAudioService, IDisposable
                 return;
             }
 
-            long? resumePositionMs = null;
-            if (TryBuildPodcastStartTimeOption(track, out var parsedResumeMs, out _))
+            long? resumePositionMs = track.IsLiveStream ? null : saved?.PositionMs;
+            if (saved is null && TryBuildPodcastStartTimeOption(track, out var parsedResumeMs, out _))
             {
                 resumePositionMs = parsedResumeMs;
                 Interlocked.Exchange(ref _lastPositionMs, parsedResumeMs);
@@ -2608,6 +2628,21 @@ public class AudioService : IAudioService, IDisposable
             if (IsDisposed || requestId != Volatile.Read(ref _playRequestId))
                 return;
 
+            if (HasRestoredPlayback)
+            {
+                lock (_playbackIntentGate)
+                {
+                    if (requestId != Volatile.Read(ref _playRequestId))
+                        return;
+                    if (Volatile.Read(ref _sessionStart) is { } saved && ReferenceEquals(CurrentTrack, saved.Track))
+                    {
+                        Stop();
+                        RestoredPlaybackUnavailable?.Invoke(saved.Track);
+                        return;
+                    }
+                }
+            }
+
             var notice = _automaticSkipGuard.Record(CurrentTrack?.Title ?? "unknown", reason);
             _playbackRecoverySubject.OnNext(notice);
             if (notice.IsBlocked)
@@ -2972,28 +3007,29 @@ public class AudioService : IAudioService, IDisposable
                 return;
 
             long pos;
+            bool positionChanged;
             lock (_playerOperationGate)
             {
-                if (IsDisposed)
+                if (IsDisposed || _currentState != PlaybackState.Playing)
                     return;
 
-                pos = CurrentTrack?.IsLiveStream == true
+                var track = CurrentTrack;
+                pos = track?.IsLiveStream == true
                     ? Math.Max(0, Environment.TickCount64 - _trackStartedAtMs)
                     : Math.Max(0, _engine.GetPositionMs());
-            }
-
-            if (pos != Interlocked.Read(ref _lastPositionMs))
-            {
-                Interlocked.Exchange(ref _lastPositionMs, pos);
-                if (CurrentTrack is { IsPodcastEpisode: true } podTrack)
+                positionChanged = pos != Interlocked.Read(ref _lastPositionMs);
+                if (positionChanged)
                 {
-                    lock (podTrack.ProviderMetadata)
+                    Interlocked.Exchange(ref _lastPositionMs, pos);
+                    if (track is { IsPodcastEpisode: true } podTrack)
                     {
-                        podTrack.ProviderMetadata["resume_ms"] = pos.ToString(CultureInfo.InvariantCulture);
+                        lock (podTrack.ProviderMetadata)
+                            podTrack.ProviderMetadata["resume_ms"] = pos.ToString(CultureInfo.InvariantCulture);
                     }
                 }
-                _positionChangedSubject.OnNext(TimeSpan.FromMilliseconds(pos));
             }
+            if (positionChanged)
+                _positionChangedSubject.OnNext(TimeSpan.FromMilliseconds(pos));
 
             if (pos >= RecoverySuccessStability.TotalMilliseconds ||
                 Environment.TickCount64 - _trackStartedAtMs >= RecoverySuccessStability.TotalMilliseconds)

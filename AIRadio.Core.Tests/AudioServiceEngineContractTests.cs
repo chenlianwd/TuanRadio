@@ -2,7 +2,9 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reactive.Linq;
 using System.Threading;
+using System.Threading.Channels;
 using System.Threading.Tasks;
 using AIRadio.Desktop.Models;
 using AIRadio.Desktop.Services;
@@ -131,6 +133,336 @@ public class AudioServiceEngineContractTests
             FilePath = $"C:\\music\\{title}.mp3",
             Duration = TimeSpan.FromSeconds(durationSec)
         };
+
+    private static Track MakeSessionTrack(string id, string? source = null)
+        => new()
+        {
+            Id = id,
+            SourceId = id,
+            Title = id,
+            Duration = TimeSpan.FromMinutes(3),
+            FilePath = source ?? "https://example.org/temporary-stream"
+        };
+
+    [Fact]
+    public void PlaybackSession_RestoresExactQueueAndSeeksOnlyAfterExplicitPlay()
+    {
+        var originalEngine = new FakePlaybackEngine();
+        using var original = new AudioService(originalEngine, new FakeTtsOutput());
+        var first = MakeSessionTrack("netease:1");
+        var current = MakeSessionTrack("netease:1");
+        var next = MakeSessionTrack("local:3", "content://documents.example/document/song");
+        original.StartPlaybackContext([first, current, next], startIndex: 1, contextName: "Test queue");
+        originalEngine.EmitPlaying(Assert.Single(originalEngine.OpenedRequests).Generation);
+        original.Seek(TimeSpan.FromSeconds(41.5));
+        var saved = original.CapturePlaybackSession();
+
+        var engine = new FakePlaybackEngine();
+        using var audio = new AudioService(engine, new FakeTtsOutput());
+        var resolveCalls = 0;
+        const string fresh = "https://example.org/fresh-stream";
+        audio.SetTrackUrlResolver((track, _) =>
+        {
+            resolveCalls++;
+            return Task.FromResult<TrackUrlResolution?>(new TrackUrlResolution(fresh, track.SourceId));
+        });
+
+        Assert.True(audio.TryRestorePlaybackSession(saved));
+        Assert.False(audio.IsPlaying);
+        Assert.True(audio.HasRestoredPlayback);
+        Assert.Empty(engine.OpenedRequests);
+        Assert.Equal(0, resolveCalls);
+        Assert.Equal(TimeSpan.FromSeconds(41.5), audio.CurrentPosition);
+        Assert.Equal(1, audio.PlaybackQueueIndex);
+        Assert.Equal("Test queue", audio.PlaybackContextName);
+        Assert.Equal(new[] { "netease:1", "netease:1", "local:3" }, audio.PlaybackQueue.Select(track => track.SourceId));
+        Assert.Same(audio.PlaybackQueue[1], audio.CurrentTrack);
+        Assert.NotSame(audio.PlaybackQueue[0], audio.CurrentTrack);
+
+        audio.Play();
+        var request = Assert.Single(engine.OpenedRequests);
+        Assert.Equal(fresh, request.Source);
+        Assert.Equal(41_500, request.ResumePositionMs);
+        Assert.Equal(1, resolveCalls);
+        engine.EmitPlaying(request.Generation);
+        Assert.False(audio.HasRestoredPlayback);
+
+        audio.Stop();
+        audio.Play();
+        Assert.Null(engine.OpenedRequests.Last().ResumePositionMs);
+    }
+
+    [Fact]
+    public void PlaybackSession_WithOnlyQueuedTracks_WaitsForPlayThenStartsFirst()
+    {
+        using var original = new AudioService(new FakePlaybackEngine(), new FakeTtsOutput());
+        original.AddToQueue(MakeSessionTrack("netease:1"));
+        original.AddToQueue(MakeSessionTrack("netease:2"));
+        var saved = original.CapturePlaybackSession();
+
+        var engine = new FakePlaybackEngine();
+        using var audio = new AudioService(engine, new FakeTtsOutput());
+        audio.SetTrackUrlResolver((track, _) => Task.FromResult<TrackUrlResolution?>(
+            new TrackUrlResolution("https://example.org/fresh-stream", track.SourceId)));
+        Assert.True(audio.TryRestorePlaybackSession(saved));
+        Assert.Null(audio.CurrentTrack);
+        Assert.Equal(-1, audio.PlaybackQueueIndex);
+        Assert.Empty(engine.OpenedRequests);
+
+        audio.Play();
+
+        Assert.Equal(0, audio.PlaybackQueueIndex);
+        Assert.Equal("netease:1", Assert.Single(engine.OpenedRequests).TrackId);
+        Assert.Equal(2, audio.PlaybackQueue.Count);
+    }
+
+    [Fact]
+    public async Task PlaybackSession_WhenCurrentSourceIsMissing_KeepsPositionAndQueueForRetry()
+    {
+        using var original = new AudioService(new FakePlaybackEngine(), new FakeTtsOutput());
+        original.StartPlaybackContext([MakeSessionTrack("local:missing"), MakeSessionTrack("netease:2")]);
+        var saved = original.CapturePlaybackSession() with { PositionMs = 23_000 };
+
+        var engine = new FakePlaybackEngine();
+        using var audio = new AudioService(engine, new FakeTtsOutput());
+        audio.SetTrackUrlResolver((_, _) => Task.FromResult<TrackUrlResolution?>(null));
+        var unavailable = new TaskCompletionSource<Track>(TaskCreationOptions.RunContinuationsAsynchronously);
+        audio.RestoredPlaybackUnavailable += track => unavailable.TrySetResult(track);
+        Assert.True(audio.TryRestorePlaybackSession(saved));
+
+        audio.Play();
+        var failed = await unavailable.Task.WaitAsync(TimeSpan.FromSeconds(3));
+
+        Assert.Equal("local:missing", failed.SourceId);
+        Assert.Same(failed, audio.CurrentTrack);
+        Assert.Equal(TimeSpan.FromSeconds(23), audio.CurrentPosition);
+        Assert.Equal(2, audio.PlaybackQueue.Count);
+        Assert.True(audio.HasRestoredPlayback);
+        Assert.False(audio.IsPlaying);
+        Assert.Empty(engine.OpenedRequests);
+    }
+
+    [Fact]
+    public void PlaybackSession_LiveStationReconnectsWithoutSeeking()
+    {
+        using var original = new AudioService(new FakePlaybackEngine(), new FakeTtsOutput());
+        original.PlayTrack(MakeSessionTrack("radio-browser:station"));
+        var saved = original.CapturePlaybackSession() with { PositionMs = 60_000 };
+
+        var engine = new FakePlaybackEngine();
+        using var audio = new AudioService(engine, new FakeTtsOutput());
+        audio.SetTrackUrlResolver((track, _) => Task.FromResult<TrackUrlResolution?>(
+            new TrackUrlResolution("https://example.org/live", track.SourceId)));
+        Assert.True(audio.TryRestorePlaybackSession(saved));
+        Assert.Equal(TimeSpan.Zero, audio.CurrentPosition);
+        Assert.Empty(engine.OpenedRequests);
+
+        audio.Play();
+        var request = Assert.Single(engine.OpenedRequests);
+        Assert.True(request.IsLiveStream);
+        Assert.Null(request.ResumePositionMs);
+    }
+
+    private static AudioService RestoreSession(PlaybackSessionSnapshot saved, FakePlaybackEngine engine)
+    {
+        var audio = new AudioService(engine, new FakeTtsOutput());
+        audio.SetTrackUrlResolver((track, _) => Task.FromResult<TrackUrlResolution?>(
+            new TrackUrlResolution("https://example.org/fresh-stream", track.SourceId)));
+        Assert.True(audio.TryRestorePlaybackSession(saved));
+        return audio;
+    }
+
+    private static async Task<bool> WaitUntilAsync(Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(3);
+        while (!condition() && DateTime.UtcNow < deadline)
+            await Task.Delay(20);
+        return condition();
+    }
+
+    [Fact]
+    public void PlaybackSession_PreviousReplaysFromStartWhilePlayResumesSavedPosition()
+    {
+        using var original = new AudioService(new FakePlaybackEngine(), new FakeTtsOutput());
+        var first = MakeSessionTrack("netease:1");
+        var current = MakeSessionTrack("netease:2");
+        original.StartPlaybackContext([first, current], startIndex: 1, contextName: "Test queue");
+        var saved = original.CapturePlaybackSession() with { PositionMs = 41_500 };
+
+        // 「续播」：从保存的位置开始
+        var resumeEngine = new FakePlaybackEngine();
+        using (var resumed = RestoreSession(saved, resumeEngine))
+        {
+            resumed.Play();
+            Assert.Equal(41_500, Assert.Single(resumeEngine.OpenedRequests).ResumePositionMs);
+        }
+
+        // 同一份快照按「上一首」：已播超过 3 秒，显式重播当前曲目要从头开始
+        var replayEngine = new FakePlaybackEngine();
+        using var replayed = RestoreSession(saved, replayEngine);
+        replayed.Previous();
+        var request = Assert.Single(replayEngine.OpenedRequests);
+        Assert.Null(request.ResumePositionMs);
+        Assert.Equal("netease:2", request.TrackId);
+        Assert.Equal(1, replayed.PlaybackQueueIndex);
+    }
+
+    [Fact]
+    public async Task PlaybackSession_ExhaustedQueueIsClearedInTheSavedSnapshot()
+    {
+        var folder = Directory.CreateTempSubdirectory("tuanradio-playback-");
+        var engine = new FakePlaybackEngine();
+        using var audio = new AudioService(engine, new FakeTtsOutput());
+        try
+        {
+            var store = new PlaybackSessionStore(Path.Combine(folder.FullName, "playback-session.json"));
+            audio.SetRepeatMode("none");
+            // 与 Android 宿主一致：状态变化和队列变更都只通知，由保存任务串行落盘
+            var changes = Channel.CreateBounded<bool>(new BoundedChannelOptions(1)
+            {
+                SingleReader = true,
+                FullMode = BoundedChannelFullMode.DropWrite
+            });
+            void RequestSave() => changes.Writer.TryWrite(true);
+            audio.PlaybackQueueChanged += RequestSave;
+            using var stateSubscription = audio.StateChanged.Subscribe(_ => RequestSave());
+            async Task SavePendingAsync()
+            {
+                while (changes.Reader.TryRead(out _))
+                    await store.SaveAsync(audio.CapturePlaybackSession());
+            }
+
+            var first = MakeSessionTrack("netease:1");
+            var second = MakeSessionTrack("netease:2");
+            // 短曲目不会被判成早停，完播走自然结束
+            first.Duration = TimeSpan.FromSeconds(30);
+            second.Duration = TimeSpan.FromSeconds(30);
+            audio.StartPlaybackContext([first, second], contextName: "Test queue");
+
+            engine.EmitPlaying(engine.OpenedRequests.Last().Generation);
+            engine.EmitEndReached(engine.OpenedRequests.Last().Generation);
+            Assert.True(await WaitUntilAsync(() => audio.CurrentTrack == second));
+
+            engine.EmitPlaying(engine.OpenedRequests.Last().Generation);
+            engine.EmitEndReached(engine.OpenedRequests.Last().Generation);
+
+            // 保存任务在清空前消费 Ended：此刻写下的快照仍有两首
+            await SavePendingAsync();
+            Assert.Equal(2, (await store.LoadAsync())!.Queue.Length);
+
+            // 队列耗尽清空后补发通知，随后的保存写下空队列
+            Assert.True(await WaitUntilAsync(() => changes.Reader.TryPeek(out _)));
+            await SavePendingAsync();
+            Assert.Empty((await store.LoadAsync())!.Queue);
+
+            // 杀进程重开：不会恢复已播完的队列
+            using var reopened = new AudioService(new FakePlaybackEngine(), new FakeTtsOutput());
+            reopened.TryRestorePlaybackSession((await store.LoadAsync())!);
+            Assert.Empty(reopened.PlaybackQueue);
+        }
+        finally
+        {
+            folder.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task PlaybackSession_TransportCommandBeforeSnapshotLoads_WaitsForRestore()
+    {
+        using var original = new AudioService(new FakePlaybackEngine(), new FakeTtsOutput());
+        var first = MakeSessionTrack("netease:1");
+        var current = MakeSessionTrack("netease:2");
+        original.StartPlaybackContext([first, current], startIndex: 1, contextName: "Test queue");
+        var saved = original.CapturePlaybackSession() with { PositionMs = 41_500 };
+
+        var engine = new FakePlaybackEngine();
+        using var audio = new AudioService(engine, new FakeTtsOutput());
+        audio.SetTrackUrlResolver((track, _) => Task.FromResult<TrackUrlResolution?>(
+            new TrackUrlResolution("https://example.org/fresh-stream", track.SourceId)));
+        var load = new TaskCompletionSource<PlaybackSessionSnapshot?>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var gate = new PlaybackSessionGate();
+
+        // 快照加载完成前就按了「上一首」：先排队，不碰核心
+        var previousCalls = 0;
+        gate.Run(() =>
+        {
+            previousCalls++;
+            audio.Previous();
+        });
+        Assert.Equal(0, previousCalls);
+        Assert.Equal(0, audio.TrackSelectionVersion);
+
+        // 加载完成：先恢复到待机，再放行排队的播控
+        load.SetResult(saved);
+        Assert.True(audio.TryRestorePlaybackSession((await load.Task)!));
+        gate.Open();
+
+        Assert.Equal(1, previousCalls);
+        // 「上一首」作用在恢复出的会话上，完整快照没有被空会话覆盖
+        Assert.Equal(new[] { "netease:1", "netease:2" }, audio.PlaybackQueue.Select(track => track.SourceId));
+        Assert.Equal(1, audio.CapturePlaybackSession().QueueIndex);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PlaybackSession_StopOrSelectionBeforeSnapshotLoads_IsNotOverriddenByRestore(bool stopFirst)
+    {
+        using var original = new AudioService(new FakePlaybackEngine(), new FakeTtsOutput());
+        original.StartPlaybackContext(
+            [MakeSessionTrack("netease:1"), MakeSessionTrack("netease:2")], startIndex: 1, contextName: "Test queue");
+        var saved = original.CapturePlaybackSession();
+
+        var engine = new FakePlaybackEngine();
+        using var audio = new AudioService(engine, new FakeTtsOutput());
+
+        // 快照加载期间用户已经停止或自己选了歌：以用户的操作为准
+        if (stopFirst)
+            audio.Stop();
+        else
+            audio.PlayTrack(MakeLocalTrack("Picked"));
+
+        Assert.False(audio.TryRestorePlaybackSession(saved));
+        Assert.Empty(audio.PlaybackQueue);
+        Assert.Equal(stopFirst ? null : "Picked", audio.CurrentTrack?.Title);
+    }
+
+    [Fact]
+    public void PlaybackSessionGate_RunsQueuedCommandsInArrivalOrderThenStopsQueuing()
+    {
+        var gate = new PlaybackSessionGate();
+        var runs = new List<string>();
+        gate.Run(() => runs.Add("first"));
+        gate.Run(() =>
+        {
+            runs.Add("second");
+            gate.Run(() => runs.Add("reentrant"));
+        });
+        gate.Run(() => runs.Add("third"));
+        Assert.Empty(runs);
+
+        gate.Open();
+        Assert.Equal(new[] { "first", "second", "third", "reentrant" }, runs);
+
+        gate.Run(() => runs.Add("after"));
+        Assert.Equal("after", runs[^1]);
+    }
+
+    [Fact]
+    public void PlaybackSessionGate_CommandThatThrows_DoesNotLeaveTheGateClosed()
+    {
+        var gate = new PlaybackSessionGate();
+        var runs = new List<string>();
+        gate.Run(() => throw new InvalidOperationException("broken command"));
+        gate.Run(() => runs.Add("dropped"));
+
+        Assert.Throws<InvalidOperationException>(() => gate.Open());
+
+        // 闸门照常放行：之后的命令不再等待
+        gate.Run(() => runs.Add("after"));
+        Assert.Equal(new[] { "after" }, runs);
+    }
 
     [Fact]
     public void PendingSelection_CannotReplaceNewerSelectionOrRestartAfterStop()

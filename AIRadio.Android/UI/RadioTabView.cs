@@ -27,6 +27,7 @@ public sealed class RadioTabView : UserControl
     private readonly Border _nowPlayingCard;
     private readonly TextBlock _titleText;
     private readonly TextBlock _artistText;
+    private readonly TextBlock _sessionError = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap, IsVisible = false };
     private readonly Image _cover = new() { Width = 56, Height = 56, Stretch = Stretch.UniformToFill, IsVisible = false };
     private byte[]? _coverBytes;
     private readonly Slider _progressSlider;
@@ -121,7 +122,7 @@ public sealed class RadioTabView : UserControl
         _progressSlider.PointerReleased += (_, _) =>
         {
             if (_isUserSeeking && _host is { } host && host.Audio.Duration > TimeSpan.Zero)
-                host.Audio.Seek(TimeSpan.FromSeconds(_progressSlider.Value));
+                host.SeekPlayback(TimeSpan.FromSeconds(_progressSlider.Value));
             _isUserSeeking = false;
         };
 
@@ -141,9 +142,9 @@ public sealed class RadioTabView : UserControl
         Grid.SetColumn(_elapsedText, 0);
         Grid.SetColumn(_totalText, 1);
 
-        _prevButton = MakeButton("⏮ 上一首", () => _host?.Audio.Previous());
-        _playPauseButton = MakeButton("▶ 播放", OnPlayPause);
-        _nextButton = MakeButton("下一首 ⏭", () => _host?.Audio.Next());
+        _prevButton = MakeButton("⏮ 上一首", () => _host?.Previous());
+        _playPauseButton = MakeButton("▶ 播放", () => _ = OnPlayPauseAsync());
+        _nextButton = MakeButton("下一首 ⏭", () => _host?.Next());
 
         var transportGrid = new Grid
         {
@@ -174,7 +175,7 @@ public sealed class RadioTabView : UserControl
             Child = new StackPanel
             {
                 Spacing = 4,
-                Children = { trackInfo, _progressSlider, timeRow, transportGrid }
+                Children = { trackInfo, _progressSlider, timeRow, transportGrid, _sessionError }
             }
         };
 
@@ -253,6 +254,7 @@ public sealed class RadioTabView : UserControl
         _nowPlayingCard.BorderBrush = palette.BrushBorder;
         _titleText.Foreground = palette.BrushTextPrimary;
         _artistText.Foreground = palette.BrushTextSecondary;
+        _sessionError.Foreground = palette.BrushTextPrimary;
         _elapsedText.Foreground = palette.BrushTextMuted;
         _totalText.Foreground = palette.BrushTextMuted;
 
@@ -291,7 +293,10 @@ public sealed class RadioTabView : UserControl
             ? "点击「开启 AI 电台」或前往「发现」选台"
             : string.IsNullOrWhiteSpace(track.Album) ? track.DisplayArtist : $"{track.DisplayArtist} · {track.Album}";
 
-        _playPauseButton.Content = host.Audio.IsPlaying ? "⏸ 暂停" : "▶ 播放";
+        _playPauseButton.Content = host.Audio.IsPlaying ? "⏸ 暂停"
+            : host.CanResumePlaybackSession ? "▶ 续播" : "▶ 播放";
+        _sessionError.Text = host.PlaybackSessionError;
+        _sessionError.IsVisible = !string.IsNullOrEmpty(_sessionError.Text);
         _startStationButton.Content = host.IsProcessing ? "调台中..." : "✦ 开启 AI 电台";
         _sceneButton.Content = host.SceneMode.CurrentMode switch
         {
@@ -345,7 +350,8 @@ public sealed class RadioTabView : UserControl
 
         var pos = host.Audio.CurrentPosition;
         var dur = host.Audio.Duration;
-        var isLive = host.Audio.CurrentTrack?.IsLiveStream == true || dur <= TimeSpan.Zero;
+        var isLive = host.Audio.CurrentTrack?.IsLiveStream == true;
+        var hasDuration = !isLive && dur > TimeSpan.Zero;
 
         _stage.UpdatePosition(pos);
         if (_isUserSeeking)
@@ -354,11 +360,11 @@ public sealed class RadioTabView : UserControl
         _suppressSliderCallback = true;
         try
         {
-            _progressSlider.IsEnabled = !isLive;
-            _progressSlider.Maximum = isLive ? 1 : Math.Max(1, dur.TotalSeconds);
-            _progressSlider.Value = isLive ? 0 : Math.Clamp(pos.TotalSeconds, 0, _progressSlider.Maximum);
+            _progressSlider.IsEnabled = hasDuration && !host.CanResumePlaybackSession;
+            _progressSlider.Maximum = hasDuration ? Math.Max(1, dur.TotalSeconds) : 1;
+            _progressSlider.Value = hasDuration ? Math.Clamp(pos.TotalSeconds, 0, _progressSlider.Maximum) : 0;
             _elapsedText.Text = FormatTime(pos);
-            _totalText.Text = isLive ? "LIVE" : FormatTime(dur);
+            _totalText.Text = isLive ? "LIVE" : hasDuration ? FormatTime(dur) : "--:--";
         }
         finally
         {
@@ -372,14 +378,14 @@ public sealed class RadioTabView : UserControl
             _stage.UpdateLyrics(host.CurrentLyrics, host.Audio.CurrentPosition);
     }
 
-    private void OnPlayPause()
+    private async Task OnPlayPauseAsync()
     {
         if (_host is not { } host)
             return;
         if (host.Audio.IsPlaying)
-            host.Audio.Pause();
+            host.Pause();
         else
-            host.Audio.Play();
+            await host.PlayAsync();
     }
 
     private void CycleSceneMode()
@@ -416,7 +422,7 @@ public sealed class RadioTabView : UserControl
     {
         if (_host is not { } host)
             return;
-        host.Audio.SetShuffle(!host.Audio.IsShuffled);
+        host.TogglePlaybackShuffle();
         Refresh();
     }
 

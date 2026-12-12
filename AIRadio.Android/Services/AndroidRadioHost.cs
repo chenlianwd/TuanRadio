@@ -184,6 +184,10 @@ public sealed partial class AndroidRadioHost : IDisposable
         PlaybackEngine = new AndroidPlaybackEngine(appContext);
         TtsOutput = new AndroidTtsOutput(appContext);
         Audio = new AudioService(PlaybackEngine, TtsOutput);
+        _playbackSessionStore = new PlaybackSessionStore(Paths.GetAppDataPath("playback-session.json"));
+        Audio.RestoredPlaybackUnavailable += OnRestoredPlaybackUnavailable;
+        // 队列被核心改动时也保存：曲终耗尽后的清空既不换曲也不变状态，只看曲目与状态变化会漏存
+        Audio.PlaybackQueueChanged += CheckpointPlaybackSession;
         Audio.SetUrlResolver(id => MusicBroker.GetPlayUrlAsync(id));
         Audio.SetTrackUrlResolver((track, ct) => ResolveTrackUrlForAudioAsync(track, requireAlternative: false, ct));
         Audio.SetFallbackTrackUrlResolver((track, ct) => ResolveTrackUrlForAudioAsync(track, requireAlternative: true, ct));
@@ -210,25 +214,33 @@ public sealed partial class AndroidRadioHost : IDisposable
 
         _subscriptions.Add(Audio.TrackChanged.Subscribe(track =>
         {
+            PlaybackSessionError = null;
             LastLiveMetadata = string.Empty;
             CurrentLyrics = null;
             LyricsUpdated?.Invoke();
             AppendLog(track is null ? "Track cleared" : $"Track: {track.Title} - {track.Artist}");
-            if (track is not null && !track.IsLiveStream && !track.IsPodcastEpisode)
+            if (!_restoringPlaybackSession && track is not null && !track.IsLiveStream && !track.IsPodcastEpisode)
                 _ = LoadLyricsForTrackAsync(track);
+            CheckpointPlaybackSession();
             NotifyUpdated();
         }));
         _subscriptions.Add(Audio.StateChanged.Subscribe(state =>
         {
             if (state == PlaybackState.Playing)
+            {
+                PlaybackSessionError = null;
                 OnLocalTrackStarted(Audio.CurrentTrack);
+            }
+            CheckpointPlaybackSession();
             AppendLog($"State: {state}");
             NotifyUpdated();
         }));
         _subscriptions.Add(Audio.PositionChanged.Subscribe(pos =>
         {
             PositionUpdated?.Invoke();
-            TrackPodcastProgressIfApplicable(pos);
+            if (!_restoringPlaybackSession)
+                TrackPodcastProgressIfApplicable(pos);
+            CheckpointPlaybackPosition();
         }));
         _subscriptions.Add(Audio.TtsStateChanged.Subscribe(speaking =>
         {
@@ -249,6 +261,8 @@ public sealed partial class AndroidRadioHost : IDisposable
             NotifyUpdated();
         }));
 
+        _ = Task.Run(WritePlaybackSessionsAsync);
+        _playbackSessionReady = LoadPlaybackSessionAsync();
         _storesReady = InitializeStoresAsync();
         AppendLog("AndroidRadioHost ready (AIRadio.Core + Native Providers + Media3)");
     }
@@ -765,6 +779,7 @@ public sealed partial class AndroidRadioHost : IDisposable
                 return false;
 
             Audio.AddToQueue(track);
+            CheckpointPlaybackSession();
             AppendLog($"Queued: {track.Title}");
             NotifyUpdated();
             return true;
@@ -982,6 +997,10 @@ public sealed partial class AndroidRadioHost : IDisposable
         bool requireAlternative,
         CancellationToken cancellationToken)
     {
+        if (track.IsLiveStream)
+            return requireAlternative ? null : await ResolveStationForPlaybackAsync(track, cancellationToken).ConfigureAwait(false);
+        if (track.IsPodcastEpisode)
+            return requireAlternative ? null : await ResolvePodcastForPlaybackAsync(track, cancellationToken).ConfigureAwait(false);
         if (requireAlternative && track.SourceId?.StartsWith("local:", StringComparison.OrdinalIgnoreCase) == true)
             return null;
 
@@ -1079,6 +1098,9 @@ public sealed partial class AndroidRadioHost : IDisposable
             return;
 
         StopVoiceRecording();
+        _playbackSessionChanges.Writer.TryComplete();
+        Audio.PlaybackQueueChanged -= CheckpointPlaybackSession;
+        Audio.RestoredPlaybackUnavailable -= OnRestoredPlaybackUnavailable;
         try { _lyricCts?.Cancel(); _lyricCts?.Dispose(); } catch { }
         _subscriptions.Dispose();
         Orchestrator.Dispose();

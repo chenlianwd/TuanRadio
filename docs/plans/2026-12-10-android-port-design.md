@@ -154,6 +154,7 @@ Android 方案：
   5. 例外：若某源的 API 请求本身也仅支持明文（不只是流地址），则该源不进 v1。
   6. 用户自填的 `http://` 地址（自建 OpenSubsonic、本地 LLM）仍不支持。用户填写 `http://` 时提示改用 HTTPS。包含明文跳转、HLS 子地址或明文音频地址的在线源不可播放。替换或隐藏仅支持 HTTP 的内置电台，并逐源验收剩余目录。APK 内的 `networkSecurityConfig` 是静态资源，用户配置由应用校验。[Android 网络安全配置](https://developer.android.com/privacy-and-security/security-config)
 - 进程退出：持久化队列与位置，用户再次启动应用时恢复为待机态。区分 Activity 销毁、服务停止和进程死亡，后两者的验收需覆盖重新进入与手动播放。
+- Android 定期保存会话，在切歌、暂停、编辑队列和退后台时追加保存。重开后可看到原队列、当前曲目和位置，点「续播」后重新解析音源。直播电台重新连接。快照保存稳定音源标识和显示数据，临时播放地址及鉴权头由音源重新生成。
 
 ### 5.4 存储与路径
 - 审计所有直接取 `Environment.SpecialFolder.*`/硬编码路径的代码，统一经 `IAppPaths`。
@@ -288,3 +289,16 @@ Android 方案：
 3. 在发现页选择含子目录的音乐目录，检查标签、封面、分页和本地搜索。从父目录改选子目录，确认同一首歌的收藏和播放权限仍有效。连续点播两首歌时以后点的为准。让队列自动播到下一首，重启后检查「播放上次的本地歌曲」。分别在文件选择器打开期间和扫描期间测试进程重建。删除歌曲或撤销目录授权后复测，重新授权并重扫。
 4. 中低端机复测播放、视觉降级及功耗、中文输入和列表操作。两台设备覆盖深浅色、1.3 倍字体和 TalkBack。16 KB 系统镜像验证安装、冷启动及实际出声。
 5. 发版前核对 `versionCode` 递增以及同一应用 ID、同一签名覆盖安装时的数据保留。推送经确认的 `android-v*` 标签后，[Android 流水线](../../.github/workflows/android.yml) 会构建、签名并校验 APK，生成 GitHub Release 草稿。签名使用仓库配置的 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS` 和 `ANDROID_KEY_PASSWORD`。
+6. 将本地歌、在线歌曲和重复曲目放入同一队列，在中间曲目的非零位置结束应用进程。重开后检查顺序、当前曲目和位置，并等待确认没有自动出声。点「续播」后从该位置开始，并正常切到下一首。另测播放过直播后重连、播客续播、初次播放前的空当前曲目，以及本地曲目被删或撤权后保留队列并提示。
+
+## 11. Android 播放会话恢复 Review 交接（已修复，待真机验收）
+
+会话恢复已实现：快照保存队列、当前曲目和最近播放位置，冷启动恢复到待机，显式续播才重新解析音源。审查用假播放引擎核实的 3 条回归路径已于 2026-12-13 修复，会话恢复相关测试共 13 项通过。
+
+1. **P2 冷启动太早按「上一首」会覆盖已有快照（已修复）。** 原因是主控、迷你播放栏和 MediaSession 的部分播控指令直接调用核心。在快照加载完成前调用 `Previous()`，空队列上没有实际切歌，但播放意图版本已推进，随后 `TryRestorePlaybackSession` 返回 `false`，加载结束安排的保存用空队列覆盖了旧快照。现在播控命令统一经[会话闸门](../../AIRadio.Core/Services/PlaybackSessionGate.cs)进入核心：恢复完成前到达的命令排队，加载结束后在主线程按到达顺序放行，「续播」记下选曲版本这一步也在队列里。恢复完成之后到达的停止或切歌照常生效。加载期间用户自己选歌的入口不走闸门，恢复仍然落空，以用户操作为准。回归 `PlaybackSession_TransportCommandBeforeSnapshotLoads_WaitsForRestore` 用可控的延迟加载复现；`PlaybackSession_StopOrSelectionBeforeSnapshotLoads_IsNotOverriddenByRestore` 钉住核心一侧的约定：恢复之前已经到达核心的停止或选歌不被恢复覆盖。入口见 [Android 宿主](../../AIRadio.Android/Services/AndroidRadioHost.PlaybackSession.cs#L78)、[系统播控](../../AIRadio.Android/Services/TuanRadioMediaService.cs#L166)和[核心恢复](../../AIRadio.Core/Services/AudioService.PlaybackSession.cs#L55)。Android 宿主没有单元测试，闸门与恢复的配合在 Core 测试里按宿主的调用顺序验证，宿主侧的接线靠编译和真机验收。
+2. **P2 关闭循环时，末曲播完后可能恢复已耗尽的队列（已修复）。** 原因是自然完播先发出 `Ended` 并触发保存，约 100 毫秒后才清空队列，清空没有发出新的保存通知。实测两首曲目的队列播完后，最后一次通知对应的快照仍有两首。现在核心在播放队列内容被改动时（加入或清空，含播完耗尽后的清空）发出 `PlaybackQueueChanged`，Android 宿主订阅后保存快照。回归 `PlaybackSession_ExhaustedQueueIsClearedInTheSavedSnapshot` 让保存在清空前消费 `Ended` 通知，确认随后会写下空队列，重开也不会恢复旧队列。入口见 [Android 保存触发点](../../AIRadio.Android/Services/AndroidRadioHost.cs#L190)和[核心队列耗尽分支](../../AIRadio.Core/Services/AudioService.cs#L1724)。
+3. **P3 恢复到待机后，「上一首」在应从头重播时仍使用断点（已修复）。** 已播超过 3 秒时，「上一首」原本从头重播当前曲。恢复到待机后重播的仍是快照里的当前曲目实例，带着恢复断点。现在显式重播前丢弃断点，点「续播」仍使用保存位置。回归 `PlaybackSession_PreviousReplaysFromStartWhilePlayResumesSavedPosition` 用同一份快照分别验证这两个入口。入口见 [上一首处理](../../AIRadio.Core/Services/AudioService.cs#L1375)和[播放请求的起始位置](../../AIRadio.Core/Services/AudioService.cs#L2080)。
+
+验证（SDK 10.0.404，与 CI 一致）：桌面精简变体 Release 构建 0 警告 0 错误，Core 全量 713 通过，桌面全量 1630 通过 / 1 跳过 / 0 失败。Android 工程用默认的 SDK 11.0.101 编译通过，0 条 `IL2026`。
+
+§10 使用的签名 APK 尚未重建，原因在本机工具链。在 `AIRadio.Android` 目录外运行 `dotnet` 用到的是默认的 SDK 11，构建出的包与旧验收包的程序集包布局和运行时库都不同，还会把 `packages.lock.json` 里的 ILLink 从 10.0.15 改成 10.0.16。在目录内按约定的 SDK 10.0.404 构建则报 `NETSDK1147`：Android workload 清单是 36.1.2，本机没有对应的一套包。需先在该目录执行 `dotnet workload restore` 补齐，再重建并替换验收包。现有验收包生成于修复前（SHA-256 `1b289faa` 开头），已通过 v2/v3 签名和 16 KB 对齐校验。ADB 未检测到设备，杀进程、锁屏与蓝牙播控仍需用修复后的 APK 统一真机验收。
