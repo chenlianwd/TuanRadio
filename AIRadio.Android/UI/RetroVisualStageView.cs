@@ -95,8 +95,8 @@ public sealed class RetroVisualStageView : UserControl
             Margin = new Thickness(8, 0, 0, 0)
         };
 
-        _modeToggleButton = MakeMiniChip("歌词", ToggleLyricsMode);
-        _spectrumCycleButton = MakeMiniChip("频谱: bars", CycleSpectrumStyle);
+        _modeToggleButton = MakeMiniChip(AppLanguage.T("歌词", "Lyrics"), ToggleLyricsMode);
+        _spectrumCycleButton = MakeMiniChip(AppLanguage.T("频谱: bars", "Spectrum: bars"), CycleSpectrumStyle);
 
         var topBar = new Grid
         {
@@ -245,6 +245,13 @@ public sealed class RetroVisualStageView : UserControl
         _lyricCurrent.Foreground = new SolidColorBrush(Color.Parse("#F8FAFC"));
     }
 
+    // 模式按钮的文字只在切换时赋值；其余文案与时钟日期都随 RadioTabView.Refresh 重取
+    internal void ApplyLanguage()
+    {
+        _modeToggleButton.Content = _lyricsMode ? AppLanguage.T("时钟", "Clock") : AppLanguage.T("歌词", "Lyrics");
+        UpdateClockText();
+    }
+
     public void ApplyVisualConfig(string spectrumStyle, bool starfieldEnabled, int visualTier)
     {
         _spectrumStyle = SpectrumStyles.Contains(spectrumStyle, StringComparer.OrdinalIgnoreCase)
@@ -268,7 +275,7 @@ public sealed class RetroVisualStageView : UserControl
         var activeStyle = isStatic ? "off" : _spectrumStyle;
         _spectrum.StyleName = activeStyle;
         _spectrum.IsVisible = !string.Equals(activeStyle, "off", StringComparison.Ordinal);
-        _spectrumCycleButton.Content = $"频谱: {activeStyle}";
+        _spectrumCycleButton.Content = AppLanguage.T($"频谱: {activeStyle}", $"Spectrum: {activeStyle}");
 
         _renderTimer.Interval = _visualTier switch
         {
@@ -286,9 +293,9 @@ public sealed class RetroVisualStageView : UserControl
         _isPlaying = isPlaying;
         var sceneLabel = sceneMode switch
         {
-            RadioSceneMode.Focus => "专注",
-            RadioSceneMode.Sleep => "伴眠",
-            _ => "日常"
+            RadioSceneMode.Focus => AppLanguage.T("专注", "Focus"),
+            RadioSceneMode.Sleep => AppLanguage.T("伴眠", "Sleep"),
+            _ => AppLanguage.T("日常", "Daily")
         };
         _statePill.Text = $"{radioState.ToString().ToUpperInvariant()} · {sceneLabel}";
         _qualityBadge.Text = string.IsNullOrWhiteSpace(qualityText) ? string.Empty : qualityText;
@@ -328,7 +335,7 @@ public sealed class RetroVisualStageView : UserControl
         _lyricsMode = !_lyricsMode;
         _clockPanel.IsVisible = !_lyricsMode;
         _lyricsPanel.IsVisible = _lyricsMode;
-        _modeToggleButton.Content = _lyricsMode ? "时钟" : "歌词";
+        _modeToggleButton.Content = _lyricsMode ? AppLanguage.T("时钟", "Clock") : AppLanguage.T("歌词", "Lyrics");
         if (_lyricsMode)
             RenderLyricLines();
     }
@@ -346,15 +353,15 @@ public sealed class RetroVisualStageView : UserControl
         if (_lyrics == null)
         {
             _lyricPrev.Text = string.Empty;
-            _lyricCurrent.Text = "暂无同步歌词";
-            _lyricNext.Text = "点播网易云歌曲时自动加载歌词";
+            _lyricCurrent.Text = AppLanguage.T("暂无同步歌词", "No synced lyrics yet");
+            _lyricNext.Text = AppLanguage.T("点播网易云歌曲时自动加载歌词", "Lyrics load automatically when you play a NetEase song");
             return;
         }
 
         if (_lyrics.IsInstrumental || _lyrics.Lines.Count == 0)
         {
             _lyricPrev.Text = string.Empty;
-            _lyricCurrent.Text = "纯音乐，请静静欣赏";
+            _lyricCurrent.Text = AppLanguage.T("纯音乐，请静静欣赏", "Instrumental, just enjoy the music");
             _lyricNext.Text = string.Empty;
             return;
         }
@@ -435,7 +442,11 @@ public sealed class RetroVisualStageView : UserControl
     {
         var now = DateTime.Now;
         _clockTime.Text = now.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
-        _clockDate.Text = now.ToString("yyyy-MM-dd · ddd", CultureInfo.CurrentCulture);
+        // 星期几跟随界面语言；系统文化与界面语言同语种时沿用系统文化（保留地区写法）
+        var culture = CultureInfo.CurrentCulture;
+        if (!string.Equals(culture.TwoLetterISOLanguageName, AppLanguage.Current, StringComparison.OrdinalIgnoreCase))
+            culture = CultureInfo.GetCultureInfo(AppLanguage.Current == "en" ? "en-US" : "zh-CN");
+        _clockDate.Text = now.ToString("yyyy-MM-dd · ddd", culture);
     }
 
     private static void FillSimulatedSpectrum(double time, float[] target)

@@ -24,13 +24,13 @@ public sealed record AndroidThemePalette(
     Color StarTint,
     Color LiveBadge)
 {
-    public static readonly IReadOnlyList<(string Key, string Name)> AccentPresets =
+    public static readonly IReadOnlyList<(string Key, string NameZh, string NameEn)> AccentPresets =
     [
-        ("amber", "复古琥珀"),
-        ("emerald", "翡翠黑胶"),
-        ("blue", "午夜电波"),
-        ("violet", "星云霓虹"),
-        ("winter", "冬日圣诞"),
+        ("amber", "复古琥珀", "Retro Amber"),
+        ("emerald", "翡翠黑胶", "Emerald Vinyl"),
+        ("blue", "午夜电波", "Midnight Radio"),
+        ("violet", "星云霓虹", "Nebula Neon"),
+        ("winter", "冬日圣诞", "Winter Christmas"),
     ];
 
     public static AndroidThemePalette Resolve(bool isDark, string? accentKey)

@@ -15,6 +15,7 @@ public sealed class AndroidAppSettings
     public string SpectrumStyle { get; set; } = "bars";
     public bool StarfieldEnabled { get; set; } = true;
     public int VisualPerformanceTier { get; set; } = 1; // 1 = Balanced30
+    public string LanguageMode { get; set; } = LanguageModes.System;
     public string CharacterId { get; set; } = "haru";
     public bool TtsEnabled { get; set; } = true;
     public bool AiSetupPromptDismissed { get; set; }

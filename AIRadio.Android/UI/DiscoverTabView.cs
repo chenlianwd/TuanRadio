@@ -51,6 +51,7 @@ public sealed class DiscoverTabView : UserControl
 
     private AndroidRadioHost? _host;
     private AndroidThemePalette _palette = AndroidThemePalette.Resolve(true, "amber");
+    private readonly UiLabels _labels = new();
     private int _activeSubTab;
     private bool _libraryBusy;
     private string? _libraryError;
@@ -60,7 +61,7 @@ public sealed class DiscoverTabView : UserControl
 
     public DiscoverTabView()
     {
-        var labels = new[] { "搜歌", "队列", "电台", "播客" };
+        // 子页签标签随界面语言，见 ApplyLanguage
         var subTabGrid = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("*,*,*,*"),
@@ -71,7 +72,6 @@ public sealed class DiscoverTabView : UserControl
             var idx = i;
             var btn = new Button
             {
-                Content = labels[i],
                 CornerRadius = new CornerRadius(10),
                 Padding = new Thickness(8, 7),
                 HorizontalAlignment = HorizontalAlignment.Stretch,
@@ -85,22 +85,24 @@ public sealed class DiscoverTabView : UserControl
         }
 
         // 1. 搜歌面板
-        _searchBox = new TextBox { Watermark = "搜索本地与在线歌曲或歌手…" };
-        var searchBtn = MakeCompactButton("搜索", () => _ = DoSearchAsync());
+        _searchBox = new TextBox();
+        _labels.Register(() => _searchBox.Watermark =
+            AppLanguage.T("搜索本地与在线歌曲或歌手…", "Search local and online songs or artists…"));
+        var searchBtn = MakeLocalizedButton(() => AppLanguage.T("搜索", "Search"), () => _ = DoSearchAsync());
         var searchRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8, Children = { _searchBox, searchBtn } };
         Grid.SetColumn(_searchBox, 0);
         Grid.SetColumn(searchBtn, 1);
 
-        _loadKugouPlaylistsButton = MakeCompactButton("同步我的酷狗歌单", () => _ = LoadKugouPlaylistsAsync());
-        _searchStatus = new TextBlock { FontSize = 12, Text = "输入关键词开始跨源搜歌。" };
+        _loadKugouPlaylistsButton = MakeLocalizedButton(() => AppLanguage.T("同步我的酷狗歌单", "Sync my Kugou playlists"), () => _ = LoadKugouPlaylistsAsync());
+        _searchStatus = new TextBlock { FontSize = 12, Text = AppLanguage.T("输入关键词开始跨源搜歌。", "Type a keyword to search across sources.") };
         _searchList = new StackPanel { Spacing = 8 };
         _libraryStatus = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
-        _pickLibraryButton = MakeCompactButton("选择音乐目录", () => _ = UpdateLocalLibraryAsync(LibraryAction.Pick));
-        _rescanLibraryButton = MakeCompactButton("重扫目录", () => _ = UpdateLocalLibraryAsync(LibraryAction.Rescan));
-        _clearLibraryButton = MakeCompactButton("移除目录", () => _ = UpdateLocalLibraryAsync(LibraryAction.Remove));
-        var localSearchButton = MakeCompactButton("仅搜本地", () => _ = SearchLocalLibraryAsync());
-        _favoritesButton = MakeCompactButton("本地收藏", ShowLocalFavorites);
-        _lastLocalTrackButton = MakeCompactButton("播放上次的本地歌曲", () => _ = PlayLastLocalTrackAsync());
+        _pickLibraryButton = MakeLocalizedButton(() => AppLanguage.T("选择音乐目录", "Choose music folder"), () => _ = UpdateLocalLibraryAsync(LibraryAction.Pick));
+        _rescanLibraryButton = MakeLocalizedButton(() => AppLanguage.T("重扫目录", "Rescan folder"), () => _ = UpdateLocalLibraryAsync(LibraryAction.Rescan));
+        _clearLibraryButton = MakeLocalizedButton(() => AppLanguage.T("移除目录", "Remove folder"), () => _ = UpdateLocalLibraryAsync(LibraryAction.Remove));
+        var localSearchButton = MakeLocalizedButton(() => AppLanguage.T("仅搜本地", "Local only"), () => _ = SearchLocalLibraryAsync());
+        _favoritesButton = MakeLocalizedButton(() => AppLanguage.T("本地收藏", "Local favorites"), ShowLocalFavorites);
+        _lastLocalTrackButton = MakeLocalizedButton(() => AppLanguage.T("播放上次的本地歌曲", "Play last local track"), () => _ = PlayLastLocalTrackAsync());
         var libraryActions = new WrapPanel
         {
             ItemSpacing = 6,
@@ -118,8 +120,8 @@ public sealed class DiscoverTabView : UserControl
         };
 
         // 2. 队列面板
-        _queueSummary = new TextBlock { FontSize = 12, Text = "当前队列为空。" };
-        var clearQueueBtn = MakeCompactButton("清空队列", () =>
+        _queueSummary = new TextBlock { FontSize = 12 };
+        var clearQueueBtn = MakeLocalizedButton(() => AppLanguage.T("清空队列", "Clear queue"), () =>
         {
             _host?.ClearPlaybackQueue();
             RefreshQueue();
@@ -134,16 +136,20 @@ public sealed class DiscoverTabView : UserControl
         };
 
         // 3. 网络电台面板
-        _radioSearchBox = new TextBox { Watermark = "搜索全球公开 HTTPS 电台（如 jazz / lofi）..." };
-        var radioSearchBtn = MakeCompactButton("搜索电台", () => _ = SearchRadioStationsAsync());
+        _radioSearchBox = new TextBox();
+        _labels.Register(() => _radioSearchBox.Watermark = AppLanguage.T(
+            "搜索全球公开 HTTPS 电台（如 jazz / lofi）...", "Search public HTTPS stations worldwide (e.g. jazz / lofi)..."));
+        var radioSearchBtn = MakeLocalizedButton(() => AppLanguage.T("搜索电台", "Search stations"), () => _ = SearchRadioStationsAsync());
         var radioSearchRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8, Children = { _radioSearchBox, radioSearchBtn } };
         Grid.SetColumn(_radioSearchBox, 0);
         Grid.SetColumn(radioSearchBtn, 1);
 
-        _customStationNameBox = new TextBox { Watermark = "自定义台名" };
-        _customStationUrlBox = new TextBox { Watermark = "https://... 音频流地址" };
-        var addStationBtn = MakeCompactButton("添加自定义电台", () => _ = AddCustomStationAsync());
-        _radioStatus = new TextBlock { FontSize = 12, Text = "精选 HTTPS 网络电台（点击即播）" };
+        _customStationNameBox = new TextBox();
+        _labels.Register(() => _customStationNameBox.Watermark = AppLanguage.T("自定义台名", "Custom station name"));
+        _customStationUrlBox = new TextBox();
+        _labels.Register(() => _customStationUrlBox.Watermark = AppLanguage.T("https://... 音频流地址", "https://... audio stream URL"));
+        var addStationBtn = MakeLocalizedButton(() => AppLanguage.T("添加自定义电台", "Add custom station"), () => _ = AddCustomStationAsync());
+        _radioStatus = new TextBlock { FontSize = 12, Text = AppLanguage.T("精选 HTTPS 网络电台（点击即播）", "Featured HTTPS stations (tap to play)") };
         _radioList = new StackPanel { Spacing = 8 };
         _subTabPanels[2] = new ScrollViewer
         {
@@ -155,13 +161,14 @@ public sealed class DiscoverTabView : UserControl
         };
 
         // 4. 播客面板
-        _podcastUrlBox = new TextBox { Watermark = "输入播客 RSS 订阅链接（https://...）" };
-        var addPodcastBtn = MakeCompactButton("订阅", () => _ = AddPodcastFeedAsync());
+        _podcastUrlBox = new TextBox();
+        _labels.Register(() => _podcastUrlBox.Watermark = AppLanguage.T("输入播客 RSS 订阅链接（https://...）", "Podcast RSS feed URL (https://...)"));
+        var addPodcastBtn = MakeLocalizedButton(() => AppLanguage.T("订阅", "Subscribe"), () => _ = AddPodcastFeedAsync());
         var podcastRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8, Children = { _podcastUrlBox, addPodcastBtn } };
         Grid.SetColumn(_podcastUrlBox, 0);
         Grid.SetColumn(addPodcastBtn, 1);
 
-        _podcastStatus = new TextBlock { FontSize = 12, Text = "点选下方播客订阅加载单集列表。" };
+        _podcastStatus = new TextBlock { FontSize = 12, Text = AppLanguage.T("点选下方播客订阅加载单集列表。", "Tap a subscription below to load its episodes.") };
         _podcastFeedsPanel = new StackPanel { Spacing = 8 };
         _podcastEpisodesPanel = new StackPanel { Spacing = 8 };
         _subTabPanels[3] = new ScrollViewer
@@ -188,6 +195,7 @@ public sealed class DiscoverTabView : UserControl
         Grid.SetRow(panelHost, 1);
 
         Content = root;
+        ApplyLanguage();
         SwitchSubTab(0);
     }
 
@@ -208,6 +216,30 @@ public sealed class DiscoverTabView : UserControl
         _radioStatus.Foreground = palette.BrushTextMuted;
         _podcastStatus.Foreground = palette.BrushTextMuted;
         UpdateSubTabStyles();
+        Refresh();
+    }
+
+    // 静态文案按当前语言重跑；电台与播客订阅列表清空后由 Refresh 按新语言重建。
+    // 一次性的搜索结果与已加载的单集保留当时的语言，下次操作后更新，对应的提示行也随之保留。
+    internal void ApplyLanguage()
+    {
+        _labels.Apply();
+        var subTabLabels = new[]
+        {
+            AppLanguage.T("搜歌", "Search"),
+            AppLanguage.T("队列", "Queue"),
+            AppLanguage.T("电台", "Radio"),
+            AppLanguage.T("播客", "Podcasts")
+        };
+        for (var i = 0; i < _subTabButtons.Length; i++)
+            _subTabButtons[i].Content = subTabLabels[i];
+        if (_searchList.Children.Count == 0)
+            _searchStatus.Text = AppLanguage.T("输入关键词开始跨源搜歌。", "Type a keyword to search across sources.");
+        _radioStatus.Text = AppLanguage.T("精选 HTTPS 网络电台（点击即播）", "Featured HTTPS stations (tap to play)");
+        if (_podcastEpisodesPanel.Children.Count == 0)
+            _podcastStatus.Text = AppLanguage.T("点选下方播客订阅加载单集列表。", "Tap a subscription below to load its episodes.");
+        _radioList.Children.Clear();
+        _podcastFeedsPanel.Children.Clear();
         Refresh();
     }
 
@@ -259,7 +291,7 @@ public sealed class DiscoverTabView : UserControl
         var version = ++_searchVersion;
         _showingFavorites = false;
 
-        _searchStatus.Text = $"正在搜索「{query}」...";
+        _searchStatus.Text = AppLanguage.T($"正在搜索「{query}」...", $"Searching for “{query}”...");
         _searchList.Children.Clear();
 
         var results = await host.SearchOpenCatalogAsync(query);
@@ -267,7 +299,9 @@ public sealed class DiscoverTabView : UserControl
         {
             if (version != _searchVersion || !ReferenceEquals(_host, host))
                 return;
-            _searchStatus.Text = results.Count == 0 ? "未找到结果，请换个关键词或检查网络。" : $"共找到 {results.Count} 首曲目：";
+            _searchStatus.Text = results.Count == 0
+                ? AppLanguage.T("未找到结果，请换个关键词或检查网络。", "No results. Try another keyword or check the network.")
+                : AppLanguage.T($"共找到 {results.Count} 首曲目：", $"Found {results.Count} tracks:");
             RenderOnlineTrackList(host, results);
         });
     }
@@ -280,7 +314,9 @@ public sealed class DiscoverTabView : UserControl
         _lastLocalTrackButton.IsVisible = host.LastLocalTrack is not null;
         if (!_libraryBusy)
             _libraryStatus.Text = _libraryError ?? host.LocalFolderRecoveryError ??
-                (selected ? $"本地曲库 · {host.LocalLibrary.TrackCount} 首" : "可以选择手机上的音乐目录。");
+                (selected
+                    ? AppLanguage.T($"本地曲库 · {host.LocalLibrary.TrackCount} 首", $"Local library · {host.LocalLibrary.TrackCount} tracks")
+                    : AppLanguage.T("可以选择手机上的音乐目录。", "You can choose a music folder on this phone."));
     }
 
     private enum LibraryAction { Pick, Rescan, Remove }
@@ -297,7 +333,7 @@ public sealed class DiscoverTabView : UserControl
         {
             if (action == LibraryAction.Pick)
             {
-                _libraryStatus.Text = "请选择音乐目录。";
+                _libraryStatus.Text = AppLanguage.T("请选择音乐目录。", "Choose a music folder.");
                 if (!await host.PickLocalMusicFolderAsync())
                 {
                     _libraryStatus.Text = string.Empty;
@@ -306,7 +342,7 @@ public sealed class DiscoverTabView : UserControl
             }
             else if (action == LibraryAction.Rescan)
             {
-                _libraryStatus.Text = "正在更新本地曲库…";
+                _libraryStatus.Text = AppLanguage.T("正在更新本地曲库…", "Updating the local library…");
                 await host.RescanLocalMusicFolderAsync();
             }
             else
@@ -320,11 +356,12 @@ public sealed class DiscoverTabView : UserControl
         }
         catch (Exception ex) when (ex is UnauthorizedAccessException or Java.Lang.SecurityException)
         {
-            _libraryError = "目录读取权限已失效，请重新选择音乐目录。";
+            _libraryError = AppLanguage.T("目录读取权限已失效，请重新选择音乐目录。", "Folder access has expired. Choose the music folder again.");
         }
         catch (Exception)
         {
-            _libraryError = "无法读取或保存音乐目录，请检查目录是否仍可访问。";
+            _libraryError = AppLanguage.T("无法读取或保存音乐目录，请检查目录是否仍可访问。",
+                "The music folder couldn't be read or saved. Check that it's still accessible.");
         }
         finally
         {
@@ -345,7 +382,9 @@ public sealed class DiscoverTabView : UserControl
         if (version != _searchVersion || !ReferenceEquals(_host, host))
             return;
         var count = Math.Min(results.Count, LocalPageSize);
-        _searchStatus.Text = count == 0 ? "本地曲库没有匹配曲目。" : $"本地曲目 · 第 {offset + 1}–{offset + count} 首";
+        _searchStatus.Text = count == 0
+            ? AppLanguage.T("本地曲库没有匹配曲目。", "No matching tracks in the local library.")
+            : AppLanguage.T($"本地曲目 · 第 {offset + 1}–{offset + count} 首", $"Local tracks · {offset + 1}–{offset + count}");
         RenderOnlineTrackList(host, results.Take(count).ToArray());
         AddLocalPageControls(offset, results.Count > LocalPageSize, next => _ = SearchLocalLibraryAsync(next, query));
     }
@@ -359,7 +398,9 @@ public sealed class DiscoverTabView : UserControl
         _searchVersion++;
         _showingFavorites = true;
         var tracks = host.GetLocalFavorites();
-        _searchStatus.Text = tracks.Count == 0 ? "暂无可用的本地收藏。" : $"本地收藏 · {tracks.Count} 首";
+        _searchStatus.Text = tracks.Count == 0
+            ? AppLanguage.T("暂无可用的本地收藏。", "No local favorites yet.")
+            : AppLanguage.T($"本地收藏 · {tracks.Count} 首", $"Local favorites · {tracks.Count}");
         RenderOnlineTrackList(host, tracks.Skip(offset).Take(LocalPageSize).ToArray());
         AddLocalPageControls(offset, tracks.Count > offset + LocalPageSize, ShowLocalFavorites);
     }
@@ -370,9 +411,9 @@ public sealed class DiscoverTabView : UserControl
             return;
         var pages = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         if (offset > 0)
-            pages.Children.Add(MakeCompactButton("上一页", () => goTo(offset - LocalPageSize)));
+            pages.Children.Add(MakeCompactButton(AppLanguage.T("上一页", "Previous"), () => goTo(offset - LocalPageSize)));
         if (hasNext)
-            pages.Children.Add(MakeCompactButton("下一页", () => goTo(offset + LocalPageSize)));
+            pages.Children.Add(MakeCompactButton(AppLanguage.T("下一页", "Next"), () => goTo(offset + LocalPageSize)));
         _searchList.Children.Insert(0, pages);
     }
 
@@ -380,7 +421,9 @@ public sealed class DiscoverTabView : UserControl
     {
         if (_host is { LastLocalTrack: { } track } host &&
             await host.PlayOnlineTrackAsync(track) == TrackSelectionResult.Unavailable)
-            _searchStatus.Text = "本地歌曲已移除或无法访问，请重扫目录或重新授权。";
+            _searchStatus.Text = AppLanguage.T(
+                "本地歌曲已移除或无法访问，请重扫目录或重新授权。",
+                "This local track is missing or inaccessible. Rescan the folder or re-authorize access.");
     }
 
     private async Task LoadKugouPlaylistsAsync()
@@ -390,7 +433,7 @@ public sealed class DiscoverTabView : UserControl
         var version = ++_searchVersion;
         _showingFavorites = false;
 
-        _searchStatus.Text = "正在同步酷狗云端歌单...";
+        _searchStatus.Text = AppLanguage.T("正在同步酷狗云端歌单...", "Syncing Kugou cloud playlists...");
         try
         {
             var playlists = await host.KugouPlaylists.GetUserPlaylistsAsync();
@@ -399,20 +442,25 @@ public sealed class DiscoverTabView : UserControl
                 if (version != _searchVersion || !ReferenceEquals(_host, host))
                     return;
                 _searchList.Children.Clear();
-                _searchStatus.Text = $"已同步 {playlists.Count} 个酷狗歌单（点选加载曲目）：";
+                _searchStatus.Text = AppLanguage.T(
+                    $"已同步 {playlists.Count} 个酷狗歌单（点选加载曲目）：",
+                    $"Synced {playlists.Count} Kugou playlists (tap one to load its tracks):");
                 foreach (var pl in playlists)
                 {
                     var captured = pl;
-                    var btn = MakeRowCard($"♫ {captured.Name}", $"共 {captured.TrackCount} 首", "打开", async () =>
+                    var btn = MakeRowCard($"♫ {captured.Name}", AppLanguage.T($"共 {captured.TrackCount} 首", $"{captured.TrackCount} tracks"),
+                        AppLanguage.T("打开", "Open"), async () =>
                     {
                         var playlistVersion = ++_searchVersion;
-                        _searchStatus.Text = $"正在加载歌单「{captured.Name}」...";
+                        _searchStatus.Text = AppLanguage.T($"正在加载歌单「{captured.Name}」...", $"Loading playlist “{captured.Name}”...");
                         var tracks = await host.KugouPlaylists.GetPlaylistTracksAsync(captured.Id, captured.TrackCount);
                         Dispatcher.UIThread.Post(() =>
                         {
                             if (playlistVersion != _searchVersion || !ReferenceEquals(_host, host))
                                 return;
-                            _searchStatus.Text = $"歌单「{captured.Name}」共 {tracks.Count} 首：";
+                            _searchStatus.Text = AppLanguage.T(
+                                $"歌单「{captured.Name}」共 {tracks.Count} 首：",
+                                $"Playlist “{captured.Name}” has {tracks.Count} tracks:");
                             RenderOnlineTrackList(host, tracks);
                         });
                     });
@@ -425,7 +473,7 @@ public sealed class DiscoverTabView : UserControl
             Dispatcher.UIThread.Post(() =>
             {
                 if (version == _searchVersion && ReferenceEquals(_host, host))
-                    _searchStatus.Text = $"酷狗歌单加载失败：{ex.Message}";
+                    _searchStatus.Text = AppLanguage.T($"酷狗歌单加载失败：{ex.Message}", $"Couldn't load Kugou playlists: {ex.Message}");
             });
         }
     }
@@ -437,18 +485,25 @@ public sealed class DiscoverTabView : UserControl
         {
             var captured = item;
             var local = host.LocalLibrary.FindTrack(captured.Id) is not null;
-            var tag = string.IsNullOrWhiteSpace(captured.Source) ? string.Empty : $"[{captured.Source}] ";
-            var playBtn = MakeCompactButton("▶ 播放", async () =>
+            var tag = string.IsNullOrWhiteSpace(captured.Source) ? string.Empty : $"[{AppLanguage.MusicSourceName(captured.Source)}] ";
+            var playBtn = MakeCompactButton(AppLanguage.T("▶ 播放", "▶ Play"), async () =>
             {
                 if (await host.PlayOnlineTrackAsync(captured) == TrackSelectionResult.Unavailable && local)
-                    _searchStatus.Text = "本地歌曲已移除或无法访问，请重扫目录或重新授权。";
+                    _searchStatus.Text = AppLanguage.T(
+                        "本地歌曲已移除或无法访问，请重扫目录或重新授权。",
+                        "This local track is missing or inaccessible. Rescan the folder or re-authorize access.");
             });
             playBtn.Background = _palette.BrushAccent;
             playBtn.Foreground = _palette.BrushAccentFg;
-            var queueBtn = MakeCompactButton("+ 队列", () => _ = host.EnqueueOnlineTrackAsync(captured));
+            var queueBtn = MakeCompactButton(AppLanguage.T("+ 队列", "+ Queue"), () => _ = host.EnqueueOnlineTrackAsync(captured));
 
             var title = new TextBlock { Text = $"{tag}{captured.Title}", FontSize = 13, FontWeight = FontWeight.SemiBold, Foreground = _palette.BrushTextPrimary, TextWrapping = TextWrapping.Wrap };
-            var sub = new TextBlock { Text = string.IsNullOrWhiteSpace(captured.Artist) ? "未知艺术家" : captured.Artist, FontSize = 11, Foreground = _palette.BrushTextMuted };
+            var sub = new TextBlock
+            {
+                Text = string.IsNullOrWhiteSpace(captured.Artist) ? AppLanguage.T("未知艺术家", "Unknown artist") : captured.Artist,
+                FontSize = 11,
+                Foreground = _palette.BrushTextMuted
+            };
             var textStack = new StackPanel { Spacing = 2, Children = { title, sub } };
             var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center, Children = { queueBtn, playBtn } };
             if (local)
@@ -458,7 +513,8 @@ public sealed class DiscoverTabView : UserControl
                 {
                     var saved = host.IsLocalFavorite(captured.Id);
                     favorite.Content = saved ? "♥" : "♡";
-                    Avalonia.Automation.AutomationProperties.SetName(favorite, saved ? "取消收藏" : "收藏歌曲");
+                    Avalonia.Automation.AutomationProperties.SetName(favorite,
+                        AppLanguage.T(saved ? "取消收藏" : "收藏歌曲", saved ? "Remove favorite" : "Favorite track"));
                 }
                 RefreshFavorite();
                 favorite.Click += (_, _) =>
@@ -497,7 +553,9 @@ public sealed class DiscoverTabView : UserControl
         var list = host.Audio.PlaybackQueue;
         var current = host.Audio.CurrentTrack;
         var currentIndex = host.Audio.PlaybackQueueIndex;
-        _queueSummary.Text = list.Count == 0 ? "当前播放队列为空。" : $"播放队列共 {list.Count} 首（点击切换）";
+        _queueSummary.Text = list.Count == 0
+            ? AppLanguage.T("当前播放队列为空。", "The play queue is empty.")
+            : AppLanguage.T($"播放队列共 {list.Count} 首（点击切换）", $"{list.Count} tracks in the queue (tap to switch)");
         for (var i = 0; i < list.Count; i++)
         {
             var idx = i;
@@ -507,7 +565,9 @@ public sealed class DiscoverTabView : UserControl
             var card = MakeRowCard(
                 (isCurrent ? "♪ " : $"{idx + 1}. ") + track.Title,
                 track.DisplayArtist,
-                isCurrent && host.Audio.IsPlaying ? "在播" : isCurrent && host.CanResumePlaybackSession ? "续播" : "播放",
+                isCurrent && host.Audio.IsPlaying
+                    ? AppLanguage.T("在播", "Playing")
+                    : isCurrent && host.CanResumePlaybackSession ? AppLanguage.T("续播", "Resume") : AppLanguage.T("播放", "Play"),
                 async () =>
                 {
                     if (isCurrent && host.CanResumePlaybackSession)
@@ -531,7 +591,7 @@ public sealed class DiscoverTabView : UserControl
             foreach (var st in custom)
             {
                 var captured = st;
-                _radioList.Children.Add(MakeRowCard($"★ {captured.Name}", captured.StreamUrl, "调台", () =>
+                _radioList.Children.Add(MakeRowCard($"★ {captured.Name}", captured.StreamUrl, AppLanguage.T("调台", "Tune in"), () =>
                 {
                     host.PlayRadioStation(captured, userConfigured: true);
                     return Task.CompletedTask;
@@ -540,7 +600,7 @@ public sealed class DiscoverTabView : UserControl
             foreach (var preset in AndroidRadioHost.VerifiedHttpsStations)
             {
                 var captured = preset;
-                _radioList.Children.Add(MakeRowCard(captured.Name, $"{captured.Genre} · HTTPS Live", "调台", () =>
+                _radioList.Children.Add(MakeRowCard(captured.Name, $"{captured.Genre} · HTTPS Live", AppLanguage.T("调台", "Tune in"), () =>
                 {
                     host.PlayCuratedStation(captured.Name, captured.StreamUrl);
                     return Task.CompletedTask;
@@ -560,7 +620,7 @@ public sealed class DiscoverTabView : UserControl
             return;
         }
 
-        _radioStatus.Text = $"正在搜索 HTTPS 电台「{keyword}」...";
+        _radioStatus.Text = AppLanguage.T($"正在搜索 HTTPS 电台「{keyword}」...", $"Searching HTTPS stations for “{keyword}”...");
         var stations = await host.RadioBrowser.SearchStationsAsync(keyword, CancellationToken.None);
         var httpsOnly = stations
             .Where(s => s.StreamUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
@@ -571,12 +631,12 @@ public sealed class DiscoverTabView : UserControl
         {
             _radioList.Children.Clear();
             _radioStatus.Text = httpsOnly.Count == 0
-                ? "未找到 HTTPS 电台，可尝试下方精选电台。"
-                : $"找到 {httpsOnly.Count} 个 HTTPS 电台：";
+                ? AppLanguage.T("未找到 HTTPS 电台，可尝试下方精选电台。", "No HTTPS stations found. Try the featured stations below.")
+                : AppLanguage.T($"找到 {httpsOnly.Count} 个 HTTPS 电台：", $"Found {httpsOnly.Count} HTTPS stations:");
             foreach (var st in httpsOnly)
             {
                 var captured = st;
-                _radioList.Children.Add(MakeRowCard(captured.Name, $"{captured.Country} · {captured.Codec} {captured.Bitrate}k", "调台", () =>
+                _radioList.Children.Add(MakeRowCard(captured.Name, $"{captured.Country} · {captured.Codec} {captured.Bitrate}k", AppLanguage.T("调台", "Tune in"), () =>
                 {
                     host.PlayRadioStation(captured);
                     return Task.CompletedTask;
@@ -593,7 +653,7 @@ public sealed class DiscoverTabView : UserControl
         var url = _customStationUrlBox.Text?.Trim();
         if (string.IsNullOrWhiteSpace(url) || !url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
         {
-            _radioStatus.Text = "Android 端仅允许添加 HTTPS 音频流地址。";
+            _radioStatus.Text = AppLanguage.T("Android 端仅允许添加 HTTPS 音频流地址。", "Only HTTPS audio stream URLs can be added on Android.");
             return;
         }
 
@@ -605,7 +665,7 @@ public sealed class DiscoverTabView : UserControl
         });
         _customStationNameBox.Text = string.Empty;
         _customStationUrlBox.Text = string.Empty;
-        _radioStatus.Text = "已保存自定义 HTTPS 电台。";
+        _radioStatus.Text = AppLanguage.T("已保存自定义 HTTPS 电台。", "Custom HTTPS station saved.");
         await LoadDefaultRadioStationsAsync();
     }
 
@@ -624,7 +684,7 @@ public sealed class DiscoverTabView : UserControl
                 _podcastFeedsPanel.Children.Add(MakeRowCard(
                     $"🎙 {captured.Title}",
                     captured.DisplaySubTitle,
-                    "加载单集",
+                    AppLanguage.T("加载单集", "Load episodes"),
                     () => LoadPodcastEpisodesAsync(captured)));
             }
         });
@@ -637,15 +697,17 @@ public sealed class DiscoverTabView : UserControl
         var rssUrl = _podcastUrlBox.Text?.Trim();
         if (string.IsNullOrWhiteSpace(rssUrl) || !rssUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
         {
-            _podcastStatus.Text = "请输入有效的 HTTPS 播客 RSS 地址。";
+            _podcastStatus.Text = AppLanguage.T("请输入有效的 HTTPS 播客 RSS 地址。", "Enter a valid HTTPS podcast RSS URL.");
             return;
         }
 
-        _podcastStatus.Text = "正在解析 RSS 订阅源...";
+        _podcastStatus.Text = AppLanguage.T("正在解析 RSS 订阅源...", "Parsing the RSS feed...");
         var parsed = await host.PodcastRss.FetchFeedAsync(rssUrl, forceRefresh: true);
         if (!parsed.IsSuccess || parsed.Feed == null)
         {
-            Dispatcher.UIThread.Post(() => _podcastStatus.Text = $"解析失败：{parsed.ErrorMessage ?? "RSS 格式无效"}");
+            Dispatcher.UIThread.Post(() => _podcastStatus.Text = AppLanguage.T(
+                $"解析失败：{parsed.ErrorMessage ?? "RSS 格式无效"}",
+                $"Couldn't parse the feed: {parsed.ErrorMessage ?? "invalid RSS format"}"));
             return;
         }
 
@@ -653,7 +715,9 @@ public sealed class DiscoverTabView : UserControl
         Dispatcher.UIThread.Post(() =>
         {
             _podcastUrlBox.Text = string.Empty;
-            _podcastStatus.Text = $"已订阅「{parsed.Feed.Title}」（{parsed.Episodes.Count} 期单集）";
+            _podcastStatus.Text = AppLanguage.T(
+                $"已订阅「{parsed.Feed.Title}」（{parsed.Episodes.Count} 期单集）",
+                $"Subscribed to “{parsed.Feed.Title}” ({parsed.Episodes.Count} episodes)");
             RenderPodcastEpisodes(host, parsed.Episodes);
         });
         await LoadPodcastFeedsAsync();
@@ -664,11 +728,14 @@ public sealed class DiscoverTabView : UserControl
         if (_host is not { } host)
             return;
 
-        Dispatcher.UIThread.Post(() => _podcastStatus.Text = $"正在拉取「{feed.Title}」单集...");
+        Dispatcher.UIThread.Post(() => _podcastStatus.Text =
+            AppLanguage.T($"正在拉取「{feed.Title}」单集...", $"Fetching episodes of “{feed.Title}”..."));
         var result = await host.PodcastRss.FetchFeedAsync(feed.RssUrl);
         if (!result.IsSuccess)
         {
-            Dispatcher.UIThread.Post(() => _podcastStatus.Text = $"拉取失败：{result.ErrorMessage ?? "网络超时"}");
+            Dispatcher.UIThread.Post(() => _podcastStatus.Text = AppLanguage.T(
+                $"拉取失败：{result.ErrorMessage ?? "网络超时"}",
+                $"Couldn't fetch the feed: {result.ErrorMessage ?? "timed out"}"));
             return;
         }
 
@@ -684,7 +751,9 @@ public sealed class DiscoverTabView : UserControl
 
         Dispatcher.UIThread.Post(() =>
         {
-            _podcastStatus.Text = $"「{feed.Title}」共 {result.Episodes.Count} 期：";
+            _podcastStatus.Text = AppLanguage.T(
+                $"「{feed.Title}」共 {result.Episodes.Count} 期：",
+                $"“{feed.Title}” has {result.Episodes.Count} episodes:");
             RenderPodcastEpisodes(host, result.Episodes);
         });
     }
@@ -698,7 +767,7 @@ public sealed class DiscoverTabView : UserControl
             var meta = string.IsNullOrWhiteSpace(captured.DisplayProgressBadge)
                 ? captured.DisplayMeta
                 : $"{captured.DisplayMeta} · {captured.DisplayProgressBadge}";
-            _podcastEpisodesPanel.Children.Add(MakeRowCard(captured.Title, meta, "▶ 收听", () =>
+            _podcastEpisodesPanel.Children.Add(MakeRowCard(captured.Title, meta, AppLanguage.T("▶ 收听", "▶ Listen"), () =>
             {
                 host.PlayPodcastEpisode(captured);
                 return Task.CompletedTask;
@@ -734,6 +803,14 @@ public sealed class DiscoverTabView : UserControl
             Padding = new Thickness(10, 8),
             Child = grid
         };
+    }
+
+    // 构造时写死的按钮：登记取词委托，语言变化时整批重跑。列表行里的按钮每次重建，不走这里
+    private Button MakeLocalizedButton(Func<string> text, Action onClick)
+    {
+        var btn = MakeCompactButton(text(), onClick);
+        _labels.Register(() => btn.Content = text());
+        return btn;
     }
 
     private static Button MakeCompactButton(string text, Action onClick)

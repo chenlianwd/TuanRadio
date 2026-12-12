@@ -1666,6 +1666,26 @@ public class DJServiceTests
         Assert.Equal(2, content.Split("听众长期口味").Length);
     }
 
+    [Fact]
+    public async Task Initialize_SwitchingLanguageAtRuntime_ReplacesPersonaAndLanguageRule()
+    {
+        var mock = new Mock<ILLMService>();
+        var captured = SetupHistoryCapture(mock);
+        var dj = new DJService(mock.Object);
+        dj.Initialize(new DJProfile { Name = "Lumen", SystemPrompt = "你是名叫 Lumen 的中文电台 DJ", Language = "zh" });
+        await dj.GenerateChatResponseAsync("你好");
+
+        // 运行中切换界面语言：DJ 按英文人设与英文规则重新上岗，旧语言的人设与规则不残留
+        dj.Initialize(new DJProfile { Name = "Lumen", SystemPrompt = "You are Lumen, an English radio DJ", Language = "en" });
+        await dj.GenerateChatResponseAsync("hello");
+
+        var system = captured[^1][0].Content;
+        Assert.StartsWith("You are Lumen", system);
+        Assert.Contains("Always respond in English only.", system);
+        Assert.DoesNotContain("中文电台 DJ", system);
+        Assert.DoesNotContain("必须只用中文回复。", system);
+    }
+
     [Theory]
     [InlineData("zh")]
     [InlineData("en")]

@@ -1,4 +1,5 @@
 using AIRadio.Android.Services;
+using AIRadio.Desktop.Services;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
@@ -38,6 +39,7 @@ public sealed class RadioShellView : UserControl
     private AndroidThemePalette _palette = AndroidThemePalette.Resolve(true, "amber");
     private int _activeTab;
     private bool _isForeground = true;
+    private string _appliedLanguage = string.Empty;
 
     public RadioShellView()
     {
@@ -54,7 +56,6 @@ public sealed class RadioShellView : UserControl
         };
         _aiStatusBadge = new TextBlock
         {
-            Text = "AI 待开启",
             FontSize = 11,
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(8, 0, 0, 0)
@@ -156,8 +157,7 @@ public sealed class RadioShellView : UserControl
             Child = miniGrid
         };
 
-        // 底部导航栏
-        var navLabels = new[] { "📻 电台", "💬 AI DJ", "🔎 发现", "⚙ 设置" };
+        // 底部导航栏（标签文字随界面语言，见 ApplyLanguage）
         var navGrid = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("*,*,*,*"),
@@ -168,7 +168,6 @@ public sealed class RadioShellView : UserControl
             var idx = i;
             var btn = new Button
             {
-                Content = navLabels[i],
                 CornerRadius = new CornerRadius(10),
                 Padding = new Thickness(6, 10),
                 FontSize = 12,
@@ -199,6 +198,7 @@ public sealed class RadioShellView : UserControl
         Grid.SetRow(_bottomNavBorder, 3);
 
         Content = shell;
+        ApplyLanguage();
         ApplyTheme(_palette);
         SwitchTab(0);
     }
@@ -207,6 +207,7 @@ public sealed class RadioShellView : UserControl
     {
         if (ReferenceEquals(_host, host))
         {
+            ApplyLanguage();
             RefreshAll();
             return;
         }
@@ -225,6 +226,7 @@ public sealed class RadioShellView : UserControl
         _settingsTab.Attach(host);
 
         ApplySettingsTheme();
+        ApplyLanguage();
         RefreshAll();
     }
 
@@ -273,9 +275,32 @@ public sealed class RadioShellView : UserControl
     private void OnHostChatUpdated() => Dispatcher.UIThread.Post(() => _chatTab.Refresh());
     private void OnHostSettingsUpdated() => Dispatcher.UIThread.Post(() =>
     {
+        ApplyLanguage();
         ApplySettingsTheme();
         RefreshAll();
     });
+
+    // 语言确实变了才重刷各页的静态文案：主题切换等设置更新不会触发重建
+    private void ApplyLanguage()
+    {
+        if (_appliedLanguage == AppLanguage.Current)
+            return;
+
+        _appliedLanguage = AppLanguage.Current;
+        var navLabels = new[]
+        {
+            AppLanguage.T("📻 电台", "📻 Radio"),
+            AppLanguage.T("💬 AI DJ", "💬 AI DJ"),
+            AppLanguage.T("🔎 发现", "🔎 Discover"),
+            AppLanguage.T("⚙ 设置", "⚙ Settings")
+        };
+        for (var i = 0; i < _navButtons.Length; i++)
+            _navButtons[i].Content = navLabels[i];
+        _radioTab.ApplyLanguage();
+        _chatTab.ApplyLanguage();
+        _discoverTab.ApplyLanguage();
+        _settingsTab.ApplyLanguage();
+    }
 
     private void ApplySettingsTheme()
     {
@@ -335,8 +360,10 @@ public sealed class RadioShellView : UserControl
         if (_host is not { } host)
             return;
 
-        _aiStatusBadge.Text = host.IsAiConfigured ? $"AI · {host.Dj.DjName}" : "AI 待开启";
-        _quickThemeButton.Content = host.SettingsStore.Current.IsDarkTheme ? "🌙 深色" : "☀ 浅色";
+        _aiStatusBadge.Text = host.IsAiConfigured ? $"AI · {host.Dj.DjName}" : AppLanguage.T("AI 待开启", "AI DJ off");
+        _quickThemeButton.Content = host.SettingsStore.Current.IsDarkTheme
+            ? AppLanguage.T("🌙 深色", "🌙 Dark")
+            : AppLanguage.T("☀ 浅色", "☀ Light");
         _radioTab.Refresh();
         _chatTab.Refresh();
         _discoverTab.Refresh();

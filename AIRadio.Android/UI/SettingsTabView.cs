@@ -59,9 +59,13 @@ public sealed partial class SettingsTabView : UserControl
     private readonly Button _starfieldBtn;
     private readonly Button _tierBtn;
     private readonly Button _ttsToggleBtn;
+    private readonly TextBlock _languageCaption;
+    private readonly WrapPanel _languageWrap;
 
     private readonly Border _logCard;
     private readonly TextBlock _logText;
+
+    private readonly UiLabels _labels = new();
 
     private AndroidRadioHost? _host;
     private AndroidThemePalette _palette = AndroidThemePalette.Resolve(true, "amber");
@@ -78,16 +82,13 @@ public sealed partial class SettingsTabView : UserControl
     public SettingsTabView()
     {
         // 1. 免费开启 AI DJ 向导卡片
-        var freeHeader = MakeSectionTitle("✦ 免费开启 AI DJ（智谱 GLM 标准 API）");
-        var freeDesc = new TextBlock
-        {
-            Text = "无需付费订阅，登录智谱开放平台创建「模型标准 API」Key（非 Coding Plan 套餐 Key），粘贴下方即可验证并加密保存。",
-            FontSize = 12,
-            TextWrapping = TextWrapping.Wrap
-        };
-        _freeGetKeyBtn = MakeButton("1. 前往智谱领取免费 Key", OnOpenFreeKeyPage);
-        _freeKeyBox = new TextBox { Watermark = "2. 粘贴智谱 API Key（返回应用自动检测剪贴板）", PasswordChar = '•' };
-        _freeVerifyBtn = MakeButton("3. 验证并免费开启", () => _ = OnVerifyFreeKeyAsync());
+        var freeHeader = MakeSectionTitle(() => AppLanguage.T("✦ 免费开启 AI DJ（智谱 GLM 标准 API）", "✦ Set up AI DJ for free (Zhipu GLM standard API)"));
+        var freeDesc = MakeNote(() => AppLanguage.T(
+            "无需付费订阅，登录智谱开放平台创建「模型标准 API」Key（非 Coding Plan 套餐 Key），粘贴下方即可验证并加密保存。",
+            "No paid subscription needed. Sign in to Zhipu Open Platform, create a Model Standard API key (not a Coding Plan key), paste it below, and it will be verified and stored encrypted."));
+        _freeGetKeyBtn = MakeButton(() => AppLanguage.T("1. 前往智谱领取免费 Key", "1. Get a free key from Zhipu"), OnOpenFreeKeyPage);
+        _freeKeyBox = new TextBox { PasswordChar = '•' };
+        _freeVerifyBtn = MakeButton(() => AppLanguage.T("3. 验证并免费开启", "3. Verify and enable for free"), () => _ = OnVerifyFreeKeyAsync());
         _freeStatusText = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
         _freeCard = WrapCard(new StackPanel
         {
@@ -96,15 +97,15 @@ public sealed partial class SettingsTabView : UserControl
         });
 
         // 2. 多服务商多端点大模型配置
-        var llmHeader = MakeSectionTitle("大模型服务配置（12 家预设 / 自定义）");
+        var llmHeader = MakeSectionTitle(() => AppLanguage.T("大模型服务配置（12 家预设 / 自定义）", "AI model service (12 presets / custom)"));
         _presetWrap = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 6, LineSpacing = 6 };
         _endpointWrap = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 6, LineSpacing = 6 };
         _modelWrap = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 6, LineSpacing = 6 };
-        _baseUrlBox = new TextBox { Watermark = "API Base URL（如 https://api.openai.com/v1）" };
-        _modelBox = new TextBox { Watermark = "模型名称" };
-        _apiKeyBox = new TextBox { Watermark = "API Key（加密存入 Android Keystore）", PasswordChar = '•' };
-        _llmTestSaveBtn = MakeButton("测试连接并保存", () => _ = OnSaveLlmAsync(testFirst: true));
-        var llmSaveOnlyBtn = MakeButton("直接保存配置", () => _ = OnSaveLlmAsync(testFirst: false));
+        _baseUrlBox = new TextBox();
+        _modelBox = new TextBox();
+        _apiKeyBox = new TextBox { PasswordChar = '•' };
+        _llmTestSaveBtn = MakeButton(() => AppLanguage.T("测试连接并保存", "Test connection and save"), () => _ = OnSaveLlmAsync(testFirst: true));
+        var llmSaveOnlyBtn = MakeButton(() => AppLanguage.T("直接保存配置", "Save without testing"), () => _ = OnSaveLlmAsync(testFirst: false));
         _llmStatusText = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
         var llmBtnRow = new Grid
         {
@@ -121,22 +122,19 @@ public sealed partial class SettingsTabView : UserControl
             Children = { llmHeader, _presetWrap, _endpointWrap, _modelWrap, _baseUrlBox, _modelBox, _apiKeyBox, llmBtnRow, _llmStatusText }
         });
 
-        var sttDescription = new TextBlock
-        {
-            Text = "启用后，按住说话的录音将上传到所选转写服务，单次最多 30 秒。语音转写的权限与费用由服务商单独计算。",
-            FontSize = 12,
-            TextWrapping = TextWrapping.Wrap
-        };
-        _sttUrlBox = new TextBox { Watermark = "OpenAI 兼容 HTTPS 转写地址" };
-        _sttModelBox = new TextBox { Watermark = "转写模型" };
-        _sttKeyBox = new TextBox { Watermark = "转写 API Key", PasswordChar = '•' };
+        var sttDescription = MakeNote(() => AppLanguage.T(
+            "启用后，按住说话的录音将上传到所选转写服务，单次最多 30 秒。语音转写的权限与费用由服务商单独计算。",
+            "When enabled, hold-to-talk recordings are uploaded to the transcription service you choose, up to 30 seconds each. Permission and billing for transcription are handled separately by the provider."));
+        _sttUrlBox = new TextBox();
+        _sttModelBox = new TextBox();
+        _sttKeyBox = new TextBox { PasswordChar = '•' };
         _sttStatusText = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
-        _sttSaveBtn = MakeButton("保存并启用", () => _ = SaveSttSettingsAsync(useZhipu: false));
-        _sttZhipuBtn = MakeButton("使用当前智谱标准 API Key", () => _ = SaveSttSettingsAsync(useZhipu: true));
-        _sttDisableBtn = MakeButton("关闭转写", () =>
+        _sttSaveBtn = MakeButton(() => AppLanguage.T("保存并启用", "Save and enable"), () => _ = SaveSttSettingsAsync(useZhipu: false));
+        _sttZhipuBtn = MakeButton(() => AppLanguage.T("使用当前智谱标准 API Key", "Use the current Zhipu standard API key"), () => _ = SaveSttSettingsAsync(useZhipu: true));
+        _sttDisableBtn = MakeButton(() => AppLanguage.T("关闭转写", "Turn off transcription"), () =>
         {
             _host?.DisableVoiceTranscription();
-            _sttStatusText.Text = "已关闭语音转写。";
+            _sttStatusText.Text = AppLanguage.T("已关闭语音转写。", "Voice transcription is off.");
             Refresh();
         });
         _sttCard = WrapCard(new StackPanel
@@ -144,27 +142,35 @@ public sealed partial class SettingsTabView : UserControl
             Spacing = 8,
             Children =
             {
-                MakeSectionTitle("语音转写"), sttDescription, _sttZhipuBtn, _sttUrlBox, _sttModelBox, _sttKeyBox,
+                MakeSectionTitle(() => AppLanguage.T("语音转写", "Voice transcription")), sttDescription, _sttZhipuBtn, _sttUrlBox, _sttModelBox, _sttKeyBox,
                 new WrapPanel { ItemSpacing = 8, LineSpacing = 6, Children = { _sttSaveBtn, _sttDisableBtn } },
                 _sttStatusText
             }
         });
 
         // 3. 音源账号管理（网易云 + 酷狗原生扫码）
-        var accountsHeader = MakeSectionTitle("音源账号管理（纯原生直连，无需代理）");
-        _neteaseStatusText = new TextBlock { Text = "网易云音乐：未登录（匿名可搜歌）", FontSize = 13, TextWrapping = TextWrapping.Wrap };
-        _neteaseLoginBtn = MakeButton("网易云扫码登录", () => _ = StartNeteaseQrLoginAsync());
-        _neteaseLogoutBtn = MakeButton("退出网易云", () => _ = LogoutNeteaseAsync());
+        var accountsHeader = MakeSectionTitle(() => AppLanguage.T("音源账号管理（纯原生直连，无需代理）", "Music source accounts (native direct connection, no proxy needed)"));
+        // 账号状态行的初值：挂载后由 RefreshAccountStatusAsync 按实际登录状态改写
+        _neteaseStatusText = new TextBlock
+        {
+            Text = AppLanguage.T("网易云音乐：未登录（匿名可搜歌）", "NetEase Cloud Music: not signed in (anonymous search works)"),
+            FontSize = 13,
+            TextWrapping = TextWrapping.Wrap
+        };
+        _neteaseLoginBtn = MakeButton(() => AppLanguage.T("网易云扫码登录", "Sign in to NetEase with QR code"), () => _ = StartNeteaseQrLoginAsync());
+        _neteaseLogoutBtn = MakeButton(() => AppLanguage.T("退出网易云", "Sign out of NetEase"), () => _ = LogoutNeteaseAsync());
         _neteaseQrHintText = new TextBlock { FontSize = 11, TextWrapping = TextWrapping.Wrap, IsVisible = false };
-        var copyNeteaseUrlBtn = MakeButton("复制登录链接", () =>
+        var copyNeteaseUrlBtn = MakeButton(() => AppLanguage.T("复制登录链接", "Copy sign-in link"), () =>
         {
             if (_host != null && !string.IsNullOrEmpty(_activeNeteaseQrUrl))
             {
                 _host.TryCopyClipboard("NetEase Login URL", _activeNeteaseQrUrl);
-                _neteaseQrHintText.Text = "已复制登录链接，可发给另一设备或用网易云 App 扫码确认。";
+                _neteaseQrHintText.Text = AppLanguage.T(
+                    "已复制登录链接，可发给另一设备或用网易云 App 扫码确认。",
+                    "Sign-in link copied. Send it to another device or confirm with the NetEase app.");
             }
         });
-        var openNeteaseUrlBtn = MakeButton("在浏览器打开", () =>
+        var openNeteaseUrlBtn = MakeButton(() => AppLanguage.T("在浏览器打开", "Open in browser"), () =>
         {
             if (_host != null && !string.IsNullOrEmpty(_activeNeteaseQrUrl))
                 _host.ExternalLauncher.TryOpenUrl(_activeNeteaseQrUrl);
@@ -178,9 +184,15 @@ public sealed partial class SettingsTabView : UserControl
         };
         var neteaseRow = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 6, Children = { _neteaseLoginBtn, _neteaseLogoutBtn } };
 
-        _kugouStatusText = new TextBlock { Text = "酷狗音乐：未登录", FontSize = 13, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0) };
-        _kugouLoginBtn = MakeButton("酷狗扫码登录", () => _ = StartKugouQrLoginAsync());
-        _kugouLogoutBtn = MakeButton("退出酷狗", () => _ = LogoutKugouAsync());
+        _kugouStatusText = new TextBlock
+        {
+            Text = AppLanguage.T("酷狗音乐：未登录", "Kugou Music: not signed in"),
+            FontSize = 13,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 8, 0, 0)
+        };
+        _kugouLoginBtn = MakeButton(() => AppLanguage.T("酷狗扫码登录", "Sign in to Kugou with QR code"), () => _ = StartKugouQrLoginAsync());
+        _kugouLogoutBtn = MakeButton(() => AppLanguage.T("退出酷狗", "Sign out of Kugou"), () => _ = LogoutKugouAsync());
         _kugouQrImage = new Image { Width = 176, Height = 176, IsVisible = false, HorizontalAlignment = HorizontalAlignment.Center };
         var kugouRow = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 6, Children = { _kugouLoginBtn, _kugouLogoutBtn } };
 
@@ -201,21 +213,24 @@ public sealed partial class SettingsTabView : UserControl
         });
 
         // 4. 外观、视觉性能与播报
-        var themeHeader = MakeSectionTitle("主题外观与视觉性能");
-        _darkLightBtn = MakeButton("切换浅色/深色模式", ToggleDarkLight);
+        var themeHeader = MakeSectionTitle(() => AppLanguage.T("主题外观与视觉性能", "Theme, appearance and visual performance"));
+        _darkLightBtn = MakeButton(() => AppLanguage.T("切换浅色/深色模式", "Switch light/dark mode"), ToggleDarkLight);
+        _languageCaption = new TextBlock { FontSize = 12 };
+        _labels.Register(() => _languageCaption.Text = AppLanguage.T("界面与 DJ 语言", "UI and DJ language"));
+        _languageWrap = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 8 };
         _accentWrap = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 8 };
-        _starfieldBtn = MakeButton("星空粒子：开", ToggleStarfield);
-        _tierBtn = MakeButton("视觉帧率：均衡 30FPS", CycleVisualTier);
-        _ttsToggleBtn = MakeButton("Edge TTS 播报：开", ToggleTts);
+        _starfieldBtn = MakeButton(() => AppLanguage.T("星空粒子：开", "Starfield: on"), ToggleStarfield);
+        _tierBtn = MakeButton(() => AppLanguage.T("视觉帧率：均衡 30FPS", "Frame rate: balanced 30 FPS"), CycleVisualTier);
+        _ttsToggleBtn = MakeButton(() => AppLanguage.T("Edge TTS 播报：开", "Edge TTS announcements: on"), ToggleTts);
         var perfRow = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 8, Children = { _darkLightBtn, _starfieldBtn, _tierBtn, _ttsToggleBtn } };
         _themeCard = WrapCard(new StackPanel
         {
             Spacing = 8,
-            Children = { themeHeader, _accentWrap, perfRow }
+            Children = { themeHeader, _languageCaption, _languageWrap, _accentWrap, perfRow }
         });
 
         // 5. 运行日志
-        var logHeader = MakeSectionTitle("运行诊断日志");
+        var logHeader = MakeSectionTitle(() => AppLanguage.T("运行诊断日志", "Diagnostics log"));
         _logText = new TextBlock
         {
             FontSize = 11,
@@ -233,6 +248,7 @@ public sealed partial class SettingsTabView : UserControl
                 Children = { _freeCard, _llmCard, _sttCard, _accountsCard, _themeCard, _logCard }
             }
         };
+        ApplyLanguage();
     }
 
     public void Attach(AndroidRadioHost host)
@@ -283,9 +299,27 @@ public sealed partial class SettingsTabView : UserControl
         _neteaseStatusText.Foreground = palette.BrushTextPrimary;
         _neteaseQrHintText.Foreground = palette.BrushTextSecondary;
         _kugouStatusText.Foreground = palette.BrushTextPrimary;
+        _languageCaption.Foreground = palette.BrushTextSecondary;
         _logText.Foreground = palette.BrushTextMuted;
 
         RebuildPresetAndAccentChips();
+    }
+
+    // 静态文案按当前语言重跑；水印与账号状态行在别处赋值，这里一并重取
+    internal void ApplyLanguage()
+    {
+        _labels.Apply();
+        _freeKeyBox.Watermark = AppLanguage.T(
+            "2. 粘贴智谱 API Key（返回应用自动检测剪贴板）",
+            "2. Paste your Zhipu API key (detected from the clipboard when you return)");
+        _baseUrlBox.Watermark = AppLanguage.T(
+            "API Base URL（如 https://api.openai.com/v1）", "API base URL (e.g. https://api.openai.com/v1)");
+        _modelBox.Watermark = AppLanguage.T("模型名称", "Model name");
+        _apiKeyBox.Watermark = AppLanguage.T("API Key（加密存入 Android Keystore）", "API key (stored encrypted in Android Keystore)");
+        _sttUrlBox.Watermark = AppLanguage.T("OpenAI 兼容 HTTPS 转写地址", "OpenAI-compatible HTTPS transcription endpoint");
+        _sttModelBox.Watermark = AppLanguage.T("转写模型", "Transcription model");
+        Refresh();
+        _ = RefreshAccountStatusAsync();
     }
 
     public void Refresh()
@@ -294,25 +328,28 @@ public sealed partial class SettingsTabView : UserControl
             return;
 
         var s = host.SettingsStore.Current;
-        _darkLightBtn.Content = s.IsDarkTheme ? "主题：深色模式" : "主题：浅色模式";
-        _starfieldBtn.Content = s.StarfieldEnabled ? "星空粒子：开" : "星空粒子：关";
+        _darkLightBtn.Content = s.IsDarkTheme ? AppLanguage.T("主题：深色模式", "Theme: dark") : AppLanguage.T("主题：浅色模式", "Theme: light");
+        _starfieldBtn.Content = s.StarfieldEnabled ? AppLanguage.T("星空粒子：开", "Starfield: on") : AppLanguage.T("星空粒子：关", "Starfield: off");
         _tierBtn.Content = s.VisualPerformanceTier switch
         {
-            0 => "视觉帧率：标准 60FPS",
-            1 => "视觉帧率：均衡 30FPS",
-            2 => "视觉帧率：省电 20FPS",
-            _ => "视觉帧率：静态省电"
+            0 => AppLanguage.T("视觉帧率：标准 60FPS", "Frame rate: full 60 FPS"),
+            1 => AppLanguage.T("视觉帧率：均衡 30FPS", "Frame rate: balanced 30 FPS"),
+            2 => AppLanguage.T("视觉帧率：省电 20FPS", "Frame rate: power saver 20 FPS"),
+            _ => AppLanguage.T("视觉帧率：静态省电", "Frame rate: static (lowest power)")
         };
-        _ttsToggleBtn.Content = s.TtsEnabled ? "Edge TTS 播报：开" : "Edge TTS 播报：关";
+        _ttsToggleBtn.Content = s.TtsEnabled ? AppLanguage.T("Edge TTS 播报：开", "Edge TTS announcements: on") : AppLanguage.T("Edge TTS 播报：关", "Edge TTS announcements: off");
         var sttSettings = host.VoiceTranscriptionSettings;
         _sttDisableBtn.IsVisible = sttSettings is not null;
+        // 水印每次重设：切换界面语言后它不会随设置变化而重新赋值
+        _sttKeyBox.Watermark = sttSettings is null
+            ? AppLanguage.T("转写 API Key", "Transcription API key")
+            : AppLanguage.T("同一接口留空可沿用已保存的 Key", "Leave blank to keep the saved key for this endpoint");
         if (sttSettings != _displayedSttSettings)
         {
             _displayedSttSettings = sttSettings;
             _sttUrlBox.Text = sttSettings?.Endpoint;
             _sttModelBox.Text = sttSettings?.Model;
             _sttKeyBox.Text = string.Empty;
-            _sttKeyBox.Watermark = sttSettings is null ? "转写 API Key" : "同一接口留空可沿用已保存的 Key";
         }
 
         _neteaseLogoutBtn.IsVisible = !string.IsNullOrEmpty(host.Accounts.NeteaseCookie);
@@ -372,7 +409,9 @@ public sealed partial class SettingsTabView : UserControl
         {
             var captured = preset;
             var isSelected = string.Equals(captured.Id, _selectedPresetId, StringComparison.OrdinalIgnoreCase);
-            var label = captured.HasFreeModel ? $"{captured.DisplayName} · 免费" : captured.DisplayName;
+            var label = captured.HasFreeModel
+                ? AppLanguage.T($"{captured.DisplayName} · 免费", $"{captured.DisplayName} · Free")
+                : captured.DisplayName;
             var btn = MakeChip(label, isSelected, () => SelectPreset(captured));
             _presetWrap.Children.Add(btn);
         }
@@ -397,7 +436,9 @@ public sealed partial class SettingsTabView : UserControl
                     var capturedModel = model;
                     var isFree = activeEndpoint.IsFreeModel(capturedModel);
                     var isSelected = string.Equals(_modelBox.Text?.Trim(), capturedModel, StringComparison.OrdinalIgnoreCase);
-                    _modelWrap.Children.Add(MakeChip(isFree ? $"{capturedModel} · 免费" : capturedModel, isSelected, () =>
+                    _modelWrap.Children.Add(MakeChip(
+                        isFree ? AppLanguage.T($"{capturedModel} · 免费", $"{capturedModel} · Free") : capturedModel,
+                        isSelected, () =>
                     {
                         _modelBox.Text = capturedModel;
                         RebuildPresetAndAccentChips();
@@ -408,14 +449,33 @@ public sealed partial class SettingsTabView : UserControl
 
         _accentWrap.Children.Clear();
         var activeAccent = _host?.SettingsStore.Current.AccentPalette ?? "amber";
-        foreach (var (key, name) in AndroidThemePalette.AccentPresets)
+        foreach (var (key, name, nameEn) in AndroidThemePalette.AccentPresets)
         {
             var capturedKey = key;
             var selected = string.Equals(capturedKey, activeAccent, StringComparison.OrdinalIgnoreCase);
-            _accentWrap.Children.Add(MakeChip(name, selected, () =>
+            _accentWrap.Children.Add(MakeChip(AppLanguage.T(name, nameEn), selected, () =>
             {
                 if (_host is { } h)
                     _ = h.UpdateAppearanceAsync(accentPalette: capturedKey);
+            }));
+        }
+
+        // 界面语言 chips 与配色 chips 同款，一并按当前设置重建
+        _languageWrap.Children.Clear();
+        var activeLanguageMode = LanguageModes.Normalize(_host?.SettingsStore.Current.LanguageMode);
+        var languageOptions = new[]
+        {
+            (LanguageModes.System, AppLanguage.T("跟随系统", "Follow system")),
+            (LanguageModes.Zh, "中文"),
+            (LanguageModes.En, "English")
+        };
+        foreach (var (mode, name) in languageOptions)
+        {
+            var capturedMode = mode;
+            _languageWrap.Children.Add(MakeChip(name, mode == activeLanguageMode, () =>
+            {
+                if (_host is { } h)
+                    _ = h.SetLanguageModeAsync(capturedMode);
             }));
         }
     }
@@ -449,7 +509,9 @@ public sealed partial class SettingsTabView : UserControl
 
         _awaitingFreeKeyClipboard = true;
         host.ExternalLauncher.TryOpenUrl(LlmProviderCatalog.FreeCloudKeyPageUrl);
-        _freeStatusText.Text = "已打开智谱 API Keys 页面。创建并复制「模型标准 API」Key 后切回本应用将自动填入。";
+        _freeStatusText.Text = AppLanguage.T(
+            "已打开智谱 API Keys 页面。创建并复制「模型标准 API」Key 后切回本应用将自动填入。",
+            "The Zhipu API keys page is open. Create and copy a Model Standard API key, then switch back here and it will be filled in automatically.");
     }
 
     private void OnWindowResumed()
@@ -464,7 +526,9 @@ public sealed partial class SettingsTabView : UserControl
             Dispatcher.UIThread.Post(() =>
             {
                 _freeKeyBox.Text = clip;
-                _freeStatusText.Text = "已从剪贴板识别到 API Key，点击「验证并免费开启」即可完成配置。";
+                _freeStatusText.Text = AppLanguage.T(
+                    "已从剪贴板识别到 API Key，点击「验证并免费开启」即可完成配置。",
+                    "API key detected from the clipboard. Tap “Verify and enable for free” to finish.");
             });
         }
     }
@@ -475,7 +539,7 @@ public sealed partial class SettingsTabView : UserControl
             return;
 
         _freeVerifyBtn.IsEnabled = false;
-        _freeStatusText.Text = "正在验证智谱免费模型连接...";
+        _freeStatusText.Text = AppLanguage.T("正在验证智谱免费模型连接...", "Verifying the free Zhipu model connection...");
         try
         {
             var result = await host.VerifyAndSaveFreeCloudKeyAsync(_freeKeyBox.Text ?? string.Empty);
@@ -503,7 +567,9 @@ public sealed partial class SettingsTabView : UserControl
             return;
 
         _llmTestSaveBtn.IsEnabled = false;
-        _llmStatusText.Text = testFirst ? "正在测试连接..." : "正在保存配置...";
+        _llmStatusText.Text = testFirst
+            ? AppLanguage.T("正在测试连接...", "Testing connection...")
+            : AppLanguage.T("正在保存配置...", "Saving configuration...");
         try
         {
             var (ok, msg) = await host.ConfigureAndSaveLlmAsync(
@@ -538,14 +604,18 @@ public sealed partial class SettingsTabView : UserControl
             var snap = await host.NeteaseAccount.GetAccountSnapshotAsync(neteaseCookie);
             Dispatcher.UIThread.Post(() =>
             {
+                var neteaseVip = snap.VipType > 0 ? " · VIP" : string.Empty;
                 _neteaseStatusText.Text = snap.IsValid
-                    ? $"网易云音乐：已登录（{snap.Nickname}" + (snap.VipType > 0 ? " · VIP" : string.Empty) + "）"
-                    : "网易云音乐：已保存凭据（状态待刷新）";
+                    ? AppLanguage.T(
+                        $"网易云音乐：已登录（{snap.Nickname}{neteaseVip}）",
+                        $"NetEase Cloud Music: signed in ({snap.Nickname}{neteaseVip})")
+                    : AppLanguage.T("网易云音乐：已保存凭据（状态待刷新）", "NetEase Cloud Music: credentials saved (status pending)");
             });
         }
         else
         {
-            Dispatcher.UIThread.Post(() => _neteaseStatusText.Text = "网易云音乐：未登录（匿名可搜歌）");
+            Dispatcher.UIThread.Post(() => _neteaseStatusText.Text =
+                AppLanguage.T("网易云音乐：未登录（匿名可搜歌）", "NetEase Cloud Music: not signed in (anonymous search works)"));
         }
 
         var kugouCookie = host.Accounts.KugouCookie;
@@ -558,8 +628,9 @@ public sealed partial class SettingsTabView : UserControl
             {
                 if (_kugouQrCts != null || !string.Equals(host.Accounts.KugouCookie, kugouCookie, StringComparison.Ordinal))
                     return;
-                var name = string.IsNullOrWhiteSpace(snap.Nickname) ? "已登录" : snap.Nickname;
-                _kugouStatusText.Text = $"酷狗音乐：{name}" + (snap.VipType > 0 ? " · VIP" : string.Empty);
+                var name = string.IsNullOrWhiteSpace(snap.Nickname) ? AppLanguage.T("已登录", "signed in") : snap.Nickname;
+                var kugouVip = snap.VipType > 0 ? " · VIP" : string.Empty;
+                _kugouStatusText.Text = AppLanguage.T($"酷狗音乐：{name}{kugouVip}", $"Kugou Music: {name}{kugouVip}");
             });
         }
         else
@@ -567,7 +638,7 @@ public sealed partial class SettingsTabView : UserControl
             Dispatcher.UIThread.Post(() =>
             {
                 if (_kugouQrCts == null && string.IsNullOrEmpty(host.Accounts.KugouCookie))
-                    _kugouStatusText.Text = "酷狗音乐：未登录";
+                    _kugouStatusText.Text = AppLanguage.T("酷狗音乐：未登录", "Kugou Music: not signed in");
             });
         }
     }
@@ -581,7 +652,7 @@ public sealed partial class SettingsTabView : UserControl
         using var cts = _neteaseQrCts = new CancellationTokenSource(TimeSpan.FromMinutes(3));
         _neteaseQrActions.IsVisible = false;
         _neteaseQrHintText.IsVisible = true;
-        _neteaseQrHintText.Text = "正在向网易云申请登录会话...";
+        _neteaseQrHintText.Text = AppLanguage.T("正在向网易云申请登录会话...", "Requesting a sign-in session from NetEase...");
 
         try
         {
@@ -589,14 +660,17 @@ public sealed partial class SettingsTabView : UserControl
             cts.Token.ThrowIfCancellationRequested();
             if (session == null)
             {
-                Dispatcher.UIThread.Post(() => _neteaseQrHintText.Text = "创建网易云登录会话失败，请检查网络。");
+                Dispatcher.UIThread.Post(() => _neteaseQrHintText.Text =
+                    AppLanguage.T("创建网易云登录会话失败，请检查网络。", "Couldn't create a NetEase sign-in session. Check the network."));
                 return;
             }
 
             _activeNeteaseQrUrl = session.LoginUrl;
             Dispatcher.UIThread.Post(() =>
             {
-                _neteaseQrHintText.Text = $"请在浏览器或另一台设备使用网易云 App 打开/扫码确认：\n{session.LoginUrl}\n等待扫码确认中...";
+                _neteaseQrHintText.Text = AppLanguage.T(
+                    $"请在浏览器或另一台设备使用网易云 App 打开/扫码确认：\n{session.LoginUrl}\n等待扫码确认中...",
+                    $"Open or scan with the NetEase app in a browser or on another device:\n{session.LoginUrl}\nWaiting for confirmation...");
                 _neteaseQrActions.IsVisible = true;
             });
 
@@ -607,14 +681,15 @@ public sealed partial class SettingsTabView : UserControl
                 cts.Token.ThrowIfCancellationRequested();
                 if (poll.State == QrState.Scanned)
                 {
-                    Dispatcher.UIThread.Post(() => _neteaseQrHintText.Text = "已扫码，请在网易云 App 内点击确认登录...");
+                    Dispatcher.UIThread.Post(() => _neteaseQrHintText.Text =
+                        AppLanguage.T("已扫码，请在网易云 App 内点击确认登录...", "Scanned. Confirm the sign-in in the NetEase app..."));
                 }
                 else if (poll.State == QrState.Confirmed && !string.IsNullOrWhiteSpace(poll.Cookie))
                 {
                     await host.Accounts.SetNeteaseCookieAsync(poll.Cookie);
                     Dispatcher.UIThread.Post(() =>
                     {
-                        _neteaseQrHintText.Text = "网易云登录成功，凭据已加密保存！";
+                        _neteaseQrHintText.Text = AppLanguage.T("网易云登录成功，凭据已加密保存！", "Signed in to NetEase. Credentials are stored encrypted.");
                         _neteaseQrActions.IsVisible = false;
                         Refresh();
                     });
@@ -625,7 +700,7 @@ public sealed partial class SettingsTabView : UserControl
                 {
                     Dispatcher.UIThread.Post(() =>
                     {
-                        _neteaseQrHintText.Text = "登录二维码已过期或失败，请重新点击登录。";
+                        _neteaseQrHintText.Text = AppLanguage.T("登录二维码已过期或失败，请重新点击登录。", "The sign-in QR code expired or failed. Tap sign-in again.");
                         _neteaseQrActions.IsVisible = false;
                     });
                     return;
@@ -636,7 +711,7 @@ public sealed partial class SettingsTabView : UserControl
         {
             if (ReferenceEquals(_neteaseQrCts, cts))
             {
-                _neteaseQrHintText.Text = "登录已超时，请重新点击登录。";
+                _neteaseQrHintText.Text = AppLanguage.T("登录已超时，请重新点击登录。", "Sign-in timed out. Tap sign-in again.");
                 _neteaseQrActions.IsVisible = false;
             }
         }
@@ -644,7 +719,7 @@ public sealed partial class SettingsTabView : UserControl
         {
             Dispatcher.UIThread.Post(() =>
             {
-                _neteaseQrHintText.Text = $"网易云登录异常：{ex.Message}";
+                _neteaseQrHintText.Text = AppLanguage.T($"网易云登录异常：{ex.Message}", $"NetEase sign-in error: {ex.Message}");
                 _neteaseQrActions.IsVisible = false;
             });
         }
@@ -679,7 +754,7 @@ public sealed partial class SettingsTabView : UserControl
         using var cts = _kugouQrCts = new CancellationTokenSource(TimeSpan.FromMinutes(3));
         _kugouQrImage.IsVisible = false;
         SetKugouQrBitmap(null);
-        _kugouStatusText.Text = "正在获取酷狗登录二维码...";
+        _kugouStatusText.Text = AppLanguage.T("正在获取酷狗登录二维码...", "Fetching the Kugou sign-in QR code...");
 
         try
         {
@@ -687,7 +762,8 @@ public sealed partial class SettingsTabView : UserControl
             cts.Token.ThrowIfCancellationRequested();
             if (createResult.Session == null)
             {
-                Dispatcher.UIThread.Post(() => _kugouStatusText.Text = "酷狗二维码获取失败，请稍后重试。");
+                Dispatcher.UIThread.Post(() => _kugouStatusText.Text =
+                    AppLanguage.T("酷狗二维码获取失败，请稍后重试。", "Couldn't fetch the Kugou QR code. Try again later."));
                 return;
             }
 
@@ -697,7 +773,7 @@ public sealed partial class SettingsTabView : UserControl
                 using var ms = new MemoryStream(session.QrPng);
                 SetKugouQrBitmap(new Bitmap(ms));
                 _kugouQrImage.IsVisible = true;
-                _kugouStatusText.Text = "请使用酷狗音乐 App 扫描下方二维码登录...";
+                _kugouStatusText.Text = AppLanguage.T("请使用酷狗音乐 App 扫描下方二维码登录...", "Scan the QR code below with the Kugou Music app to sign in...");
             });
 
             while (true)
@@ -707,7 +783,8 @@ public sealed partial class SettingsTabView : UserControl
                 cts.Token.ThrowIfCancellationRequested();
                 if (poll.State == QrState.Scanned)
                 {
-                    Dispatcher.UIThread.Post(() => _kugouStatusText.Text = "酷狗已扫码，请在手机确认登录...");
+                    Dispatcher.UIThread.Post(() => _kugouStatusText.Text =
+                        AppLanguage.T("酷狗已扫码，请在手机确认登录...", "Kugou scanned. Confirm the sign-in on your phone..."));
                 }
                 else if (poll.State == QrState.Confirmed && !string.IsNullOrWhiteSpace(poll.Cookie))
                 {
@@ -716,7 +793,7 @@ public sealed partial class SettingsTabView : UserControl
                     {
                         _kugouQrImage.IsVisible = false;
                         SetKugouQrBitmap(null);
-                        _kugouStatusText.Text = "酷狗登录成功，完整会话已加密保存！";
+                        _kugouStatusText.Text = AppLanguage.T("酷狗登录成功，完整会话已加密保存！", "Signed in to Kugou. The session is stored encrypted.");
                         Refresh();
                     });
                     await RefreshAccountStatusAsync();
@@ -728,7 +805,7 @@ public sealed partial class SettingsTabView : UserControl
                     {
                         _kugouQrImage.IsVisible = false;
                         SetKugouQrBitmap(null);
-                        _kugouStatusText.Text = "酷狗二维码已过期或失败，请重试。";
+                        _kugouStatusText.Text = AppLanguage.T("酷狗二维码已过期或失败，请重试。", "The Kugou QR code expired or failed. Try again.");
                     });
                     return;
                 }
@@ -740,7 +817,7 @@ public sealed partial class SettingsTabView : UserControl
             {
                 _kugouQrImage.IsVisible = false;
                 SetKugouQrBitmap(null);
-                _kugouStatusText.Text = "登录已超时，请重新点击登录。";
+                _kugouStatusText.Text = AppLanguage.T("登录已超时，请重新点击登录。", "Sign-in timed out. Tap sign-in again.");
             }
         }
         catch (Exception ex)
@@ -749,7 +826,7 @@ public sealed partial class SettingsTabView : UserControl
             {
                 _kugouQrImage.IsVisible = false;
                 SetKugouQrBitmap(null);
-                _kugouStatusText.Text = $"酷狗登录异常：{ex.Message}";
+                _kugouStatusText.Text = AppLanguage.T($"酷狗登录异常：{ex.Message}", $"Kugou sign-in error: {ex.Message}");
             });
         }
         finally
@@ -846,12 +923,19 @@ public sealed partial class SettingsTabView : UserControl
         return btn;
     }
 
-    private static TextBlock MakeSectionTitle(string text) => new()
+    private TextBlock MakeSectionTitle(Func<string> text)
     {
-        Text = text,
-        FontSize = 14,
-        FontWeight = FontWeight.Bold
-    };
+        var block = new TextBlock { FontSize = 14, FontWeight = FontWeight.Bold };
+        _labels.Register(() => block.Text = text());
+        return block;
+    }
+
+    private TextBlock MakeNote(Func<string> text)
+    {
+        var block = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
+        _labels.Register(() => block.Text = text());
+        return block;
+    }
 
     private static Border WrapCard(Control content) => new()
     {
@@ -861,17 +945,17 @@ public sealed partial class SettingsTabView : UserControl
         Child = content
     };
 
-    private static Button MakeButton(string text, Action onClick)
+    private Button MakeButton(Func<string> text, Action onClick)
     {
         var btn = new Button
         {
-            Content = text,
             CornerRadius = new CornerRadius(10),
             Padding = new Thickness(12, 8),
             FontSize = 12,
             HorizontalContentAlignment = HorizontalAlignment.Center
         };
         btn.Click += (_, _) => onClick();
+        _labels.Register(() => btn.Content = text());
         return btn;
     }
 

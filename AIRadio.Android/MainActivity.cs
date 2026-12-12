@@ -30,6 +30,8 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
         base.OnStart();
 
         var host = AndroidRadioHost.GetOrCreate(this);
+        // 系统语言变化会重建 Activity：回到前台时重新解析界面语言
+        host.RefreshLanguage();
         host.PlatformBridge.AttachActivity(this);
         (Avalonia.Application.Current as App)?.AttachHost(host);
         (Avalonia.Application.Current as App)?.SetForegroundActive(true);

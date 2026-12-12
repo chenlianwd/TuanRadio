@@ -69,15 +69,20 @@ public sealed class CloudSttService(HttpClient httpClient)
     public static string FormatFailure(Exception exception) => exception switch
     {
         HttpRequestException { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden }
-            => "转写服务拒绝了凭据，请检查 API Key 和模型权限。",
+            => AppLanguage.T("转写服务拒绝了凭据，请检查 API Key 和模型权限。",
+                "The transcription service rejected the credentials. Check the API key and model permissions."),
         HttpRequestException { StatusCode: HttpStatusCode.PaymentRequired }
-            => "转写服务余额或额度不足，请检查服务商账户。",
+            => AppLanguage.T("转写服务余额或额度不足，请检查服务商账户。",
+                "The transcription service is out of balance or quota. Check the provider account."),
         HttpRequestException { StatusCode: HttpStatusCode.TooManyRequests }
-            => "转写服务达到限额或暂时繁忙，请稍后重试。",
+            => AppLanguage.T("转写服务达到限额或暂时繁忙，请稍后重试。",
+                "The transcription service hit its limit or is busy. Try again later."),
         HttpRequestException { StatusCode: HttpStatusCode.NotFound or HttpStatusCode.BadRequest }
-            => "转写接口或模型不可用，请检查语音转写设置。",
-        OperationCanceledException => "转写超时，请重试或使用文字输入。",
-        InvalidDataException or JsonException => "转写服务返回了无法读取的结果。",
-        _ => "转写失败，请检查网络与语音转写设置。"
+            => AppLanguage.T("转写接口或模型不可用，请检查语音转写设置。",
+                "The transcription endpoint or model is unavailable. Check the voice transcription settings."),
+        OperationCanceledException => AppLanguage.T("转写超时，请重试或使用文字输入。", "Transcription timed out. Try again or type instead."),
+        InvalidDataException or JsonException => AppLanguage.T("转写服务返回了无法读取的结果。",
+            "The transcription service returned an unreadable result."),
+        _ => AppLanguage.T("转写失败，请检查网络与语音转写设置。", "Transcription failed. Check the network and voice transcription settings.")
     };
 }

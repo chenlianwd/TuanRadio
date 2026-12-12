@@ -18,15 +18,16 @@ namespace AIRadio.Android.UI;
 /// </summary>
 public sealed class ChatTabView : UserControl
 {
-    private static readonly string[] QuickPrompts =
+    private static readonly (string Zh, string En)[] QuickPrompts =
     [
-        "放首适合现在听的歌",
-        "讲讲正在放的这首歌",
-        "推荐一首爵士音乐",
-        "聊聊天吧"
+        ("放首适合现在听的歌", "Play something that fits right now"),
+        ("讲讲正在放的这首歌", "Tell me about this song"),
+        ("推荐一首爵士音乐", "Recommend some jazz"),
+        ("聊聊天吧", "Let's just chat")
     ];
 
     private readonly StackPanel _personaRow;
+    private readonly WrapPanel _promptsWrap;
     private readonly StackPanel _messagesPanel;
     private readonly ScrollViewer _messagesScroll;
     private readonly TextBlock _voiceStatusText;
@@ -34,6 +35,7 @@ public sealed class ChatTabView : UserControl
     private readonly Button _holdToTalkButton;
     private readonly Button _sendButton;
     private readonly DispatcherTimer _peakTimer = new() { Interval = TimeSpan.FromMilliseconds(120) };
+    private readonly UiLabels _labels = new();
 
     private AndroidRadioHost? _host;
     private IPointer? _voicePointer;
@@ -51,20 +53,9 @@ public sealed class ChatTabView : UserControl
             Content = _personaRow
         };
 
-        var promptsWrap = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 6, LineSpacing = 6 };
-        foreach (var prompt in QuickPrompts)
-        {
-            var captured = prompt;
-            var chip = new Button
-            {
-                Content = captured,
-                FontSize = 11,
-                CornerRadius = new CornerRadius(12),
-                Padding = new Thickness(10, 5)
-            };
-            chip.Click += (_, _) => _ = SendTextAsync(captured);
-            promptsWrap.Children.Add(chip);
-        }
+        // 快捷提问 chips 随界面语言重建：英文界面下发给 DJ 的也是英文
+        _promptsWrap = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 6, LineSpacing = 6 };
+        RebuildPromptChips();
 
         _messagesPanel = new StackPanel { Spacing = 8, Margin = new Thickness(0, 4) };
         _messagesScroll = new ScrollViewer { Content = _messagesPanel };
@@ -78,18 +69,15 @@ public sealed class ChatTabView : UserControl
             Margin = new Thickness(4, 0)
         };
 
-        _inputBox = new TextBox
-        {
-            Watermark = "和 AI DJ 聊天或点歌...",
-            MinHeight = 40
-        };
+        _inputBox = new TextBox { MinHeight = 40 };
+        _labels.Register(() => _inputBox.Watermark = AppLanguage.T("和 AI DJ 聊天或点歌...", "Chat with the AI DJ or request a song..."));
         _holdToTalkButton = new Button
         {
-            Content = "🎙 按住说话",
             CornerRadius = new CornerRadius(10),
             Padding = new Thickness(10, 9),
             FontSize = 12
         };
+        _labels.Register(() => _holdToTalkButton.Content = AppLanguage.T("🎙 按住说话", "🎙 Hold to talk"));
         _holdToTalkButton.AddHandler(InputElement.PointerPressedEvent, OnVoicePointerPressed,
             RoutingStrategies.Bubble, handledEventsToo: true);
         _holdToTalkButton.AddHandler(InputElement.PointerReleasedEvent, (_, e) => EndVoiceHold(e.Pointer),
@@ -102,7 +90,6 @@ public sealed class ChatTabView : UserControl
 
         _sendButton = new Button
         {
-            Content = "发送",
             CornerRadius = new CornerRadius(10),
             Padding = new Thickness(14, 9),
             FontSize = 13
@@ -124,7 +111,9 @@ public sealed class ChatTabView : UserControl
             if (_host is { IsRecordingVoice: true } host)
             {
                 var peakPct = Math.Clamp((int)(host.GetCurrentVoicePeakAmplitude() / 327.67), 0, 100);
-                _voiceStatusText.Text = $"🎙 录音中... 音量峰值 {peakPct}%（松开结束）";
+                _voiceStatusText.Text = AppLanguage.T(
+                    $"🎙 录音中... 音量峰值 {peakPct}%（松开结束）",
+                    $"🎙 Recording... peak level {peakPct}% (release to finish)");
             }
             else
             {
@@ -137,15 +126,39 @@ public sealed class ChatTabView : UserControl
             RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto,Auto"),
             RowSpacing = 8,
             Margin = new Thickness(14, 10, 14, 12),
-            Children = { personaScroller, promptsWrap, _messagesScroll, _voiceStatusText, inputGrid }
+            Children = { personaScroller, _promptsWrap, _messagesScroll, _voiceStatusText, inputGrid }
         };
         Grid.SetRow(personaScroller, 0);
-        Grid.SetRow(promptsWrap, 1);
+        Grid.SetRow(_promptsWrap, 1);
         Grid.SetRow(_messagesScroll, 2);
         Grid.SetRow(_voiceStatusText, 3);
         Grid.SetRow(inputGrid, 4);
 
         Content = root;
+    }
+
+    internal void ApplyLanguage()
+    {
+        _labels.Apply();
+        RebuildPromptChips();
+        Refresh();
+    }
+
+    private void RebuildPromptChips()
+    {
+        _promptsWrap.Children.Clear();
+        foreach (var (zh, en) in QuickPrompts)
+        {
+            var chip = new Button
+            {
+                Content = AppLanguage.T(zh, en),
+                FontSize = 11,
+                CornerRadius = new CornerRadius(12),
+                Padding = new Thickness(10, 5)
+            };
+            chip.Click += (_, _) => _ = SendTextAsync(AppLanguage.T(zh, en));
+            _promptsWrap.Children.Add(chip);
+        }
     }
 
     public void Attach(AndroidRadioHost host)
@@ -185,7 +198,7 @@ public sealed class ChatTabView : UserControl
         RebuildPersonaChips(host);
         RebuildMessages(host);
         _sendButton.IsEnabled = !host.IsChatBusy;
-        _sendButton.Content = host.IsChatBusy ? "..." : "发送";
+        _sendButton.Content = host.IsChatBusy ? "..." : AppLanguage.T("发送", "Send");
     }
 
     private void RebuildPersonaChips(AndroidRadioHost host)
@@ -227,7 +240,9 @@ public sealed class ChatTabView : UserControl
                 Padding = new Thickness(14),
                 Child = new TextBlock
                 {
-                    Text = $"你好，我是 {host.Dj.DjName}。你可以输入想听的歌，或聊聊心情。",
+                    Text = AppLanguage.T(
+                        $"你好，我是 {host.Dj.DjName}。你可以输入想听的歌，或聊聊心情。",
+                        $"Hi, I'm {host.Dj.DjName}. Type a song you'd like to hear, or just talk about how you feel."),
                     Foreground = _palette.BrushTextSecondary,
                     FontSize = 13,
                     TextWrapping = TextWrapping.Wrap
@@ -295,7 +310,8 @@ public sealed class ChatTabView : UserControl
         _voiceStatusText.IsVisible = true;
         if (host.VoiceTranscriptionSettings is null)
         {
-            _voiceStatusText.Text = "请先在设置中启用语音转写，也可以继续使用文字输入。";
+            _voiceStatusText.Text = AppLanguage.T("请先在设置中启用语音转写，也可以继续使用文字输入。",
+                "Enable voice transcription in Settings first, or keep typing.");
             return;
         }
         _voicePointer = e.Pointer;
@@ -308,7 +324,7 @@ public sealed class ChatTabView : UserControl
         var hold = new CancellationTokenSource();
         _voiceHold = hold;
         _voiceStarting = true;
-        _voiceStatusText.Text = "🎙 正在请求麦克风权限并启动录音...";
+        _voiceStatusText.Text = AppLanguage.T("🎙 正在请求麦克风权限并启动录音...", "🎙 Requesting microphone permission and starting recording...");
         var started = false;
         try
         {
@@ -349,7 +365,7 @@ public sealed class ChatTabView : UserControl
 
         ReleaseVoicePointer();
         hold.Cancel();
-        _voiceStatusText.Text = "已取消语音输入。";
+        _voiceStatusText.Text = AppLanguage.T("已取消语音输入。", "Voice input canceled.");
         _peakTimer.Stop();
         _host?.StopVoiceRecording();
     }
@@ -379,34 +395,37 @@ public sealed class ChatTabView : UserControl
                 return;
             if (result.Error != null)
             {
-                _voiceStatusText.Text = "录音失败，请检查麦克风权限或使用文字输入。";
+                _voiceStatusText.Text = AppLanguage.T("录音失败，请检查麦克风权限或使用文字输入。",
+                    "Recording failed. Check the microphone permission or type instead.");
                 return;
             }
 
             if (result.RecordedBytes < 9600)
             {
-                _voiceStatusText.Text = "按住时间太短，请长按说话。";
+                _voiceStatusText.Text = AppLanguage.T("按住时间太短，请长按说话。", "That was too short. Press and hold to talk.");
                 return;
             }
 
-            _voiceStatusText.Text = "正在转写…";
+            _voiceStatusText.Text = AppLanguage.T("正在转写…", "Transcribing…");
             var text = await host.TranscribeVoiceAsync(result.WavFilePath, hold.Token);
             hold.Token.ThrowIfCancellationRequested();
             if (string.IsNullOrWhiteSpace(text))
             {
-                _voiceStatusText.Text = "没有识别到文字，请重试。";
+                _voiceStatusText.Text = AppLanguage.T("没有识别到文字，请重试。", "No speech recognized. Try again.");
                 return;
             }
 
             var draft = _inputBox.Text;
             _inputBox.Text = string.IsNullOrWhiteSpace(draft) ? text : $"{draft.TrimEnd()} {text}";
             _inputBox.CaretIndex = _inputBox.Text.Length;
-            _voiceStatusText.Text = "转写完成，确认文字后发送。";
+            _voiceStatusText.Text = AppLanguage.T("转写完成，确认文字后发送。", "Transcription done. Check the text and send.");
         }
         catch (OperationCanceledException) when (hold.IsCancellationRequested) { }
         catch (Exception ex)
         {
-            _voiceStatusText.Text = hold.IsCancellationRequested ? "已取消语音输入。" : CloudSttService.FormatFailure(ex);
+            _voiceStatusText.Text = hold.IsCancellationRequested
+                ? AppLanguage.T("已取消语音输入。", "Voice input canceled.")
+                : CloudSttService.FormatFailure(ex);
         }
         finally
         {

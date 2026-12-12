@@ -25,13 +25,13 @@ public sealed partial class AndroidRadioHost
         model = model.Trim();
         apiKey = apiKey.Trim();
         if (!CloudSttService.TryGetEndpoint(address, out var endpoint) || string.IsNullOrEmpty(model))
-            return (false, "请填写 HTTPS 转写接口和模型名称。");
+            return (false, AppLanguage.T("请填写 HTTPS 转写接口和模型名称。", "Enter an HTTPS transcription endpoint and a model name."));
 
         var previous = Volatile.Read(ref _sttConfiguration);
         if (apiKey.Length == 0 && previous?.Endpoint == endpoint!.AbsoluteUri)
             apiKey = previous.ApiKey;
         if (apiKey.Length == 0 || apiKey.AsSpan().ContainsAny('\r', '\n'))
-            return (false, "请填写该转写接口的 API Key。");
+            return (false, AppLanguage.T("请填写该转写接口的 API Key。", "Enter the API key for this transcription endpoint."));
 
         var config = new AndroidSttConfiguration(endpoint!.AbsoluteUri, model, apiKey);
         try
@@ -40,11 +40,13 @@ public sealed partial class AndroidRadioHost
                 SttCredentialSlot, JsonSerializer.Serialize(config, AndroidSttJsonContext.Default.AndroidSttConfiguration));
             Volatile.Write(ref _sttConfiguration, config);
             SettingsUpdated?.Invoke();
-            return (true, "语音转写已启用。按住说话后可在输入框检查识别结果。");
+            return (true, AppLanguage.T(
+                "语音转写已启用。按住说话后可在输入框检查识别结果。",
+                "Voice transcription is enabled. After hold-to-talk, check the recognized text in the input box."));
         }
         catch (Exception)
         {
-            return (false, "无法保存语音转写配置，请重试。");
+            return (false, AppLanguage.T("无法保存语音转写配置，请重试。", "Couldn't save the transcription settings. Try again."));
         }
     }
 
@@ -54,13 +56,15 @@ public sealed partial class AndroidRadioHost
         if (current.LlmPresetId != LlmProviderCatalog.FreeCloudPresetId ||
             current.LlmEndpointId != LlmProviderCatalog.FreeCloudEndpointId ||
             !string.Equals(current.LlmBaseUrl.TrimEnd('/'), CloudSttService.ZhipuBaseUrl, StringComparison.OrdinalIgnoreCase))
-            return (false, "请先配置智谱标准 API，或填写独立的转写接口。");
+            return (false, AppLanguage.T("请先配置智谱标准 API，或填写独立的转写接口。",
+                "Set up the Zhipu standard API first, or enter a separate transcription endpoint."));
 
         var preset = LlmProviderCatalog.FindPreset(current.LlmPresetId)!;
         var endpoint = LlmProviderCatalog.FindEndpoint(preset, current.LlmEndpointId)!;
         var key = await LoadSavedLlmApiKeyAsync(preset.Id, endpoint.CredentialDomain);
         if (string.IsNullOrWhiteSpace(key))
-            return (false, "请先完成智谱免费开启向导，或填写独立的转写 API Key。");
+            return (false, AppLanguage.T("请先完成智谱免费开启向导，或填写独立的转写 API Key。",
+                "Finish the free Zhipu setup wizard first, or enter a separate transcription API key."));
         return await SaveVoiceTranscriptionAsync(CloudSttService.ZhipuBaseUrl, CloudSttService.ZhipuModel, key);
     }
 

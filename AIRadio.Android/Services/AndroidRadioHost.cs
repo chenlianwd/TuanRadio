@@ -135,6 +135,9 @@ public sealed partial class AndroidRadioHost : IDisposable
         SecureStorage = new AndroidSecureStorage(appContext);
         ExternalLauncher = new AndroidExternalLauncher(appContext);
         SettingsStore = new AndroidSettingsStore(Paths);
+        // 语言变化通知统一经界面线程发出（核心服务也会订阅），须早于第一次应用语言
+        AppLanguage.SetUiMarshal(AndroidUiDispatcher.Instance.Post);
+        ResolveUiLanguage();
 
         _httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
         _llmHttpClient = LLMService.CreateHttpClient();
@@ -297,7 +300,7 @@ public sealed partial class AndroidRadioHost : IDisposable
     {
         var key = (rawApiKey ?? string.Empty).Trim();
         if (string.IsNullOrWhiteSpace(key))
-            return new FreeCloudVerifyResult(false, "请先粘贴智谱 API Key。");
+            return new FreeCloudVerifyResult(false, AppLanguage.T("请先粘贴智谱 API Key。", "Paste your Zhipu API key first."));
 
         var preset = LlmProviderCatalog.FindPreset(LlmProviderCatalog.FreeCloudPresetId)!;
         var endpoint = LlmProviderCatalog.FindEndpoint(preset, LlmProviderCatalog.FreeCloudEndpointId)!;
@@ -319,7 +322,9 @@ public sealed partial class AndroidRadioHost : IDisposable
             Llm.Configure(primaryConfig);
             await Llm.ChatRawAsync("Reply OK.", cts.Token).ConfigureAwait(false);
             await PersistFreeCloudConfigAsync(preset.Id, endpoint, key).ConfigureAwait(false);
-            return new FreeCloudVerifyResult(true, $"已验证并开启智谱免费模型（{LlmProviderCatalog.FreeCloudModelId}）。");
+            return new FreeCloudVerifyResult(true, AppLanguage.T(
+                $"已验证并开启智谱免费模型（{LlmProviderCatalog.FreeCloudModelId}）。",
+                $"Verified and enabled the free Zhipu model ({LlmProviderCatalog.FreeCloudModelId})."));
         }
         catch (LlmApiException ex) when (ex.Failure.IsPlatformOverload)
         {
@@ -338,7 +343,9 @@ public sealed partial class AndroidRadioHost : IDisposable
                 await PersistFreeCloudConfigAsync(preset.Id, endpoint, key).ConfigureAwait(false);
                 return new FreeCloudVerifyResult(
                     true,
-                    $"已通过备选模型（{LlmProviderCatalog.FreeCloudFallbackModelId}）验证并开启智谱免费模型。",
+                    AppLanguage.T(
+                        $"已通过备选模型（{LlmProviderCatalog.FreeCloudFallbackModelId}）验证并开启智谱免费模型。",
+                        $"Verified with the fallback model ({LlmProviderCatalog.FreeCloudFallbackModelId}) and enabled the free Zhipu model."),
                     UsedFallbackModel: true);
             }
             catch (Exception fallbackEx)
@@ -373,9 +380,9 @@ public sealed partial class AndroidRadioHost : IDisposable
         var effectiveProtocol = string.IsNullOrWhiteSpace(protocol) ? "openai" : protocol.Trim().ToLowerInvariant();
 
         if (string.IsNullOrWhiteSpace(trimmedUrl) || string.IsNullOrWhiteSpace(trimmedModel))
-            return (false, "请填写完整的接口地址与模型名称。");
+            return (false, AppLanguage.T("请填写完整的接口地址与模型名称。", "Enter both the endpoint URL and the model name."));
         if (effectiveProtocol != "local" && string.IsNullOrWhiteSpace(trimmedKey))
-            return (false, "云端服务需要填写 API Key。");
+            return (false, AppLanguage.T("云端服务需要填写 API Key。", "Cloud services require an API key."));
 
         var previous = Llm.CurrentConfig;
         var nextConfig = new LLMConfig
@@ -414,13 +421,60 @@ public sealed partial class AndroidRadioHost : IDisposable
             AppendLog($"LLM configured: {presetId}/{trimmedModel}");
             SettingsUpdated?.Invoke();
             NotifyUpdated();
-            return (true, testBeforeSave ? $"连接测试通过并已保存（{trimmedModel}）。" : $"配置已保存（{trimmedModel}）。");
+            return (true, testBeforeSave
+                ? AppLanguage.T($"连接测试通过并已保存（{trimmedModel}）。", $"Connection test passed and saved ({trimmedModel}).")
+                : AppLanguage.T($"配置已保存（{trimmedModel}）。", $"Configuration saved ({trimmedModel})."));
         }
         catch (Exception ex)
         {
             Llm.Configure(previous);
             return (false, FormatLlmError(ex));
         }
+    }
+
+    public async Task SetLanguageModeAsync(string mode)
+    {
+        SettingsStore.Current.LanguageMode = LanguageModes.Normalize(mode);
+        await SettingsStore.SaveAsync().ConfigureAwait(false);
+        await AndroidUiDispatcher.Instance.InvokeAsync(RefreshLanguage).ConfigureAwait(false);
+        SettingsUpdated?.Invoke();
+        NotifyUpdated();
+    }
+
+    /// <summary>
+    /// 按设置与系统语言重新定下界面语言。语言变化时 DJ 按新语言重新上岗
+    /// （它的聊天记忆与串场记忆随之清空，与桌面端切语言一致；在播等环境快照保留）。
+    /// </summary>
+    internal void RefreshLanguage()
+    {
+        if (!ResolveUiLanguage())
+            return;
+
+        // DJ 已不记得旧语言的最后一句，界面上不该继续显示
+        LastDjLine = string.Empty;
+        ApplyCharacterProfile(SettingsStore.Current.CharacterId, SettingsStore.Current.TtsEnabled);
+    }
+
+    private bool ResolveUiLanguage()
+    {
+        var language = LanguageModes.Resolve(SettingsStore.Current.LanguageMode, GetSystemLanguages());
+        if (AppLanguage.Current == language)
+            return false;
+
+        AppLanguage.Apply(language);
+        return true;
+    }
+
+    private IReadOnlyList<string> GetSystemLanguages()
+    {
+        var locales = _appContext.Resources?.Configuration?.Locales;
+        if (locales is null)
+            return Array.Empty<string>();
+
+        var tags = new string[locales.Size()];
+        for (var i = 0; i < tags.Length; i++)
+            tags[i] = locales.Get(i)?.ToLanguageTag() ?? string.Empty;
+        return tags;
     }
 
     public async Task SelectCharacterAsync(string characterId)
@@ -480,7 +534,9 @@ public sealed partial class AndroidRadioHost : IDisposable
 
         if (!IsAiConfigured)
         {
-            var hint = "尚未配置 AI 大模型。请前往「设置」一键免费领取智谱 GLM，或填写你自己的 API Key。";
+            var hint = AppLanguage.T(
+                "尚未配置 AI 大模型。请前往「设置」一键免费领取智谱 GLM，或填写你自己的 API Key。",
+                "No AI model is configured yet. Go to Settings to claim a free Zhipu GLM key in one tap, or enter your own API key.");
             AddChatMessage(new ChatMessage
             {
                 Role = MessageRole.Assistant,
@@ -516,7 +572,8 @@ public sealed partial class AndroidRadioHost : IDisposable
         }
         catch (Exception ex)
         {
-            var err = $"回复失败：{FormatLlmError(ex)}";
+            var detail = FormatLlmError(ex);
+            var err = AppLanguage.T($"回复失败：{detail}", $"Reply failed: {detail}");
             AddChatMessage(new ChatMessage
             {
                 Role = MessageRole.System,
@@ -536,14 +593,15 @@ public sealed partial class AndroidRadioHost : IDisposable
         Func<VoiceCaptureResult, Task> onCaptured, CancellationToken cancellationToken)
     {
         if (VoiceTranscriptionSettings is null)
-            return (false, "请先在设置中启用语音转写，也可以继续使用文字输入。");
+            return (false, AppLanguage.T("请先在设置中启用语音转写，也可以继续使用文字输入。",
+                "Enable voice transcription in Settings first, or keep typing."));
         var granted = await PlatformBridge.EnsureRecordAudioPermissionAsync(_appContext)
             .WaitAsync(cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         if (!granted)
-            return (false, "未获得麦克风权限，无法按住说话。");
+            return (false, AppLanguage.T("未获得麦克风权限，无法按住说话。", "Microphone permission was denied, so hold-to-talk is unavailable."));
         if (_activeRecorder != null)
-            return (false, "上一段录音正在结束，请重新按住说话。");
+            return (false, AppLanguage.T("上一段录音正在结束，请重新按住说话。", "The previous recording is still finishing. Press and hold again."));
 
         try
         {
@@ -552,13 +610,13 @@ public sealed partial class AndroidRadioHost : IDisposable
             _activeRecorder = VoiceRecorder.StartRecording(wavPath, result => AndroidUiDispatcher.Instance.Post(
                 () => _ = CompleteVoiceRecordingAsync(result, onCaptured)));
             NotifyUpdated();
-            return (true, "正在聆听，松手后转写…");
+            return (true, AppLanguage.T("正在聆听，松手后转写…", "Listening… release to transcribe…"));
         }
         catch (Exception ex)
         {
             _activeRecorder = null;
             Audio.SetVoiceCaptureActive(false);
-            return (false, $"录音启动失败：{ex.Message}");
+            return (false, AppLanguage.T($"录音启动失败：{ex.Message}", $"Couldn't start recording: {ex.Message}"));
         }
     }
 
@@ -613,7 +671,10 @@ public sealed partial class AndroidRadioHost : IDisposable
             Id = string.IsNullOrWhiteSpace(station.StationUuid) ? $"radio:{station.Name}" : $"radio-browser:{station.StationUuid}",
             SourceId = string.IsNullOrWhiteSpace(station.StationUuid) ? $"radio:{station.Name}" : $"radio-browser:{station.StationUuid}",
             Title = station.Name,
-            Artist = string.IsNullOrWhiteSpace(station.Tags) ? "TuanRadio HTTPS Live" : station.Tags,
+            // 自定义电台存下的标签是中文展示文案，歌手一栏按当前界面语言取词
+            Artist = station.IsCustom
+                ? AppLanguage.T("自定义电台", "Custom station")
+                : string.IsNullOrWhiteSpace(station.Tags) ? "TuanRadio HTTPS Live" : station.Tags,
             FilePath = effectiveUrl,
             DeclaredCodec = string.IsNullOrWhiteSpace(station.Codec) ? null : station.Codec.ToUpperInvariant(),
             DeclaredBitrateKbps = station.Bitrate > 0 ? station.Bitrate : null,
@@ -792,7 +853,9 @@ public sealed partial class AndroidRadioHost : IDisposable
 
     public async Task SpeakTestNarrationAsync(CancellationToken cancellationToken = default)
     {
-        var line = $"这里是团子电台，我是 {Dj.DjName}，接下来继续为你播放好音乐。";
+        var line = AppLanguage.T(
+            $"这里是团子电台，我是 {Dj.DjName}，接下来继续为你播放好音乐。",
+            $"This is TuanRadio FM. I'm {Dj.DjName}, and there's more great music coming your way.");
         LastDjLine = line;
         AppendLog("Requesting Edge TTS narration...");
         NotifyUpdated();
@@ -969,15 +1032,17 @@ public sealed partial class AndroidRadioHost : IDisposable
     {
         var preset = CharacterProfile.Presets.FirstOrDefault(p =>
             string.Equals(p.Id, characterId, StringComparison.OrdinalIgnoreCase)) ?? CharacterProfile.Presets[0];
+        // 预置主播的双语人设按当前界面语言现取：缓存字段要等显式重排才跟随语言，
+        // 而首次启动时语言在构造函数里就已定下，不会经过「语言变化」那一步
         Dj.Initialize(new DJProfile
         {
             Id = preset.Id,
             Name = preset.DisplayName,
-            Description = preset.Description,
+            Description = AppLanguage.T(preset.DescriptionZh, preset.DescriptionEn),
             VoiceId = preset.VoiceId,
             TtsEnabled = ttsEnabled,
-            SystemPrompt = preset.PersonalityPrompt,
-            Language = "zh"
+            SystemPrompt = AppLanguage.T(preset.PersonalityPromptZh, preset.PersonalityPromptEn),
+            Language = AppLanguage.Current
         });
     }
 
@@ -1040,9 +1105,14 @@ public sealed partial class AndroidRadioHost : IDisposable
 
     private static string FormatLlmError(Exception ex)
     {
-        if (ex is LlmApiException apiEx)
-            return $"{apiEx.Failure.Title}：{apiEx.Failure.Detail}";
-        return ex.Message;
+        if (ex is not LlmApiException apiEx)
+            return ex.Message;
+
+        // 底层较早生成的中文文案按当前界面语言重建，避免泄漏到英文界面
+        var failure = ApiFailureLocalization.ForCurrentLanguage(apiEx.Failure);
+        return AppLanguage.Current == "en"
+            ? $"{failure.Title}: {failure.Detail}"
+            : $"{failure.Title}：{failure.Detail}";
     }
 
     private async Task InitializeStoresAsync()
@@ -1050,6 +1120,8 @@ public sealed partial class AndroidRadioHost : IDisposable
         try
         {
             var settings = await SettingsStore.LoadAsync().ConfigureAwait(false);
+            // 手动指定的语言要等设置读出来才能生效，所以设置一读出就切换，尽量赶在首帧之前
+            RefreshLanguage();
             await LoadVoiceTranscriptionAsync().ConfigureAwait(false);
             ApplyCharacterProfile(settings.CharacterId, settings.TtsEnabled);
 

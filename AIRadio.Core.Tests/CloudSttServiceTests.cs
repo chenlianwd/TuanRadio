@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text.Json;
 using AIRadio.Desktop.Services;
 
 namespace AIRadio.Desktop.Tests;
@@ -73,6 +74,40 @@ public sealed class CloudSttServiceTests
         }
         finally { File.Delete(path); }
     }
+
+    [Fact]
+    public void FormatFailure_FollowsInterfaceLanguage()
+    {
+        Exception[] failures =
+        {
+            new HttpRequestException(null, null, HttpStatusCode.Unauthorized),
+            new HttpRequestException(null, null, HttpStatusCode.Forbidden),
+            new HttpRequestException(null, null, HttpStatusCode.PaymentRequired),
+            new HttpRequestException(null, null, HttpStatusCode.TooManyRequests),
+            new HttpRequestException(null, null, HttpStatusCode.NotFound),
+            new HttpRequestException(null, null, HttpStatusCode.BadRequest),
+            new OperationCanceledException(),
+            new InvalidDataException(),
+            new JsonException(),
+            new HttpRequestException("boom"),
+        };
+
+        var original = AppLanguage.Current;
+        try
+        {
+            AppLanguage.Apply("zh");
+            Assert.All(failures, failure => Assert.Contains(CloudSttService.FormatFailure(failure), IsChinese));
+
+            AppLanguage.Apply("en");
+            Assert.All(failures, failure => Assert.DoesNotContain(CloudSttService.FormatFailure(failure), IsChinese));
+        }
+        finally
+        {
+            AppLanguage.Apply(original);
+        }
+    }
+
+    private static bool IsChinese(char character) => character is >= '\u4e00' and <= '\u9fff';
 
     private sealed class Handler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> respond) : HttpMessageHandler
     {

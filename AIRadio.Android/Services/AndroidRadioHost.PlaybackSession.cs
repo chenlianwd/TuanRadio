@@ -164,8 +164,12 @@ public sealed partial class AndroidRadioHost
                 return;
             HasFailure = true;
             PlaybackSessionError = track.SourceId?.StartsWith("local:", StringComparison.OrdinalIgnoreCase) == true
-                ? "本地歌曲已移除或无法访问。重新授权后可重试，也可以切到下一首。"
-                : "上次的音源暂时无法播放。可以重试，或切到下一首。";
+                ? AppLanguage.T(
+                    "本地歌曲已移除或无法访问。重新授权后可重试，也可以切到下一首。",
+                    "This local track is missing or inaccessible. Re-authorize access and retry, or skip to the next track.")
+                : AppLanguage.T(
+                    "上次的音源暂时无法播放。可以重试，或切到下一首。",
+                    "The previous source can't be played right now. Retry, or skip to the next track.");
             NotifyUpdated();
         });
     }

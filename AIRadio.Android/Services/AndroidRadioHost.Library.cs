@@ -111,8 +111,8 @@ public sealed partial class AndroidRadioHost
     private void ReportLocalFolderRecoveryError(Exception ex)
     {
         LocalFolderRecoveryError = ex is UnauthorizedAccessException or Java.Lang.SecurityException
-            ? "目录读取权限已失效，请重新选择音乐目录。"
-            : "无法恢复音乐目录，请重新选择目录。";
+            ? AppLanguage.T("目录读取权限已失效，请重新选择音乐目录。", "Folder access has expired. Choose the music folder again.")
+            : AppLanguage.T("无法恢复音乐目录，请重新选择目录。", "The music folder couldn't be restored. Choose the folder again.");
         AppendLog($"Local folder import failed: {ex.GetType().Name}");
         NotifyUpdated();
     }

@@ -49,6 +49,7 @@ public sealed class RadioTabView : UserControl
 
     private AndroidRadioHost? _host;
     private AndroidThemePalette _palette = AndroidThemePalette.Resolve(true, "amber");
+    private readonly UiLabels _labels = new();
     private bool _isUserSeeking;
     private bool _suppressSliderCallback;
 
@@ -58,14 +59,16 @@ public sealed class RadioTabView : UserControl
     {
         _aiBannerText = new TextBlock
         {
-            Text = "AI DJ 尚未开启，可免费领取智谱 GLM 启用",
             FontSize = 12,
             TextWrapping = TextWrapping.Wrap,
             VerticalAlignment = VerticalAlignment.Center
         };
-        _aiBannerAction = MakeButton("免费开启", () => OpenFreeAiSetupRequested?.Invoke());
+        _labels.Register(() => _aiBannerText.Text = AppLanguage.T(
+            "AI DJ 尚未开启，可免费领取智谱 GLM 启用",
+            "AI DJ isn't set up yet. Claim a free Zhipu GLM key to enable it."));
+        _aiBannerAction = MakeButton(() => AppLanguage.T("免费开启", "Set up for free"), () => OpenFreeAiSetupRequested?.Invoke());
         _aiBannerAction.Padding = new Thickness(10, 5);
-        _aiBannerDismiss = MakeButton("×", OnDismissAiBanner);
+        _aiBannerDismiss = MakeButton(() => "×", OnDismissAiBanner);
         _aiBannerDismiss.Padding = new Thickness(8, 4);
 
         var bannerGrid = new Grid
@@ -101,7 +104,6 @@ public sealed class RadioTabView : UserControl
         };
         _artistText = new TextBlock
         {
-            Text = "点击「开启 AI 电台」或前往「发现」选台",
             FontSize = 13,
             TextWrapping = TextWrapping.Wrap
         };
@@ -142,9 +144,9 @@ public sealed class RadioTabView : UserControl
         Grid.SetColumn(_elapsedText, 0);
         Grid.SetColumn(_totalText, 1);
 
-        _prevButton = MakeButton("⏮ 上一首", () => _host?.Previous());
-        _playPauseButton = MakeButton("▶ 播放", () => _ = OnPlayPauseAsync());
-        _nextButton = MakeButton("下一首 ⏭", () => _host?.Next());
+        _prevButton = MakeButton(() => AppLanguage.T("⏮ 上一首", "⏮ Previous"), () => _host?.Previous());
+        _playPauseButton = MakeButton(() => AppLanguage.T("▶ 播放", "▶ Play"), () => _ = OnPlayPauseAsync());
+        _nextButton = MakeButton(() => AppLanguage.T("下一首 ⏭", "Next ⏭"), () => _host?.Next());
 
         var transportGrid = new Grid
         {
@@ -179,17 +181,17 @@ public sealed class RadioTabView : UserControl
             }
         };
 
-        _startStationButton = MakeButton("✦ 开启 AI 电台", () =>
+        _startStationButton = MakeButton(() => AppLanguage.T("✦ 开启 AI 电台", "✦ Start AI Radio"), () =>
         {
             if (_host is { } h) _ = h.StartAiRadioStationAsync();
         });
-        _ttsButton = MakeButton("🎙 DJ 串场", () =>
+        _ttsButton = MakeButton(() => AppLanguage.T("🎙 DJ 串场", "🎙 DJ interlude"), () =>
         {
             if (_host is { } h) _ = h.SpeakTestNarrationAsync();
         });
-        _sceneButton = MakeButton("场景：日常", CycleSceneMode);
-        _sleepButton = MakeButton("定时：关", CycleSleepTimer);
-        _shuffleButton = MakeButton("顺序播放", ToggleShuffle);
+        _sceneButton = MakeButton(() => AppLanguage.T("场景：日常", "Scene: Daily"), CycleSceneMode);
+        _sleepButton = MakeButton(() => AppLanguage.T("定时：关", "Sleep timer: off"), CycleSleepTimer);
+        _shuffleButton = MakeButton(() => AppLanguage.T("顺序播放", "Shuffle: off"), ToggleShuffle);
 
         var quickActions = new WrapPanel
         {
@@ -202,7 +204,6 @@ public sealed class RadioTabView : UserControl
         _djTitleText = new TextBlock { Text = "AI DJ · Lumen", FontSize = 12, FontWeight = FontWeight.SemiBold };
         _djLineText = new TextBlock
         {
-            Text = "电台已就绪，随时陪伴你的每一段旋律。",
             FontSize = 13,
             TextWrapping = TextWrapping.Wrap
         };
@@ -273,6 +274,13 @@ public sealed class RadioTabView : UserControl
         _djLineText.Foreground = palette.BrushTextSecondary;
     }
 
+    internal void ApplyLanguage()
+    {
+        _labels.Apply();
+        _stage.ApplyLanguage();
+        Refresh();
+    }
+
     public void Refresh()
     {
         if (_host is not { } host)
@@ -290,31 +298,39 @@ public sealed class RadioTabView : UserControl
         _titleText.Text = track?.Title ?? "TuanRadio FM";
         ShowCover(track?.CoverArt);
         _artistText.Text = track is null
-            ? "点击「开启 AI 电台」或前往「发现」选台"
+            ? AppLanguage.T("点击「开启 AI 电台」或前往「发现」选台", "Tap “Start AI Radio” or pick a station in Discover")
             : string.IsNullOrWhiteSpace(track.Album) ? track.DisplayArtist : $"{track.DisplayArtist} · {track.Album}";
 
-        _playPauseButton.Content = host.Audio.IsPlaying ? "⏸ 暂停"
-            : host.CanResumePlaybackSession ? "▶ 续播" : "▶ 播放";
+        _playPauseButton.Content = host.Audio.IsPlaying ? AppLanguage.T("⏸ 暂停", "⏸ Pause")
+            : host.CanResumePlaybackSession ? AppLanguage.T("▶ 续播", "▶ Resume") : AppLanguage.T("▶ 播放", "▶ Play");
         _sessionError.Text = host.PlaybackSessionError;
         _sessionError.IsVisible = !string.IsNullOrEmpty(_sessionError.Text);
-        _startStationButton.Content = host.IsProcessing ? "调台中..." : "✦ 开启 AI 电台";
+        _startStationButton.Content = host.IsProcessing
+            ? AppLanguage.T("调台中...", "Tuning...")
+            : AppLanguage.T("✦ 开启 AI 电台", "✦ Start AI Radio");
         _sceneButton.Content = host.SceneMode.CurrentMode switch
         {
-            RadioSceneMode.Focus => "场景：专注",
-            RadioSceneMode.Sleep => "场景：伴眠",
-            _ => "场景：日常"
+            RadioSceneMode.Focus => AppLanguage.T("场景：专注", "Scene: Focus"),
+            RadioSceneMode.Sleep => AppLanguage.T("场景：伴眠", "Scene: Sleep"),
+            _ => AppLanguage.T("场景：日常", "Scene: Daily")
         };
         _sleepButton.Content = host.SleepTimer.Mode switch
         {
-            SleepTimerMode.Duration => $"定时：{Math.Ceiling(host.SleepTimer.RemainingTime.TotalMinutes)}分",
-            SleepTimerMode.EndOfTrack => "定时：播完停",
-            _ => "定时：关"
+            SleepTimerMode.Duration => AppLanguage.T(
+                $"定时：{Math.Ceiling(host.SleepTimer.RemainingTime.TotalMinutes)}分",
+                $"Sleep timer: {Math.Ceiling(host.SleepTimer.RemainingTime.TotalMinutes)} min"),
+            SleepTimerMode.EndOfTrack => AppLanguage.T("定时：播完停", "Sleep timer: end of track"),
+            _ => AppLanguage.T("定时：关", "Sleep timer: off")
         };
-        _shuffleButton.Content = host.Audio.IsShuffled ? "随机播放" : "顺序播放";
-
-        _djTitleText.Text = $"AI DJ · {host.Dj.DjName}" + (host.IsTtsSpeaking ? "（播报中）" : string.Empty);
+        _shuffleButton.Content = host.Audio.IsShuffled
+            ? AppLanguage.T("随机播放", "Shuffle: on")
+            : AppLanguage.T("顺序播放", "Shuffle: off");
+        var djName = host.Dj.DjName;
+        _djTitleText.Text = host.IsTtsSpeaking
+            ? AppLanguage.T($"AI DJ · {djName}（播报中）", $"AI DJ · {djName} (on air)")
+            : $"AI DJ · {djName}";
         _djLineText.Text = string.IsNullOrWhiteSpace(host.LastDjLine)
-            ? "电台已就绪，随时陪伴你的每一段旋律。"
+            ? AppLanguage.T("电台已就绪，随时陪伴你的每一段旋律。", "The station is ready, with you for every melody.")
             : host.LastDjLine;
 
         RefreshPosition();
@@ -432,11 +448,10 @@ public sealed class RadioTabView : UserControl
             _ = host.UpdateAppearanceAsync(dismissAiBanner: true);
     }
 
-    private static Button MakeButton(string text, Action onClick)
+    private Button MakeButton(Func<string> text, Action onClick)
     {
         var btn = new Button
         {
-            Content = text,
             CornerRadius = new CornerRadius(10),
             Padding = new Thickness(12, 9),
             HorizontalAlignment = HorizontalAlignment.Stretch,
@@ -444,6 +459,7 @@ public sealed class RadioTabView : UserControl
             FontSize = 13
         };
         btn.Click += (_, _) => onClick();
+        _labels.Register(() => btn.Content = text());
         return btn;
     }
 
