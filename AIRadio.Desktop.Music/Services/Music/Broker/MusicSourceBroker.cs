@@ -647,9 +647,11 @@ public class MusicSourceBroker : IMusicSourceBroker
         CancellationToken cancellationToken)
     {
         var inputKey = ProviderTrackRef.FromSourceId(track.Id);
+        var preferred = FindProvider(track.Id);
+        var localDocumentLibrary = preferred is LocalLibraryProvider { HasDocumentAccess: true };
         if (inputKey != null)
         {
-            if (!forceRefresh &&
+            if (!forceRefresh && !localDocumentLibrary &&
                 Volatile.Read(ref _activeProviders).Any(provider =>
                     provider.Descriptor.Id.Equals(inputKey.ProviderId, StringComparison.OrdinalIgnoreCase)) &&
                 _mediaCache.TryGet(inputKey, out var cached) && cached != null)
@@ -660,7 +662,6 @@ public class MusicSourceBroker : IMusicSourceBroker
 
         cancellationToken.ThrowIfCancellationRequested();
         var deadline = DateTimeOffset.UtcNow + ResolveOverallDeadline;
-        var preferred = FindProvider(track.Id);
         ResolvedMedia? resolved = null;
         if (preferred != null)
         {
@@ -682,6 +683,8 @@ public class MusicSourceBroker : IMusicSourceBroker
         var url = preferred != null && resolved != null ? ToPlayableUrl(preferred, resolved) : null;
         if (string.IsNullOrWhiteSpace(url))
         {
+            if (localDocumentLibrary)
+                return null;
             var fallback = await ResolveFallbackAsync(track, preferred, deadline, cancellationToken).ConfigureAwait(false);
             if (fallback == null)
                 return null;
@@ -693,7 +696,7 @@ public class MusicSourceBroker : IMusicSourceBroker
 
         // 回退（身份被改写）的结果不入缓存；首选源命中（身份未变）的结果入缓存
         var result = BuildResolveResult(url, track, beforeId, resolved);
-        if (inputKey != null && string.Equals(beforeId, track.Id, StringComparison.Ordinal))
+        if (!localDocumentLibrary && inputKey != null && string.Equals(beforeId, track.Id, StringComparison.Ordinal))
             _mediaCache.Set(inputKey, result, expiresAt: null);
 
         return result;
@@ -1180,7 +1183,7 @@ public class MusicSourceBroker : IMusicSourceBroker
     private static string? ToPlayableUrl(IMusicProvider provider, ResolvedMedia? media)
         => media == null
             ? null
-            : provider.Descriptor.NetworkScope == ProviderNetworkScope.LocalFileOnly
+            : provider.Descriptor.NetworkScope == ProviderNetworkScope.LocalFileOnly && media.Uri.IsFile
                 ? media.Uri.LocalPath
                 : media.RawUrl;
 
@@ -1243,7 +1246,8 @@ public class MusicSourceBroker : IMusicSourceBroker
             bool allowed;
             try
             {
-                allowed = await MediaUriValidator(
+                allowed = provider is LocalLibraryProvider { HasDocumentAccess: true } && media.Uri.Scheme == "content"
+                    || await MediaUriValidator(
                         provider.Descriptor.NetworkScope,
                         media.Uri,
                         timeoutCts.Token)

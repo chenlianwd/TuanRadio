@@ -33,6 +33,14 @@ public sealed partial class SettingsTabView : UserControl
     private readonly TextBox _apiKeyBox;
     private readonly TextBlock _llmStatusText;
     private readonly Button _llmTestSaveBtn;
+    private readonly Border _sttCard;
+    private readonly TextBox _sttUrlBox;
+    private readonly TextBox _sttModelBox;
+    private readonly TextBox _sttKeyBox;
+    private readonly TextBlock _sttStatusText;
+    private readonly Button _sttSaveBtn;
+    private readonly Button _sttZhipuBtn;
+    private readonly Button _sttDisableBtn;
 
     private readonly Border _accountsCard;
     private readonly TextBlock _neteaseStatusText;
@@ -65,6 +73,7 @@ public sealed partial class SettingsTabView : UserControl
     private Bitmap? _kugouQrBitmap;
     private CancellationTokenSource? _neteaseQrCts;
     private CancellationTokenSource? _kugouQrCts;
+    private (string Endpoint, string Model)? _displayedSttSettings;
 
     public SettingsTabView()
     {
@@ -110,6 +119,35 @@ public sealed partial class SettingsTabView : UserControl
         {
             Spacing = 8,
             Children = { llmHeader, _presetWrap, _endpointWrap, _modelWrap, _baseUrlBox, _modelBox, _apiKeyBox, llmBtnRow, _llmStatusText }
+        });
+
+        var sttDescription = new TextBlock
+        {
+            Text = "启用后，按住说话的录音将上传到所选转写服务，单次最多 30 秒。语音转写的权限与费用由服务商单独计算。",
+            FontSize = 12,
+            TextWrapping = TextWrapping.Wrap
+        };
+        _sttUrlBox = new TextBox { Watermark = "OpenAI 兼容 HTTPS 转写地址" };
+        _sttModelBox = new TextBox { Watermark = "转写模型" };
+        _sttKeyBox = new TextBox { Watermark = "转写 API Key", PasswordChar = '•' };
+        _sttStatusText = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
+        _sttSaveBtn = MakeButton("保存并启用", () => _ = SaveSttSettingsAsync(useZhipu: false));
+        _sttZhipuBtn = MakeButton("使用当前智谱标准 API Key", () => _ = SaveSttSettingsAsync(useZhipu: true));
+        _sttDisableBtn = MakeButton("关闭转写", () =>
+        {
+            _host?.DisableVoiceTranscription();
+            _sttStatusText.Text = "已关闭语音转写。";
+            Refresh();
+        });
+        _sttCard = WrapCard(new StackPanel
+        {
+            Spacing = 8,
+            Children =
+            {
+                MakeSectionTitle("语音转写"), sttDescription, _sttZhipuBtn, _sttUrlBox, _sttModelBox, _sttKeyBox,
+                new WrapPanel { ItemSpacing = 8, LineSpacing = 6, Children = { _sttSaveBtn, _sttDisableBtn } },
+                _sttStatusText
+            }
         });
 
         // 3. 音源账号管理（网易云 + 酷狗原生扫码）
@@ -192,7 +230,7 @@ public sealed partial class SettingsTabView : UserControl
             {
                 Margin = new Thickness(14, 10, 14, 20),
                 Spacing = 12,
-                Children = { _freeCard, _llmCard, _accountsCard, _themeCard, _logCard }
+                Children = { _freeCard, _llmCard, _sttCard, _accountsCard, _themeCard, _logCard }
             }
         };
     }
@@ -218,7 +256,7 @@ public sealed partial class SettingsTabView : UserControl
     public void ApplyTheme(AndroidThemePalette palette)
     {
         _palette = palette;
-        foreach (var card in new[] { _freeCard, _llmCard, _accountsCard, _themeCard, _logCard })
+        foreach (var card in new[] { _freeCard, _llmCard, _sttCard, _accountsCard, _themeCard, _logCard })
         {
             card.Background = palette.BrushSurface;
             card.BorderBrush = palette.BrushBorder;
@@ -226,6 +264,9 @@ public sealed partial class SettingsTabView : UserControl
 
         StylePrimary(_freeVerifyBtn, palette);
         StylePrimary(_llmTestSaveBtn, palette);
+        StylePrimary(_sttSaveBtn, palette);
+        StyleSecondary(_sttZhipuBtn, palette);
+        StyleSecondary(_sttDisableBtn, palette);
         StyleSecondary(_freeGetKeyBtn, palette);
         StyleSecondary(_neteaseLoginBtn, palette);
         StyleSecondary(_neteaseLogoutBtn, palette);
@@ -238,6 +279,7 @@ public sealed partial class SettingsTabView : UserControl
 
         _freeStatusText.Foreground = palette.BrushAccent;
         _llmStatusText.Foreground = palette.BrushAccent;
+        _sttStatusText.Foreground = palette.BrushAccent;
         _neteaseStatusText.Foreground = palette.BrushTextPrimary;
         _neteaseQrHintText.Foreground = palette.BrushTextSecondary;
         _kugouStatusText.Foreground = palette.BrushTextPrimary;
@@ -262,6 +304,16 @@ public sealed partial class SettingsTabView : UserControl
             _ => "视觉帧率：静态省电"
         };
         _ttsToggleBtn.Content = s.TtsEnabled ? "Edge TTS 播报：开" : "Edge TTS 播报：关";
+        var sttSettings = host.VoiceTranscriptionSettings;
+        _sttDisableBtn.IsVisible = sttSettings is not null;
+        if (sttSettings != _displayedSttSettings)
+        {
+            _displayedSttSettings = sttSettings;
+            _sttUrlBox.Text = sttSettings?.Endpoint;
+            _sttModelBox.Text = sttSettings?.Model;
+            _sttKeyBox.Text = string.Empty;
+            _sttKeyBox.Watermark = sttSettings is null ? "转写 API Key" : "同一接口留空可沿用已保存的 Key";
+        }
 
         _neteaseLogoutBtn.IsVisible = !string.IsNullOrEmpty(host.Accounts.NeteaseCookie);
         _kugouLogoutBtn.IsVisible = !string.IsNullOrEmpty(host.Accounts.KugouCookie);
@@ -269,6 +321,29 @@ public sealed partial class SettingsTabView : UserControl
         var logs = host.GetEventLogSnapshot();
         _logText.Text = string.Join(Environment.NewLine, logs.Reverse().Take(12));
         RebuildPresetAndAccentChips();
+    }
+
+    private async Task SaveSttSettingsAsync(bool useZhipu)
+    {
+        if (_host is not { } host)
+            return;
+
+        _sttSaveBtn.IsEnabled = _sttZhipuBtn.IsEnabled = _sttDisableBtn.IsEnabled = false;
+        try
+        {
+            var (success, message) = useZhipu
+                ? await host.EnableZhipuVoiceTranscriptionAsync()
+                : await host.SaveVoiceTranscriptionAsync(
+                    _sttUrlBox.Text ?? string.Empty, _sttModelBox.Text ?? string.Empty, _sttKeyBox.Text ?? string.Empty);
+            if (success)
+                _sttKeyBox.Text = string.Empty;
+            _sttStatusText.Text = message;
+            Refresh();
+        }
+        finally
+        {
+            _sttSaveBtn.IsEnabled = _sttZhipuBtn.IsEnabled = _sttDisableBtn.IsEnabled = true;
+        }
     }
 
     private void SyncFormFromSettings(AndroidRadioHost host)

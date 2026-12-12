@@ -1,6 +1,6 @@
 # Android 独立版（脱离电脑运行）设计方案
 
-> 状态：**Phase 0（`a25d932`..`9211dd3`）、Phase 1（`d775572`）与 Phase 2（`15bc125`、`b675b55`、`d17d04f`）已全部落地并推送 `origin/master`**。`AIRadio.Core` 跨平台拆分、纯 C# 原生网易云/酷狗客户端、全量 JSON 源生成（Android 严格裁剪 0 条 `IL2026`）、Media3 前台播放与锁屏播控、AudioRecord 按住说话录音、复古时钟/歌词/星空/9 种频谱舞台、4 页签移动 UI、免费智谱向导、多端点大模型与网易云/酷狗原生扫码登录均已完成。签名包 `release/android-spike/TuanRadio-Android-v0.2.0-arm64.apk`（20.21 MB，v2/v3 签名 + 16 KB 对齐）已生成，待真机集中验收、Android STT 转写接入与 CI 打包流水线收尾。更新日期 2026-12-11。
+> 截至 2026-12-12，跨平台核心、Android 宿主、四页移动界面和原生网易云/酷狗已落地，`91195ad` 补齐录音、播控与扫码恢复修复。本轮接入云端语音转写、SAF 本地曲库与 Android 独立构建发布流水线。集中验收使用同一份正式工程的 arm64 Release APK，验收范围见第 10 节。
 > 目标：做出可在安卓手机上独立运行的 TuanRadio（AI DJ、串场、点歌、后台连播），不依赖桌面主机。iOS 不在本方案范围，待 Android 主链路通过后另行评估。
 
 ## 1. 目标与非目标
@@ -139,6 +139,7 @@ Android 方案：
 - 桌面端沿用本机 Whisper。Android 由前台界面触发 `AudioRecord`，生成 16 kHz 单声道 PCM/WAV，录音结束后上传所选转写服务。共享聊天逻辑经录音接口接入，`ChatViewModel` 的 NAudio 录音会话留在 Windows 实现。
 - STT 有自己的端点、转写模型和能力配置。已验证支持同一凭据的服务商可默认复用 LLM 的 Base URL 与 Key。首选 OpenAI 兼容 `/audio/transcriptions`，其他端点需显式适配。智谱标准端点用专用模型 `glm-asr-2512`，录音时长按其 30 秒上限截停。免费聊天 Key 的转写权限与计费单独确认。[智谱转写文档](https://docs.bigmodel.cn/cn/guide/models/sound-and-video/glm-asr-2512) · [DeepSeek 转写端点](https://api-docs.deepseek.com/guides/asr/)
 - 领取向导照常开通聊天。只有配置了可用转写能力才启用按住说话，首次使用说明录音会上传并按需申请 `RECORD_AUDIO`。权限拒绝、转写未配置或鉴权失败时保留文字输入。页面失去前台时结束或取消当次录音，不从媒体前台服务启动录音。
+- 设置页可启用当前智谱标准 API Key，或保存独立的 OpenAI 兼容 HTTPS 地址、模型与 Key。录音最长 30 秒，识别结果放入聊天输入框供编辑确认。离开聊天页或退到后台会取消当次语音输入，临时 WAV 在处理后清理。
 
 ### 5.3 后台运行
 - `Application` 持有进程级 DI 和可恢复的队列、位置快照。`MediaSessionService` 持有单个活动播放会话及其 Core 编排、两个播放输出和会话令牌。从用户在前台触发的播放操作启动，声明 `mediaPlayback`、`FOREGROUND_SERVICE` 和 `FOREGROUND_SERVICE_MEDIA_PLAYBACK`。Activity 重建时重新附着到已有会话。停止会话时保存快照，取消预排与 TTS，释放焦点、锁和播放器。[MediaSessionService](https://developer.android.com/media/media3/session/background-playback)
@@ -278,8 +279,12 @@ Android 方案：
 - 中低端机的型号与 Android 版本（用户确认有，待记录）。
 - 酷狗/网易的真实测试账号（含需要触发风控验证的场景）由用户在 Spike 阶段手动配合。
 
-## 10. 下一步
+## 10. 集中验收和发布
 
-1. 使用通过构建校验的合体 APK（`TuanRadio-Android-S7-arm64.apk`）在魅族 20、中低端测试机及 16 KB 页镜像上集中验收 S0 冷启动与出声、S1 默认省电熄屏连播、S2 音量淡入淡出与打断恢复、S4 运行时回调、S5 双机帧率与功耗，以及 S7 中文输入法、长歌单滚动、深浅色与 TalkBack，并记录双机型号与系统版本。
-2. 推进国内音源 CDN 与酷狗 3 个遗留 HTTP 端点的 HTTPS 可达性普查，配合真实测试账号完成 K1/K2 在线冒烟与 K3 验证桥验证；并行完成 Phase 0 Core 依赖审计并在前置真机门禁通过后启动拆分。
-3. 每个阶段完成后核对门禁。涉及 Git 的写操作先展示变更与拟定提交信息，待用户明确确认后执行。
+使用同一份 `TuanRadio-Android-v0.2.0-acceptance-arm64.apk`，记录设备型号、Android 与系统版本。
+
+1. 魅族 20 验证全新安装、冷启动与实际出声、默认省电策略下熄屏跨曲、AI DJ 串场闪避、锁屏和蓝牙按键、手动暂停后保持暂停、来电与网络切换。用真实账号走 K1/K2 全新安装扫码、HTTPS 搜歌连播和重启登录恢复。遇到酷狗上游验证时按 K3 记录。
+2. 从免费向导启用文字聊天，再单独启用语音转写。覆盖普通话、30 秒自动截停、编辑识别结果后发送、拒绝麦克风、无转写权限、退后台取消和断网。确认当前账户的智谱转写权限与用量。
+3. 在发现页选择含子目录的音乐目录，检查标签、封面、分页和本地搜索。从父目录改选子目录，确认同一首歌的收藏和播放权限仍有效。连续点播两首歌时以后点的为准。让队列自动播到下一首，重启后检查「播放上次的本地歌曲」。分别在文件选择器打开期间和扫描期间测试进程重建。删除歌曲或撤销目录授权后复测，重新授权并重扫。
+4. 中低端机复测播放、视觉降级及功耗、中文输入和列表操作。两台设备覆盖深浅色、1.3 倍字体和 TalkBack。16 KB 系统镜像验证安装、冷启动及实际出声。
+5. 发版前核对 `versionCode` 递增以及同一应用 ID、同一签名覆盖安装时的数据保留。推送经确认的 `android-v*` 标签后，[Android 流水线](../../.github/workflows/android.yml) 会构建、签名并校验 APK，生成 GitHub Release 草稿。签名使用仓库配置的 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS` 和 `ANDROID_KEY_PASSWORD`。

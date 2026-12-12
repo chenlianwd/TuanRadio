@@ -68,6 +68,12 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
         AndroidRadioHost.GetOrCreate(this).PlatformBridge.OnRequestPermissionsResult(this, requestCode, grantResults);
     }
 
+    protected override void OnActivityResult(int requestCode, Result resultCode, Intent? data)
+    {
+        base.OnActivityResult(requestCode, resultCode, data);
+        _ = AndroidRadioHost.GetOrCreate(this).HandleLocalFolderResultAsync(requestCode, resultCode, data);
+    }
+
     private void BindMediaService()
     {
         if (_controllerFuture is not null)

@@ -12,6 +12,15 @@ using Serilog;
 
 namespace AIRadio.Desktop.Services.Music;
 
+public interface ILocalLibraryDocumentAccess
+{
+    IEnumerable<LocalLibraryDocument> Scan(string folder, CancellationToken cancellationToken);
+    string? GetIdentity(string document);
+    bool Exists(string document, CancellationToken cancellationToken);
+}
+
+public sealed record LocalLibraryDocument(string Uri, string Title, string Artist, string Album, long DurationMs);
+
 /// <summary>用户选定文件与文件夹的本地索引。索引只保存路径和媒体标签，不复制音频。</summary>
 public sealed class LocalLibraryProvider : IMusicProvider
 {
@@ -21,8 +30,11 @@ public sealed class LocalLibraryProvider : IMusicProvider
     private static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
         ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
     private readonly string _indexFile;
+    private readonly ILocalLibraryDocumentAccess? _documentAccess;
     private readonly SemaphoreSlim _changeGate = new(1, 1);
     private LocalLibraryIndex _index = new();
+    private IReadOnlyDictionary<string, string> _legacyDocumentIds =
+        new Dictionary<string, string>(StringComparer.Ordinal);
     private IReadOnlyDictionary<string, LocalLibraryEntry> _entries =
         new Dictionary<string, LocalLibraryEntry>(StringComparer.Ordinal);
 
@@ -30,6 +42,8 @@ public sealed class LocalLibraryProvider : IMusicProvider
         "local", "Local Library", ProviderNetworkScope.LocalFileOnly);
 
     public int TrackCount => Volatile.Read(ref _entries).Count;
+    public string? DocumentFolder => Volatile.Read(ref _index).DocumentFolder;
+    internal bool HasDocumentAccess => _documentAccess is not null;
 
     public bool ContainsFile(string path)
     {
@@ -37,15 +51,16 @@ public sealed class LocalLibraryProvider : IMusicProvider
         return Volatile.Read(ref _entries).ContainsKey(BuildId(fullPath));
     }
 
-    public LocalLibraryProvider(IAppPaths paths)
-        : this((paths ?? throw new ArgumentNullException(nameof(paths))).GetAppDataPath("local-library.json"))
+    public LocalLibraryProvider(IAppPaths paths, ILocalLibraryDocumentAccess? documentAccess = null)
+        : this((paths ?? throw new ArgumentNullException(nameof(paths))).GetAppDataPath("local-library.json"), documentAccess)
     {
     }
 
-    public LocalLibraryProvider(string indexFile)
+    public LocalLibraryProvider(string indexFile, ILocalLibraryDocumentAccess? documentAccess = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(indexFile);
         _indexFile = indexFile;
+        _documentAccess = documentAccess;
     }
 
     /// <summary>启动时恢复索引；坏文件按空库处理，避免阻断播放器。</summary>
@@ -61,11 +76,13 @@ public sealed class LocalLibraryProvider : IMusicProvider
                     MusicCompactJsonContext.Default.LocalLibraryIndex,
                     cancellationToken)
                 .ConfigureAwait(false);
-            _index = index ?? new LocalLibraryIndex();
-            _index.Folders ??= new List<string>();
-            _index.ImportedFiles ??= new List<string>();
-            _index.Entries ??= new List<LocalLibraryEntry>();
-            Publish(_index.Entries);
+            index ??= new LocalLibraryIndex();
+            index.Folders ??= new List<string>();
+            index.ImportedFiles ??= new List<string>();
+            index.Entries ??= new List<LocalLibraryEntry>();
+            NormalizeDocumentIds(index.Entries, cancellationToken);
+            _index = index;
+            Publish(index.Entries);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -127,24 +144,52 @@ public sealed class LocalLibraryProvider : IMusicProvider
         finally { _changeGate.Release(); }
     }
 
+    public async Task<int> SetDocumentFolderAsync(string? folder, CancellationToken cancellationToken = default)
+    {
+        if (_documentAccess is null || (folder is not null && !IsContentUri(folder)))
+            throw new ArgumentException("A supported local document folder is required.", nameof(folder));
+
+        await _changeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var next = CopyIndex();
+            next.DocumentFolder = folder;
+            await RescanCoreAsync(next, cancellationToken).ConfigureAwait(false);
+            return TrackCount;
+        }
+        finally { _changeGate.Release(); }
+    }
+
     private LocalLibraryIndex CopyIndex() => new()
     {
         Folders = new List<string>(_index.Folders),
         ImportedFiles = new List<string>(_index.ImportedFiles),
+        DocumentFolder = _index.DocumentFolder,
         Entries = new List<LocalLibraryEntry>(_index.Entries)
     };
 
     private async Task RescanCoreAsync(LocalLibraryIndex next, CancellationToken cancellationToken)
     {
-        var paths = await Task.Run(() => EnumerateAudioPaths(next, cancellationToken), cancellationToken)
-            .ConfigureAwait(false);
         var entries = await Task.Run(() =>
         {
+            var paths = EnumerateAudioPaths(next, cancellationToken);
             var result = new List<LocalLibraryEntry>(paths.Count);
             foreach (var path in paths)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 result.Add(ReadEntry(path));
+            }
+            if (_documentAccess is not null && next.DocumentFolder is { } folder)
+            {
+                foreach (var document in _documentAccess.Scan(folder, cancellationToken))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (result.Count == MaxIndexedFiles)
+                        break;
+                    if (GetDocumentTrackId(document.Uri) is { } id)
+                        result.Add(new LocalLibraryEntry(id, document.Uri,
+                            document.Title, document.Artist, document.Album, document.DurationMs));
+                }
             }
             return result;
         }, cancellationToken)
@@ -191,7 +236,10 @@ public sealed class LocalLibraryProvider : IMusicProvider
         return paths.Take(MaxIndexedFiles).ToList();
     }
 
-    private static bool IsAudioFile(string path) => AudioExtensions.Contains(Path.GetExtension(path));
+    public static bool IsAudioFile(string path) => AudioExtensions.Contains(Path.GetExtension(path));
+
+    private static bool IsContentUri(string path)
+        => Uri.TryCreate(path, UriKind.Absolute, out var uri) && uri.Scheme == "content" && !string.IsNullOrEmpty(uri.Host);
 
     private static LocalLibraryEntry ReadEntry(string path)
     {
@@ -202,8 +250,30 @@ public sealed class LocalLibraryProvider : IMusicProvider
     }
 
     private static string BuildId(string path)
-        => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
-            OperatingSystem.IsWindows() ? path.ToUpperInvariant() : path)));
+        => HashId(OperatingSystem.IsWindows() ? path.ToUpperInvariant() : path);
+
+    private static string HashId(string key) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)));
+
+    private string? GetDocumentTrackId(string uri)
+        => IsContentUri(uri) && _documentAccess?.GetIdentity(uri) is { Length: > 0 } identity
+            ? HashId(identity)
+            : null;
+
+    private void NormalizeDocumentIds(List<LocalLibraryEntry> entries, CancellationToken cancellationToken)
+    {
+        if (_documentAccess is null)
+            return;
+
+        for (var i = 0; i < entries.Count; i++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var entry = entries[i];
+            if (GetDocumentTrackId(entry.Path) is not { } stableId || entry.Id == stableId)
+                continue;
+
+            entries[i] = entry with { Id = stableId };
+        }
+    }
 
     private async Task SaveAsync(LocalLibraryIndex index, CancellationToken cancellationToken)
     {
@@ -228,13 +298,28 @@ public sealed class LocalLibraryProvider : IMusicProvider
     }
 
     private void Publish(IEnumerable<LocalLibraryEntry> entries)
-        => Volatile.Write(ref _entries,
-            entries.Where(entry => !string.IsNullOrWhiteSpace(entry.Id) &&
-                                   !string.IsNullOrWhiteSpace(entry.Path))
-                .GroupBy(entry => entry.Id, StringComparer.Ordinal)
-                .ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal));
+    {
+        var published = entries.Where(entry => !string.IsNullOrWhiteSpace(entry.Id) &&
+                                               !string.IsNullOrWhiteSpace(entry.Path))
+            .GroupBy(entry => entry.Id, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
+        if (_documentAccess is not null)
+        {
+            var aliases = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var entry in published.Values)
+            {
+                if (IsContentUri(entry.Path))
+                    aliases[HashId(entry.Path)] = entry.Id;
+            }
+            Volatile.Write(ref _legacyDocumentIds, aliases);
+        }
+        Volatile.Write(ref _entries, published);
+    }
 
     public Task<List<OnlineTrack>> SearchAsync(string keyword, int limit, CancellationToken cancellationToken)
+        => SearchPageAsync(keyword, 0, limit, cancellationToken);
+
+    public Task<List<OnlineTrack>> SearchPageAsync(string keyword, int offset, int limit, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (limit <= 0) return Task.FromResult(new List<OnlineTrack>());
@@ -245,35 +330,62 @@ public sealed class LocalLibraryProvider : IMusicProvider
                 entry.Artist.Contains(term, StringComparison.OrdinalIgnoreCase) ||
                 entry.Album.Contains(term, StringComparison.OrdinalIgnoreCase)))
             .OrderByDescending(entry => entry.Title.Contains(keyword, StringComparison.OrdinalIgnoreCase))
+            .Skip(offset)
             .Take(limit)
-            .Select(entry => new OnlineTrack
-            {
-                Id = $"local:{entry.Id}", Title = entry.Title, Artist = entry.Artist,
-                Album = entry.Album, DurationMs = (long)entry.DurationMs, Source = "Local Library"
-            }).ToList();
+            .Select(ToOnlineTrack).ToList();
         return Task.FromResult(results);
     }
 
-    public Task<MediaResolutionResult> ResolveAsync(
+    public OnlineTrack? FindTrack(string sourceId)
+    {
+        var reference = ProviderTrackRef.FromSourceId(sourceId);
+        return reference?.ProviderId == Descriptor.Id && FindEntry(reference.TrackId) is { } entry
+            ? ToOnlineTrack(entry)
+            : null;
+    }
+
+    private LocalLibraryEntry? FindEntry(string id)
+    {
+        var entries = Volatile.Read(ref _entries);
+        if (entries.TryGetValue(id, out var entry))
+            return entry;
+        return Volatile.Read(ref _legacyDocumentIds).TryGetValue(id, out var stableId)
+            && entries.TryGetValue(stableId, out entry) ? entry : null;
+    }
+
+    private static OnlineTrack ToOnlineTrack(LocalLibraryEntry entry) => new()
+    {
+        Id = $"local:{entry.Id}", Title = entry.Title, Artist = entry.Artist,
+        Album = entry.Album, DurationMs = (long)entry.DurationMs, Source = "Local Library"
+    };
+
+    public async Task<MediaResolutionResult> ResolveAsync(
         ProviderTrackRef track,
         IReadOnlyDictionary<string, string>? providerMetadata,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (!string.Equals(track.ProviderId, Descriptor.Id, StringComparison.OrdinalIgnoreCase) ||
-            !Volatile.Read(ref _entries).TryGetValue(track.TrackId, out var entry) ||
-            !File.Exists(entry.Path))
-            return Task.FromResult(MediaResolutionResult.Failed(track.ProviderId, PlaybackFailureKind.NotFound));
+            FindEntry(track.TrackId) is not { } entry)
+            return MediaResolutionResult.Failed(track.ProviderId, PlaybackFailureKind.NotFound);
+        var exists = IsContentUri(entry.Path)
+            ? _documentAccess is not null &&
+              await Task.Run(() => _documentAccess.Exists(entry.Path, cancellationToken), cancellationToken).ConfigureAwait(false)
+            : File.Exists(entry.Path);
+        if (!exists)
+            return MediaResolutionResult.Failed(track.ProviderId, PlaybackFailureKind.NotFound);
         // 注意：不要对 path 预转义 '#'/'?'——new Uri 对 DOS 形态路径走 legacy 解析，
         // '#' 会被正确转义且 LocalPath 完整往返；预转义反而让 %23 被当作既成转义
         // 破坏往返（LocalLibraryProviderTests.HashInFileName 锚定此行为）
-        return Task.FromResult(MediaResolutionResult.Playable(new ResolvedMedia(track, new Uri(entry.Path))));
+        return MediaResolutionResult.Playable(new ResolvedMedia(
+            new ProviderTrackRef(track.ProviderId, entry.Id), new Uri(entry.Path)));
     }
 
     public sealed class LocalLibraryIndex
     {
         public List<string> Folders { get; set; } = new();
         public List<string> ImportedFiles { get; set; } = new();
+        public string? DocumentFolder { get; set; }
         public List<LocalLibraryEntry> Entries { get; set; } = new();
     }
 

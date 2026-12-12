@@ -25,6 +25,12 @@ public sealed class DiscoverTabView : UserControl
     private readonly TextBlock _searchStatus;
     private readonly StackPanel _searchList;
     private readonly Button _loadKugouPlaylistsButton;
+    private readonly TextBlock _libraryStatus;
+    private readonly Button _pickLibraryButton;
+    private readonly Button _rescanLibraryButton;
+    private readonly Button _clearLibraryButton;
+    private readonly Button _favoritesButton;
+    private readonly Button _lastLocalTrackButton;
 
     // 队列子页
     private readonly TextBlock _queueSummary;
@@ -46,6 +52,11 @@ public sealed class DiscoverTabView : UserControl
     private AndroidRadioHost? _host;
     private AndroidThemePalette _palette = AndroidThemePalette.Resolve(true, "amber");
     private int _activeSubTab;
+    private bool _libraryBusy;
+    private string? _libraryError;
+    private bool _showingFavorites;
+    private int _searchVersion;
+    private const int LocalPageSize = 20;
 
     public DiscoverTabView()
     {
@@ -74,7 +85,7 @@ public sealed class DiscoverTabView : UserControl
         }
 
         // 1. 搜歌面板
-        _searchBox = new TextBox { Watermark = "搜索网易云 / 酷狗 / Audius 歌曲或歌手..." };
+        _searchBox = new TextBox { Watermark = "搜索本地与在线歌曲或歌手…" };
         var searchBtn = MakeCompactButton("搜索", () => _ = DoSearchAsync());
         var searchRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8, Children = { _searchBox, searchBtn } };
         Grid.SetColumn(_searchBox, 0);
@@ -83,12 +94,26 @@ public sealed class DiscoverTabView : UserControl
         _loadKugouPlaylistsButton = MakeCompactButton("同步我的酷狗歌单", () => _ = LoadKugouPlaylistsAsync());
         _searchStatus = new TextBlock { FontSize = 12, Text = "输入关键词开始跨源搜歌。" };
         _searchList = new StackPanel { Spacing = 8 };
+        _libraryStatus = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
+        _pickLibraryButton = MakeCompactButton("选择音乐目录", () => _ = UpdateLocalLibraryAsync(LibraryAction.Pick));
+        _rescanLibraryButton = MakeCompactButton("重扫目录", () => _ = UpdateLocalLibraryAsync(LibraryAction.Rescan));
+        _clearLibraryButton = MakeCompactButton("移除目录", () => _ = UpdateLocalLibraryAsync(LibraryAction.Remove));
+        var localSearchButton = MakeCompactButton("仅搜本地", () => _ = SearchLocalLibraryAsync());
+        _favoritesButton = MakeCompactButton("本地收藏", ShowLocalFavorites);
+        _lastLocalTrackButton = MakeCompactButton("播放上次的本地歌曲", () => _ = PlayLastLocalTrackAsync());
+        var libraryActions = new WrapPanel
+        {
+            ItemSpacing = 6,
+            LineSpacing = 6,
+            Children = { _pickLibraryButton, _rescanLibraryButton, _clearLibraryButton, localSearchButton, _favoritesButton }
+        };
         _subTabPanels[0] = new ScrollViewer
         {
             Content = new StackPanel
             {
                 Spacing = 10,
-                Children = { searchRow, _loadKugouPlaylistsButton, _searchStatus, _searchList }
+                Children = { searchRow, libraryActions, _libraryStatus, _lastLocalTrackButton,
+                    _loadKugouPlaylistsButton, _searchStatus, _searchList }
             }
         };
 
@@ -178,6 +203,7 @@ public sealed class DiscoverTabView : UserControl
     {
         _palette = palette;
         _searchStatus.Foreground = palette.BrushTextMuted;
+        _libraryStatus.Foreground = palette.BrushTextSecondary;
         _queueSummary.Foreground = palette.BrushTextMuted;
         _radioStatus.Foreground = palette.BrushTextMuted;
         _podcastStatus.Foreground = palette.BrushTextMuted;
@@ -191,6 +217,7 @@ public sealed class DiscoverTabView : UserControl
             return;
 
         _loadKugouPlaylistsButton.IsVisible = _host.KugouPlaylists.IsLoggedIn;
+        RefreshLocalLibrary(_host);
         RefreshQueue();
         if (_activeSubTab == 2 && _radioList.Children.Count == 0)
             _ = LoadDefaultRadioStationsAsync();
@@ -229,6 +256,8 @@ public sealed class DiscoverTabView : UserControl
         var query = _searchBox.Text?.Trim();
         if (string.IsNullOrWhiteSpace(query))
             return;
+        var version = ++_searchVersion;
+        _showingFavorites = false;
 
         _searchStatus.Text = $"正在搜索「{query}」...";
         _searchList.Children.Clear();
@@ -236,15 +265,130 @@ public sealed class DiscoverTabView : UserControl
         var results = await host.SearchOpenCatalogAsync(query);
         Dispatcher.UIThread.Post(() =>
         {
+            if (version != _searchVersion || !ReferenceEquals(_host, host))
+                return;
             _searchStatus.Text = results.Count == 0 ? "未找到结果，请换个关键词或检查网络。" : $"共找到 {results.Count} 首曲目：";
             RenderOnlineTrackList(host, results);
         });
+    }
+
+    private void RefreshLocalLibrary(AndroidRadioHost host)
+    {
+        var selected = host.LocalLibrary.DocumentFolder is not null;
+        _pickLibraryButton.IsEnabled = _rescanLibraryButton.IsEnabled = _clearLibraryButton.IsEnabled = !_libraryBusy;
+        _rescanLibraryButton.IsVisible = _clearLibraryButton.IsVisible = selected;
+        _lastLocalTrackButton.IsVisible = host.LastLocalTrack is not null;
+        if (!_libraryBusy)
+            _libraryStatus.Text = _libraryError ?? host.LocalFolderRecoveryError ??
+                (selected ? $"本地曲库 · {host.LocalLibrary.TrackCount} 首" : "可以选择手机上的音乐目录。");
+    }
+
+    private enum LibraryAction { Pick, Rescan, Remove }
+
+    private async Task UpdateLocalLibraryAsync(LibraryAction action)
+    {
+        if (_host is not { } host || _libraryBusy)
+            return;
+        var version = _searchVersion;
+        _libraryError = null;
+        _libraryBusy = true;
+        RefreshLocalLibrary(host);
+        try
+        {
+            if (action == LibraryAction.Pick)
+            {
+                _libraryStatus.Text = "请选择音乐目录。";
+                if (!await host.PickLocalMusicFolderAsync())
+                {
+                    _libraryStatus.Text = string.Empty;
+                    return;
+                }
+            }
+            else if (action == LibraryAction.Rescan)
+            {
+                _libraryStatus.Text = "正在更新本地曲库…";
+                await host.RescanLocalMusicFolderAsync();
+            }
+            else
+            {
+                await host.RemoveLocalMusicFolderAsync();
+            }
+
+            _libraryStatus.Text = string.Empty;
+            if (version == _searchVersion)
+                await SearchLocalLibraryAsync();
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or Java.Lang.SecurityException)
+        {
+            _libraryError = "目录读取权限已失效，请重新选择音乐目录。";
+        }
+        catch (Exception)
+        {
+            _libraryError = "无法读取或保存音乐目录，请检查目录是否仍可访问。";
+        }
+        finally
+        {
+            _libraryBusy = false;
+            RefreshLocalLibrary(host);
+        }
+    }
+
+    private async Task SearchLocalLibraryAsync(int offset = 0, string? query = null)
+    {
+        if (_host is not { } host)
+            return;
+        var version = ++_searchVersion;
+        _showingFavorites = false;
+        query ??= _searchBox.Text?.Trim() ?? string.Empty;
+        var results = await Task.Run(() =>
+            host.LocalLibrary.SearchPageAsync(query, offset, LocalPageSize + 1, CancellationToken.None));
+        if (version != _searchVersion || !ReferenceEquals(_host, host))
+            return;
+        var count = Math.Min(results.Count, LocalPageSize);
+        _searchStatus.Text = count == 0 ? "本地曲库没有匹配曲目。" : $"本地曲目 · 第 {offset + 1}–{offset + count} 首";
+        RenderOnlineTrackList(host, results.Take(count).ToArray());
+        AddLocalPageControls(offset, results.Count > LocalPageSize, next => _ = SearchLocalLibraryAsync(next, query));
+    }
+
+    private void ShowLocalFavorites() => ShowLocalFavorites(0);
+
+    private void ShowLocalFavorites(int offset)
+    {
+        if (_host is not { } host)
+            return;
+        _searchVersion++;
+        _showingFavorites = true;
+        var tracks = host.GetLocalFavorites();
+        _searchStatus.Text = tracks.Count == 0 ? "暂无可用的本地收藏。" : $"本地收藏 · {tracks.Count} 首";
+        RenderOnlineTrackList(host, tracks.Skip(offset).Take(LocalPageSize).ToArray());
+        AddLocalPageControls(offset, tracks.Count > offset + LocalPageSize, ShowLocalFavorites);
+    }
+
+    private void AddLocalPageControls(int offset, bool hasNext, Action<int> goTo)
+    {
+        if (offset == 0 && !hasNext)
+            return;
+        var pages = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        if (offset > 0)
+            pages.Children.Add(MakeCompactButton("上一页", () => goTo(offset - LocalPageSize)));
+        if (hasNext)
+            pages.Children.Add(MakeCompactButton("下一页", () => goTo(offset + LocalPageSize)));
+        _searchList.Children.Insert(0, pages);
+    }
+
+    private async Task PlayLastLocalTrackAsync()
+    {
+        if (_host is { LastLocalTrack: { } track } host &&
+            await host.PlayOnlineTrackAsync(track) == TrackSelectionResult.Unavailable)
+            _searchStatus.Text = "本地歌曲已移除或无法访问，请重扫目录或重新授权。";
     }
 
     private async Task LoadKugouPlaylistsAsync()
     {
         if (_host is not { } host || !host.KugouPlaylists.IsLoggedIn)
             return;
+        var version = ++_searchVersion;
+        _showingFavorites = false;
 
         _searchStatus.Text = "正在同步酷狗云端歌单...";
         try
@@ -252,6 +396,8 @@ public sealed class DiscoverTabView : UserControl
             var playlists = await host.KugouPlaylists.GetUserPlaylistsAsync();
             Dispatcher.UIThread.Post(() =>
             {
+                if (version != _searchVersion || !ReferenceEquals(_host, host))
+                    return;
                 _searchList.Children.Clear();
                 _searchStatus.Text = $"已同步 {playlists.Count} 个酷狗歌单（点选加载曲目）：";
                 foreach (var pl in playlists)
@@ -259,10 +405,13 @@ public sealed class DiscoverTabView : UserControl
                     var captured = pl;
                     var btn = MakeRowCard($"♫ {captured.Name}", $"共 {captured.TrackCount} 首", "打开", async () =>
                     {
+                        var playlistVersion = ++_searchVersion;
                         _searchStatus.Text = $"正在加载歌单「{captured.Name}」...";
                         var tracks = await host.KugouPlaylists.GetPlaylistTracksAsync(captured.Id, captured.TrackCount);
                         Dispatcher.UIThread.Post(() =>
                         {
+                            if (playlistVersion != _searchVersion || !ReferenceEquals(_host, host))
+                                return;
                             _searchStatus.Text = $"歌单「{captured.Name}」共 {tracks.Count} 首：";
                             RenderOnlineTrackList(host, tracks);
                         });
@@ -273,18 +422,27 @@ public sealed class DiscoverTabView : UserControl
         }
         catch (Exception ex)
         {
-            Dispatcher.UIThread.Post(() => _searchStatus.Text = $"酷狗歌单加载失败：{ex.Message}");
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (version == _searchVersion && ReferenceEquals(_host, host))
+                    _searchStatus.Text = $"酷狗歌单加载失败：{ex.Message}";
+            });
         }
     }
 
     private void RenderOnlineTrackList(AndroidRadioHost host, IReadOnlyList<OnlineTrack> tracks)
     {
         _searchList.Children.Clear();
-        foreach (var item in tracks.Take(20))
+        foreach (var item in tracks.Take(LocalPageSize))
         {
             var captured = item;
+            var local = host.LocalLibrary.FindTrack(captured.Id) is not null;
             var tag = string.IsNullOrWhiteSpace(captured.Source) ? string.Empty : $"[{captured.Source}] ";
-            var playBtn = MakeCompactButton("▶ 播放", () => _ = host.PlayOnlineTrackAsync(captured));
+            var playBtn = MakeCompactButton("▶ 播放", async () =>
+            {
+                if (await host.PlayOnlineTrackAsync(captured) == TrackSelectionResult.Unavailable && local)
+                    _searchStatus.Text = "本地歌曲已移除或无法访问，请重扫目录或重新授权。";
+            });
             playBtn.Background = _palette.BrushAccent;
             playBtn.Foreground = _palette.BrushAccentFg;
             var queueBtn = MakeCompactButton("+ 队列", () => _ = host.EnqueueOnlineTrackAsync(captured));
@@ -293,6 +451,26 @@ public sealed class DiscoverTabView : UserControl
             var sub = new TextBlock { Text = string.IsNullOrWhiteSpace(captured.Artist) ? "未知艺术家" : captured.Artist, FontSize = 11, Foreground = _palette.BrushTextMuted };
             var textStack = new StackPanel { Spacing = 2, Children = { title, sub } };
             var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center, Children = { queueBtn, playBtn } };
+            if (local)
+            {
+                var favorite = new Button { Padding = new Thickness(7, 6), FontSize = 14 };
+                void RefreshFavorite()
+                {
+                    var saved = host.IsLocalFavorite(captured.Id);
+                    favorite.Content = saved ? "♥" : "♡";
+                    Avalonia.Automation.AutomationProperties.SetName(favorite, saved ? "取消收藏" : "收藏歌曲");
+                }
+                RefreshFavorite();
+                favorite.Click += (_, _) =>
+                {
+                    host.ToggleLocalFavorite(captured.Id);
+                    if (_showingFavorites)
+                        ShowLocalFavorites();
+                    else
+                        RefreshFavorite();
+                };
+                actions.Children.Insert(0, favorite);
+            }
 
             var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8, Children = { textStack, actions } };
             Grid.SetColumn(textStack, 0);

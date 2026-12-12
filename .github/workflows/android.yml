@@ -1,0 +1,156 @@
+name: Android
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+    tags: ['android-v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: AIRadio.Android
+    env:
+      ANDROID_BUILD_TOOLS: 36.0.0
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE: 1
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: AIRadio.Android/global.json
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: microsoft
+          java-version: '21'
+
+      - name: Install Android toolchain
+        run: |
+          dotnet workload install android --version 10.0.404
+          sdkmanager "platforms;android-36" "build-tools;$ANDROID_BUILD_TOOLS"
+
+      - name: Restore and test Core
+        run: |
+          dotnet restore ../AIRadio.Core.Tests/AIRadio.Core.Tests.csproj --locked-mode
+          dotnet test ../AIRadio.Core.Tests/AIRadio.Core.Tests.csproj -c Release --no-restore
+
+      - name: Build Android Release
+        run: |
+          dotnet restore AIRadio.Android.csproj --locked-mode
+          dotnet build AIRadio.Android.csproj -c Release --no-restore \
+            -p:AndroidSdkDirectory="$ANDROID_HOME" -p:JavaSdkDirectory="$JAVA_HOME"
+
+      - name: Prepare APK
+        env:
+          APK_SOURCE: bin/Release/net10.0-android36.0/android-arm64
+        run: |
+          mkdir -p "$RUNNER_TEMP/tuanradio-apk"
+          if [[ "$GITHUB_REF" == refs/tags/android-v* ]]; then
+            cp "$APK_SOURCE/fm.tuanradio.android.apk" "$RUNNER_TEMP/tuanradio-unsigned.apk"
+          else
+            cp "$APK_SOURCE/fm.tuanradio.android-Signed.apk" "$RUNNER_TEMP/tuanradio-apk/TuanRadio-Android-ci-arm64.apk"
+          fi
+
+      - name: Sign tagged APK
+        if: startsWith(github.ref, 'refs/tags/android-v')
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          test -n "$ANDROID_KEYSTORE_BASE64"
+          test -n "$ANDROID_KEYSTORE_PASSWORD"
+          test -n "$ANDROID_KEY_ALIAS"
+          test -n "$ANDROID_KEY_PASSWORD"
+          umask 077
+          keystore=$(mktemp)
+          trap 'rm -f -- "$keystore"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          build_tools="$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS"
+          "$build_tools/zipalign" -P 16 -f 4 "$RUNNER_TEMP/tuanradio-unsigned.apk" "$RUNNER_TEMP/tuanradio-aligned.apk"
+          "$build_tools/apksigner" sign --ks "$keystore" --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
+            --v2-signing-enabled true --v3-signing-enabled true \
+            --out "$RUNNER_TEMP/tuanradio-apk/TuanRadio-Android-${GITHUB_REF_NAME#android-}-arm64.apk" \
+            "$RUNNER_TEMP/tuanradio-aligned.apk"
+
+      - name: Verify APK
+        run: |
+          build_tools="$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS"
+          apks=("$RUNNER_TEMP"/tuanradio-apk/*.apk)
+          test "${#apks[@]}" -eq 1
+          apk="${apks[0]}"
+          signature=$("$build_tools/apksigner" verify --verbose "$apk")
+          printf '%s\n' "$signature"
+          grep -Eq '^Verified using v2 scheme .*: true$' <<< "$signature"
+          grep -Eq '^Verified using v3 scheme .*: true$' <<< "$signature"
+          "$build_tools/zipalign" -c -P 16 4 "$apk"
+          native_dir=$(mktemp -d)
+          trap 'rm -rf -- "$native_dir"' EXIT
+          unzip -q "$apk" 'lib/arm64-v8a/*.so' -d "$native_dir"
+          for library in "$native_dir"/lib/arm64-v8a/*.so; do
+            mapfile -t segments < <(readelf -lW "$library" | awk '$1 == "LOAD" { print $2, $3, $NF }')
+            test "${#segments[@]}" -gt 0
+            for segment in "${segments[@]}"; do
+              read -r offset address alignment <<< "$segment"
+              if ! (( alignment >= 16384 && offset % 16384 == address % 16384 )); then
+                printf '16 KB ELF alignment failed for %s\n' "$library" >&2
+                exit 1
+              fi
+            done
+          done
+          badging=$("$build_tools/aapt" dump badging "$apk")
+          grep -Fq "package: name='fm.tuanradio.android'" <<< "$badging"
+          grep -Fxq "native-code: 'arm64-v8a'" <<< "$badging"
+          if [[ "$GITHUB_REF" == refs/tags/android-v* ]]; then
+            grep -Fq "versionName='${GITHUB_REF_NAME#android-v}'" <<< "$badging"
+          fi
+          (cd "$RUNNER_TEMP/tuanradio-apk" && sha256sum -- *.apk > SHA256SUMS.txt)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tuanradio-android-arm64
+          path: ${{ runner.temp }}/tuanradio-apk/
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/android-v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: tuanradio-android-arm64
+          path: android-release
+
+      - name: Create draft Android release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          (cd android-release && sha256sum --check SHA256SUMS.txt)
+          if is_draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq '.isDraft' 2>/dev/null); then
+            if [[ "$is_draft" != true ]]; then
+              printf 'Android release %s has already been published.\n' "$GITHUB_REF_NAME" >&2
+              exit 1
+            fi
+            gh release upload "$GITHUB_REF_NAME" android-release/*.apk android-release/SHA256SUMS.txt --clobber
+            exit 0
+          fi
+          gh release create "$GITHUB_REF_NAME" android-release/*.apk android-release/SHA256SUMS.txt \
+            --draft --verify-tag --title "TuanRadio Android ${GITHUB_REF_NAME#android-}"

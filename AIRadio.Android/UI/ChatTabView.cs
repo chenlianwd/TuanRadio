@@ -38,6 +38,7 @@ public sealed class ChatTabView : UserControl
     private AndroidRadioHost? _host;
     private IPointer? _voicePointer;
     private CancellationTokenSource? _voiceHold;
+    private bool _voiceStarting;
     private AndroidThemePalette _palette = AndroidThemePalette.Resolve(true, "amber");
 
     public ChatTabView()
@@ -73,6 +74,7 @@ public sealed class ChatTabView : UserControl
             Text = string.Empty,
             FontSize = 11,
             IsVisible = false,
+            TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(4, 0)
         };
 
@@ -91,8 +93,12 @@ public sealed class ChatTabView : UserControl
         _holdToTalkButton.AddHandler(InputElement.PointerPressedEvent, OnVoicePointerPressed,
             RoutingStrategies.Bubble, handledEventsToo: true);
         _holdToTalkButton.AddHandler(InputElement.PointerReleasedEvent, (_, e) => EndVoiceHold(e.Pointer),
-            RoutingStrategies.Bubble, handledEventsToo: true);
-        _holdToTalkButton.PointerCaptureLost += (_, e) => EndVoiceHold(e.Pointer);
+            RoutingStrategies.Tunnel, handledEventsToo: true);
+        _holdToTalkButton.PointerCaptureLost += (_, e) =>
+        {
+            if (ReferenceEquals(_voicePointer, e.Pointer))
+                CancelVoiceHold();
+        };
 
         _sendButton = new Button
         {
@@ -144,18 +150,13 @@ public sealed class ChatTabView : UserControl
 
     public void Attach(AndroidRadioHost host)
     {
-        if (_host != null)
-            _host.VoiceCaptured -= OnVoiceCaptured;
         _host = host;
-        _host.VoiceCaptured += OnVoiceCaptured;
         Refresh();
     }
 
     public void Detach()
     {
         CancelVoiceHold();
-        if (_host != null)
-            _host.VoiceCaptured -= OnVoiceCaptured;
         _peakTimer.Stop();
         _host = null;
     }
@@ -226,7 +227,7 @@ public sealed class ChatTabView : UserControl
                 Padding = new Thickness(14),
                 Child = new TextBlock
                 {
-                    Text = $"你好，我是 {host.Dj.DjName}。你可以直接输入想听的歌、聊聊心情，或者按住麦克风按钮录音。",
+                    Text = $"你好，我是 {host.Dj.DjName}。你可以输入想听的歌，或聊聊心情。",
                     Foreground = _palette.BrushTextSecondary,
                     FontSize = 13,
                     TextWrapping = TextWrapping.Wrap
@@ -288,9 +289,15 @@ public sealed class ChatTabView : UserControl
 
     private void OnVoicePointerPressed(object? sender, PointerPressedEventArgs e)
     {
-        if (_host is not { } host || _voicePointer is not null || !e.GetCurrentPoint(_holdToTalkButton).Properties.IsLeftButtonPressed)
+        if (_host is not { } host || _voiceHold is not null || !e.GetCurrentPoint(_holdToTalkButton).Properties.IsLeftButtonPressed)
             return;
 
+        _voiceStatusText.IsVisible = true;
+        if (host.VoiceTranscriptionSettings is null)
+        {
+            _voiceStatusText.Text = "请先在设置中启用语音转写，也可以继续使用文字输入。";
+            return;
+        }
         _voicePointer = e.Pointer;
         e.Pointer.Capture(_holdToTalkButton);
         _ = BeginVoiceHoldAsync(host);
@@ -298,66 +305,112 @@ public sealed class ChatTabView : UserControl
 
     private async Task BeginVoiceHoldAsync(AndroidRadioHost host)
     {
-        using var hold = new CancellationTokenSource();
+        var hold = new CancellationTokenSource();
         _voiceHold = hold;
-        _voiceStatusText.IsVisible = true;
+        _voiceStarting = true;
         _voiceStatusText.Text = "🎙 正在请求麦克风权限并启动录音...";
+        var started = false;
         try
         {
-            var (started, message) = await host.StartVoiceRecordingAsync(hold.Token);
+            var result = await host.StartVoiceRecordingAsync(
+                capture => OnVoiceCapturedAsync(host, hold, capture), hold.Token);
+            started = result.Started;
             if (hold.IsCancellationRequested)
                 return;
-            _voiceStatusText.Text = message;
+            _voiceStatusText.Text = result.Message;
             if (started)
                 _peakTimer.Start();
         }
         catch (OperationCanceledException) when (hold.IsCancellationRequested) { }
         finally
         {
-            if (ReferenceEquals(_voiceHold, hold))
-                _voiceHold = null;
+            _voiceStarting = false;
+            if (!started)
+                FinishVoiceHold(hold);
         }
     }
 
     private void EndVoiceHold(IPointer pointer)
     {
         if (ReferenceEquals(_voicePointer, pointer))
-            CancelVoiceHold();
+        {
+            ReleaseVoicePointer();
+            if (_voiceStarting)
+                _voiceHold?.Cancel();
+            _peakTimer.Stop();
+            _host?.StopVoiceRecording();
+        }
     }
 
     internal void CancelVoiceHold()
     {
-        var pointer = _voicePointer;
-        if (pointer is null)
+        if (_voiceHold is not { } hold)
             return;
 
-        _voicePointer = null;
-        if (_voiceHold is { } hold)
-        {
-            hold.Cancel();
-            _voiceStatusText.Text = "按住麦克风按钮开始录音。";
-        }
-        if (ReferenceEquals(pointer.Captured, _holdToTalkButton))
-            pointer.Capture(null);
+        ReleaseVoicePointer();
+        hold.Cancel();
+        _voiceStatusText.Text = "已取消语音输入。";
         _peakTimer.Stop();
         _host?.StopVoiceRecording();
     }
 
-    private void OnVoiceCaptured(VoiceCaptureResult result)
+    private void ReleaseVoicePointer()
     {
-        Dispatcher.UIThread.Post(() =>
+        var pointer = _voicePointer;
+        _voicePointer = null;
+        if (ReferenceEquals(pointer?.Captured, _holdToTalkButton))
+            pointer!.Capture(null);
+    }
+
+    private void FinishVoiceHold(CancellationTokenSource hold)
+    {
+        ReleaseVoicePointer();
+        _voiceHold = null;
+        hold.Dispose();
+    }
+
+    private async Task OnVoiceCapturedAsync(AndroidRadioHost host, CancellationTokenSource hold, VoiceCaptureResult result)
+    {
+        ReleaseVoicePointer();
+        _peakTimer.Stop();
+        try
         {
-            _peakTimer.Stop();
-            _voiceStatusText.IsVisible = true;
+            if (hold.IsCancellationRequested)
+                return;
             if (result.Error != null)
             {
-                _voiceStatusText.Text = $"录音失败：{result.Error.Message}";
+                _voiceStatusText.Text = "录音失败，请检查麦克风权限或使用文字输入。";
                 return;
             }
-            var seconds = result.RecordedBytes / 32000.0;
-            _voiceStatusText.Text = seconds < 0.3
-                ? "按住时间太短，请长按说话。"
-                : $"已录制 {seconds:0.1}s 16kHz 音频（峰值 {result.PeakAmplitude}，离线语音转写模型待后续接入）。";
-        });
+
+            if (result.RecordedBytes < 9600)
+            {
+                _voiceStatusText.Text = "按住时间太短，请长按说话。";
+                return;
+            }
+
+            _voiceStatusText.Text = "正在转写…";
+            var text = await host.TranscribeVoiceAsync(result.WavFilePath, hold.Token);
+            hold.Token.ThrowIfCancellationRequested();
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                _voiceStatusText.Text = "没有识别到文字，请重试。";
+                return;
+            }
+
+            var draft = _inputBox.Text;
+            _inputBox.Text = string.IsNullOrWhiteSpace(draft) ? text : $"{draft.TrimEnd()} {text}";
+            _inputBox.CaretIndex = _inputBox.Text.Length;
+            _voiceStatusText.Text = "转写完成，确认文字后发送。";
+        }
+        catch (OperationCanceledException) when (hold.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            _voiceStatusText.Text = hold.IsCancellationRequested ? "已取消语音输入。" : CloudSttService.FormatFailure(ex);
+        }
+        finally
+        {
+            FinishVoiceHold(hold);
+        }
     }
 }

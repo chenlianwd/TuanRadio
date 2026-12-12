@@ -18,6 +18,8 @@ public sealed record FreeCloudVerifyResult(
     string Message,
     bool UsedFallbackModel = false);
 
+internal enum TrackSelectionResult { Superseded, Submitted, Unavailable }
+
 /// <summary>
 /// 进程级 Android 电台核心运行时（由前台 MediaSessionService 持有生命周期，Activity 销毁不中断播放）。
 /// 完整组装 AIRadio.Core、AIRadio.Desktop.Music（原生网易云/酷狗 + 开放曲库 + 网络电台 + 播客）与 Media3/AudioRecord。
@@ -49,6 +51,7 @@ public sealed partial class AndroidRadioHost : IDisposable
     private IVoiceRecorderSession? _activeRecorder;
     private CancellationTokenSource? _lyricCts;
     private long _lastPodcastProgressTickMs;
+    private long _trackSelectionVersion;
     private int _disposed;
 
     public AndroidAppPaths Paths { get; }
@@ -110,7 +113,6 @@ public sealed partial class AndroidRadioHost : IDisposable
     public event Action? ChatUpdated;
     public event Action? SettingsUpdated;
     public event Action? WindowResumed;
-    public event Action<VoiceCaptureResult>? VoiceCaptured;
 
     public static AndroidRadioHost GetOrCreate(Context context)
     {
@@ -139,7 +141,10 @@ public sealed partial class AndroidRadioHost : IDisposable
         Llm = new LLMService(_llmHttpClient);
         Tts = new TtsRouterService(_httpClient, SecureStorage);
 
-        LocalLibrary = new LocalLibraryProvider(Paths);
+        _documentAccess = new AndroidLocalLibraryAccess(appContext);
+        _libraryPreferences = appContext.GetSharedPreferences("tuanradio_local_library", FileCreationMode.Private)
+            ?? throw new InvalidOperationException("Android SharedPreferences is unavailable.");
+        LocalLibrary = new LocalLibraryProvider(Paths, _documentAccess);
         var openSubsonic = new OpenSubsonicProvider(storage: SecureStorage);
         Audius = new AudiusProvider(storage: SecureStorage);
         var jamendo = new JamendoProvider(storage: SecureStorage);
@@ -215,6 +220,8 @@ public sealed partial class AndroidRadioHost : IDisposable
         }));
         _subscriptions.Add(Audio.StateChanged.Subscribe(state =>
         {
+            if (state == PlaybackState.Playing)
+                OnLocalTrackStarted(Audio.CurrentTrack);
             AppendLog($"State: {state}");
             NotifyUpdated();
         }));
@@ -242,7 +249,7 @@ public sealed partial class AndroidRadioHost : IDisposable
             NotifyUpdated();
         }));
 
-        _ = InitializeStoresAsync();
+        _storesReady = InitializeStoresAsync();
         AppendLog("AndroidRadioHost ready (AIRadio.Core + Native Providers + Media3)");
     }
 
@@ -511,8 +518,11 @@ public sealed partial class AndroidRadioHost : IDisposable
         }
     }
 
-    public async Task<(bool Started, string Message)> StartVoiceRecordingAsync(CancellationToken cancellationToken)
+    public async Task<(bool Started, string Message)> StartVoiceRecordingAsync(
+        Func<VoiceCaptureResult, Task> onCaptured, CancellationToken cancellationToken)
     {
+        if (VoiceTranscriptionSettings is null)
+            return (false, "请先在设置中启用语音转写，也可以继续使用文字输入。");
         var granted = await PlatformBridge.EnsureRecordAudioPermissionAsync(_appContext)
             .WaitAsync(cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
@@ -523,20 +533,12 @@ public sealed partial class AndroidRadioHost : IDisposable
 
         try
         {
-            var wavPath = Paths.GetCachePath("voice_capture.wav");
+            var wavPath = Paths.GetCachePath($"voice-{Guid.NewGuid():N}.wav");
             Audio.SetVoiceCaptureActive(true);
-            _activeRecorder = VoiceRecorder.StartRecording(wavPath, result => AndroidUiDispatcher.Instance.Post(() =>
-            {
-                _activeRecorder = null;
-                if (Volatile.Read(ref _disposed) != 0)
-                    return;
-                Audio.SetVoiceCaptureActive(false);
-                AppendLog($"Voice captured: {result.RecordedBytes} bytes, peak={result.PeakAmplitude}");
-                VoiceCaptured?.Invoke(result);
-                NotifyUpdated();
-            }));
+            _activeRecorder = VoiceRecorder.StartRecording(wavPath, result => AndroidUiDispatcher.Instance.Post(
+                () => _ = CompleteVoiceRecordingAsync(result, onCaptured)));
             NotifyUpdated();
-            return (true, "正在聆听，松开发送...");
+            return (true, "正在聆听，松手后转写…");
         }
         catch (Exception ex)
         {
@@ -700,34 +702,58 @@ public sealed partial class AndroidRadioHost : IDisposable
         }
     }
 
-    public async Task PlayOnlineTrackAsync(OnlineTrack onlineTrack, CancellationToken cancellationToken = default)
+    internal async Task<TrackSelectionResult> PlayOnlineTrackAsync(
+        OnlineTrack onlineTrack, CancellationToken cancellationToken = default)
     {
-        IsProcessing = true;
-        HasFailure = false;
-        NotifyUpdated();
+        if (cancellationToken.IsCancellationRequested)
+            return TrackSelectionResult.Superseded;
+
+        long version = 0;
+        await AndroidUiDispatcher.Instance.InvokeAsync(() =>
+        {
+            version = _trackSelectionVersion = Audio.BeginTrackSelection();
+            IsProcessing = true;
+            HasFailure = false;
+            NotifyUpdated();
+        }).ConfigureAwait(false);
+
+        Track? track = null;
+        Exception? error = null;
         try
         {
-            var track = await ResolveOnlineTrackToTrackAsync(onlineTrack, cancellationToken).ConfigureAwait(false);
-            if (track == null)
-            {
-                HasFailure = true;
-                AppendLog($"Resolve URL failed: {onlineTrack.Title}");
-                return;
-            }
-
-            Audio.PlayTrack(track);
-            AppendLog($"Play online: {track.Title}");
+            track = await ResolveOnlineTrackToTrackAsync(onlineTrack, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
-            HasFailure = true;
-            AppendLog($"Play online error: {ex.GetType().Name}");
+            error = ex;
         }
-        finally
+
+        var result = TrackSelectionResult.Superseded;
+        await AndroidUiDispatcher.Instance.InvokeAsync(() =>
         {
+            if (version != _trackSelectionVersion)
+                return;
+
             IsProcessing = false;
+            if (!cancellationToken.IsCancellationRequested && Audio.IsCurrentTrackSelection(version))
+            {
+                if (track is null)
+                {
+                    HasFailure = true;
+                    AppendLog(error is null
+                        ? $"Resolve URL failed: {onlineTrack.Title}"
+                        : $"Play online error: {error.GetType().Name}");
+                    result = TrackSelectionResult.Unavailable;
+                }
+                else if (Audio.TryPlayTrackSelection(track, version))
+                {
+                    AppendLog($"Play online: {track.Title}");
+                    result = TrackSelectionResult.Submitted;
+                }
+            }
             NotifyUpdated();
-        }
+        }).ConfigureAwait(false);
+        return result;
     }
 
     public async Task<bool> EnqueueOnlineTrackAsync(OnlineTrack onlineTrack, CancellationToken cancellationToken = default)
@@ -956,6 +982,9 @@ public sealed partial class AndroidRadioHost : IDisposable
         bool requireAlternative,
         CancellationToken cancellationToken)
     {
+        if (requireAlternative && track.SourceId?.StartsWith("local:", StringComparison.OrdinalIgnoreCase) == true)
+            return null;
+
         var online = new OnlineTrack
         {
             Id = string.IsNullOrWhiteSpace(track.SourceId) ? track.Id : track.SourceId,
@@ -1002,6 +1031,7 @@ public sealed partial class AndroidRadioHost : IDisposable
         try
         {
             var settings = await SettingsStore.LoadAsync().ConfigureAwait(false);
+            await LoadVoiceTranscriptionAsync().ConfigureAwait(false);
             ApplyCharacterProfile(settings.CharacterId, settings.TtsEnabled);
 
             var preset = LlmProviderCatalog.FindPreset(settings.LlmPresetId);
@@ -1020,6 +1050,8 @@ public sealed partial class AndroidRadioHost : IDisposable
 
             await Accounts.LoadAsync().ConfigureAwait(false);
             await LocalLibrary.LoadAsync().ConfigureAwait(false);
+            MigrateLocalTrackPreferences();
+            await ResumeLocalFolderImportAsync().ConfigureAwait(false);
             await ListeningProfile.LoadAsync(CancellationToken.None).ConfigureAwait(false);
             SettingsUpdated?.Invoke();
             NotifyUpdated();
@@ -1061,6 +1093,7 @@ public sealed partial class AndroidRadioHost : IDisposable
         CustomRadio.Dispose();
         ListeningProfile.Dispose();
         _llmHttpClient.Dispose();
+        _sttHttpClient.Dispose();
         _httpClient.Dispose();
 
         lock (SingletonGate)

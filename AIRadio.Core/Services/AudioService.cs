@@ -71,6 +71,7 @@ public class AudioService : IAudioService, IDisposable
     private int _playbackQueueIndex = -1;
     private string _playbackContextName = string.Empty;
     private long _playbackIntentVersion;
+    private long _trackSelectionVersion;
     private int _currentIndex = -1;
     private volatile bool _shuffle;
     private string _repeatMode = "radio";
@@ -1006,6 +1007,7 @@ public class AudioService : IAudioService, IDisposable
         ResetAutomaticSkipGuard();
 
         if (_currentState == PlaybackState.Playing) return;
+        InvalidateTrackSelection();
 
         if (CurrentTrack == null)
         {
@@ -1046,7 +1048,10 @@ public class AudioService : IAudioService, IDisposable
     public void Pause()
     {
         if (!IsDisposed)
+        {
+            InvalidateTrackSelection();
             TryPlayerOperation(() => _engine.Pause());
+        }
     }
 
     public void Stop()
@@ -1224,6 +1229,7 @@ public class AudioService : IAudioService, IDisposable
     {
         if (IsDisposed)
             return;
+        InvalidateTrackSelection();
 
         ResetAutomaticSkipGuard();
         _ = NextAsync();
@@ -1351,6 +1357,7 @@ public class AudioService : IAudioService, IDisposable
             lock (_playbackIntentGate)
             {
                 _playbackIntentVersion++;
+                _trackSelectionVersion++;
                 supersededNextCts = DetachActiveNextCallbackUnsafe();
                 try
                 {
@@ -1403,6 +1410,7 @@ public class AudioService : IAudioService, IDisposable
         lock (_playbackIntentGate)
         {
             _playbackIntentVersion++;
+            _trackSelectionVersion++;
             supersededNextCts = DetachActiveNextCallbackUnsafe();
             Track? target;
             lock (_playlistGate)
@@ -1421,18 +1429,49 @@ public class AudioService : IAudioService, IDisposable
     public void PlayTrack(Track track)
         => PlayTrackForRadioOrUser(track, expectedGeneration: null);
 
+    internal long BeginTrackSelection()
+    {
+        CancellationTokenSource? supersededNextCts;
+        long selectionVersion;
+        lock (_playbackIntentGate)
+        {
+            selectionVersion = ++_trackSelectionVersion;
+            _playbackIntentVersion++;
+            supersededNextCts = DetachActiveNextCallbackUnsafe();
+        }
+        CancelSupersededNextCallback(supersededNextCts);
+        return selectionVersion;
+    }
+
+    internal bool IsCurrentTrackSelection(long version)
+    {
+        lock (_playbackIntentGate)
+            return !IsDisposed && version == _trackSelectionVersion;
+    }
+
+    internal bool TryPlayTrackSelection(Track track, long version)
+        => PlayTrackForRadioOrUser(track, expectedGeneration: null, expectedSelectionVersion: version);
+
+    private void InvalidateTrackSelection()
+    {
+        lock (_playbackIntentGate)
+            _trackSelectionVersion++;
+    }
+
     internal bool IsRadioAdvanceCurrent(int generation)
         => !IsDisposed && !IsStaleGeneration(generation) && _repeatMode == "radio" && _nextGate.CurrentCount != 0;
 
     internal bool TryAdvanceRadio(Track? track, int generation)
         => PlayTrackForRadioOrUser(track, generation);
 
-    private bool PlayTrackForRadioOrUser(Track? track, int? expectedGeneration)
+    private bool PlayTrackForRadioOrUser(Track? track, int? expectedGeneration, long? expectedSelectionVersion = null)
     {
         if (IsDisposed) return false;
         CancellationTokenSource? supersededNextCts;
         lock (_playbackIntentGate)
         {
+            if (expectedSelectionVersion is { } version && version != _trackSelectionVersion)
+                return false;
             if (expectedGeneration is { } generation)
             {
                 if (!IsRadioAdvanceCurrent(generation))
@@ -1445,6 +1484,8 @@ public class AudioService : IAudioService, IDisposable
                 return false;
             ResetAutomaticSkipGuard();
             _playbackIntentVersion++;
+            if (expectedGeneration is null)
+                _trackSelectionVersion++;
             supersededNextCts = DetachActiveNextCallbackUnsafe();
             lock (_playlistGate)
                 _sequentialShufflePlayed.Clear();
@@ -1474,6 +1515,7 @@ public class AudioService : IAudioService, IDisposable
         lock (_playbackIntentGate)
         {
             _playbackIntentVersion++;
+            _trackSelectionVersion++;
             supersededNextCts = DetachActiveNextCallbackUnsafe();
             ClearPlaybackContextCore();
             lock (_contextGate)
@@ -1979,15 +2021,16 @@ public class AudioService : IAudioService, IDisposable
             {
                 var isOnlineUrl = filePath.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
                                   filePath.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
-                if (isRetry || string.IsNullOrWhiteSpace(filePath))
+                // 文档曲目 ID 保持稳定，目录重新授权后同一曲目可能使用另一条内容 URI。
+                if (isRetry || string.IsNullOrWhiteSpace(filePath) || filePath.StartsWith("content://", StringComparison.Ordinal))
                 {
                     // 恢复歌单的在线曲目（FilePath 懒解析）非重试点播时旧曲可能仍在出声：
                     // 先停播放器再进刷新流程，避免最长 8s 的"声音与 Stopped 状态/新曲信息不一致"
                     if (!isRetry)
                         TryPlayerOperation(() => _engine.Stop());
-                    _ = RefreshAndPlayTrackAsync(index, track, requestId, isRetry);
                     SetState(PlaybackState.Stopped);
                     NotifyTrackChanged();
+                    _ = RefreshAndPlayTrackAsync(index, track, requestId, isRetry);
                     return;
                 }
                 // For online tracks with an existing URL, refresh the URL in the background
@@ -2301,14 +2344,17 @@ public class AudioService : IAudioService, IDisposable
         try
         {
             var resolution = await ResolveUrlWithTimeoutAsync(track);
-            if (resolution != null &&
-                requestId == Volatile.Read(ref _playRequestId) &&
-                IsPlaylistEntryAt(index, track))
+            lock (_playerOperationGate)
             {
-                if (ApplyTrackUrlResolution(track, resolution))
-                    Log.Debug("Refreshed URL before play for track {Track}", track.Title);
-                PlayTrack(index, isRetry, skipUrlRefresh: true);
-                return;
+                if (resolution != null &&
+                    requestId == Volatile.Read(ref _playRequestId) &&
+                    IsPlaylistEntryAt(index, track))
+                {
+                    if (ApplyTrackUrlResolution(track, resolution))
+                        Log.Debug("Refreshed URL before play for track {Track}", track.Title);
+                    PlayTrackCore(index, isRetry, skipUrlRefresh: true);
+                    return;
+                }
             }
 
             if (TryStartSlowBackgroundRecovery(index, track, requestId, "play URL unavailable"))
@@ -2699,9 +2745,6 @@ public class AudioService : IAudioService, IDisposable
 
     private void CancelPendingPlayback()
     {
-        Interlocked.Increment(ref _playRequestId);
-        Volatile.Write(ref _recoveryScheduled, 0);
-        CancelPendingSlowRecovery();
         // 停止/换列表必须连在途电台推荐一并作废：NextAsync 回调完成后只校验意图版本，
         // 不校验 requestId（PlayTrackCore 入场会铸造新 requestId），不递增则停止后
         // 迟到的推荐仍会开播。切模式经 SetRepeatMode→ClearPlaybackContextCore 的
@@ -2709,9 +2752,13 @@ public class AudioService : IAudioService, IDisposable
         CancellationTokenSource? supersededNextCts;
         lock (_playbackIntentGate)
         {
+            Interlocked.Increment(ref _playRequestId);
+            Volatile.Write(ref _recoveryScheduled, 0);
             _playbackIntentVersion++;
+            _trackSelectionVersion++;
             supersededNextCts = DetachActiveNextCallbackUnsafe();
         }
+        CancelPendingSlowRecovery();
         CancelSupersededNextCallback(supersededNextCts);
     }
 

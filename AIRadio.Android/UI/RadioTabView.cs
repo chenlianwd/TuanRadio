@@ -6,6 +6,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using Button = Avalonia.Controls.Button;
 using Orientation = Avalonia.Layout.Orientation;
@@ -26,6 +27,8 @@ public sealed class RadioTabView : UserControl
     private readonly Border _nowPlayingCard;
     private readonly TextBlock _titleText;
     private readonly TextBlock _artistText;
+    private readonly Image _cover = new() { Width = 56, Height = 56, Stretch = Stretch.UniformToFill, IsVisible = false };
+    private byte[]? _coverBytes;
     private readonly Slider _progressSlider;
     private readonly TextBlock _elapsedText;
     private readonly TextBlock _totalText;
@@ -153,6 +156,16 @@ public sealed class RadioTabView : UserControl
         Grid.SetColumn(_playPauseButton, 1);
         Grid.SetColumn(_nextButton, 2);
 
+        var trackInfo = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,*"),
+            Children =
+            {
+                _cover, new StackPanel { Spacing = 4, Children = { _titleText, _artistText } }
+            }
+        };
+        Grid.SetColumn(trackInfo.Children[1], 1);
+        _cover.Margin = new Thickness(0, 0, 10, 0);
         _nowPlayingCard = new Border
         {
             CornerRadius = new CornerRadius(14),
@@ -161,7 +174,7 @@ public sealed class RadioTabView : UserControl
             Child = new StackPanel
             {
                 Spacing = 4,
-                Children = { _titleText, _artistText, _progressSlider, timeRow, transportGrid }
+                Children = { trackInfo, _progressSlider, timeRow, transportGrid }
             }
         };
 
@@ -217,7 +230,11 @@ public sealed class RadioTabView : UserControl
         Refresh();
     }
 
-    public void Detach() => _host = null;
+    public void Detach()
+    {
+        _host = null;
+        ShowCover(null);
+    }
 
     public void SetForegroundActive(bool active) => _stage.SetForegroundActive(active);
 
@@ -269,6 +286,7 @@ public sealed class RadioTabView : UserControl
         _stage.UpdateLyrics(host.CurrentLyrics, host.Audio.CurrentPosition);
 
         _titleText.Text = track?.Title ?? "TuanRadio FM";
+        ShowCover(track?.CoverArt);
         _artistText.Text = track is null
             ? "点击「开启 AI 电台」或前往「发现」选台"
             : string.IsNullOrWhiteSpace(track.Album) ? track.DisplayArtist : $"{track.DisplayArtist} · {track.Album}";
@@ -295,6 +313,29 @@ public sealed class RadioTabView : UserControl
             : host.LastDjLine;
 
         RefreshPosition();
+    }
+
+    private void ShowCover(byte[]? bytes)
+    {
+        if (ReferenceEquals(bytes, _coverBytes))
+            return;
+        _coverBytes = bytes;
+        var previous = _cover.Source as Bitmap;
+        _cover.Source = null;
+        previous?.Dispose();
+        if (bytes is not null)
+        {
+            try
+            {
+                using var stream = new MemoryStream(bytes, writable: false);
+                _cover.Source = Bitmap.DecodeToWidth(stream, 112);
+            }
+            catch (Exception)
+            {
+                // Malformed embedded cover art falls back to the text-only layout.
+            }
+        }
+        _cover.IsVisible = _cover.Source is not null;
     }
 
     public void RefreshPosition()

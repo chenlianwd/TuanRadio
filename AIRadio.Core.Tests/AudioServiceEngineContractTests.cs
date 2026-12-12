@@ -133,6 +133,61 @@ public class AudioServiceEngineContractTests
         };
 
     [Fact]
+    public void PendingSelection_CannotReplaceNewerSelectionOrRestartAfterStop()
+    {
+        var engine = new FakePlaybackEngine();
+        using var audio = new AudioService(engine, new FakeTtsOutput());
+        var first = MakeLocalTrack("First");
+        var second = MakeLocalTrack("Second");
+        var firstIntent = audio.BeginTrackSelection();
+        var secondIntent = audio.BeginTrackSelection();
+
+        Assert.True(audio.TryPlayTrackSelection(second, secondIntent));
+        Assert.False(audio.TryPlayTrackSelection(first, firstIntent));
+        var interruptedIntent = audio.BeginTrackSelection();
+        audio.Stop();
+        Assert.False(audio.TryPlayTrackSelection(first, interruptedIntent));
+        var pausedIntent = audio.BeginTrackSelection();
+        audio.Pause();
+        Assert.False(audio.TryPlayTrackSelection(first, pausedIntent));
+        Assert.Equal(second.Id, Assert.Single(engine.OpenedRequests).TrackId);
+    }
+
+    [Fact]
+    public void PendingSelection_IsNotCancelledByQueueEdits()
+    {
+        var engine = new FakePlaybackEngine();
+        using var audio = new AudioService(engine, new FakeTtsOutput());
+        var requested = MakeLocalTrack("Requested");
+        var intent = audio.BeginTrackSelection();
+
+        audio.AddToQueue(MakeLocalTrack("Queued"));
+
+        Assert.True(audio.TryPlayTrackSelection(requested, intent));
+        Assert.Equal(requested.Id, Assert.Single(engine.OpenedRequests).TrackId);
+    }
+
+    [Fact]
+    public void DocumentTrack_UsesCurrentAuthorizationBeforeOpening()
+    {
+        var engine = new FakePlaybackEngine();
+        using var audio = new AudioService(engine, new FakeTtsOutput());
+        var track = MakeLocalTrack("Jazz");
+        track.SourceId = "local:jazz";
+        track.FilePath = "content://documents.example/tree/old/document/jazz";
+        const string activeUri = "content://documents.example/tree/current/document/jazz";
+        audio.SetTrackUrlResolver((entry, _) => Task.FromResult<TrackUrlResolution?>(
+            new TrackUrlResolution(activeUri, entry.SourceId)));
+
+        audio.LoadTracks([track], selectFirst: false);
+        audio.PlayAtIndex(0);
+
+        var opened = Assert.Single(engine.OpenedRequests);
+        Assert.Equal(activeUri, opened.Source);
+        Assert.Equal(activeUri, track.FilePath);
+    }
+
+    [Fact]
     public async Task RapidSkip_StaleCallbacksFromPreviousGeneration_AreDropped()
     {
         var engine = new FakePlaybackEngine();

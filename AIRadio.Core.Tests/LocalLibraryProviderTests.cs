@@ -1,6 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using AIRadio.Desktop.Models;
@@ -11,6 +15,93 @@ namespace AIRadio.Desktop.Tests;
 
 public sealed class LocalLibraryProviderTests
 {
+    [Fact]
+    public async Task DocumentFolder_ReloadKeepsIdAndUri_RevocationInvalidatesPlayback()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "airadio-saf-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var indexFile = Path.Combine(root, "index.json");
+            const string folder = "content://documents.example/tree/music%3A";
+            const string document = folder + "/document/music%3Atrack%23.mp3";
+            var access = new DocumentAccess(new LocalLibraryDocument(document, "Night Drive", "Artist", "Album", 1000));
+            var provider = new LocalLibraryProvider(indexFile, access);
+            Assert.Equal(1, await provider.SetDocumentFolderAsync(folder));
+            var track = Assert.Single(await provider.SearchAsync("drive artist", 20, CancellationToken.None));
+
+            var reloaded = new LocalLibraryProvider(indexFile, access);
+            await reloaded.LoadAsync();
+            Assert.Equal(folder, reloaded.DocumentFolder);
+            var restored = Assert.IsType<OnlineTrack>(reloaded.FindTrack(track.Id));
+            var broker = new MusicSourceBroker(reloaded);
+            Assert.Equal(document, await broker.GetPlayUrlAsync(restored, CancellationToken.None));
+            access.Available = false;
+            Assert.Null(await broker.GetPlayUrlAsync(restored, CancellationToken.None));
+
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => reloaded.SetDocumentFolderAsync(folder + "other"));
+            Assert.Equal(folder, reloaded.DocumentFolder);
+            Assert.Equal(0, await reloaded.SetDocumentFolderAsync(null));
+            Assert.Null(reloaded.FindTrack(track.Id));
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    private sealed class DocumentAccess(LocalLibraryDocument document) : ILocalLibraryDocumentAccess
+    {
+        public bool Available { get; set; } = true;
+        public LocalLibraryDocument Document { get; set; } = document;
+
+        public IEnumerable<LocalLibraryDocument> Scan(string folder, CancellationToken cancellationToken)
+            => Available ? [Document] : throw new UnauthorizedAccessException();
+
+        public string? GetIdentity(string uri)
+        {
+            var documentPath = new Uri(uri);
+            return documentPath.Authority + "/" + documentPath.Segments[^1];
+        }
+
+        public bool Exists(string uri, CancellationToken cancellationToken) => Available && uri == Document.Uri;
+    }
+
+    [Fact]
+    public async Task DocumentTrack_KeepsIdentityAcrossAuthorizationRootsAndMigratesPreviewId()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "airadio-saf-id-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            const string parent = "content://documents.example/tree/music%3A";
+            const string child = parent + "Jazz";
+            const string documentSuffix = "/document/music%3AJazz%2Fsong.mp3";
+            var previousUri = parent + documentSuffix;
+            var previousId = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(previousUri)));
+            var indexFile = Path.Combine(root, "index.json");
+            await File.WriteAllTextAsync(indexFile, JsonSerializer.Serialize(new LocalLibraryProvider.LocalLibraryIndex
+            {
+                DocumentFolder = parent,
+                Entries = [new(previousId, previousUri, "Song", "", "", 1)]
+            }));
+
+            var access = new DocumentAccess(new LocalLibraryDocument(previousUri, "Song", "", "", 1));
+            var provider = new LocalLibraryProvider(indexFile, access);
+            await provider.LoadAsync();
+            var stable = Assert.Single(await provider.SearchAsync("Song", 10, CancellationToken.None));
+            Assert.NotEqual($"local:{previousId}", stable.Id);
+            Assert.Equal(stable.Id, provider.FindTrack($"local:{previousId}")?.Id);
+
+            var newUri = child + documentSuffix;
+            access.Document = access.Document with { Uri = newUri };
+            Assert.Equal(1, await provider.SetDocumentFolderAsync(child));
+            var reloaded = new LocalLibraryProvider(indexFile, access);
+            await reloaded.LoadAsync();
+            var sameSong = Assert.IsType<OnlineTrack>(reloaded.FindTrack(stable.Id));
+            var broker = new MusicSourceBroker(reloaded);
+            Assert.Equal(newUri, await broker.GetPlayUrlAsync(sameSong, CancellationToken.None));
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
     [Fact]
     public async Task FolderIndex_SearchResolveReloadAndRescan()
     {

@@ -15,6 +15,8 @@ public sealed class AndroidVoiceRecorder : IVoiceRecorder
     private const int BitsPerSample = 16;
     private const int Channels = 1;
     private const int WavHeaderSize = 44;
+    private const int MaximumPcmBytes =
+        SampleRateHz * Channels * (BitsPerSample / 8) * CloudSttService.MaximumRecordingSeconds;
 
     public IVoiceRecorderSession StartRecording(string outputWavPath, Action<VoiceCaptureResult> onStopped)
     {
@@ -22,7 +24,12 @@ public sealed class AndroidVoiceRecorder : IVoiceRecorder
         ArgumentNullException.ThrowIfNull(onStopped);
 
         var session = new AndroidVoiceRecorderSession(outputWavPath, onStopped);
-        session.Start();
+        try { session.Start(); }
+        catch
+        {
+            session.Dispose();
+            throw;
+        }
         return session;
     }
 
@@ -73,7 +80,19 @@ public sealed class AndroidVoiceRecorder : IVoiceRecorder
             }
 
             _recorder = recorder;
-            recorder.StartRecording();
+            try
+            {
+                recorder.StartRecording();
+                if (recorder.RecordingState != RecordState.Recording)
+                    throw new InvalidOperationException("Android AudioRecord did not start.");
+            }
+            catch
+            {
+                _recorder = null;
+                try { recorder.Release(); }
+                finally { recorder.Dispose(); }
+                throw;
+            }
             _captureTask = Task.Run(() => CaptureLoop(recorder, bufferBytes));
         }
 
@@ -104,11 +123,13 @@ public sealed class AndroidVoiceRecorder : IVoiceRecorder
                 fs.Write(header, 0, header.Length);
 
                 var buffer = new byte[bufferBytes];
-                while (!_cts.IsCancellationRequested)
+                while (!_cts.IsCancellationRequested && RecordedBytes < MaximumPcmBytes)
                 {
-                    var read = recorder.Read(buffer, 0, buffer.Length);
+                    var size = (int)Math.Min(buffer.Length, MaximumPcmBytes - RecordedBytes);
+                    var read = recorder.Read(buffer, 0, size);
                     if (read > 0)
                     {
+                        read -= read % (BitsPerSample / 8);
                         fs.Write(buffer, 0, read);
                         Interlocked.Add(ref _recordedBytes, read);
 
@@ -124,6 +145,8 @@ public sealed class AndroidVoiceRecorder : IVoiceRecorder
                     }
                     else if (read < 0)
                     {
+                        if (!_cts.IsCancellationRequested)
+                            throw new IOException("Android AudioRecord could not read audio.");
                         break;
                     }
                 }
