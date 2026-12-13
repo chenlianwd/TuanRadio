@@ -1,0 +1,287 @@
+using System.Text.RegularExpressions;
+using AIRadio.Android.Platform;
+using AIRadio.Desktop.Models;
+using AIRadio.Desktop.Services;
+using AIRadio.Desktop.Services.Music;
+
+namespace AIRadio.Android.Services;
+
+public sealed partial class AndroidRadioHost
+{
+    private readonly List<ChatMessage> _chatMessages = new();
+    private readonly object _chatGate = new();
+    private int _chatBusy;
+    public string LastDjLine { get; private set; } = string.Empty;
+    public bool IsChatBusy => Volatile.Read(ref _chatBusy) != 0;
+    public event Action? ChatUpdated;
+
+    // 没配大模型时各处共用的指引：对话、点歌兜底和歌曲故事说的是同一句话
+    private static string AiNotConfiguredHint => AppLanguage.T(
+        "尚未配置 AI 大模型。请前往「设置」一键免费领取智谱 GLM，或填写你自己的 API Key。",
+        "No AI model is configured yet. Go to Settings to claim a free Zhipu GLM key in one tap, or enter your own API key.");
+
+    public IReadOnlyList<ChatMessage> GetChatMessagesSnapshot()
+    {
+        lock (_chatGate)
+            return _chatMessages.ToArray();
+    }
+
+    private void AddChatMessage(ChatMessage msg)
+    {
+        lock (_chatGate)
+        {
+            _chatMessages.Add(msg);
+            if (_chatMessages.Count > 60)
+                _chatMessages.RemoveAt(0);
+        }
+        ChatUpdated?.Invoke();
+    }
+
+    public async Task<string> SendChatAsync(string userText, CancellationToken cancellationToken = default)
+    {
+        var trimmed = (userText ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(trimmed) || Interlocked.CompareExchange(ref _chatBusy, 1, 0) != 0)
+            return string.Empty;
+
+        try
+        {
+            var selectionVersion = Audio.TrackSelectionVersion;
+            AddChatMessage(new ChatMessage
+            {
+                Role = MessageRole.User,
+                Content = trimmed,
+                Timestamp = DateTime.Now
+            });
+            NotifyUpdated();
+
+            await _profileReady.WaitAsync(cancellationToken).ConfigureAwait(false);
+            await SourceCredentials.Ready.WaitAsync(cancellationToken).ConfigureAwait(false);
+            if (ListeningProfile.ChatLearningEnabled)
+            {
+                ListeningProfile.RecordListenerChat(trimmed);
+                _ = RefreshChatImpressionAsync();
+            }
+
+            if (!IsAiConfigured)
+            {
+                if (await TryRunLocalCommandAsync(trimmed, selectionVersion, cancellationToken).ConfigureAwait(false))
+                    return string.Empty;
+
+                var hint = AiNotConfiguredHint;
+                AddChatMessage(new ChatMessage
+                {
+                    Role = MessageRole.Assistant,
+                    AuthorName = Dj.DjName,
+                    AuthorId = Dj.DjId,
+                    Content = hint,
+                    Timestamp = DateTime.Now
+                });
+                return hint;
+            }
+
+            var rawReply = await Dj.GenerateChatResponseAsync(trimmed, cancellationToken).ConfigureAwait(false);
+            if (Dj.LastChatFailure is not null)
+            {
+                // 调用失败也按本地规则接一手：明确的点歌照样执行，不把失败提示当成 DJ 的回复
+                if (await TryRunLocalCommandAsync(trimmed, selectionVersion, cancellationToken).ConfigureAwait(false))
+                    return string.Empty;
+            }
+
+            var reply = ReadDjReply(rawReply);
+
+            // 先落实对话里要改的设置，再决定这句回复读不读：「别说话了」当轮就静默
+            var settingNotice = await ApplyDjSettingChangesAsync(reply).ConfigureAwait(false);
+
+            // 只含控制块的回复没有可显示的话（例如只回了一条暂停指令）
+            var speech = Task.CompletedTask;
+            if (!string.IsNullOrWhiteSpace(reply.DisplayText))
+            {
+                AddChatMessage(new ChatMessage
+                {
+                    Role = MessageRole.Assistant,
+                    AuthorName = Dj.DjName,
+                    AuthorId = Dj.DjId,
+                    Content = reply.DisplayText,
+                    Timestamp = DateTime.Now
+                });
+
+                LastDjLine = reply.DisplayText;
+                if (Dj.TtsEnabled)
+                    speech = Orchestrator.SpeakDjTextAsync(reply.DisplayText, CancellationToken.None);
+            }
+
+            // 没改成、或这个版本改不了的设置，DJ 多半已经在上面说了「调好了」，得讲清楚实际没生效
+            if (settingNotice is not null)
+                AddChatMessage(new ChatMessage
+                {
+                    Role = MessageRole.System,
+                    Content = settingNotice,
+                    Timestamp = DateTime.Now
+                });
+
+            // DJ 答应了放歌却漏发指令时，从听众原话补出来。调用失败时 DJ 说的是「再说一遍」，不补
+            var command = reply.Command;
+            if (Dj.LastChatFailure is null)
+            {
+                var patch = DjChatIntentRules.PatchOmittedCommand(
+                    trimmed, reply.DisplayText, command, reply.HasSettingChanges);
+                if (patch is not null)
+                    command = patch.Command;
+            }
+
+            if (command is not null && !cancellationToken.IsCancellationRequested)
+            {
+                if (command.Action is DjPlaybackAction.Play or DjPlaybackAction.PlaySet or DjPlaybackAction.RecommendMore)
+                {
+                    // 整条点播只登记一次。在放行下一轮聊天前完成登记，保留模型回复期间的手动选曲。
+                    var version = await ReservePlaybackSelectionAsync(selectionVersion, cancellationToken).ConfigureAwait(false);
+                    if (version is null)
+                        return reply.DisplayText;
+
+                    selectionVersion = version.Value;
+                }
+
+                _ = Task.Run(() => ExecuteDjCommandAsync(command, speech, selectionVersion, trimmed), cancellationToken);
+            }
+
+            return reply.DisplayText;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return string.Empty;
+        }
+        catch (Exception ex)
+        {
+            var detail = FormatLlmError(ex);
+            var err = AppLanguage.T($"回复失败：{detail}", $"Reply failed: {detail}");
+            AddChatMessage(new ChatMessage
+            {
+                Role = MessageRole.System,
+                Content = err,
+                Timestamp = DateTime.Now
+            });
+            return err;
+        }
+        finally
+        {
+            Volatile.Write(ref _chatBusy, 0);
+            NotifyUpdated();
+        }
+    }
+
+    // 取出气泡文本、播放指令和要改的设置。情绪标签、控制块和旧格式指令都不进气泡。
+    private DjChatReply ReadDjReply(string rawReply)
+    {
+        if (string.IsNullOrWhiteSpace(rawReply))
+            return new DjChatReply(string.Empty, null, Array.Empty<DjSettingChangeRequest>());
+
+        var parsed = DjChatReplyParser.Parse(rawReply);
+
+        // 旧格式 [PLAY: …] / [QUEUE: …]：提示词没教过，只为兼容保留，按单首点歌处理
+        var command = parsed.Command;
+        var legacy = PlayDirectiveRegex().Match(rawReply);
+        if (command is null && legacy.Success && !string.IsNullOrWhiteSpace(legacy.Groups[1].Value))
+        {
+            command = new DjPlaybackCommand(
+                DjPlaybackAction.Play, legacy.Groups[1].Value.Trim(), Array.Empty<string>(), 0);
+        }
+
+        // 只含指令的回复没有可显示的话：不回退到原文，否则指令会原样露进气泡
+        return parsed with
+        {
+            DisplayText = AnyDirectiveRegex().Replace(parsed.DisplayText, string.Empty).Trim(),
+            Command = command
+        };
+    }
+
+    // 整条点播只登记一次选曲：在放行下一轮聊天前完成登记，保留这期间的手动选曲。
+    // 期间用户已经另选过就登记不上（返回 null），这条指令不执行。
+    private async Task<long?> ReservePlaybackSelectionAsync(long expectedVersion, CancellationToken cancellationToken)
+    {
+        await _playbackSessionReady.ConfigureAwait(false);
+        long? reserved = null;
+        await Dispatcher.InvokeAsync(() =>
+        {
+            if (!cancellationToken.IsCancellationRequested)
+                reserved = Audio.TryBeginTrackSelection(expectedVersion);
+        }).ConfigureAwait(false);
+        return reserved;
+    }
+
+    // 没有可用的大模型（没配置，或调用失败）时按本地规则点歌。规则在核心库、与桌面端共用：
+    // 求推荐、编排一组、点歌依次认，认不出就不点。认出时回一句并交给后台执行，返回 true。
+    private async Task<bool> TryRunLocalCommandAsync(string text, long selectionVersion, CancellationToken cancellationToken)
+    {
+        var command = DjChatIntentRules.BuildLocalPlaybackCommand(text, DjChatReplyParser.DefaultPlaySetSize);
+        if (command is null)
+            return false;
+
+        // 裸歌名是弱命中：搜不到对得上的歌就不算点歌，免得闲聊里提到的名字把歌切了
+        IReadOnlyList<OnlineTrack>? verifiedHits = null;
+        if (command.RequiresConfidentMatch)
+        {
+            List<OnlineTrack> hits;
+            try
+            {
+                hits = await MusicBroker.SearchAsync(command.Query!, 3, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+
+            verifiedHits = DjChatIntentRules.SelectConfidentCandidates(command.Query!, hits);
+            if (verifiedHits.Count == 0)
+                return false;
+        }
+
+        // 预检期间若听众另选了歌，放弃本次点播，不再说出已经失效的承诺。
+        var version = await ReservePlaybackSelectionAsync(selectionVersion, cancellationToken).ConfigureAwait(false);
+        if (version is not { } reserved)
+            return true;
+
+        var line = DescribeLocalCommand(command);
+        AddChatMessage(new ChatMessage
+        {
+            Role = MessageRole.Assistant,
+            AuthorName = Dj.DjName,
+            AuthorId = Dj.DjId,
+            Content = line,
+            Timestamp = DateTime.Now
+        });
+        LastDjLine = line;
+        var speech = Dj.TtsEnabled ? Orchestrator.SpeakDjTextAsync(line, CancellationToken.None) : Task.CompletedTask;
+        _ = Task.Run(() => ExecuteDjCommandAsync(command, speech, reserved, text, verifiedHits), cancellationToken);
+        return true;
+    }
+
+    // 本地规则认出指令后 DJ 回的那一句，措辞与桌面端的本地兜底一致
+    private static string DescribeLocalCommand(DjPlaybackCommand command)
+    {
+        var label = DjChatIntentRules.NormalizeSongQuery(command.Title ?? command.Query);
+        return command.Action switch
+        {
+            DjPlaybackAction.RecommendMore => AppLanguage.T("好，换一首你没听过的。", "Sure, something you haven't heard."),
+            DjPlaybackAction.PlaySet when command.FallbackKind == DjSetFallbackKind.Artist && command.Count <= 1
+                => AppLanguage.T($"好，我来找{label}的歌。", $"OK, finding songs by {label}."),
+            DjPlaybackAction.PlaySet when command.FallbackKind == DjSetFallbackKind.Artist
+                => AppLanguage.T(
+                    $"好，我来给你编排一组{label}的歌（{command.Count} 首）。",
+                    $"OK, queuing a {command.Count}-song set by {label}."),
+            DjPlaybackAction.PlaySet => AppLanguage.T(
+                $"好，我来给你编排一组「{label}」（{command.Count} 首）。",
+                $"OK, queuing a {command.Count}-track set for “{label}”."),
+            _ => AppLanguage.T($"好，我来找《{label}》。", $"OK, let me find “{label}”."),
+        };
+    }
+
+    [GeneratedRegex(@"\[(?:PLAY|QUEUE)\s*:\s*([^\]]+)\]", RegexOptions.IgnoreCase)]
+    private static partial Regex PlayDirectiveRegex();
+
+    [GeneratedRegex(@"\[[A-Z_]+(?:\s*:[^\]]*)?\]", RegexOptions.IgnoreCase)]
+    private static partial Regex AnyDirectiveRegex();
+}

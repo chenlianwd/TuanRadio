@@ -7,8 +7,9 @@ using AndroidUri = global::Android.Net.Uri;
 
 namespace AIRadio.Android.Platform;
 
-/// <summary>电台与播客的实际媒体请求按源校验，包括重定向和 HLS 子请求。</summary>
-internal sealed class AndroidCheckedMediaDataSource(HttpClient client) : Java.Lang.Object, IDataSource
+/// <summary>电台、播客和私有曲库的实际媒体请求按源校验，包括重定向和 HLS 子请求。</summary>
+internal sealed class AndroidCheckedMediaDataSource(HttpClient client, Func<System.Uri, bool>? allowedOrigin)
+    : Java.Lang.Object, IDataSource
 {
     private const int MaxRedirects = 5;
     private static readonly TimeSpan IoTimeout = TimeSpan.FromSeconds(15);
@@ -57,6 +58,8 @@ internal sealed class AndroidCheckedMediaDataSource(HttpClient client) : Java.La
             {
                 if (current.Scheme != System.Uri.UriSchemeHttps || !string.IsNullOrEmpty(current.UserInfo))
                     throw new IOException("Media request requires an HTTPS destination without credentials.");
+                if (allowedOrigin != null && !allowedOrigin(current))
+                    throw new IOException("Private media request outside the configured origin.");
 
                 using var request = new HttpRequestMessage(HttpMethod.Get, current);
                 request.Headers.AcceptEncoding.ParseAdd("identity");
@@ -174,9 +177,10 @@ internal sealed class AndroidCheckedMediaDataSource(HttpClient client) : Java.La
             listener.OnBytesTransferred(this, _startedRequest, true, count);
     }
 
-    internal sealed class Factory(HttpClient client) : Java.Lang.Object, IDataSourceFactory
+    internal sealed class Factory(HttpClient client, Func<System.Uri, bool>? allowedOrigin = null)
+        : Java.Lang.Object, IDataSourceFactory
     {
-        public IDataSource CreateDataSource() => new AndroidCheckedMediaDataSource(client);
+        public IDataSource CreateDataSource() => new AndroidCheckedMediaDataSource(client, allowedOrigin);
     }
 
     internal static HttpClient CreateClient(bool allowPrivateNetwork) => new(new SocketsHttpHandler

@@ -80,7 +80,7 @@ public sealed class AndroidSettingsStore
         }
         catch (Exception ex)
         {
-            global::Android.Util.Log.Warn("TuanRadioAndroid", $"Preload settings warning: {ex.GetType().Name}");
+            Serilog.Log.Warning("Preload settings warning: {ErrorType}", ex.GetType().Name);
             return false;
         }
     }
@@ -103,7 +103,7 @@ public sealed class AndroidSettingsStore
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            global::Android.Util.Log.Warn("TuanRadioAndroid", $"Load settings warning: {ex.GetType().Name}");
+            Serilog.Log.Warning("Load settings warning: {ErrorType}", ex.GetType().Name);
         }
         finally
         {
@@ -129,7 +129,7 @@ public sealed class AndroidSettingsStore
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            global::Android.Util.Log.Warn("TuanRadioAndroid", $"Save settings warning: {ex.GetType().Name}");
+            Serilog.Log.Warning("Save settings warning: {ErrorType}", ex.GetType().Name);
         }
         finally
         {

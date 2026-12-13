@@ -27,6 +27,7 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
     internal const int StateEnded = 4;
 
     private readonly Context _context;
+    private readonly Func<Uri, bool> _allowedPrivateStream;
     private readonly AudioManager _audioManager;
     private readonly Handler _mainHandler = new(Looper.MainLooper!);
     private readonly IExoPlayer _player;
@@ -57,9 +58,10 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
 
     internal IExoPlayer UnderlyingPlayer => _player;
 
-    public AndroidPlaybackEngine(Context context)
+    public AndroidPlaybackEngine(Context context, Func<Uri, bool> allowedPrivateStream)
     {
         ArgumentNullException.ThrowIfNull(context);
+        _allowedPrivateStream = allowedPrivateStream;
         _context = context.ApplicationContext ?? context;
         _audioManager = (AudioManager?)_context.GetSystemService(Context.AudioService)
             ?? throw new InvalidOperationException("Android AudioManager is unavailable.");
@@ -126,12 +128,13 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
                 itemBuilder.SetMediaMetadata(metadataBuilder.Build()!);
                 using var item = itemBuilder.Build()!;
 
-                if (request.IsUrl && (request.IsLiveStream || request.IsPodcastEpisode))
+                var privateMusic = string.Equals(request.MusicProviderId, "opensubsonic", StringComparison.OrdinalIgnoreCase);
+                if (request.IsUrl && (request.IsLiveStream || request.IsPodcastEpisode || privateMusic))
                 {
-                    // 自定义电台是用户显式配置的地址，播客和公共电台一律使用公网策略。
-                    var client = request.IsUserConfiguredRadio && !request.IsPodcastEpisode
+                    // 私有曲库仅允许当前配置的 stream 端点，逐跳复查，撤销后拒绝旧队列直链。
+                    var client = privateMusic || (request.IsUserConfiguredRadio && !request.IsPodcastEpisode)
                         ? _customRadioClient : _publicMediaClient;
-                    var factory = new AndroidCheckedMediaDataSource.Factory(client);
+                    var factory = new AndroidCheckedMediaDataSource.Factory(client, privateMusic ? _allowedPrivateStream : null);
                     using var mediaSourceFactory = new DefaultMediaSourceFactory(factory);
                     using var source = mediaSourceFactory.CreateMediaSource(item);
                     _player.SetMediaSource(source);

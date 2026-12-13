@@ -20,6 +20,20 @@ public sealed partial class AndroidRadioHost
     public bool CanResumePlaybackSession => Audio.HasRestoredPlayback;
     public string? PlaybackSessionError { get; private set; }
 
+    private void BindPlaybackSession()
+    {
+        Audio.IsMusicProviderEnabled = IsPlayableSource;
+        Audio.RestoredPlaybackUnavailable += OnRestoredPlaybackUnavailable;
+        // 曲终耗尽后的清空既不换曲也不变状态，单独订阅队列变化。
+        Audio.PlaybackQueueChanged += CheckpointPlaybackSession;
+    }
+
+    private void UnbindPlaybackSession()
+    {
+        Audio.PlaybackQueueChanged -= CheckpointPlaybackSession;
+        Audio.RestoredPlaybackUnavailable -= OnRestoredPlaybackUnavailable;
+    }
+
     // 与桌面端同一组档位
     public static readonly float[] PodcastPlaybackRates = [0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f];
 
@@ -30,7 +44,7 @@ public sealed partial class AndroidRadioHost
         RunTransportCommand(() => version = Audio.TrackSelectionVersion);
         await _playbackSessionReady.ConfigureAwait(false);
         await _storesReady.ConfigureAwait(false);
-        await AndroidUiDispatcher.Instance.InvokeAsync(() =>
+        await Dispatcher.InvokeAsync(() =>
         {
             if (!Audio.IsCurrentTrackSelection(version))
                 return;
@@ -112,7 +126,7 @@ public sealed partial class AndroidRadioHost
 
     // 会话恢复完成前到达的播控命令排到恢复之后执行，并与界面、系统播控同在主线程
     private void RunTransportCommand(Action command)
-        => _sessionGate.Run(() => AndroidUiDispatcher.Instance.Post(command));
+        => _sessionGate.Run(() => Dispatcher.Post(command));
 
     internal void CheckpointPlaybackSession()
     {
@@ -135,7 +149,7 @@ public sealed partial class AndroidRadioHost
             var saved = await _playbackSessionStore.LoadAsync().ConfigureAwait(false);
             if (saved is not null)
             {
-                await AndroidUiDispatcher.Instance.InvokeAsync(() =>
+                await Dispatcher.InvokeAsync(() =>
                 {
                     _restoringPlaybackSession = true;
                     try
@@ -156,7 +170,7 @@ public sealed partial class AndroidRadioHost
         finally
         {
             // 回到主线程放行：排队的播控与界面、系统播控在同一线程按到达顺序执行
-            await AndroidUiDispatcher.Instance.InvokeAsync(() =>
+            await Dispatcher.InvokeAsync(() =>
             {
                 _playbackSessionLoaded = true;
                 try
@@ -194,7 +208,7 @@ public sealed partial class AndroidRadioHost
 
     private void OnRestoredPlaybackUnavailable(Track track)
     {
-        AndroidUiDispatcher.Instance.Post(() =>
+        Dispatcher.Post(() =>
         {
             if (!ReferenceEquals(Audio.CurrentTrack, track) || !Audio.HasRestoredPlayback)
                 return;
@@ -208,75 +222,5 @@ public sealed partial class AndroidRadioHost
                     "The previous source can't be played right now. Retry, or skip to the next track.");
             NotifyUpdated();
         });
-    }
-
-    private async Task<TrackUrlResolution?> ResolveStationForPlaybackAsync(Track track, CancellationToken cancellationToken)
-    {
-        if (track.SourceId is not { } sourceId ||
-            !sourceId.StartsWith(RadioStation.SourcePrefix, StringComparison.OrdinalIgnoreCase))
-            return null;
-
-        var uuid = sourceId[RadioStation.SourcePrefix.Length..];
-        string? url;
-        if (uuid.StartsWith(RadioStation.CustomUuidPrefix, StringComparison.OrdinalIgnoreCase))
-        {
-            var custom = await CustomRadio.LoadStationsAsync(cancellationToken).ConfigureAwait(false);
-            url = custom.FirstOrDefault(station => station.StationUuid == uuid)?.StreamUrl;
-        }
-        else if (uuid.StartsWith("curated:", StringComparison.Ordinal))
-        {
-            url = VerifiedHttpsStations.FirstOrDefault(station => $"curated:{station.Name}" == uuid).StreamUrl;
-        }
-        else
-        {
-            url = await RadioBrowser.ResolveStationUrlAsync(uuid, cancellationToken).ConfigureAwait(false);
-        }
-
-        var effectiveUrl = GetAllowedStreamUrl(url);
-        return effectiveUrl is null ? null : new TrackUrlResolution(effectiveUrl, sourceId);
-    }
-
-    private async Task<TrackUrlResolution?> ResolvePodcastForPlaybackAsync(Track track, CancellationToken cancellationToken)
-    {
-        if (track.SourceId is not { } sourceId ||
-            !sourceId.StartsWith(PodcastFeed.SourcePrefix, StringComparison.OrdinalIgnoreCase))
-            return null;
-
-        string? feedUrl;
-        string? resume;
-        string? feedId;
-        var metadata = track.ProviderMetadata;
-        lock (metadata)
-        {
-            metadata.TryGetValue("feed_url", out feedUrl);
-            metadata.TryGetValue("resume_ms", out resume);
-            metadata.TryGetValue(PlaybackSessionTrack.PodcastFeedIdKey, out feedId);
-        }
-
-        if (feedUrl is null && feedId is not null)
-        {
-            var feeds = await Podcasts.LoadFeedsAsync(cancellationToken).ConfigureAwait(false);
-            feedUrl = feeds.FirstOrDefault(feed => PlaybackSessionTrack.GetPodcastFeedId(feed.RssUrl) == feedId)?.RssUrl;
-        }
-        if (GetAllowedStreamUrl(feedUrl) is not { } allowedFeedUrl)
-            return null;
-
-        var feedResult = await PodcastRss.FetchFeedAsync(allowedFeedUrl, ct: cancellationToken).ConfigureAwait(false);
-        var key = sourceId[PodcastFeed.SourcePrefix.Length..];
-        var episode = feedResult.Episodes.FirstOrDefault(episode => episode.EpisodeKey == key);
-        if (episode is null || GetAllowedStreamUrl(episode.AudioUrl) is not { } url)
-            return null;
-
-        var updated = episode.ToTrack(startFromBeginning: true);
-        if (resume is not null)
-            updated.ProviderMetadata["resume_ms"] = resume;
-        return new TrackUrlResolution(url, sourceId, updated.ProviderMetadata, updated.DeclaredCodec, updated.DeclaredBitrateKbps);
-    }
-
-    private string? GetAllowedStreamUrl(string? url)
-    {
-        Uri.TryCreate(url, UriKind.Absolute, out var uri);
-        var decision = StreamPolicy.Evaluate(uri);
-        return decision.IsAllowed ? decision.EffectiveUri?.AbsoluteUri : null;
     }
 }

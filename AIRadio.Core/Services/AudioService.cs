@@ -2164,7 +2164,10 @@ public partial class AudioService : IAudioService, IDisposable
                 TrackArtist: track.Artist,
                 TrackAlbum: track.Album,
                 IsPodcastEpisode: track.IsPodcastEpisode,
-                IsUserConfiguredRadio: userConfiguredRadio);
+                IsUserConfiguredRadio: userConfiguredRadio)
+            {
+                MusicProviderId = ProviderTrackRef.FromSourceId(track.SourceId)?.ProviderId
+            };
 
             if (!TryPlayerOperation(() => _engine.OpenAndPlay(request)))
             {

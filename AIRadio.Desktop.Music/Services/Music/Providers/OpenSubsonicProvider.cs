@@ -25,6 +25,7 @@ public sealed class OpenSubsonicProvider : IMusicProvider, IPrivateMediaOriginPo
     private const string CredentialService = "opensubsonic-config-v1";
     private readonly HttpClient _http;
     private readonly ISecureStorage _storage;
+    private readonly bool _requireHttps;
     private ServerConfig? _config;
     private int _quality;
 
@@ -46,9 +47,10 @@ public sealed class OpenSubsonicProvider : IMusicProvider, IPrivateMediaOriginPo
     public string Username => Volatile.Read(ref _config)?.Username ?? string.Empty;
     public bool IsConfigured => Volatile.Read(ref _config) != null;
 
-    public OpenSubsonicProvider(ISecureStorage storage, HttpClient? httpClient = null)
+    public OpenSubsonicProvider(ISecureStorage storage, HttpClient? httpClient = null, bool requireHttps = false)
     {
         _storage = storage;
+        _requireHttps = requireHttps;
         // 私有服务器 API 不跟随重定向。跨主机跳转须由用户修改配置后重新测试。
         _http = httpClient ?? new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false })
         { Timeout = TimeSpan.FromSeconds(10) };
@@ -250,11 +252,12 @@ public sealed class OpenSubsonicProvider : IMusicProvider, IPrivateMediaOriginPo
     private static string? ReadMetadata(IReadOnlyDictionary<string, string>? metadata, string key)
         => metadata != null && metadata.TryGetValue(key, out var value) ? value : null;
 
-    private static bool TryNormalizeServer(string? input, out Uri? uri)
+    private bool TryNormalizeServer(string? input, out Uri? uri)
     {
         uri = null;
         if (!Uri.TryCreate(input?.Trim().TrimEnd('/'), UriKind.Absolute, out var parsed) ||
-            parsed.Scheme is not ("http" or "https") || string.IsNullOrEmpty(parsed.Host) ||
+            parsed.Scheme is not ("http" or "https") || (_requireHttps && parsed.Scheme != "https") ||
+            string.IsNullOrEmpty(parsed.Host) ||
             !string.IsNullOrEmpty(parsed.UserInfo) || !string.IsNullOrEmpty(parsed.Query) ||
             !string.IsNullOrEmpty(parsed.Fragment))
             return false;

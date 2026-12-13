@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using System.Reactive.Disposables;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using Android.Content;
 using AIRadio.Android.Platform;
 using AIRadio.Desktop.Models;
@@ -42,11 +41,11 @@ public sealed partial class AndroidRadioHost : IDisposable
     ];
 
     private readonly Context _appContext;
+    private static IUiDispatcher Dispatcher => AndroidUiDispatcher.Instance;
+    private Task<bool> RequestMicrophoneAsync() => PlatformBridge.EnsureRecordAudioPermissionAsync(_appContext);
     private readonly CompositeDisposable _subscriptions = new();
     private readonly ConcurrentQueue<string> _eventLog = new();
     private readonly ConcurrentDictionary<string, LyricResult?> _lyricCache = new(StringComparer.OrdinalIgnoreCase);
-    private readonly List<ChatMessage> _chatMessages = new();
-    private readonly object _chatGate = new();
     private readonly HttpClient _httpClient;
     private readonly HttpClient _llmHttpClient;
     private IVoiceRecorderSession? _activeRecorder;
@@ -57,8 +56,6 @@ public sealed partial class AndroidRadioHost : IDisposable
     private int _updateCheckState; // 0 = 还没查过，1 = 查成了，2 = 没查成
     private long _lastPodcastProgressTickMs;
     private long _trackSelectionVersion;
-    private readonly Task _profileReady;
-    private int _chatBusy;
     private int _disposed;
 
     public AndroidAppPaths Paths { get; }
@@ -96,21 +93,14 @@ public sealed partial class AndroidRadioHost : IDisposable
     public PlaybackPreflightService Preflight { get; }
     public RadioOrchestrator Orchestrator { get; }
 
-    public string LastDjLine { get; private set; } = string.Empty;
     public string LastLiveMetadata { get; private set; } = string.Empty;
     public LyricResult? CurrentLyrics { get; private set; }
     public bool IsSearching { get; private set; }
     public bool IsProcessing { get; private set; }
-    public bool IsChatBusy => Volatile.Read(ref _chatBusy) != 0;
     public bool IsRecordingVoice => _activeRecorder != null;
     public bool IsTtsSpeaking { get; private set; }
     public bool HasFailure { get; private set; }
     public bool IsAiConfigured => Llm.IsConfigured();
-
-    // 没配大模型时各处共用的指引：对话、点歌兜底和歌曲故事说的是同一句话
-    private static string AiNotConfiguredHint => AppLanguage.T(
-        "尚未配置 AI 大模型。请前往「设置」一键免费领取智谱 GLM，或填写你自己的 API Key。",
-        "No AI model is configured yet. Go to Settings to claim a free Zhipu GLM key in one tap, or enter your own API key.");
 
     /// <summary>最近一次取到的天气，只给 DJ 当背景；取不到为 null。</summary>
     public WeatherInfo? CurrentWeather { get; private set; }
@@ -139,7 +129,6 @@ public sealed partial class AndroidRadioHost : IDisposable
     public event Action? StateUpdated;
     public event Action? PositionUpdated;
     public event Action? LyricsUpdated;
-    public event Action? ChatUpdated;
     public event Action? SettingsUpdated;
     public event Action? WindowResumed;
 
@@ -182,10 +171,8 @@ public sealed partial class AndroidRadioHost : IDisposable
         _libraryPreferences = appContext.GetSharedPreferences("tuanradio_local_library", FileCreationMode.Private)
             ?? throw new InvalidOperationException("Android SharedPreferences is unavailable.");
         LocalLibrary = new LocalLibraryProvider(Paths, _documentAccess);
-        var openSubsonic = new OpenSubsonicProvider(storage: SecureStorage);
+        SourceCredentials = new AndroidSourceCredentials(SecureStorage);
         Audius = new AudiusProvider(storage: SecureStorage);
-        var jamendo = new JamendoProvider(storage: SecureStorage);
-        var soundCloud = new SoundCloudProvider(storage: SecureStorage);
 
         Accounts = new MusicAccountStore(SecureStorage);
         StreamPolicy = new StreamTransportPolicy();
@@ -199,25 +186,14 @@ public sealed partial class AndroidRadioHost : IDisposable
         KugouPlaylists = new KugouPlaylistService(Accounts, KugouApiClient);
         KugouVerification = new KugouVerificationService(_httpClient, ExternalLauncher);
 
-        MusicBroker = MusicSourceBroker.CreateNative(
-            Accounts,
-            NeteaseApiClient,
-            KugouApiClient,
-            KugouVerification,
-            preferredProviders: new IMusicProvider[] { LocalLibrary, openSubsonic },
-            supplementalProviders: new IMusicProvider[] { Audius, jamendo, soundCloud },
-            streamPolicy: StreamPolicy);
-        ApplyMusicSources();
+        MusicBroker = CreateMusicBroker(Accounts, NeteaseApiClient, KugouApiClient, KugouVerification, StreamPolicy);
 
         CustomRadio = new CustomRadioStorage(Paths);
         RadioBrowser = new RadioBrowserClient();
         Podcasts = new PodcastStorage(Paths);
         PodcastRss = new PodcastRssService();
 
-        ListeningProfile = new ListeningProfileService(Llm, Paths)
-        {
-            ChatLearningEnabled = SettingsStore.Current.ChatLearningEnabled
-        };
+        ListeningProfile = new ListeningProfileService(Llm, Paths);
         _profileReady = LoadSettingsAndProfileAsync(settingsLoaded);
         Dj = new DJService(Llm, Tts, MusicBroker, ListeningProfile);
         // 提示词里只列这个平台能通过对话改的设置；要在 DJ 第一次上岗（组装提示词）之前定下
@@ -227,14 +203,11 @@ public sealed partial class AndroidRadioHost : IDisposable
         ApplyCharacterProfile(SettingsStore.Current.CharacterId, SettingsStore.Current.TtsEnabled);
         Recommendation = new RecommendationService(Llm, MusicBroker, ListeningProfile);
 
-        PlaybackEngine = new AndroidPlaybackEngine(appContext);
+        PlaybackEngine = new AndroidPlaybackEngine(appContext, SourceCredentials.OpenSubsonic.IsAllowedMediaUri);
         TtsOutput = new AndroidTtsOutput(appContext);
         Audio = new AudioService(PlaybackEngine, TtsOutput);
-        Audio.IsMusicProviderEnabled = MusicBroker.IsProviderEnabled;
         _playbackSessionStore = new PlaybackSessionStore(Paths.GetAppDataPath("playback-session.json"));
-        Audio.RestoredPlaybackUnavailable += OnRestoredPlaybackUnavailable;
-        // 队列被核心改动时也保存：曲终耗尽后的清空既不换曲也不变状态，只看曲目与状态变化会漏存
-        Audio.PlaybackQueueChanged += CheckpointPlaybackSession;
+        BindPlaybackSession();
         Audio.SetUrlResolver(id => MusicBroker.GetPlayUrlAsync(id));
         Audio.SetTrackUrlResolver((track, ct) => ResolveTrackUrlForAudioAsync(track, requireAlternative: false, ct));
         Audio.SetFallbackTrackUrlResolver((track, ct) => ResolveTrackUrlForAudioAsync(track, requireAlternative: true, ct));
@@ -335,12 +308,6 @@ public sealed partial class AndroidRadioHost : IDisposable
         if (string.IsNullOrWhiteSpace(text))
             return false;
         return PlatformBridge.TryShareText(AppLanguage.T("TuanRadio 诊断日志", "TuanRadio diagnostics log"), text);
-    }
-
-    public IReadOnlyList<ChatMessage> GetChatMessagesSnapshot()
-    {
-        lock (_chatGate)
-            return _chatMessages.ToArray();
     }
 
     public void NotifyWindowResumed() => WindowResumed?.Invoke();
@@ -585,168 +552,6 @@ public sealed partial class AndroidRadioHost : IDisposable
         NotifyUpdated();
     }
 
-    public async Task<string> SendChatAsync(string userText, CancellationToken cancellationToken = default)
-    {
-        var trimmed = (userText ?? string.Empty).Trim();
-        if (string.IsNullOrEmpty(trimmed) || Interlocked.CompareExchange(ref _chatBusy, 1, 0) != 0)
-            return string.Empty;
-
-        try
-        {
-            var selectionVersion = Audio.TrackSelectionVersion;
-            AddChatMessage(new ChatMessage
-            {
-                Role = MessageRole.User,
-                Content = trimmed,
-                Timestamp = DateTime.Now
-            });
-            NotifyUpdated();
-
-            if (ListeningProfile.ChatLearningEnabled)
-            {
-                await _profileReady.WaitAsync(cancellationToken).ConfigureAwait(false);
-                ListeningProfile.RecordListenerChat(trimmed);
-                _ = RefreshChatImpressionAsync();
-            }
-
-            if (!IsAiConfigured)
-            {
-                if (await TryRunLocalCommandAsync(trimmed, selectionVersion, cancellationToken).ConfigureAwait(false))
-                    return string.Empty;
-
-                var hint = AiNotConfiguredHint;
-                AddChatMessage(new ChatMessage
-                {
-                    Role = MessageRole.Assistant,
-                    AuthorName = Dj.DjName,
-                    AuthorId = Dj.DjId,
-                    Content = hint,
-                    Timestamp = DateTime.Now
-                });
-                return hint;
-            }
-
-            var rawReply = await Dj.GenerateChatResponseAsync(trimmed, cancellationToken).ConfigureAwait(false);
-            if (Dj.LastChatFailure is not null)
-            {
-                // 调用失败也按本地规则接一手：明确的点歌照样执行，不把失败提示当成 DJ 的回复
-                if (await TryRunLocalCommandAsync(trimmed, selectionVersion, cancellationToken).ConfigureAwait(false))
-                    return string.Empty;
-            }
-
-            var reply = ReadDjReply(rawReply);
-
-            // 先落实对话里要改的设置，再决定这句回复读不读：「别说话了」当轮就静默
-            var settingNotice = await ApplyDjSettingChangesAsync(reply).ConfigureAwait(false);
-
-            // 只含控制块的回复没有可显示的话（例如只回了一条暂停指令）
-            var speech = Task.CompletedTask;
-            if (!string.IsNullOrWhiteSpace(reply.DisplayText))
-            {
-                AddChatMessage(new ChatMessage
-                {
-                    Role = MessageRole.Assistant,
-                    AuthorName = Dj.DjName,
-                    AuthorId = Dj.DjId,
-                    Content = reply.DisplayText,
-                    Timestamp = DateTime.Now
-                });
-
-                LastDjLine = reply.DisplayText;
-                if (Dj.TtsEnabled)
-                    speech = Orchestrator.SpeakDjTextAsync(reply.DisplayText, CancellationToken.None);
-            }
-
-            // 没改成、或这个版本改不了的设置，DJ 多半已经在上面说了「调好了」，得讲清楚实际没生效
-            if (settingNotice is not null)
-                AddChatMessage(new ChatMessage
-                {
-                    Role = MessageRole.System,
-                    Content = settingNotice,
-                    Timestamp = DateTime.Now
-                });
-
-            // DJ 答应了放歌却漏发指令时，从听众原话补出来。调用失败时 DJ 说的是「再说一遍」，不补
-            var command = reply.Command;
-            if (Dj.LastChatFailure is null)
-            {
-                var patch = DjChatIntentRules.PatchOmittedCommand(
-                    trimmed, reply.DisplayText, command, reply.HasSettingChanges);
-                if (patch is not null)
-                    command = patch.Command;
-            }
-
-            if (command is not null && !cancellationToken.IsCancellationRequested)
-            {
-                if (command.Action is DjPlaybackAction.Play or DjPlaybackAction.PlaySet or DjPlaybackAction.RecommendMore)
-                {
-                    // 整条点播只登记一次。在放行下一轮聊天前完成登记，保留模型回复期间的手动选曲。
-                    var version = await ReservePlaybackSelectionAsync(selectionVersion, cancellationToken).ConfigureAwait(false);
-                    if (version is null)
-                        return reply.DisplayText;
-
-                    selectionVersion = version.Value;
-                }
-
-                _ = Task.Run(() => ExecuteDjCommandAsync(command, speech, selectionVersion, trimmed), cancellationToken);
-            }
-
-            return reply.DisplayText;
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            return string.Empty;
-        }
-        catch (Exception ex)
-        {
-            var detail = FormatLlmError(ex);
-            var err = AppLanguage.T($"回复失败：{detail}", $"Reply failed: {detail}");
-            AddChatMessage(new ChatMessage
-            {
-                Role = MessageRole.System,
-                Content = err,
-                Timestamp = DateTime.Now
-            });
-            return err;
-        }
-        finally
-        {
-            Volatile.Write(ref _chatBusy, 0);
-            NotifyUpdated();
-        }
-    }
-
-    public async Task<(bool Started, string Message)> StartVoiceRecordingAsync(
-        Func<VoiceCaptureResult, Task> onCaptured, CancellationToken cancellationToken)
-    {
-        if (VoiceTranscriptionSettings is null)
-            return (false, AppLanguage.T("请先在设置中启用语音转写，也可以继续使用文字输入。",
-                "Enable voice transcription in Settings first, or keep typing."));
-        var granted = await PlatformBridge.EnsureRecordAudioPermissionAsync(_appContext)
-            .WaitAsync(cancellationToken);
-        cancellationToken.ThrowIfCancellationRequested();
-        if (!granted)
-            return (false, AppLanguage.T("未获得麦克风权限，无法按住说话。", "Microphone permission was denied, so hold-to-talk is unavailable."));
-        if (_activeRecorder != null)
-            return (false, AppLanguage.T("上一段录音正在结束，请重新按住说话。", "The previous recording is still finishing. Press and hold again."));
-
-        try
-        {
-            var wavPath = Paths.GetCachePath($"voice-{Guid.NewGuid():N}.wav");
-            Audio.SetVoiceCaptureActive(true);
-            _activeRecorder = VoiceRecorder.StartRecording(wavPath, result => AndroidUiDispatcher.Instance.Post(
-                () => _ = CompleteVoiceRecordingAsync(result, onCaptured)));
-            NotifyUpdated();
-            return (true, AppLanguage.T("正在聆听，松手后转写…", "Listening… release to transcribe…"));
-        }
-        catch (Exception ex)
-        {
-            _activeRecorder = null;
-            Audio.SetVoiceCaptureActive(false);
-            return (false, AppLanguage.T($"录音启动失败：{ex.Message}", $"Couldn't start recording: {ex.Message}"));
-        }
-    }
-
     public int GetCurrentVoicePeakAmplitude() => _activeRecorder?.PeakAmplitude ?? 0;
 
     public void StopVoiceRecording()
@@ -888,6 +693,7 @@ public sealed partial class AndroidRadioHost : IDisposable
         try
         {
             AppendLog($"Search: {query}");
+            await SourceCredentials.Ready.WaitAsync(cancellationToken).ConfigureAwait(false);
             var results = await MusicBroker.SearchAsync(query.Trim(), limit).WaitAsync(cancellationToken).ConfigureAwait(false);
             AppendLog($"Search hits: {results.Count}");
             return results;
@@ -1029,31 +835,6 @@ public sealed partial class AndroidRadioHost : IDisposable
             DeclaredCodec = resolved.Codec,
             DeclaredBitrateKbps = resolved.BitrateKbps,
             IsPreviewStream = resolved.IsPreview
-        };
-    }
-
-    // 取出气泡文本、播放指令和要改的设置。情绪标签、控制块和旧格式指令都不进气泡。
-    private DjChatReply ReadDjReply(string rawReply)
-    {
-        if (string.IsNullOrWhiteSpace(rawReply))
-            return new DjChatReply(string.Empty, null, Array.Empty<DjSettingChangeRequest>());
-
-        var parsed = DjChatReplyParser.Parse(rawReply);
-
-        // 旧格式 [PLAY: …] / [QUEUE: …]：提示词没教过，只为兼容保留，按单首点歌处理
-        var command = parsed.Command;
-        var legacy = PlayDirectiveRegex().Match(rawReply);
-        if (command is null && legacy.Success && !string.IsNullOrWhiteSpace(legacy.Groups[1].Value))
-        {
-            command = new DjPlaybackCommand(
-                DjPlaybackAction.Play, legacy.Groups[1].Value.Trim(), Array.Empty<string>(), 0);
-        }
-
-        // 只含指令的回复没有可显示的话：不回退到原文，否则指令会原样露进气泡
-        return parsed with
-        {
-            DisplayText = AnyDirectiveRegex().Replace(parsed.DisplayText, string.Empty).Trim(),
-            Command = command
         };
     }
 
@@ -1275,91 +1056,6 @@ public sealed partial class AndroidRadioHost : IDisposable
         }
 
         NotifyUpdated();
-    }
-
-    // 整条点播只登记一次选曲：在放行下一轮聊天前完成登记，保留这期间的手动选曲。
-    // 期间用户已经另选过就登记不上（返回 null），这条指令不执行。
-    private async Task<long?> ReservePlaybackSelectionAsync(long expectedVersion, CancellationToken cancellationToken)
-    {
-        await _playbackSessionReady.ConfigureAwait(false);
-        long? reserved = null;
-        await AndroidUiDispatcher.Instance.InvokeAsync(() =>
-        {
-            if (!cancellationToken.IsCancellationRequested)
-                reserved = Audio.TryBeginTrackSelection(expectedVersion);
-        }).ConfigureAwait(false);
-        return reserved;
-    }
-
-    // 没有可用的大模型（没配置，或调用失败）时按本地规则点歌。规则在核心库、与桌面端共用：
-    // 求推荐、编排一组、点歌依次认，认不出就不点。认出时回一句并交给后台执行，返回 true。
-    private async Task<bool> TryRunLocalCommandAsync(string text, long selectionVersion, CancellationToken cancellationToken)
-    {
-        var command = DjChatIntentRules.BuildLocalPlaybackCommand(text, DjChatReplyParser.DefaultPlaySetSize);
-        if (command is null)
-            return false;
-
-        // 裸歌名是弱命中：搜不到对得上的歌就不算点歌，免得闲聊里提到的名字把歌切了
-        IReadOnlyList<OnlineTrack>? verifiedHits = null;
-        if (command.RequiresConfidentMatch)
-        {
-            List<OnlineTrack> hits;
-            try
-            {
-                hits = await MusicBroker.SearchAsync(command.Query!, 3, cancellationToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception)
-            {
-                return false;
-            }
-
-            verifiedHits = DjChatIntentRules.SelectConfidentCandidates(command.Query!, hits);
-            if (verifiedHits.Count == 0)
-                return false;
-        }
-
-        // 预检期间若听众另选了歌，放弃本次点播，不再说出已经失效的承诺。
-        var version = await ReservePlaybackSelectionAsync(selectionVersion, cancellationToken).ConfigureAwait(false);
-        if (version is not { } reserved)
-            return true;
-
-        var line = DescribeLocalCommand(command);
-        AddChatMessage(new ChatMessage
-        {
-            Role = MessageRole.Assistant,
-            AuthorName = Dj.DjName,
-            AuthorId = Dj.DjId,
-            Content = line,
-            Timestamp = DateTime.Now
-        });
-        LastDjLine = line;
-        var speech = Dj.TtsEnabled ? Orchestrator.SpeakDjTextAsync(line, CancellationToken.None) : Task.CompletedTask;
-        _ = Task.Run(() => ExecuteDjCommandAsync(command, speech, reserved, text, verifiedHits), cancellationToken);
-        return true;
-    }
-
-    // 本地规则认出指令后 DJ 回的那一句，措辞与桌面端的本地兜底一致
-    private static string DescribeLocalCommand(DjPlaybackCommand command)
-    {
-        var label = DjChatIntentRules.NormalizeSongQuery(command.Title ?? command.Query);
-        return command.Action switch
-        {
-            DjPlaybackAction.RecommendMore => AppLanguage.T("好，换一首你没听过的。", "Sure, something you haven't heard."),
-            DjPlaybackAction.PlaySet when command.FallbackKind == DjSetFallbackKind.Artist && command.Count <= 1
-                => AppLanguage.T($"好，我来找{label}的歌。", $"OK, finding songs by {label}."),
-            DjPlaybackAction.PlaySet when command.FallbackKind == DjSetFallbackKind.Artist
-                => AppLanguage.T(
-                    $"好，我来给你编排一组{label}的歌（{command.Count} 首）。",
-                    $"OK, queuing a {command.Count}-song set by {label}."),
-            DjPlaybackAction.PlaySet => AppLanguage.T(
-                $"好，我来给你编排一组「{label}」（{command.Count} 首）。",
-                $"OK, queuing a {command.Count}-track set for “{label}”."),
-            _ => AppLanguage.T($"好，我来找《{label}》。", $"OK, let me find “{label}”."),
-        };
     }
 
     // 按关键词搜歌并播起来：逐首关键词各取一个结果，不够首数时用兜底关键词（歌手或主题）回填。
@@ -1678,17 +1374,6 @@ public sealed partial class AndroidRadioHost : IDisposable
         });
     }
 
-    private void AddChatMessage(ChatMessage msg)
-    {
-        lock (_chatGate)
-        {
-            _chatMessages.Add(msg);
-            if (_chatMessages.Count > 60)
-                _chatMessages.RemoveAt(0);
-        }
-        ChatUpdated?.Invoke();
-    }
-
     private async Task<TrackUrlResolution?> ResolveTrackUrlForAudioAsync(
         Track track,
         bool requireAlternative,
@@ -1747,22 +1432,12 @@ public sealed partial class AndroidRadioHost : IDisposable
             : $"{failure.Title}：{failure.Detail}";
     }
 
-    private async Task LoadSettingsAndProfileAsync(bool settingsLoaded)
-    {
-        if (!settingsLoaded)
-        {
-            await SettingsStore.LoadAsync().ConfigureAwait(false);
-            ApplyMusicSources();
-            ListeningProfile.ChatLearningEnabled = SettingsStore.Current.ChatLearningEnabled;
-        }
-        await ListeningProfile.LoadAsync(CancellationToken.None).ConfigureAwait(false);
-    }
-
     private async Task InitializeStoresAsync()
     {
         try
         {
             await _profileReady.ConfigureAwait(false);
+            await SourceCredentials.Ready.ConfigureAwait(false);
             var settings = SettingsStore.Current;
             // 兜底：启动时的同步预读失败而这里加载成功时，切到手动指定的语言
             RefreshLanguage();
@@ -1818,8 +1493,7 @@ public sealed partial class AndroidRadioHost : IDisposable
 
         StopVoiceRecording();
         _playbackSessionChanges.Writer.TryComplete();
-        Audio.PlaybackQueueChanged -= CheckpointPlaybackSession;
-        Audio.RestoredPlaybackUnavailable -= OnRestoredPlaybackUnavailable;
+        UnbindPlaybackSession();
         try { _lyricCts?.Cancel(); _lyricCts?.Dispose(); } catch { }
         _subscriptions.Dispose();
         Orchestrator.Dispose();
@@ -1846,9 +1520,4 @@ public sealed partial class AndroidRadioHost : IDisposable
         }
     }
 
-    [GeneratedRegex(@"\[(?:PLAY|QUEUE)\s*:\s*([^\]]+)\]", RegexOptions.IgnoreCase)]
-    private static partial Regex PlayDirectiveRegex();
-
-    [GeneratedRegex(@"\[[A-Z_]+(?:\s*:[^\]]*)?\]", RegexOptions.IgnoreCase)]
-    private static partial Regex AnyDirectiveRegex();
 }

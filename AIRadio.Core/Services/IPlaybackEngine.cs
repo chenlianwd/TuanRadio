@@ -16,7 +16,10 @@ public sealed record PlaybackMediaRequest(
     string? TrackArtist = null,
     string? TrackAlbum = null,
     bool IsPodcastEpisode = false,
-    bool IsUserConfiguredRadio = false);
+    bool IsUserConfiguredRadio = false)
+{
+    public string? MusicProviderId { get; init; }
+}
 
 /// <summary>
 /// 跨平台媒体播放引擎契约（Windows 由 LibVLC 实现，Android 由 Media3 ExoPlayer 实现）。

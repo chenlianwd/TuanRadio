@@ -245,7 +245,8 @@ public sealed partial class SettingsTabView : UserControl
                 _sourcesList,
                 _sourcesStatusText,
                 MakeNote(() => AppLanguage.T("一个音源放不出歌时，先换哪类音源", "When a source can't play a track, which kind to try first")),
-                _sourcePolicyWrap
+                _sourcePolicyWrap,
+                BuildCredentialEditor()
             }
         });
 
@@ -342,6 +343,7 @@ public sealed partial class SettingsTabView : UserControl
             _host.WindowResumed -= OnWindowResumed;
         _host = host;
         _host.WindowResumed += OnWindowResumed;
+        ResetCredentialEditor();
         SyncFormFromSettings(host);
         Refresh();
         _ = RefreshAccountStatusAsync();
@@ -352,6 +354,7 @@ public sealed partial class SettingsTabView : UserControl
         if (_host != null)
             _host.WindowResumed -= OnWindowResumed;
         _host = null;
+        ResetCredentialEditor();
     }
 
     public void ApplyTheme(AndroidThemePalette palette)
@@ -366,6 +369,10 @@ public sealed partial class SettingsTabView : UserControl
         StylePrimary(_freeVerifyBtn, palette);
         StylePrimary(_llmTestSaveBtn, palette);
         StylePrimary(_sttSaveBtn, palette);
+        StylePrimary(_credentialSave, palette);
+        StyleSecondary(_credentialClear, palette);
+        _credentialStatus.Foreground = palette.BrushAccent;
+        RefreshCredentialEditor();
         StyleSecondary(_sttZhipuBtn, palette);
         StyleSecondary(_sttDisableBtn, palette);
         StyleSecondary(_freeGetKeyBtn, palette);
@@ -405,6 +412,7 @@ public sealed partial class SettingsTabView : UserControl
     internal void ApplyLanguage()
     {
         _labels.Apply();
+        RefreshCredentialEditor();
         _freeKeyBox.Watermark = AppLanguage.T(
             "2. 粘贴智谱 API Key（返回应用自动检测剪贴板）",
             "2. Paste your Zhipu API key (detected from the clipboard when you return)");

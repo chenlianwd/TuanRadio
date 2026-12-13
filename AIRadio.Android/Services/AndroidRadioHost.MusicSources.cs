@@ -1,11 +1,40 @@
 using AIRadio.Desktop.Services;
 using AIRadio.Desktop.Services.Music;
+using AIRadio.NativeProviders.Common;
+using AIRadio.NativeProviders.Contracts;
 
 namespace AIRadio.Android.Services;
 
 public sealed partial class AndroidRadioHost
 {
     private int _musicSourcesVersion;
+    internal AndroidSourceCredentials SourceCredentials { get; }
+
+    private MusicSourceBroker CreateMusicBroker(MusicAccountStore accounts, INeteaseApiClient netease,
+        IKugouApiClient kugou, KugouVerificationService? verification, StreamTransportPolicy policy)
+        => MusicSourceBroker.CreateNative(accounts, netease, kugou, verification,
+            preferredProviders: [LocalLibrary, SourceCredentials.OpenSubsonic],
+            supplementalProviders: [Audius, SourceCredentials.Jamendo, SourceCredentials.SoundCloud],
+            streamPolicy: policy);
+
+    // 撤销凭据后，队列里的旧直链也必须经过音源重新解析。
+    private bool IsPlayableSource(string id) => MusicBroker.IsProviderEnabled(id) &&
+        (id.ToLowerInvariant() switch
+        {
+            "opensubsonic" => SourceCredentials.OpenSubsonic.IsConfigured,
+            "jamendo" => SourceCredentials.Jamendo.IsConfigured,
+            "soundcloud" => SourceCredentials.SoundCloud.IsConfigured,
+            _ => true
+        });
+
+    internal async Task UpdateSourceCredentialsAsync(
+        CredentialSource source, bool clear, string server = "", string id = "", string secret = "")
+    {
+        await SourceCredentials.UpdateAsync(source, clear, server, id, secret).ConfigureAwait(false);
+        Interlocked.Increment(ref _musicSourcesVersion);
+        NotifyUpdated();
+    }
+
     public int MusicSourcesVersion => Volatile.Read(ref _musicSourcesVersion);
     public bool LocalMusicEnabled => MusicBroker.IsProviderEnabled(LocalLibrary.Descriptor.Id);
 

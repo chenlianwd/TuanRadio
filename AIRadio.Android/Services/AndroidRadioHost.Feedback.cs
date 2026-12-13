@@ -149,23 +149,6 @@ public sealed partial class AndroidRadioHost
         return removed || sessionRemoved;
     }
 
-    public async Task SetChatLearningAsync(bool enabled)
-    {
-        await _profileReady.ConfigureAwait(false);
-        ListeningProfile.ChatLearningEnabled = enabled;
-        SettingsStore.Current.ChatLearningEnabled = enabled;
-        NotifyUpdated();
-        await SettingsStore.SaveAsync().ConfigureAwait(false);
-        if (!enabled)
-            await ListeningProfile.FlushAsync(CancellationToken.None).ConfigureAwait(false);
-    }
-
-    private async Task RefreshChatImpressionAsync()
-    {
-        await ListeningProfile.RefreshImpressionAsync(CancellationToken.None).ConfigureAwait(false);
-        NotifyUpdated();
-    }
-
     // 手动重新归纳口味与性格印象。返回的话给设置页的状态行用：两段都没变就如实说没归纳出来
     public async Task<string> RegenerateProfileDigestAsync()
     {
