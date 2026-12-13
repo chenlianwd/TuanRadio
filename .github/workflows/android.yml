@@ -36,14 +36,14 @@ jobs:
           distribution: microsoft
           java-version: '21'
 
-      # The SDK version comes from AIRadio.Android/global.json (10.0.404). Without --version the
-      # workload uses the manifest bundled with that SDK instead of fetching one from the
-      # manifest server. The two commands are separate steps so a failure is visible by step name.
+      # Match the workload set to the SDK pinned in AIRadio.Android/global.json.
       - name: Install .NET Android workload
-        run: dotnet workload install android
+        run: dotnet workload install android --version 10.0.404
 
-      - name: Install Android SDK packages
-        run: sdkmanager "platforms;android-36" "build-tools;$ANDROID_BUILD_TOOLS"
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: platform-tools platforms;android-36 build-tools;${{ env.ANDROID_BUILD_TOOLS }}
 
       - name: Restore and test Core
         run: |
