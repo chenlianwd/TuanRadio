@@ -9,7 +9,7 @@ using AndroidX.Core.Content;
 namespace AIRadio.Android.Platform;
 
 /// <summary>
-/// Android Activity 级能力桥接：剪贴板读写与运行时麦克风权限申请。
+/// Android Activity 级能力桥接：剪贴板读写、分享文本与运行时权限申请。
 /// </summary>
 public sealed class AndroidPlatformBridge
 {
@@ -200,6 +200,30 @@ public sealed class AndroidPlatformBridge
                 return false;
             using var clip = ClipData.NewPlainText(label, text);
             clipboard.PrimaryClip = clip;
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    // 弹出系统分享面板。没有可用的界面，或系统里没有应用能接住时返回 false
+    public bool TryShareText(string title, string text)
+    {
+        Activity? activity;
+        lock (_gate)
+            activity = _activityRef is not null && _activityRef.TryGetTarget(out var target) ? target : null;
+        if (activity is null || activity.IsFinishing || activity.IsDestroyed)
+            return false;
+
+        try
+        {
+            using var send = new Intent(Intent.ActionSend);
+            send.SetType("text/plain");
+            send.PutExtra(Intent.ExtraText, text);
+            using var chooser = Intent.CreateChooser(send, title);
+            activity.StartActivity(chooser);
             return true;
         }
         catch

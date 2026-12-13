@@ -10,6 +10,7 @@ using AIRadio.Desktop.Services.Music;
 using AIRadio.NativeProviders.Common;
 using AIRadio.NativeProviders.Kugou;
 using AIRadio.NativeProviders.Netease;
+using Serilog;
 
 namespace AIRadio.Android.Services;
 
@@ -132,6 +133,8 @@ public sealed partial class AndroidRadioHost : IDisposable
         UiDispatchers.RegisterDefault(AndroidUiDispatcher.Instance);
 
         Paths = new AndroidAppPaths(appContext);
+        // 诊断日志越早装上越好：后面各服务启动期间的日志和未处理异常都要有地方落
+        AndroidDiagnostics.Install(Paths);
         SecureStorage = new AndroidSecureStorage(appContext);
         ExternalLauncher = new AndroidExternalLauncher(appContext);
         SettingsStore = new AndroidSettingsStore(Paths);
@@ -275,6 +278,18 @@ public sealed partial class AndroidRadioHost : IDisposable
     }
 
     public IReadOnlyList<string> GetEventLogSnapshot() => _eventLog.ToArray();
+
+    // 带出这么多字符的落盘日志：够排查最近的问题，又不至于让分享面板卡顿
+    private const int MaxSharedLogChars = 64 * 1024;
+
+    // 把最近的落盘日志交给系统分享面板。没有日志或没有界面可弹时返回 false
+    public bool ShareDiagnosticsLog()
+    {
+        var text = AndroidDiagnostics.ReadRecentText(MaxSharedLogChars);
+        if (string.IsNullOrWhiteSpace(text))
+            return false;
+        return PlatformBridge.TryShareText(AppLanguage.T("TuanRadio 诊断日志", "TuanRadio diagnostics log"), text);
+    }
 
     public IReadOnlyList<ChatMessage> GetChatMessagesSnapshot()
     {
@@ -1433,6 +1448,8 @@ public sealed partial class AndroidRadioHost : IDisposable
         while (_eventLog.Count > 40)
             _eventLog.TryDequeue(out _);
         global::Android.Util.Log.Info("TuanRadioAndroid", line);
+        // 运行日志同时落盘：内存里只留 40 行，进程一退就没了
+        Log.Information("{EventLog}", message);
     }
 
     private void NotifyUpdated() => StateUpdated?.Invoke();
@@ -1462,6 +1479,8 @@ public sealed partial class AndroidRadioHost : IDisposable
         _llmHttpClient.Dispose();
         _sttHttpClient.Dispose();
         _httpClient.Dispose();
+        // 各服务收尾时的日志也要落盘，所以放在最后
+        Log.CloseAndFlush();
 
         lock (SingletonGate)
         {

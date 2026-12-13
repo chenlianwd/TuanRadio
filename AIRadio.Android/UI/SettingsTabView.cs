@@ -64,6 +64,7 @@ public sealed partial class SettingsTabView : UserControl
 
     private readonly Border _logCard;
     private readonly TextBlock _logText;
+    private readonly Button _shareLogBtn;
 
     private readonly UiLabels _labels = new();
 
@@ -231,13 +232,24 @@ public sealed partial class SettingsTabView : UserControl
 
         // 5. 运行日志
         var logHeader = MakeSectionTitle(() => AppLanguage.T("运行诊断日志", "Diagnostics log"));
+        logHeader.VerticalAlignment = VerticalAlignment.Center;
+        // 这里只显示最近十几行；完整的日志已落盘，可以分享出去
+        _shareLogBtn = MakeButton(
+            () => AppLanguage.T("分享诊断日志", "Share diagnostics log"),
+            () => _host?.ShareDiagnosticsLog());
+        var logHeaderRow = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            Children = { logHeader, _shareLogBtn }
+        };
+        Grid.SetColumn(_shareLogBtn, 1);
         _logText = new TextBlock
         {
             FontSize = 11,
             FontFamily = FontFamily.Parse("monospace"),
             TextWrapping = TextWrapping.Wrap
         };
-        _logCard = WrapCard(new StackPanel { Spacing = 6, Children = { logHeader, _logText } });
+        _logCard = WrapCard(new StackPanel { Spacing = 6, Children = { logHeaderRow, _logText } });
 
         Content = new ScrollViewer
         {
@@ -292,6 +304,7 @@ public sealed partial class SettingsTabView : UserControl
         StyleSecondary(_starfieldBtn, palette);
         StyleSecondary(_tierBtn, palette);
         StyleSecondary(_ttsToggleBtn, palette);
+        StyleSecondary(_shareLogBtn, palette);
 
         _freeStatusText.Foreground = palette.BrushAccent;
         _llmStatusText.Foreground = palette.BrushAccent;
