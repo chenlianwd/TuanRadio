@@ -59,12 +59,23 @@ dotnet run --project AIRadio.Desktop/AIRadio.Desktop.csproj
 # 或构建不含 Node / 实验性流媒体代理的轻量纯净核心版本：
 dotnet build AIRadio.Desktop/AIRadio.Desktop.csproj -p:TuanRadioEnableNodeProviders=false -v:minimal
 
-# 3. 运行自动化测试套件（2300+ xUnit 与 Avalonia Headless 测试）
+# 3. 运行自动化测试套件（2800+ xUnit 与 Avalonia Headless 测试）
 dotnet test AIRadio.Core.Tests/AIRadio.Core.Tests.csproj -v:minimal
 dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests/AIRadio.Desktop.Tests.csproj -v:minimal -p:UseSharedCompilation=false
 ```
 
 > **提示**：Git Bash 下 MSBuild 属性请统一使用 `-p:` 形式（`/p:` 会被 MSYS 转换）；非标准 Node 安装路径可通过 `-p:TuanRadioNodeDir=<目录>` 指定。VSCode 中按 `F5` 可自动构建并启动。
+
+---
+
+## Android 独立预览版
+
+手机端可脱离电脑运行，仍待真机验收。可从 [Android 构建记录](https://github.com/chenlianwd/TuanRadio/actions/workflows/android.yml) 下载成功构建的 `tuanradio-android-arm64` 测试包。应用只提示带 APK 的 `android-vX.Y.Z` 正式更新，需打开发布页手动安装。详见 [Android 设计与验收清单](docs/plans/2026-12-10-android-port-design.md)。
+
+- **电台与 AI DJ** 支持滑动切歌、歌曲反馈和歌曲故事。队列已有待播歌曲时，调整氛围从下次推荐生效。未配置大模型或调用失败时，常用点歌指令由本地规则处理，在线搜歌仍需联网。按住说话需配置云端转写。
+- **发现与设置** 支持本地曲库、网易云和酷狗扫码登录、播客倍速与基于单集简介的 AI 速读。可调整音源顺序和换源策略。停用音源后，当前歌曲可播完，队列中的在线歌曲会在开播前重新检查来源。本地文档失效或停用后不会转交在线音源搜索。
+- **聊天归纳默认关闭**。在「设置 → DJ 对你的印象 → 从聊天归纳性格」开启后，本地最多暂存 20 条消息片段，每条最多 200 字。通常积累 8 条后或手动重新归纳时，片段会交给你配置的 AI 服务。归纳成功会清除已用片段，关闭开关会清除画像中的片段和性格印象，保留听歌偏好。
+- **天气** 通过公网 IP 估算城市，向 Open-Meteo 查询该地区的天气。地名和天气可能随 DJ 上下文发送给你配置的 AI 服务。
 
 ---
 
@@ -120,7 +131,7 @@ dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests/AIRadio.Desktop.Tests.cs
 | **音乐音源** | 网易云/酷狗扫码登录与 yt-dlp Cookie（完整构建）、OpenSubsonic / Audius / Jamendo / SoundCloud 配置、逐源启停/排序（含本地曲库；目录导入与重扫位于曲库抽屉内）、全局源策略与逐源健康/权益/风控/版本诊断 |
 | **主播与语音** | 内置与自定义 AI 主播创建/管理、静态与多帧口型头像试看及提示词复制、按语言筛选的免费内置 Edge TTS 音色与语速/音调微调、OpenAI 兼容 / GPT-SoVITS / Fish Audio 外部语音引擎、脱敏角色卡导入导出、播报与程序化 FM 杂音/台呼开关及混音方式（压低音乐 / 暂停音乐） |
 | **外观与通用** | 中英文界面与 AI 回复语言、天气城市搜索/自动定位、三态主题 × 五套调色板（含冬日圣诞互动主题）、星空与频谱样式、简洁模式置顶/单行歌词/音量滚轮调节、关闭动作与局域网 Web 遥控器、应用内版本检查与胶囊进度更新 |
-| **收听画像** | 纯本地口味学习开关、LLM 口味摘要与性格印象生成、语种配比与时段偏好、喜爱/避开歌手排行、Dislike 黑名单逐项解封与一键清除 |
+| **收听画像** | 口味学习开关、LLM 口味摘要与性格印象生成、语种配比与时段偏好、喜爱/避开歌手排行、Dislike 黑名单逐项解封与一键清除 |
 
 > **数据与日志位置**：用户设置、本地歌单、收听画像、本地曲库索引与运行日志均保存在 `%APPDATA%\AIRadio\`（播放排查优先查看 `logs\airadio-*.log`）。
 
@@ -149,8 +160,8 @@ AIRadio.Android/            Android 独立移动版（net10.0-android36.0，Aval
   Platform/                 Media3 播放/TTS 引擎、AndroidKeyStore 安全存储、AudioRecord 录音、权限与偏好持久化
   Services/                 MediaSession 前台服务与进程级电台运行时
   UI/                       深浅色 × 5 套主题、星空/9 种频谱/时钟歌词双模舞台与 4 页签移动界面
-AIRadio.Core.Tests/         跨平台核心与原生音源差分测试套件（680+ 用例）
-AIRadio.Desktop.Tests/      Windows 桌面与 Avalonia Headless 测试套件（1620+ 用例）
+AIRadio.Core.Tests/         跨平台核心与原生音源差分测试套件（1190+ 用例）
+AIRadio.Desktop.Tests/      Windows 桌面与 Avalonia Headless 测试套件（1640+ 用例）
 tools/                      publish.ps1 自动化出包流水线、品牌图标导出与截图工具
 ```
 
@@ -168,7 +179,7 @@ tools/                      publish.ps1 自动化出包流水线、品牌图标�
 
 - 外部流媒体音乐 API 可能因上游风控、地区限制或版权状态变动失效；应用通过硬超时、逐源健康度监控、队列前瞻 3 首预检和跨源自动自愈降级应对。
 - 音源声明的 `Referer` 播放请求头为尽力投递——LibVLC 3 原生核心 HTTP 客户端不支持动态设置该请求头，属上游限制；`User-Agent` 与 `Cookie` 通道完全可靠。
-- 长期收听画像严格保存在本地文件（`listener-profile.json`），有意不做云端收集与跨设备同步以保护隐私。
+- 收听画像保存在本地文件（`listener-profile.json`），不跨设备同步。AI 归纳、推荐和 DJ 对话会按需将相关偏好或摘要发送给你配置的模型服务。
 
 ---
 

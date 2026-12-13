@@ -58,12 +58,23 @@ dotnet run --project AIRadio.Desktop/AIRadio.Desktop.csproj
 # Or build the slim core variant without Node.js / experimental streaming proxies:
 dotnet build AIRadio.Desktop/AIRadio.Desktop.csproj -p:TuanRadioEnableNodeProviders=false -v:minimal
 
-# 3. Run the automated test suites (2,300+ xUnit & Avalonia headless tests)
+# 3. Run the automated test suites (2,800+ xUnit & Avalonia headless tests)
 dotnet test AIRadio.Core.Tests/AIRadio.Core.Tests.csproj -v:minimal
 dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests/AIRadio.Desktop.Tests.csproj -v:minimal -p:UseSharedCompilation=false
 ```
 
 > **Tip:** In Git Bash, always use `-p:` instead of `/p:` for MSBuild properties. You can also specify a custom Node directory via `-p:TuanRadioNodeDir=<path>`.
+
+---
+
+## Android preview
+
+The standalone Android app runs without a PC. Device testing is pending. Download the `tuanradio-android-arm64` test artifact from a successful [Android build](https://github.com/chenlianwd/TuanRadio/actions/workflows/android.yml). The app prompts you to manually install updates from stable `android-vX.Y.Z` releases with an APK. See the [Android design and acceptance checklist](docs/plans/2026-12-10-android-port-design.md) (Chinese).
+
+- **Radio and AI DJ** support swipe controls, song feedback and stories. If tracks are queued, mood changes take effect at the next recommendation. Local rules handle common song requests when the model is unavailable or unconfigured. Online search still needs a connection. Hold-to-talk requires cloud transcription.
+- **Discover and Settings** support local music, QR sign-in for NetEase and Kugou, podcast speed controls and AI summaries based on episode notes. You can reorder sources and choose a fallback strategy. Disabling a source lets the current track finish. Queued online tracks are checked again before playback. Unavailable or disabled local documents never trigger online fallback searches.
+- **Learn from chats is off by default.** Enable it under Settings → How the DJ sees you → Learn from chats. The app keeps up to 20 excerpts locally, each up to 200 characters. It sends them to your configured AI service for a summary, typically after eight excerpts or on manual refresh. Success clears the excerpts used. Turning the option off clears the excerpts and personality summary from your profile while keeping music preferences.
+- **Weather** uses your public IP to estimate your city and queries Open-Meteo for local conditions. The DJ may include the location name and weather in requests to your configured AI service.
 
 ---
 
@@ -119,7 +130,7 @@ dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests/AIRadio.Desktop.Tests.cs
 | **Music Sources** | NetEase / KuGou QR login & yt-dlp browser cookies (full builds), OpenSubsonic / Audius / Jamendo / SoundCloud credentials, per-source enable/priority ordering (including Local Library; folder import & rescan live in the Library drawer), global source policy, and per-source health/entitlement/risk/version diagnostics |
 | **Host & Voice** | Built-in & custom AI host creation/editing, static or multi-frame avatar preview & prompt copy, expanded language-filtered free Edge TTS voices with pitch/rate fine-tuning, OpenAI-compatible / GPT-SoVITS / Fish Audio external TTS engines, character card import/export, voice broadcast & procedural FM static/chimes toggles, and music ducking vs. pause-on-speak mixing |
 | **Appearance & General** | English / Chinese UI & AI reply language, weather city search or IP auto-location, System / Light / Dark themes × 5 WCAG-checked palettes (including interactive Winter Christmas), starfield & spectrum style, Compact Mode pinning/lyrics/wheel volume, close-to-tray behavior, LAN Web Remote settings, and Velopack in-app updates |
-| **Listening Profile** | Local-only taste learning toggle, LLM taste digest & listener impression, language mix and time-of-day preferences, favorite/avoided artists, Dislike blacklist management, and one-click profile reset |
+| **Listening Profile** | Taste learning toggle, LLM taste digest & listener impression, language mix and time-of-day preferences, favorite/avoided artists, Dislike blacklist management, and one-click profile reset |
 
 > **Data & Logs:** All settings, playlists, local taste profiles, and logs are stored locally under `%APPDATA%\AIRadio\` (check `logs\airadio-*.log` if troubleshooting playback).
 
@@ -150,8 +161,8 @@ AIRadio.Android/            Standalone Android app (net10.0-android36.0, Avaloni
   Platform/                 Media3 playback/TTS engines, AndroidKeyStore storage, AudioRecord capture, permissions & settings
   Services/                 Foreground MediaSession service and process-scoped radio host
   UI/                       Dark/Light × 5 palettes, starfield/9-style spectrum/clock-lyrics stage, and 4-tab mobile UI
-AIRadio.Core.Tests/         Cross-platform core & native provider differential tests (680+ tests)
-AIRadio.Desktop.Tests/      Windows desktop & Avalonia headless test suite (1,620+ tests)
+AIRadio.Core.Tests/         Cross-platform core & native provider differential tests (1,190+ tests)
+AIRadio.Desktop.Tests/      Windows desktop & Avalonia headless test suite (1,640+ tests)
 tools/                      Release pipeline (publish.ps1), branding scripts, screenshot utilities
 ```
 
@@ -169,7 +180,7 @@ tools/                      Release pipeline (publish.ps1), branding scripts, sc
 
 - Third-party streaming APIs may change due to upstream rate limits or regional restrictions; mitigated via strict timeouts, health circuit breakers, lookahead preflighting, and cross-source fallback.
 - Playback `Referer` headers are best-effort due to an upstream LibVLC 3 HTTP client limitation (`User-Agent` and `Cookie` headers are delivered reliably).
-- Long-term taste profiles stay strictly local (`listener-profile.json`) by design—no cloud sync or telemetry.
+- Listening profiles are stored locally in `listener-profile.json` without cross-device sync. AI summaries, recommendations and DJ conversations may send relevant preferences or summaries to your configured model service.
 
 ---
 
