@@ -14,7 +14,7 @@ using Orientation = Avalonia.Layout.Orientation;
 namespace AIRadio.Android.UI;
 
 /// <summary>
-/// 复古电台双模舞台：时钟/点阵/星空/9种频谱 + 同步歌词视图切换。
+/// 复古电台双模舞台：时钟/点阵/星空/9种频谱 + 同步歌词视图切换，舞台上左右滑动切歌。
 /// 支持前后台自动启停渲染器与性能档位降级（60 / 30 / 20 FPS / 静态）。
 /// </summary>
 public sealed class RetroVisualStageView : UserControl
@@ -63,6 +63,9 @@ public sealed class RetroVisualStageView : UserControl
     private double _simTime;
 
     public event Action<string>? SpectrumStyleCycled;
+
+    /// <summary>在舞台上左右滑了一下：手指向左是 -1，向右是 1。</summary>
+    public event Action<int>? Swiped;
 
     public RetroVisualStageView()
     {
@@ -226,6 +229,8 @@ public sealed class RetroVisualStageView : UserControl
 
         AttachedToVisualTree += (_, _) => { _isAttached = true; SyncTimers(); };
         DetachedFromVisualTree += (_, _) => { _isAttached = false; SyncTimers(); };
+
+        GestureRecognizers.Add(new StageSwipeGestureRecognizer(direction => Swiped?.Invoke(direction)));
 
         Content = _stageCard;
         UpdateClockText();

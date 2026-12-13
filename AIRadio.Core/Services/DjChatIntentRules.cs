@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Text.RegularExpressions;
+using AIRadio.Desktop.Models;
 
 namespace AIRadio.Desktop.Services;
 
@@ -404,6 +406,63 @@ public static class DjChatIntentRules
             return new DjCommandPatch(UpgradeSinglePlayToSet(command.Query!, set));
 
         return null;
+    }
+
+    /// <summary>
+    /// 没有可用的大模型时按本地规则得出的指令：求推荐、编排一组、点歌依次认，都不是就返回 null。
+    /// 点的是某位歌手的歌时按「只要一首的歌手专场」给出，沿用专场只从这位歌手里取的规则。
+    /// 返回的指令带 <see cref="DjPlaybackCommand.RequiresConfidentMatch"/> 时，要先确认搜得到对得上的歌再执行。
+    /// </summary>
+    public static DjPlaybackCommand? BuildLocalPlaybackCommand(string? text, int defaultCount)
+    {
+        if (IsFreshRecommendationRequest(text))
+            return new DjPlaybackCommand(DjPlaybackAction.RecommendMore, null, Array.Empty<string>(), 0);
+
+        if (TryParseSetRequest(text, defaultCount) is { } set)
+            return new DjPlaybackCommand(DjPlaybackAction.PlaySet, set.Query, Array.Empty<string>(), set.Count, set.Title)
+            {
+                FallbackKind = set.IsArtistRequest ? DjSetFallbackKind.Artist : DjSetFallbackKind.Unspecified,
+            };
+
+        if (TryParseSongRequest(text) is not { } song)
+            return null;
+
+        return song.IsArtistRequest
+            ? new DjPlaybackCommand(DjPlaybackAction.PlaySet, song.Query, Array.Empty<string>(), 1)
+            {
+                FallbackKind = DjSetFallbackKind.Artist,
+            }
+            : new DjPlaybackCommand(DjPlaybackAction.Play, song.Query, Array.Empty<string>(), 0)
+            {
+                RequiresConfidentMatch = song.RequiresConfidentMatch,
+            };
+    }
+
+    /// <summary>首条不可信时整次搜索作废。首条可信时，后续取流也只能在同一批可信候选中重试。</summary>
+    public static IReadOnlyList<OnlineTrack> SelectConfidentCandidates(string query, IReadOnlyList<OnlineTrack> hits)
+    {
+        if (hits.Count == 0 || !IsConfidentMusicMatch(query, hits[0]))
+            return [];
+
+        return hits.Where(hit => IsConfidentMusicMatch(query, hit) &&
+                                 !CandidateRanker.IsUnwantedVersion(hit, query)).ToList();
+    }
+
+    /// <summary>搜索结果与点歌关键词是不是对得上：裸歌名这类弱命中要过了这一关才算真的点这首歌。</summary>
+    public static bool IsConfidentMusicMatch(string? query, OnlineTrack? track)
+    {
+        var normalizedQuery = NormalizeForMusicCompare(query);
+        if (string.IsNullOrWhiteSpace(normalizedQuery) || track is null)
+            return false;
+
+        var title = NormalizeForMusicCompare(track.Title);
+        var artist = NormalizeForMusicCompare(track.Artist);
+        if (normalizedQuery == title || normalizedQuery == artist)
+            return true;
+
+        return title.Length > 0 && normalizedQuery.Length >= 5 &&
+               (title.Contains(normalizedQuery, StringComparison.OrdinalIgnoreCase) ||
+                normalizedQuery.Contains(title, StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>去掉大小写、空白与标点，用来比较两个歌名或歌手名是否相同。</summary>

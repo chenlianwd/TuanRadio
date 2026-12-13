@@ -578,6 +578,54 @@ public class AudioServiceEngineContractTests
         Assert.Equal(new[] { first, second, third }, audio.PlaybackQueue);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void DisabledSource_ReResolvesQueuedTrackBeforeOpeningEvenWithFreshUrl(bool fresh)
+    {
+        var engine = new FakePlaybackEngine();
+        using var audio = new AudioService(engine, new FakeTtsOutput());
+        var enabled = true;
+        audio.IsMusicProviderEnabled = provider => provider != "first" || enabled;
+        var queued = MakeSessionTrack("first:1");
+        queued.ResolvedAtUtc = fresh ? DateTimeOffset.UtcNow : null;
+        var calls = 0;
+        audio.SetTrackUrlResolver((_, _) =>
+        {
+            calls++;
+            return Task.FromResult<TrackUrlResolution?>(new TrackUrlResolution("https://example.org/new", "second:2"));
+        });
+        audio.PlayTrack(MakeLocalTrack("Intro"));
+        audio.AddToQueue(queued);
+        enabled = false;
+        audio.Next();
+
+        Assert.Equal(1, calls);
+        Assert.Equal("second:2", queued.SourceId);
+        Assert.Equal("https://example.org/new", engine.OpenedRequests.Last().Source);
+        Assert.DoesNotContain(engine.OpenedRequests, request => request.Source == "https://example.org/temporary-stream");
+    }
+
+    [Fact]
+    public async Task DisabledSource_RejectsInFlightResolutionWithoutRetryLoop()
+    {
+        var engine = new FakePlaybackEngine();
+        using var audio = new AudioService(engine, new FakeTtsOutput());
+        var pending = new TaskCompletionSource<TrackUrlResolution?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var enabled = true;
+        audio.IsMusicProviderEnabled = _ => enabled;
+        var calls = 0;
+        audio.SetTrackUrlResolver((_, _) => { calls++; return pending.Task; });
+        var next = MakeLocalTrack("Next");
+        audio.StartPlaybackContext([MakeSessionTrack("first:1", ""), next]);
+        Assert.Equal(1, calls);
+        enabled = false;
+        pending.SetResult(new TrackUrlResolution("https://example.org/stale", "first:1"));
+        Assert.True(await WaitUntilAsync(() => !engine.OpenedRequests.IsEmpty));
+        Assert.Equal(next.FilePath, Assert.Single(engine.OpenedRequests).Source);
+        Assert.Equal(1, calls);
+    }
+
     [Fact]
     public void DocumentTrack_UsesCurrentAuthorizationBeforeOpening()
     {

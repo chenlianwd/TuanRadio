@@ -70,6 +70,7 @@ public sealed class ListeningProfileService : IListeningProfileService, IDisposa
     private List<ChatWindowEntry> _pendingChats = new();
     private ListenerImpressionData? _impression;
     private bool _enabled = true;
+    private bool _chatLearningEnabled = true;
     private bool _loaded;
     private bool _futureFormatSkipped;
 
@@ -129,6 +130,34 @@ public sealed class ListeningProfileService : IListeningProfileService, IDisposa
     {
         get { lock (_gate) return _enabled; }
         set { lock (_gate) _enabled = value; }
+    }
+
+    // Android 单独征得聊天归纳授权。关闭时仅清除聊天素材和印象，保留歌曲偏好。
+    public bool ChatLearningEnabled
+    {
+        get { lock (_gate) return _chatLearningEnabled; }
+        set
+        {
+            lock (_gate)
+            {
+                _chatLearningEnabled = value;
+                if (!value)
+                    ClearChatLearningLocked();
+            }
+        }
+    }
+
+    private void ClearChatLearningLocked()
+    {
+        if (_pendingChats.Count == 0 && _impression == null && !_impressionInProgress)
+            return;
+        _pendingChats.Clear();
+        _impression = null;
+        _impressionFailureCount = 0;
+        _lastImpressionFailureAt = null;
+        _epoch++;
+        _dirty = true;
+        ScheduleSave();
     }
 
     public ListenerProfileSnapshot GetSnapshot()
@@ -366,6 +395,8 @@ public sealed class ListeningProfileService : IListeningProfileService, IDisposa
                 _impression = data.Impression;
                 _impressionFailureCount = data.Impression?.ConsecutiveFailures ?? 0;
                 _dirty = false;
+                if (!_chatLearningEnabled)
+                    ClearChatLearningLocked();
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -535,7 +566,7 @@ public sealed class ListeningProfileService : IListeningProfileService, IDisposa
         lock (_gate)
         {
             // 学习开关关闭/未来版本拒读：聊天原文不落盘（比收听事件更敏感，停采契约严格适用）
-            if (!CanIngestLocked())
+            if (!_chatLearningEnabled || !CanIngestLocked())
                 return;
             _pendingChats.Add(new ChatWindowEntry { Text = text, Time = _clock() });
             if (_pendingChats.Count > ChatWindowMaxEntries)
@@ -567,9 +598,10 @@ public sealed class ListeningProfileService : IListeningProfileService, IDisposa
 
         ImpressionPromptInput input;
         int inputCount;
+        int epoch;
         lock (_gate)
         {
-            if (!_enabled || !_loaded || _impressionInProgress || _futureFormatSkipped)
+            if (!_chatLearningEnabled || !_enabled || !_loaded || _impressionInProgress || _futureFormatSkipped)
                 return;
             // 无素材的归纳是空转：force（手动重新归纳）也要求有待归纳消息，
             // 纯翻译旧印象价值低且易幻觉
@@ -594,6 +626,7 @@ public sealed class ListeningProfileService : IListeningProfileService, IDisposa
             }
 
             _impressionInProgress = true;
+            epoch = _epoch;
             // 归纳水位：LLM 调用（≤15s）期间新到的喂料必须保留待下轮，成功后清到这里
             inputCount = _pendingChats.Count;
             input = new ImpressionPromptInput(
@@ -616,12 +649,10 @@ public sealed class ListeningProfileService : IListeningProfileService, IDisposa
 
         try
         {
-            int epoch;
             lock (_gate)
             {
-                if (!_enabled || _disposed != 0)
+                if (!_chatLearningEnabled || _epoch != epoch || !_enabled || _disposed != 0)
                     return;
-                epoch = _epoch;
             }
 
             var prompt = BuildImpressionPrompt(input);
@@ -665,6 +696,8 @@ public sealed class ListeningProfileService : IListeningProfileService, IDisposa
         {
             lock (_gate)
             {
+                if (_epoch != epoch)
+                    return;
                 _impressionFailureCount++;
                 _lastImpressionFailureAt = _clock();
                 if (_impression != null)

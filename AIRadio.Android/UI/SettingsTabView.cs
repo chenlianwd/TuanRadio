@@ -14,7 +14,8 @@ using Orientation = Avalonia.Layout.Orientation;
 namespace AIRadio.Android.UI;
 
 /// <summary>
-/// 设置页签：免费开启 AI DJ 向导、12 家大模型多端点配置、网易云/酷狗原生扫码登录、深浅色与 5 套主题、视觉性能与诊断日志。
+/// 设置页签：免费开启 AI DJ 向导、12 家大模型多端点配置、网易云/酷狗原生扫码登录、
+/// 音源顺序与启停、深浅色与 5 套主题、视觉性能、诊断日志、收听画像与版本更新。
 /// </summary>
 public sealed partial class SettingsTabView : UserControl
 {
@@ -65,6 +66,21 @@ public sealed partial class SettingsTabView : UserControl
     private readonly Border _logCard;
     private readonly TextBlock _logText;
     private readonly Button _shareLogBtn;
+
+    private readonly Border _sourcesCard;
+    private readonly StackPanel _sourcesList;
+    private readonly TextBlock _sourcesStatusText;
+    private readonly WrapPanel _sourcePolicyWrap;
+    private readonly Border _profileCard;
+    private readonly StackPanel _profileSections;
+    private readonly TextBlock _profileStatusText;
+    private readonly Button _regenerateProfileBtn;
+    private readonly Button _chatLearningBtn;
+    private readonly Border _versionCard;
+    private readonly TextBlock _versionText;
+    private readonly TextBlock _updateStatusText;
+    private readonly Button _checkUpdateBtn;
+    private readonly Button _openUpdatePageBtn;
 
     private readonly UiLabels _labels = new();
 
@@ -213,7 +229,27 @@ public sealed partial class SettingsTabView : UserControl
             }
         });
 
-        // 4. 外观、视觉性能与播报
+        // 4. 音源顺序与启停。行与策略芯片在 RefreshMusicSources 里按当前设置重建
+        _sourcesList = new StackPanel { Spacing = 6 };
+        _sourcesStatusText = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
+        _sourcePolicyWrap = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 6, LineSpacing = 6 };
+        _sourcesCard = WrapCard(new StackPanel
+        {
+            Spacing = 8,
+            Children =
+            {
+                MakeSectionTitle(() => AppLanguage.T("音源顺序与启停", "Music sources")),
+                MakeNote(() => AppLanguage.T(
+                    "排在前面的音源优先。停用后不再搜索该音源，已在播放的歌可以听完。至少保留一个音源。",
+                    "Earlier sources take priority. Disabling a source stops new searches and playback from it. The current song can finish. Keep at least one source on.")),
+                _sourcesList,
+                _sourcesStatusText,
+                MakeNote(() => AppLanguage.T("一个音源放不出歌时，先换哪类音源", "When a source can't play a track, which kind to try first")),
+                _sourcePolicyWrap
+            }
+        });
+
+        // 5. 外观、视觉性能与播报
         var themeHeader = MakeSectionTitle(() => AppLanguage.T("主题外观与视觉性能", "Theme, appearance and visual performance"));
         _darkLightBtn = MakeButton(() => AppLanguage.T("切换浅色/深色模式", "Switch light/dark mode"), ToggleDarkLight);
         _languageCaption = new TextBlock { FontSize = 12 };
@@ -230,7 +266,7 @@ public sealed partial class SettingsTabView : UserControl
             Children = { themeHeader, _languageCaption, _languageWrap, _accentWrap, perfRow }
         });
 
-        // 5. 运行日志
+        // 6. 运行日志
         var logHeader = MakeSectionTitle(() => AppLanguage.T("运行诊断日志", "Diagnostics log"));
         logHeader.VerticalAlignment = VerticalAlignment.Center;
         // 这里只显示最近十几行；完整的日志已落盘，可以分享出去
@@ -251,13 +287,50 @@ public sealed partial class SettingsTabView : UserControl
         };
         _logCard = WrapCard(new StackPanel { Spacing = 6, Children = { logHeaderRow, _logText } });
 
+        // 7. 收听画像。各段在 RefreshProfile 里按画像现状重建
+        _regenerateProfileBtn = MakeButton(() => AppLanguage.Get("S_ProfileRegenerateDigest"), () => _ = RegenerateProfileDigestAsync());
+        var profileHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Children = { MakeSectionTitle(() => AppLanguage.Get("S_ProfileCardTitle")), _regenerateProfileBtn } };
+        Grid.SetColumn(_regenerateProfileBtn, 1);
+        _profileSections = new StackPanel { Spacing = 6 };
+        _profileStatusText = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
+        _chatLearningBtn = MakeButton(() => string.Empty, () =>
+        {
+            if (_host is { } host)
+                _ = host.SetChatLearningAsync(!host.ListeningProfile.ChatLearningEnabled);
+        });
+        _profileCard = WrapCard(new StackPanel
+        {
+            Spacing = 8,
+            Children =
+            {
+                profileHeader, _profileSections, _profileStatusText, _chatLearningBtn,
+                MakeNote(() => AppLanguage.T(
+                    "开启后，本机会暂存最多 20 条聊天片段（每条最多 200 字），交给你配置的 AI 服务归纳性格印象。归纳成功后清除已用片段。关闭会清除画像中的片段和印象，保留听歌偏好。",
+                    "When enabled, up to 20 chat excerpts (200 characters each) are stored on this device and sent to your configured AI service to summarize your personality. Used excerpts are cleared after summarizing. Turning this off clears the excerpts and impression while keeping your music preferences."))
+            }
+        });
+
+        // 8. 版本与更新
+        _versionText = new TextBlock { FontSize = 12, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
+        _updateStatusText = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
+        _checkUpdateBtn = MakeButton(() => AppLanguage.T("检查更新", "Check for updates"), () => _ = CheckForUpdateNowAsync());
+        _openUpdatePageBtn = MakeButton(() => AppLanguage.T("去下载", "Get it"), () => _host?.OpenUpdatePage());
+        var versionRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), ColumnSpacing = 8, Children = { _versionText, _checkUpdateBtn, _openUpdatePageBtn } };
+        Grid.SetColumn(_checkUpdateBtn, 1);
+        Grid.SetColumn(_openUpdatePageBtn, 2);
+        _versionCard = WrapCard(new StackPanel
+        {
+            Spacing = 8,
+            Children = { MakeSectionTitle(() => AppLanguage.T("版本与更新", "Version and updates")), versionRow, _updateStatusText }
+        });
+
         Content = new ScrollViewer
         {
             Content = new StackPanel
             {
                 Margin = new Thickness(14, 10, 14, 20),
                 Spacing = 12,
-                Children = { _freeCard, _llmCard, _sttCard, _accountsCard, _themeCard, _logCard }
+                Children = { _freeCard, _llmCard, _sttCard, _accountsCard, _sourcesCard, _themeCard, _logCard, _profileCard, _versionCard }
             }
         };
         ApplyLanguage();
@@ -284,7 +357,7 @@ public sealed partial class SettingsTabView : UserControl
     public void ApplyTheme(AndroidThemePalette palette)
     {
         _palette = palette;
-        foreach (var card in new[] { _freeCard, _llmCard, _sttCard, _accountsCard, _themeCard, _logCard })
+        foreach (var card in new[] { _freeCard, _llmCard, _sttCard, _accountsCard, _themeCard, _logCard, _sourcesCard, _profileCard, _versionCard })
         {
             card.Background = palette.BrushSurface;
             card.BorderBrush = palette.BrushBorder;
@@ -305,10 +378,20 @@ public sealed partial class SettingsTabView : UserControl
         StyleSecondary(_tierBtn, palette);
         StyleSecondary(_ttsToggleBtn, palette);
         StyleSecondary(_shareLogBtn, palette);
+        StyleSecondary(_regenerateProfileBtn, palette);
+        StyleSecondary(_chatLearningBtn, palette);
+        StyleSecondary(_checkUpdateBtn, palette);
+        StyleSecondary(_openUpdatePageBtn, palette);
 
         _freeStatusText.Foreground = palette.BrushAccent;
         _llmStatusText.Foreground = palette.BrushAccent;
         _sttStatusText.Foreground = palette.BrushAccent;
+        _sourcesStatusText.Foreground = palette.BrushAccent;
+        _profileStatusText.Foreground = palette.BrushAccent;
+        _updateStatusText.Foreground = palette.BrushAccent;
+        _versionText.Foreground = palette.BrushTextPrimary;
+        // 音源行与画像各段是按建出来时的颜色画的，换主题后重建
+        _sourcesSignature = _profileSignature = null;
         _neteaseStatusText.Foreground = palette.BrushTextPrimary;
         _neteaseQrHintText.Foreground = palette.BrushTextSecondary;
         _kugouStatusText.Foreground = palette.BrushTextPrimary;
@@ -331,6 +414,8 @@ public sealed partial class SettingsTabView : UserControl
         _apiKeyBox.Watermark = AppLanguage.T("API Key（加密存入 Android Keystore）", "API key (stored encrypted in Android Keystore)");
         _sttUrlBox.Watermark = AppLanguage.T("OpenAI 兼容 HTTPS 转写地址", "OpenAI-compatible HTTPS transcription endpoint");
         _sttModelBox.Watermark = AppLanguage.T("转写模型", "Transcription model");
+        // 音源行、画像各段与版本行里的字是建的时候取的词，换语言后重建
+        _sourcesSignature = _profileSignature = null;
         Refresh();
         _ = RefreshAccountStatusAsync();
     }
@@ -370,6 +455,14 @@ public sealed partial class SettingsTabView : UserControl
 
         var logs = host.GetEventLogSnapshot();
         _logText.Text = string.Join(Environment.NewLine, logs.Reverse().Take(12));
+        _versionText.Text = AppLanguage.T($"当前版本 {host.AppVersion}", $"Version {host.AppVersion}");
+        _updateStatusText.Text = host.UpdateStatusText;
+        _openUpdatePageBtn.IsVisible = host.PendingUpdate is not null;
+        RefreshMusicSources(host);
+        _chatLearningBtn.Content = host.ListeningProfile.ChatLearningEnabled
+            ? AppLanguage.T("从聊天归纳性格：开", "Learn from chats: on")
+            : AppLanguage.T("从聊天归纳性格：关", "Learn from chats: off");
+        RefreshProfile(host);
         RebuildPresetAndAccentChips();
     }
 

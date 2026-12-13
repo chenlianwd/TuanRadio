@@ -198,6 +198,7 @@ public sealed class ChatTabView : UserControl
         RebuildPersonaChips(host);
         RebuildMessages(host);
         _sendButton.IsEnabled = !host.IsChatBusy;
+        _promptsWrap.IsEnabled = !host.IsChatBusy;
         _sendButton.Content = host.IsChatBusy ? "..." : AppLanguage.T("发送", "Send");
     }
 
@@ -287,6 +288,8 @@ public sealed class ChatTabView : UserControl
 
     private async Task SendCurrentInputAsync()
     {
+        if (_host is not { IsChatBusy: false })
+            return;
         var text = _inputBox.Text;
         if (string.IsNullOrWhiteSpace(text))
             return;

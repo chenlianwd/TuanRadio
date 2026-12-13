@@ -61,8 +61,30 @@ internal static class DjSetArtistMatcher
         if (details?.Title is { } declaredTitle)
         {
             // 专场歌手有这首歌（带修饰的版本也算）就先取，没有再看别人的
-            var bySetArtist = MatchDeclaredTitle(declaredTitle, FilterByArtistNames(candidates, [setArtistHint]));
-            return bySetArtist.Count > 0 ? bySetArtist : MatchDeclaredTitle(declaredTitle, candidates);
+            var bySetArtist = FilterByArtistNames(candidates, [setArtistHint]);
+            var setArtistMatches = MatchDeclaredTitle(declaredTitle, bySetArtist);
+            if (setArtistMatches.Count > 0)
+                return setArtistMatches;
+
+            // 标题里写成「歌手 - 歌名」整串的也是这首歌，专场歌手的仍排在别人的前面
+            var combined = MatchCombinedTitles(declaredTitle, candidates);
+            var artistHint = DjChatIntentRules.NormalizeForMusicCompare(setArtistHint);
+            if (artistHint.Length >= 2)
+            {
+                var setArtistCombined = combined.Where(track =>
+                {
+                    // 只在歌手栏缺失时从合并标题取歌手，避免把标注了原唱的翻唱当成原唱。
+                    var artist = string.IsNullOrWhiteSpace(track.Artist)
+                        ? track.Title[..track.Title.IndexOfAny(DashChars)]
+                        : track.Artist;
+                    return MatchesArtist(DjChatIntentRules.NormalizeForMusicCompare(artist), artistHint);
+                }).ToList();
+                if (setArtistCombined.Count > 0)
+                    return setArtistCombined;
+            }
+
+            var exact = MatchDeclaredTitle(declaredTitle, candidates);
+            return exact.Count > 0 ? exact : combined;
         }
 
         IReadOnlyList<string> itemArtistHints = search.Artist is { } artist ? [artist] : ExtractItemArtistHints(rawQuery);
@@ -91,6 +113,15 @@ internal static class DjSetArtistMatcher
                 return explicitMatches;
 
             return PreferArtistMatches(exactTitles, setArtistHint);
+        }
+
+        // 没有整名命中时也先取各归各位的结果：否则拆出的两段都被当作歌手线索，
+        // 同名的别的歌手或这位歌手的另一首只要排在前面就会被选中
+        if (!search.IsArtistRequest)
+        {
+            var consistent = itemMatches.Where(track => SplitsIntoArtistAndTitle(track, wholeTitle)).ToList();
+            if (consistent.Count > 0)
+                return consistent;
         }
 
         // 逐首歌手命中时优先使用这些结果，专场名仍能在逐首匹配落空时命中别名。
@@ -202,6 +233,24 @@ internal static class DjSetArtistMatcher
 
     private static string NormalizeTitleWithoutDecorations(string? title)
         => MusicIdentity.NormalizeMusicText(MusicIdentity.StripTitleDecorations(title ?? string.Empty));
+
+    private static readonly char[] DashChars = ['-', '—', '–'];
+
+    // 有的音源把「歌手 - 歌名」整串放进标题：横杠前是歌手，横杠后是歌名（带修饰的版本也算）
+    private static List<OnlineTrack> MatchCombinedTitles(string? title, IReadOnlyList<OnlineTrack> candidates)
+    {
+        var wanted = title is null ? string.Empty : NormalizeTitleWithoutDecorations(title);
+        if (wanted.Length == 0)
+            return [];
+
+        return candidates.Where(track =>
+        {
+            var raw = track.Title ?? string.Empty;
+            var separator = raw.IndexOfAny(DashChars);
+            return separator > 0 && !string.IsNullOrWhiteSpace(raw[..separator]) &&
+                   NormalizeTitleWithoutDecorations(raw[(separator + 1)..]) == wanted;
+        }).ToList();
+    }
 
     private static List<OnlineTrack> FilterByArtistNames(
         IReadOnlyList<OnlineTrack> candidates, IEnumerable<string?> names, bool allowShortNames = false)

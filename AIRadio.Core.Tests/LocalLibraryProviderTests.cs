@@ -47,6 +47,31 @@ public sealed class LocalLibraryProviderTests
         finally { Directory.Delete(root, recursive: true); }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DocumentTrack_NeverFallsBackToNetworkEvenWhenDisabled(bool enabled)
+    {
+        var access = new DocumentAccess(new LocalLibraryDocument("content://documents.example/1", "Private", "", "", 1));
+        var local = new LocalLibraryProvider(Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.json"), access);
+        var fast = new Moq.Mock<IMusicProvider>();
+        var slow = new Moq.Mock<IMusicProvider>();
+        fast.SetupGet(p => p.Descriptor).Returns(new MusicProviderDescriptor("fast", "Fast"));
+        slow.SetupGet(p => p.Descriptor).Returns(new MusicProviderDescriptor("slow", "Slow", IsSlowSource: true));
+        var broker = new MusicSourceBroker(local, fast.Object, slow.Object);
+        broker.ConfigureProviders([], enabled ? [] : ["LOCAL"]);
+        Assert.Equal(enabled, broker.IsProviderEnabled("local"));
+        var track = new OnlineTrack { Id = "local:missing", Title = "Private", Artist = "Artist" };
+
+        Assert.Null(await broker.ResolveTrackAsync(track, false, CancellationToken.None));
+        Assert.Null(await broker.ResolveTrackAsync(track, true, CancellationToken.None));
+        Assert.Null(await broker.ResolveAlternativeTrackAsync(track, CancellationToken.None));
+        Assert.Null(await broker.ResolveSlowAlternativeTrackAsync(track, CancellationToken.None));
+        foreach (var provider in new[] { fast, slow })
+            provider.Verify(p => p.SearchAsync(Moq.It.IsAny<string>(), Moq.It.IsAny<int>(), Moq.It.IsAny<CancellationToken>()),
+                Moq.Times.Never);
+    }
+
     private sealed class DocumentAccess(LocalLibraryDocument document) : ILocalLibraryDocumentAccess
     {
         public bool Available { get; set; } = true;

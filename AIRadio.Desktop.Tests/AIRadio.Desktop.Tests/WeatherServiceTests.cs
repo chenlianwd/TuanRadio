@@ -162,6 +162,92 @@ public class WeatherServiceTests
         Assert.Equal(104.06, place.Longitude);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LocateByIpAsync_FallsBackToHttpsProviderWhenIpApiDoesNotDeliver(bool ipApiReportsFailure)
+    {
+        // Android 关闭了明文流量，ip-api 在那边要么连不上、要么定位不到：退到支持 HTTPS 的另一家
+        var routes = new Dictionary<string, Func<string>>
+        {
+            ["ipwho.is/"] =
+                () => "{\"success\":true,\"latitude\":30.67,\"longitude\":104.07,\"city\":\"成都\",\"region\":\"四川\",\"country\":\"中国\"}",
+        };
+        if (ipApiReportsFailure)
+            routes["ip-api.com/json"] = () => "{\"status\":\"fail\",\"message\":\"private range\"}";
+        var handler = new RoutingHandler(routes);
+        using var client = new HttpClient(handler);
+        var service = new WeatherService(client);
+
+        var place = await service.LocateByIpAsync(CancellationToken.None);
+
+        Assert.NotNull(place);
+        Assert.Equal("成都", place!.Name);
+        Assert.Equal("四川", place.Admin);
+        Assert.Equal(30.67, place.Latitude);
+        Assert.Equal(2, handler.Requests.Count);
+    }
+
+    [Fact]
+    public async Task LocateByIpAsync_IpApiStillComesFirst()
+    {
+        var handler = new RoutingHandler(new Dictionary<string, Func<string>>
+        {
+            ["ip-api.com/json"] =
+                () => "{\"status\":\"success\",\"lat\":30.66,\"lon\":104.06,\"city\":\"成都\",\"regionName\":\"四川\",\"country\":\"China\"}",
+            ["ipwho.is/"] =
+                () => "{\"success\":true,\"latitude\":1,\"longitude\":1,\"city\":\"别处\"}",
+        });
+        using var client = new HttpClient(handler);
+        var service = new WeatherService(client);
+
+        var place = await service.LocateByIpAsync(CancellationToken.None);
+
+        Assert.Equal("成都", place!.Name);
+        Assert.Single(handler.Requests);
+    }
+
+    [Fact]
+    public async Task LocateByIpAsync_FallbackFollowsInterfaceLanguage()
+    {
+        var handler = new RoutingHandler(new Dictionary<string, Func<string>>
+        {
+            ["ipwho.is/"] = () => "{\"success\":true,\"latitude\":30.67,\"longitude\":104.07,\"city\":\"Chengdu\"}",
+        });
+        using var client = new HttpClient(handler);
+        var service = new WeatherService(client);
+
+        AppLanguage.Apply("en");
+        try
+        {
+            Assert.NotNull(await service.LocateByIpAsync(CancellationToken.None));
+            AppLanguage.Apply("zh");
+            Assert.NotNull(await service.LocateByIpAsync(CancellationToken.None));
+        }
+        finally
+        {
+            AppLanguage.Apply("zh");
+        }
+
+        // 每轮两个请求：先试 ip-api（未配路由、必然失败），再走另一家；只看后者的语言参数
+        Assert.Equal(4, handler.Requests.Count);
+        Assert.DoesNotContain("lang=", handler.Requests[1]);
+        Assert.Contains("lang=zh-CN", handler.Requests[3]);
+    }
+
+    [Fact]
+    public async Task LocateByIpAsync_FallbackRejectsUnsuccessfulAnswer()
+    {
+        var handler = new RoutingHandler(new Dictionary<string, Func<string>>
+        {
+            ["ipwho.is/"] = () => "{\"success\":false,\"message\":\"ratelimited\"}",
+        });
+        using var client = new HttpClient(handler);
+        var service = new WeatherService(client);
+
+        Assert.Null(await service.LocateByIpAsync(CancellationToken.None));
+    }
+
     [Fact]
     public async Task GetWeatherAsync_EmptyCityLocatesByIp()
     {

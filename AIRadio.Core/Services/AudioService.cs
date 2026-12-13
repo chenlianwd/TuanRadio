@@ -2087,6 +2087,16 @@ public partial class AudioService : IAudioService, IDisposable
             // Online tracks may have stale URLs — always refresh before playing to avoid 403.
             // Fire-and-forget refresh only applies when we're in a retry path; normal
             // playback must await the fresh URL so we don't play with an expired link.
+            // 队列和预排节目单都可能保留旧直链。禁用音源后先重新解析，不能边播旧地址边刷新。
+            var disabledSource = IsMusicProviderEnabled is { } enabled &&
+                !track.IsLiveStream && !track.IsPodcastEpisode &&
+                ProviderTrackRef.FromSourceId(track.SourceId) is { } source && !enabled(source.ProviderId);
+            if (disabledSource && (skipUrlRefresh || _trackUrlResolver == null))
+            {
+                // 刷新在途时音源也可能被关掉；不反复重试同一地址。
+                ScheduleNextTrack(requestId, "music source disabled");
+                return;
+            }
             if (!skipUrlRefresh &&
                 !string.IsNullOrEmpty(track.SourceId) &&
                 (_urlResolver != null || _trackUrlResolver != null))
@@ -2094,7 +2104,7 @@ public partial class AudioService : IAudioService, IDisposable
                 var isOnlineUrl = filePath.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
                                   filePath.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
                 // 文档曲目 ID 保持稳定，目录重新授权后同一曲目可能使用另一条内容 URI。
-                if (isRetry || string.IsNullOrWhiteSpace(filePath) || filePath.StartsWith("content://", StringComparison.Ordinal))
+                if (disabledSource || isRetry || string.IsNullOrWhiteSpace(filePath) || filePath.StartsWith("content://", StringComparison.Ordinal))
                 {
                     // 恢复歌单的在线曲目（FilePath 懒解析）非重试点播时旧曲可能仍在出声：
                     // 先停播放器再进刷新流程，避免最长 8s 的"声音与 Stopped 状态/新曲信息不一致"
@@ -2981,6 +2991,8 @@ public partial class AudioService : IAudioService, IDisposable
         });
         return true;
     }
+
+    internal Func<string, bool>? IsMusicProviderEnabled { get; set; }
 
     public void SetTrackUrlResolver(Func<Track, CancellationToken, Task<TrackUrlResolution?>> resolver)
     {

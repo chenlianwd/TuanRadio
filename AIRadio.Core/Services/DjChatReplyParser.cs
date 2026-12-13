@@ -24,6 +24,9 @@ public sealed record DjPlaybackCommand(
 
     /// <summary>以逐首检索词为键，保留条目中独立声明的歌手和歌名。</summary>
     public IReadOnlyDictionary<string, DjSetItemDetails>? ItemDetails { get; init; }
+
+    /// <summary>按本地规则认出的裸歌名是弱命中：执行前要先确认搜得到对得上的歌，闲聊里顺带提到的名字不该触发切歌。</summary>
+    public bool RequiresConfidentMatch { get; init; }
 }
 
 public sealed record DjSetItemDetails(string? Artist, string? Title);

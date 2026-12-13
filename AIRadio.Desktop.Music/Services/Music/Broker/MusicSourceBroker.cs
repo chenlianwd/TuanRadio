@@ -95,6 +95,16 @@ public class MusicSourceBroker : IMusicSourceBroker
     public IReadOnlyList<MusicProviderDescriptor> GetProviderDescriptors()
         => _providers.Select(provider => provider.Descriptor).ToArray();
 
+    public bool IsProviderEnabled(string id)
+        => Volatile.Read(ref _activeProviders).Any(provider =>
+            provider.Descriptor.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
+
+    // 文档曲目的标题可能来自私人文件名。即使用户禁用了本地源，也要按注册信息识别，
+    // 不能因活动列表里找不到它，就把文件名和歌手发给其他音源。
+    private bool IsDocumentTrack(string trackId)
+        => trackId.StartsWith("local:", StringComparison.OrdinalIgnoreCase) &&
+           _providers.Any(provider => provider is LocalLibraryProvider { HasDocumentAccess: true });
+
     public void ConfigureProviders(IReadOnlyList<string> orderedIds, IReadOnlyCollection<string> disabledIds)
     {
         var order = orderedIds.Select((id, index) => (id, index))
@@ -648,7 +658,9 @@ public class MusicSourceBroker : IMusicSourceBroker
     {
         var inputKey = ProviderTrackRef.FromSourceId(track.Id);
         var preferred = FindProvider(track.Id);
-        var localDocumentLibrary = preferred is LocalLibraryProvider { HasDocumentAccess: true };
+        var localDocumentLibrary = IsDocumentTrack(track.Id);
+        if (localDocumentLibrary && preferred is null)
+            return null;
         if (inputKey != null)
         {
             if (!forceRefresh && !localDocumentLibrary &&
@@ -752,6 +764,8 @@ public class MusicSourceBroker : IMusicSourceBroker
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (IsDocumentTrack(track.Id))
+            return null;
 
         var excludedProvider = FindProvider(track.Id);
         var slowProviders = Volatile.Read(ref _activeProviders)
@@ -801,7 +815,7 @@ public class MusicSourceBroker : IMusicSourceBroker
                 urlBudget,
                 cancellationToken).ConfigureAwait(false);
             var url = ToPlayableUrl(provider, media);
-            if (media == null || string.IsNullOrWhiteSpace(url))
+            if (media == null || string.IsNullOrWhiteSpace(url) || !Volatile.Read(ref _activeProviders).Contains(provider))
                 continue;
 
             var previousSource = excludedProvider?.Descriptor.DisplayName ?? "unknown";
@@ -834,6 +848,8 @@ public class MusicSourceBroker : IMusicSourceBroker
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (IsDocumentTrack(track.Id))
+            return null;
 
         var query = string.IsNullOrWhiteSpace(track.Artist)
             ? track.Title
@@ -950,7 +966,7 @@ public class MusicSourceBroker : IMusicSourceBroker
             urlBudget,
             cancellationToken);
         var url = ToPlayableUrl(provider, media);
-        if (media == null || string.IsNullOrWhiteSpace(url))
+        if (media == null || string.IsNullOrWhiteSpace(url) || !Volatile.Read(ref _activeProviders).Contains(provider))
             return null;
 
         var previousSource = excludedProvider?.Descriptor.DisplayName ?? "unknown";

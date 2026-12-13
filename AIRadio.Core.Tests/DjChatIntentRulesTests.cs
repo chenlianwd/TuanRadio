@@ -404,6 +404,83 @@ public sealed class DjChatIntentRulesTests
     public void LooksLikeClarificationOrNamedSong_DetectsQuestionsAndBookTitles(string? reply, bool expected)
         => Assert.Equal(expected, DjChatIntentRules.LooksLikeClarificationOrNamedSong(reply));
 
+    // ---------- 没有可用的大模型时按本地规则得出的指令 ----------
+
+    [Theory]
+    [InlineData("推荐一首歌")]
+    [InlineData("来一首")]
+    public void BuildLocalPlaybackCommand_FreshRecommendation(string text)
+        => AssertCommand(DjPlaybackAction.RecommendMore, null, Array.Empty<string>(), 0,
+            DjChatIntentRules.BuildLocalPlaybackCommand(text, 5));
+
+    [Theory]
+    [InlineData("来三首毛不易的歌", "毛不易", 3, DjSetFallbackKind.Artist)]
+    [InlineData("放一组深夜爵士", "深夜爵士", 8, DjSetFallbackKind.Unspecified)]
+    [InlineData("帮我编排一组坂井泉水的歌", "坂井泉水", 8, DjSetFallbackKind.Artist)]
+    public void BuildLocalPlaybackCommand_SetRequest(string text, string query, int count, DjSetFallbackKind fallback)
+    {
+        var command = DjChatIntentRules.BuildLocalPlaybackCommand(text, 8);
+
+        AssertCommand(DjPlaybackAction.PlaySet, query, Array.Empty<string>(), count, command);
+        Assert.Equal(fallback, command!.FallbackKind);
+        Assert.False(command.RequiresConfidentMatch);
+    }
+
+    [Theory]
+    [InlineData("想听李荣浩的麻雀", "李荣浩 麻雀", false)]
+    [InlineData("李荣浩 - 麻雀", "李荣浩 - 麻雀", true)]
+    [InlineData("《晚安》", "晚安", true)]
+    [InlineData("不要编排坂井泉水的歌", "不要编排坂井泉水的歌", true)]   // 整句被当成裸歌名的弱命中：靠可信匹配把关
+    public void BuildLocalPlaybackCommand_SongRequestMarksWeakHits(string text, string query, bool needsConfidentMatch)
+    {
+        var command = DjChatIntentRules.BuildLocalPlaybackCommand(text, 5);
+
+        AssertCommand(DjPlaybackAction.Play, query, Array.Empty<string>(), 0, command);
+        Assert.Equal(needsConfidentMatch, command!.RequiresConfidentMatch);
+    }
+
+    [Fact]
+    public void BuildLocalPlaybackCommand_ArtistSongsPlayAsOneSongArtistSet()
+    {
+        var command = DjChatIntentRules.BuildLocalPlaybackCommand("播放李荣浩的歌", 5);
+
+        AssertCommand(DjPlaybackAction.PlaySet, "李荣浩", Array.Empty<string>(), 1, command);
+        Assert.Equal(DjSetFallbackKind.Artist, command!.FallbackKind);
+    }
+
+    [Theory]
+    [InlineData("不想听 周杰伦的歌")]
+    [InlineData("在吗")]
+    [InlineData("今天天气怎么样")]
+    [InlineData("播放歌")]
+    [InlineData(null)]
+    [InlineData("")]
+    public void BuildLocalPlaybackCommand_NegatedGenericOrChitchatIsNull(string? text)
+        => Assert.Null(DjChatIntentRules.BuildLocalPlaybackCommand(text, 5));
+
+    [Fact]
+    public void ConfidentCandidates_DoNotReplaceFilteredOrUnplayableHitsWithUnrelatedSongs()
+    {
+        var cover = new OnlineTrack { Title = "晴天", Artist = "某某翻唱" };
+        var unrelated = new OnlineTrack { Title = "稻香", Artist = "周杰伦" };
+        var wanted = new OnlineTrack { Title = "晴天", Artist = "周杰伦" };
+        Assert.Empty(DjChatIntentRules.SelectConfidentCandidates("晴天", [cover, unrelated]));
+        Assert.Empty(DjChatIntentRules.SelectConfidentCandidates("晴天", [unrelated, wanted]));
+        Assert.Same(wanted, Assert.Single(DjChatIntentRules.SelectConfidentCandidates("晴天", [cover, wanted, unrelated])));
+        Assert.Same(wanted, Assert.Single(DjChatIntentRules.SelectConfidentCandidates("晴天", [wanted, unrelated])));
+    }
+
+    [Theory]
+    [InlineData("晴天", "晴天", "周杰伦", true)]
+    [InlineData("今天星期几", "...", "无名", false)]
+    [InlineData("周杰伦", "稻香", "周杰伦", true)]
+    [InlineData("shape of you", "Shape Of You (Live)", "Ed Sheeran", true)]
+    [InlineData("江南", "江南style", "PSY", false)]        // 短词只认全等，包含不算
+    [InlineData("晴天", "稻香", "周杰伦", false)]
+    [InlineData("", "晴天", "周杰伦", false)]
+    public void IsConfidentMusicMatch_ExactOrLongContainmentOnly(string query, string title, string artist, bool expected)
+        => Assert.Equal(expected, DjChatIntentRules.IsConfidentMusicMatch(query, new OnlineTrack { Title = title, Artist = artist }));
+
     // 指令里的逐首关键词是列表，记录的相等比较比的是引用，逐项比
     private static void AssertCommand(
         DjPlaybackAction action,

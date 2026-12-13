@@ -920,7 +920,7 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
             }
 
             var defaultSetSize = EffectiveDefaultCuratedSetSize;
-            var parsed = ParseDjResponse(response, defaultSetSize);
+            var parsed = ParseDjResponse(response, defaultSetSize, text);
             var command = parsed.Command;
             var hasSettingChanges = parsed.ResolvedSettingChanges.Count > 0;
 
@@ -1142,7 +1142,7 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
     public static DjResponse ParseDjResponse(string response)
         => ParseDjResponse(response, DefaultCuratedSetSize);
 
-    public static DjResponse ParseDjResponse(string response, int defaultCuratedSetSize)
+    public static DjResponse ParseDjResponse(string response, int defaultCuratedSetSize, string? userText = null)
     {
         // 控制块的取法在核心库（桌面与 Android 共用）：控制块一律不进气泡，调整设置的块取出变更，
         // 播放的块取首个解析成功的指令，多条纯点歌合并成一组
@@ -1155,7 +1155,7 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
 
         return new DjResponse(
             reply.DisplayText,
-            EncodePlaybackCommand(reply.Command),
+            EncodePlaybackCommand(reply.Command, userText),
             emotion,
             reply.HasSettingChanges ? reply.SettingChanges : null)
         {
@@ -1164,7 +1164,7 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
     }
 
     // 核心库给的是结构化指令，这边的指令队列按编码后的字符串传递
-    private static string? EncodePlaybackCommand(DjPlaybackCommand? command)
+    private static string? EncodePlaybackCommand(DjPlaybackCommand? command, string? userText = null)
     {
         if (command is null)
             return null;
@@ -1177,6 +1177,7 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
                 {
                     FallbackKind = command.FallbackKind,
                     ItemDetails = command.ItemDetails,
+                    ListenerText = userText,
                 }),
             DjPlaybackAction.ChangeMood => $"change_mood:{command.Query}",
             DjPlaybackAction.Next => "next",
@@ -1549,20 +1550,7 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
         => DjChatIntentRules.NormalizeSongQuery(text);
 
     private static bool IsConfidentMusicMatch(string query, OnlineTrack track)
-    {
-        var normalizedQuery = NormalizeForMusicCompare(query);
-        if (string.IsNullOrWhiteSpace(normalizedQuery))
-            return false;
-
-        var title = NormalizeForMusicCompare(track.Title);
-        var artist = NormalizeForMusicCompare(track.Artist);
-        if (normalizedQuery == title || normalizedQuery == artist)
-            return true;
-
-        return normalizedQuery.Length >= 5 &&
-               (title.Contains(normalizedQuery, StringComparison.OrdinalIgnoreCase) ||
-                normalizedQuery.Contains(title, StringComparison.OrdinalIgnoreCase));
-    }
+        => DjChatIntentRules.IsConfidentMusicMatch(query, track);
 
     private static string NormalizeForMusicCompare(string? value)
         => DjChatIntentRules.NormalizeForMusicCompare(value);
@@ -1759,7 +1747,7 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
             var candidateCap = Math.Min(targetCount + 3, MaxCuratedSetSize + 3);
             var candidates = new List<OnlineTrack>();
             var firstTrackBackups = new List<OnlineTrack>();
-            var fallback = DjSetArtistMatcher.ResolveFallback(setCommand.Query, setCommand.FallbackKind);
+            var fallback = DjSetArtistMatcher.ResolveFallback(setCommand.Query, setCommand.FallbackKind, setCommand.ListenerText);
 
             // 1. 先按 LLM 给出的具体曲目清单逐条搜索（高命中率、能精准选出歌手代表作）
             foreach (var rawItemQuery in setCommand.Queries)
@@ -2156,4 +2144,8 @@ internal sealed record CuratedSetCommand(
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyDictionary<string, DjSetItemDetails>? ItemDetails { get; init; }
+
+    // 听众这句原话：模型只给了通用检索词时，靠它认出这是不是某位歌手的专场
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ListenerText { get; init; }
 }

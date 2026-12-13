@@ -13,7 +13,7 @@ using Orientation = Avalonia.Layout.Orientation;
 namespace AIRadio.Android.UI;
 
 /// <summary>
-/// 发现页签：整合全音源搜歌（网易云/酷狗/开放曲库）、播放队列、HTTPS 网络电台与播客订阅单集。
+/// 发现页签：整合全音源搜歌（网易云/酷狗/开放曲库）、播放队列、HTTPS 网络电台与播客订阅单集（含 AI 速读）。
 /// </summary>
 public sealed class DiscoverTabView : UserControl
 {
@@ -29,6 +29,7 @@ public sealed class DiscoverTabView : UserControl
     private readonly Button _pickLibraryButton;
     private readonly Button _rescanLibraryButton;
     private readonly Button _clearLibraryButton;
+    private readonly Button _localSearchButton;
     private readonly Button _favoritesButton;
     private readonly Button _lastLocalTrackButton;
 
@@ -49,6 +50,8 @@ public sealed class DiscoverTabView : UserControl
     private readonly StackPanel _podcastFeedsPanel;
     private readonly StackPanel _podcastEpisodesPanel;
 
+    // 大模型写完之前，同一期的速读重复点按不重复生成
+    private readonly HashSet<string> _digestingEpisodes = new(StringComparer.OrdinalIgnoreCase);
     private AndroidRadioHost? _host;
     private AndroidThemePalette _palette = AndroidThemePalette.Resolve(true, "amber");
     private readonly UiLabels _labels = new();
@@ -58,6 +61,7 @@ public sealed class DiscoverTabView : UserControl
     private bool _showingFavorites;
     private bool _radioShowingSearch;
     private int _searchVersion;
+    private int _musicSourcesVersion;
     private const int LocalPageSize = 20;
 
     public DiscoverTabView()
@@ -101,14 +105,14 @@ public sealed class DiscoverTabView : UserControl
         _pickLibraryButton = MakeLocalizedButton(() => AppLanguage.T("选择音乐目录", "Choose music folder"), () => _ = UpdateLocalLibraryAsync(LibraryAction.Pick));
         _rescanLibraryButton = MakeLocalizedButton(() => AppLanguage.T("重扫目录", "Rescan folder"), () => _ = UpdateLocalLibraryAsync(LibraryAction.Rescan));
         _clearLibraryButton = MakeLocalizedButton(() => AppLanguage.T("移除目录", "Remove folder"), () => _ = UpdateLocalLibraryAsync(LibraryAction.Remove));
-        var localSearchButton = MakeLocalizedButton(() => AppLanguage.T("仅搜本地", "Local only"), () => _ = SearchLocalLibraryAsync());
+        _localSearchButton = MakeLocalizedButton(() => AppLanguage.T("仅搜本地", "Local only"), () => _ = SearchLocalLibraryAsync());
         _favoritesButton = MakeLocalizedButton(() => AppLanguage.T("本地收藏", "Local favorites"), ShowLocalFavorites);
         _lastLocalTrackButton = MakeLocalizedButton(() => AppLanguage.T("播放上次的本地歌曲", "Play last local track"), () => _ = PlayLastLocalTrackAsync());
         var libraryActions = new WrapPanel
         {
             ItemSpacing = 6,
             LineSpacing = 6,
-            Children = { _pickLibraryButton, _rescanLibraryButton, _clearLibraryButton, localSearchButton, _favoritesButton }
+            Children = { _pickLibraryButton, _rescanLibraryButton, _clearLibraryButton, _localSearchButton, _favoritesButton }
         };
         _subTabPanels[0] = new ScrollViewer
         {
@@ -253,7 +257,15 @@ public sealed class DiscoverTabView : UserControl
         if (_host is null)
             return;
 
-        _loadKugouPlaylistsButton.IsVisible = _host.KugouPlaylists.IsLoggedIn;
+        if (_musicSourcesVersion != _host.MusicSourcesVersion)
+        {
+            _musicSourcesVersion = _host.MusicSourcesVersion;
+            _searchVersion++;
+            _searchList.Children.Clear();
+            _searchStatus.Text = AppLanguage.T("输入关键词开始跨源搜歌。", "Type a keyword to search across sources.");
+            _showingFavorites = false;
+        }
+        _loadKugouPlaylistsButton.IsVisible = _host.KugouPlaylists.IsLoggedIn && _host.MusicBroker.IsProviderEnabled("kugou");
         RefreshLocalLibrary(_host);
         RefreshQueue();
         if (_activeSubTab == 2 && _radioList.Children.Count == 0)
@@ -316,12 +328,17 @@ public sealed class DiscoverTabView : UserControl
         var selected = host.LocalLibrary.DocumentFolder is not null;
         _pickLibraryButton.IsEnabled = _rescanLibraryButton.IsEnabled = _clearLibraryButton.IsEnabled = !_libraryBusy;
         _rescanLibraryButton.IsVisible = _clearLibraryButton.IsVisible = selected;
-        _lastLocalTrackButton.IsVisible = host.LastLocalTrack is not null;
-        if (!_libraryBusy)
-            _libraryStatus.Text = _libraryError ?? host.LocalFolderRecoveryError ??
-                (selected
-                    ? AppLanguage.T($"本地曲库 · {host.LocalLibrary.TrackCount} 首", $"Local library · {host.LocalLibrary.TrackCount} tracks")
-                    : AppLanguage.T("可以选择手机上的音乐目录。", "You can choose a music folder on this phone."));
+        var enabled = host.LocalMusicEnabled;
+        _localSearchButton.IsEnabled = _favoritesButton.IsEnabled = enabled;
+        _lastLocalTrackButton.IsVisible = enabled && host.LastLocalTrack is not null;
+        if (_libraryBusy)
+            return;
+        _libraryStatus.Text = _libraryError ?? host.LocalFolderRecoveryError ?? (enabled switch
+        {
+            false => AppLanguage.T("本地曲库已停用，可在设置中开启。", "Local library is off. Enable it in Settings."),
+            true when selected => AppLanguage.T($"本地曲库 · {host.LocalLibrary.TrackCount} 首", $"Local library · {host.LocalLibrary.TrackCount} tracks"),
+            _ => AppLanguage.T("可以选择手机上的音乐目录。", "You can choose a music folder on this phone.")
+        });
     }
 
     private enum LibraryAction { Pick, Rescan, Remove }
@@ -377,7 +394,7 @@ public sealed class DiscoverTabView : UserControl
 
     private async Task SearchLocalLibraryAsync(int offset = 0, string? query = null)
     {
-        if (_host is not { } host)
+        if (_host is not { LocalMusicEnabled: true } host)
             return;
         var version = ++_searchVersion;
         _showingFavorites = false;
@@ -398,7 +415,7 @@ public sealed class DiscoverTabView : UserControl
 
     private void ShowLocalFavorites(int offset)
     {
-        if (_host is not { } host)
+        if (_host is not { LocalMusicEnabled: true } host)
             return;
         _searchVersion++;
         _showingFavorites = true;
@@ -424,7 +441,7 @@ public sealed class DiscoverTabView : UserControl
 
     private async Task PlayLastLocalTrackAsync()
     {
-        if (_host is { LastLocalTrack: { } track } host &&
+        if (_host is { LocalMusicEnabled: true, LastLocalTrack: { } track } host &&
             await host.PlayOnlineTrackAsync(track) == TrackSelectionResult.Unavailable)
             _searchStatus.Text = AppLanguage.T(
                 "本地歌曲已移除或无法访问，请重扫目录或重新授权。",
@@ -774,15 +791,44 @@ public sealed class DiscoverTabView : UserControl
             var meta = string.IsNullOrWhiteSpace(captured.DisplayProgressBadge)
                 ? captured.DisplayMeta
                 : $"{captured.DisplayMeta} · {captured.DisplayProgressBadge}";
+            var digestButton = MakeCompactButton(AppLanguage.T("AI 速读", "AI digest"), () => _ = DigestEpisodeAsync(captured));
             _podcastEpisodesPanel.Children.Add(MakeRowCard(captured.Title, meta, AppLanguage.T("▶ 收听", "▶ Listen"), () =>
             {
                 host.PlayPodcastEpisode(captured);
                 return Task.CompletedTask;
-            }));
+            }, digestButton));
         }
     }
 
-    private Border MakeRowCard(string titleText, string subtitleText, string actionLabel, Func<Task> onAction)
+    // 进度与结果都写在上面的状态行；速读正文进气泡并朗读，DJ 卡片同步显示
+    private async Task DigestEpisodeAsync(PodcastEpisode episode)
+    {
+        if (_host is not { } host || !_digestingEpisodes.Add(episode.EpisodeKey))
+            return;
+
+        _podcastStatus.Text = AppLanguage.T("正在生成这期的速读…", "Writing a digest for this episode…");
+        try
+        {
+            var (done, message) = await host.DigestPodcastEpisodeAsync(episode);
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (!ReferenceEquals(_host, host))
+                    return;
+                _podcastStatus.Text = done
+                    ? AppLanguage.T(
+                        $"「{episode.Title}」：{message}",
+                        $"“{episode.Title}”: {message}")
+                    : message;
+            });
+        }
+        finally
+        {
+            _digestingEpisodes.Remove(episode.EpisodeKey);
+        }
+    }
+
+    // leadingButton 放在主操作左边，给行里多一个动作（播客单集的 AI 速读）
+    private Border MakeRowCard(string titleText, string subtitleText, string actionLabel, Func<Task> onAction, Button? leadingButton = null)
     {
         var title = new TextBlock { Text = titleText, FontSize = 13, FontWeight = FontWeight.SemiBold, Foreground = _palette.BrushTextPrimary, TextWrapping = TextWrapping.Wrap };
         var sub = new TextBlock { Text = subtitleText, FontSize = 11, Foreground = _palette.BrushTextMuted, TextWrapping = TextWrapping.Wrap };
@@ -792,14 +838,21 @@ public sealed class DiscoverTabView : UserControl
         btn.BorderBrush = _palette.BrushBorder;
         btn.BorderThickness = new Thickness(1);
 
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { btn } };
+        if (leadingButton is not null)
+        {
+            StyleAsSecondary(leadingButton);
+            actions.Children.Insert(0, leadingButton);
+        }
+
         var grid = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("*,Auto"),
             ColumnSpacing = 8,
-            Children = { new StackPanel { Spacing = 2, Children = { title, sub } }, btn }
+            Children = { new StackPanel { Spacing = 2, Children = { title, sub } }, actions }
         };
         Grid.SetColumn((Control)grid.Children[0], 0);
-        Grid.SetColumn(btn, 1);
+        Grid.SetColumn(actions, 1);
 
         return new Border
         {
@@ -810,6 +863,14 @@ public sealed class DiscoverTabView : UserControl
             Padding = new Thickness(10, 8),
             Child = grid
         };
+    }
+
+    private void StyleAsSecondary(Button button)
+    {
+        button.Background = _palette.BrushElevated;
+        button.Foreground = _palette.BrushTextPrimary;
+        button.BorderBrush = _palette.BrushBorder;
+        button.BorderThickness = new Thickness(1);
     }
 
     // 构造时写死的按钮：登记取词委托，语言变化时整批重跑。列表行里的按钮每次重建，不走这里

@@ -111,4 +111,22 @@ public static class DjSettingValues
         }
         return false;
     }
+
+    /// <summary>把几项设置的当前值写成提示词里的设置摘要，键与取值的写法和清单里教给模型的一致。</summary>
+    public static string DescribeCurrentValues(
+        SleepTimerMode sleepTimerMode,
+        TimeSpan sleepTimerRemaining,
+        bool ttsEnabled,
+        bool shuffled,
+        int defaultSetCount)
+    {
+        var sleepTimer = sleepTimerMode switch
+        {
+            SleepTimerMode.EndOfTrack => "end_of_track",
+            SleepTimerMode.Duration => $"{Math.Clamp((int)Math.Ceiling(sleepTimerRemaining.TotalMinutes), 1, 180)}m",
+            _ => "off",
+        };
+        return $"sleep_timer={sleepTimer}, tts_enabled={(ttsEnabled ? "true" : "false")}, " +
+               $"is_shuffled={(shuffled ? "true" : "false")}, curated_set_size={defaultSetCount}";
+    }
 }

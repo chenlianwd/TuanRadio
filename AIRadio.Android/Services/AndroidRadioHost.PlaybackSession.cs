@@ -20,6 +20,9 @@ public sealed partial class AndroidRadioHost
     public bool CanResumePlaybackSession => Audio.HasRestoredPlayback;
     public string? PlaybackSessionError { get; private set; }
 
+    // 与桌面端同一组档位
+    public static readonly float[] PodcastPlaybackRates = [0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f];
+
     public async Task PlayAsync()
     {
         long version = 0;
@@ -52,6 +55,27 @@ public sealed partial class AndroidRadioHost
             Audio.Seek(position);
             CheckpointPlaybackSession();
         });
+    }
+
+    // 播客快进快退：相对当前位置跳，越界由播放服务夹到头尾
+    public void SeekPlaybackRelative(TimeSpan offset)
+    {
+        RunTransportCommand(() =>
+        {
+            Audio.SeekRelative(offset);
+            CheckpointPlaybackSession();
+        });
+    }
+
+    // 六档倍速循环一档，记进设置，下次开播客还是这个速度
+    public async Task CyclePodcastPlaybackRateAsync()
+    {
+        var index = Array.IndexOf(PodcastPlaybackRates, Audio.PodcastPlaybackRate);
+        var rate = PodcastPlaybackRates[(index + 1) % PodcastPlaybackRates.Length];
+        Audio.SetPlaybackRate(rate);
+        SettingsStore.Current.PodcastPlaybackRate = rate;
+        await SettingsStore.SaveAsync().ConfigureAwait(false);
+        NotifyUpdated();
     }
 
     public void ClearPlaybackQueue()

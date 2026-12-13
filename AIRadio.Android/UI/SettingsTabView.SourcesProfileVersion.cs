@@ -1,0 +1,248 @@
+using AIRadio.Android.Services;
+using AIRadio.Desktop.Services;
+using AIRadio.Desktop.Services.Music;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Threading;
+using Button = Avalonia.Controls.Button;
+using Orientation = Avalonia.Layout.Orientation;
+
+namespace AIRadio.Android.UI;
+
+/// <summary>
+/// 设置页里音源、收听画像与版本三张卡片的刷新与操作。
+/// 音源的行和画像的各段每次刷新都要现算，只在内容真的变了时才重建控件。
+/// </summary>
+public sealed partial class SettingsTabView
+{
+    private string? _sourcesSignature;
+    private string? _profileSignature;
+
+    private void RefreshMusicSources(AndroidRadioHost host)
+    {
+        var sources = host.GetMusicSources();
+        var policy = host.SourcePolicy;
+        var signature = policy + "#" + string.Join("|", sources.Select(item => $"{item.Descriptor.Id}:{item.Enabled}"));
+        if (signature == _sourcesSignature)
+            return;
+        _sourcesSignature = signature;
+
+        _sourcesList.Children.Clear();
+        for (var i = 0; i < sources.Count; i++)
+        {
+            var captured = sources[i];
+            var name = new TextBlock
+            {
+                Text = $"{i + 1}. {AppLanguage.MusicSourceName(captured.Descriptor.Id)}",
+                FontSize = 13,
+                Foreground = _palette.BrushTextPrimary,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextWrapping = TextWrapping.Wrap
+            };
+            var toggle = MakeRowButton(
+                AppLanguage.T(captured.Enabled ? "已开启" : "已关闭", captured.Enabled ? "On" : "Off"),
+                () => _ = ToggleMusicSourceAsync(captured.Descriptor.Id, !captured.Enabled));
+            var earlier = MakeRowButton("↑", () => _ = host.MoveMusicSourceAsync(captured.Descriptor.Id, -1));
+            var later = MakeRowButton("↓", () => _ = host.MoveMusicSourceAsync(captured.Descriptor.Id, 1));
+            earlier.IsEnabled = i > 0;
+            later.IsEnabled = i < sources.Count - 1;
+            var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { toggle, earlier, later } };
+            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8, Children = { name, buttons } };
+            Grid.SetColumn(buttons, 1);
+            _sourcesList.Children.Add(row);
+        }
+
+        _sourcePolicyWrap.Children.Clear();
+        foreach (var (value, label) in new[]
+                 {
+                     (MusicSourcePolicy.Coverage, AppLanguage.T("覆盖优先", "Coverage first")),
+                     (MusicSourcePolicy.Stability, AppLanguage.T("稳定优先", "Stability first")),
+                     (MusicSourcePolicy.Quality, AppLanguage.T("音质优先", "Quality first"))
+                 })
+        {
+            var captured = value;
+            _sourcePolicyWrap.Children.Add(MakeChip(label, captured == policy, () =>
+            {
+                if (_host is { } h)
+                    _ = h.SetMusicSourcePolicyAsync(captured);
+            }));
+        }
+    }
+
+    private async Task ToggleMusicSourceAsync(string id, bool enabled)
+    {
+        if (_host is not { } host)
+            return;
+
+        // 最后一个启用的音源关不掉：宿主回一句说明，留在这里
+        var error = await host.SetMusicSourceEnabledAsync(id, enabled);
+        Dispatcher.UIThread.Post(() => _sourcesStatusText.Text = error ?? string.Empty);
+    }
+
+    // 这两张卡片里的行每次刷新都会重建，所以不走登记取词，文字在建的时候取
+    private Button MakeRowButton(string text, Action onClick)
+    {
+        var button = new Button
+        {
+            Content = text,
+            FontSize = 12,
+            Padding = new Thickness(10, 6),
+            CornerRadius = new CornerRadius(8)
+        };
+        button.Click += (_, _) => onClick();
+        StyleSecondary(button, _palette);
+        return button;
+    }
+
+    private void RefreshProfile(AndroidRadioHost host)
+    {
+        var snapshot = host.ListeningProfile.GetSnapshot();
+        var isEn = AppLanguage.Current == "en";
+        var colon = isEn ? ": " : "：";
+        var separator = isEn ? ", " : "、";
+        string Label(string key) => AppLanguage.Get(key) + colon;
+
+        var hasDigest = !string.IsNullOrWhiteSpace(snapshot.Digest?.Text);
+        var hasImpression = !string.IsNullOrWhiteSpace(snapshot.Impression?.Text);
+        var hasBlacklist = snapshot.DislikeBlacklist.Count > 0;
+        var hasCard = hasDigest || hasImpression || hasBlacklist || snapshot.TopArtists.Count > 0 ||
+                      snapshot.LanguageDistribution.Count > 0 || snapshot.TimeBandPreferences.Count > 0;
+
+        var lines = new List<(string Text, bool Muted)>();
+        if (!hasCard)
+        {
+            lines.Add((AppLanguage.T(
+                "多听几首歌，DJ 会慢慢了解你的口味。",
+                "Keep listening so the DJ can learn your music taste."), false));
+        }
+        else
+        {
+            // 口味与性格印象是两处独立的水位，各缺各的，缺的那一段给一句占位
+            lines.Add(hasDigest
+                ? (Label("S_ProfileDigestLabel") + snapshot.Digest!.Text, false)
+                : (Label("S_ProfileDigestLabel") + AppLanguage.Get("S_ProfileDigestPending"), true));
+            if (hasDigest)
+            {
+                lines.Add((AppLanguage.T(
+                    $"更新于 {snapshot.Digest!.GeneratedAt:yyyy/M/d}",
+                    $"Updated {snapshot.Digest.GeneratedAt:yyyy/M/d}"), true));
+            }
+
+            if (host.ListeningProfile.ChatLearningEnabled)
+                lines.Add(hasImpression
+                    ? (Label("S_ProfileImpressionLabel") + snapshot.Impression!.Text, false)
+                    : (Label("S_ProfileImpressionLabel") + AppLanguage.Get("S_ProfileImpressionPending"), true));
+
+            AddIfAny(lines, Label("S_ProfilePersonaLabel"),
+                snapshot.PersonaTraits.Select(trait => ListeningPersona.TraitText(trait, isEn)), separator);
+            AddIfAny(lines, Label("S_ProfileTopArtistsLabel"),
+                snapshot.TopArtists.Take(8).Select(artist => artist.PlayCount > 0 ? $"{artist.Artist} ×{artist.PlayCount}" : artist.Artist),
+                separator);
+            AddIfAny(lines, Label("S_ProfileAvoidArtistsLabel"),
+                snapshot.AvoidArtists.Select(artist => artist.Artist), separator);
+            AddIfAny(lines, Label("S_ProfileLanguageMixLabel"),
+                [ListeningPersona.FormatLanguageMix(snapshot.LanguageDistribution, isEn, " · ")], " · ");
+            AddIfAny(lines, Label("S_ProfileTimeBandsLabel"),
+                ListeningPersona.TimeBandOrder
+                    .Where(snapshot.TimeBandPreferences.ContainsKey)
+                    .Select(band => (Label: ListeningPersona.TimeBandLabel(band, isEn),
+                        Summary: ListeningPersona.FormatTimeBandSummary(snapshot.TimeBandPreferences[band], isEn)))
+                    .Where(item => item.Summary.Length > 0)
+                    .Select(item => item.Label + colon + item.Summary),
+                " / ");
+        }
+
+        var signature = string.Join("\u0001", lines.Select(line => line.Text)) + "\u0002" +
+                        string.Join("\u0001", snapshot.DislikeBlacklist.Select(item => item.Title + "\u0001" + item.Artist));
+        if (signature == _profileSignature)
+            return;
+        _profileSignature = signature;
+
+        _profileSections.Children.Clear();
+        foreach (var (text, muted) in lines)
+            _profileSections.Children.Add(MakeProfileLine(text, muted));
+        if (!hasBlacklist)
+            return;
+
+        _profileSections.Children.Add(MakeProfileLine(AppLanguage.Get("S_ProfileBlacklistLabel")));
+        foreach (var item in snapshot.DislikeBlacklist)
+        {
+            // 条目必有非空歌手（构建条件），空标题时显示歌手即可
+            var display = string.IsNullOrWhiteSpace(item.Title) ? item.Artist : $"{item.Title} - {item.Artist}";
+            var row = new Grid
+            {
+                ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+                ColumnSpacing = 8,
+                Children = { MakeProfileLine(display), MakeRowButton(AppLanguage.Get("S_ProfileRemoveItem"), () => RemoveBlacklist(item)) }
+            };
+            Grid.SetColumn(row.Children[1], 1);
+            _profileSections.Children.Add(row);
+        }
+
+        _profileSections.Children.Add(MakeProfileLine(AppLanguage.Get("S_ProfileBlacklistExpiryHint"), muted: true));
+    }
+
+    private static void AddIfAny(List<(string Text, bool Muted)> lines, string label, IEnumerable<string> values, string separator)
+    {
+        var items = values.Where(value => !string.IsNullOrWhiteSpace(value)).ToList();
+        if (items.Count > 0)
+            lines.Add((label + string.Join(separator, items), false));
+    }
+
+    private TextBlock MakeProfileLine(string text, bool muted = false) => new()
+    {
+        Text = text,
+        FontSize = 12,
+        TextWrapping = TextWrapping.Wrap,
+        Foreground = muted ? _palette.BrushTextMuted : _palette.BrushTextSecondary
+    };
+
+    private void RemoveBlacklist(ProfileMusicRef item)
+    {
+        if (_host is not { } host)
+            return;
+
+        // 两处都没有匹配（陈旧条目）时只刷新，不发「已移除」的假确认
+        var removed = host.RemoveProfileBlacklist(item.Title, item.Artist);
+        _profileStatusText.Text = removed
+            ? AppLanguage.T("已移除，DJ 不再回避它", "Removed — the DJ won't avoid it anymore")
+            : string.Empty;
+    }
+
+    private async Task RegenerateProfileDigestAsync()
+    {
+        if (_host is not { } host)
+            return;
+
+        _regenerateProfileBtn.IsEnabled = false;
+        _profileStatusText.Text = AppLanguage.T("正在归纳…", "Summarizing…");
+        try
+        {
+            var message = await host.RegenerateProfileDigestAsync();
+            Dispatcher.UIThread.Post(() => _profileStatusText.Text = message);
+        }
+        finally
+        {
+            Dispatcher.UIThread.Post(() => _regenerateProfileBtn.IsEnabled = true);
+        }
+    }
+
+    // 状态行在 Refresh 里跟着宿主的状态取词（按下后先是「正在检查」，查完换成结果），这里只管按钮
+    private async Task CheckForUpdateNowAsync()
+    {
+        if (_host is not { } host)
+            return;
+
+        _checkUpdateBtn.IsEnabled = false;
+        try
+        {
+            await host.CheckForUpdateAsync(force: true);
+        }
+        finally
+        {
+            Dispatcher.UIThread.Post(() => _checkUpdateBtn.IsEnabled = true);
+        }
+    }
+}

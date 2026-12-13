@@ -1213,6 +1213,54 @@ public class ListeningProfileServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task ChatLearningOff_ClearsSavedImpressionAndExcerptsButKeepsListeningEvents()
+    {
+        using (var original = await CreateLoadedServiceAsync())
+        {
+            original.NotifyPlaybackStarted(TrackOf("晴天", "周杰伦"));
+            original.RecordListenerChat("用于归纳");
+            await original.RefreshImpressionAsync(CancellationToken.None, force: true);
+            Assert.NotNull(original.GetSnapshot().Impression);
+            original.RecordListenerChat("待归纳");
+        }
+
+        using var service = CreateService();
+        service.ChatLearningEnabled = false;
+        await service.LoadAsync(CancellationToken.None);
+        service.RecordListenerChat("禁止采集");
+        await service.RefreshImpressionAsync(CancellationToken.None, force: true);
+        await service.FlushAsync(CancellationToken.None);
+        Assert.Null(service.GetSnapshot().Impression);
+        Assert.Equal("周杰伦", Assert.Single(service.GetSnapshot().TopArtists).Artist);
+        using var doc = JsonDocument.Parse(await File.ReadAllTextAsync(_profileFile));
+        Assert.Empty(doc.RootElement.GetProperty("PendingChats").EnumerateArray());
+        _llm.Verify(x => x.ChatAsync(It.IsAny<string>(), It.IsAny<List<ChatMessage>>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task ChatLearningOff_DiscardsInFlightReplyEvenAfterReEnabling()
+    {
+        var reply = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _llm.Setup(x => x.ChatAsync(It.IsAny<string>(), It.IsAny<List<ChatMessage>>())).Returns(reply.Task);
+        using var service = await CreateLoadedServiceAsync();
+        service.RecordListenerChat("旧片段");
+        var refresh = service.RefreshImpressionAsync(CancellationToken.None, force: true);
+        _llm.Verify(x => x.ChatAsync(It.IsAny<string>(), It.IsAny<List<ChatMessage>>()), Times.Once);
+        service.ChatLearningEnabled = false;
+        service.RecordListenerChat("禁止采集");
+        service.ChatLearningEnabled = true;
+        service.RecordListenerChat("新片段");
+        reply.SetResult("""{"summary":"旧印象"}""");
+        await refresh;
+
+        Assert.Null(service.GetSnapshot().Impression);
+        await service.FlushAsync(CancellationToken.None);
+        using var doc = JsonDocument.Parse(await File.ReadAllTextAsync(_profileFile));
+        var excerpt = Assert.Single(doc.RootElement.GetProperty("PendingChats").EnumerateArray());
+        Assert.Equal("新片段", excerpt.GetProperty("Text").GetString());
+    }
+
+    [Fact]
     public async Task Impression_ForceWithoutMaterial_IsNoOp()
     {
         // force（手动重新归纳）也要求有素材：无消息的归纳是空转

@@ -18,6 +18,7 @@ public sealed class AndroidAppSettings
     public string LanguageMode { get; set; } = LanguageModes.System;
     public string CharacterId { get; set; } = "haru";
     public bool TtsEnabled { get; set; } = true;
+    public bool ChatLearningEnabled { get; set; }
     public bool AiSetupPromptDismissed { get; set; }
 
     // LLM 非敏感端点配置（API Key 独立存 AndroidSecureStorage）
@@ -26,6 +27,17 @@ public sealed class AndroidAppSettings
     public string LlmProtocol { get; set; } = "openai";
     public string LlmBaseUrl { get; set; } = "https://open.bigmodel.cn/api/paas/v4";
     public string LlmModel { get; set; } = LlmProviderCatalog.FreeCloudModelId;
+
+    // 播客倍速记住上次的档位，只对播客单集生效
+    public float PodcastPlaybackRate { get; set; } = 1.0f;
+
+    // 关掉过更新提示的那个版本；出了更新的版本还会再提示
+    public string? DismissedUpdateVersion { get; set; }
+
+    // 音源的顺序与启停：顺序里没写的音源排在后面，按默认顺序
+    public List<string> MusicSourceOrder { get; set; } = new();
+    public List<string> DisabledMusicSources { get; set; } = new();
+    public string MusicSourcePolicy { get; set; } = "coverage";
 }
 
 [JsonSourceGenerationOptions(WriteIndented = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
@@ -48,27 +60,28 @@ public sealed class AndroidSettingsStore
     }
 
     /// <summary>
-    /// 启动时同步预读界面语言设置。其余设置仍在后台异步加载（晚于首帧），但语言必须赶在界面
-    /// 构建之前定下，否则手动指定的语言会先闪一帧系统语言。只取语言一项，读不到或读不懂时
-    /// 保持默认，完整加载随后照常进行。
+    /// 启动时一次读出偏好，保证首帧语言和第一次搜索、播控使用相同的已保存设置。
+    /// 读取失败时由后台初始化重试。
     /// </summary>
-    public void PreloadLanguageMode()
+    public bool TryPreload()
     {
         try
         {
             if (!File.Exists(_filePath))
-                return;
+                return true;
 
             var json = File.ReadAllText(_filePath);
             var loaded = string.IsNullOrWhiteSpace(json)
                 ? null
                 : JsonSerializer.Deserialize(json, AndroidSettingsJsonContext.Default.AndroidAppSettings);
             if (loaded is not null)
-                Current.LanguageMode = loaded.LanguageMode;
+                Current = loaded;
+            return true;
         }
         catch (Exception ex)
         {
-            global::Android.Util.Log.Warn("TuanRadioAndroid", $"Preload language warning: {ex.GetType().Name}");
+            global::Android.Util.Log.Warn("TuanRadioAndroid", $"Preload settings warning: {ex.GetType().Name}");
+            return false;
         }
     }
 

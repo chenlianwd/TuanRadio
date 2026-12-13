@@ -277,12 +277,29 @@ public sealed class WeatherService : IWeatherService
         return (id, new GeoPlace(name, admin, country, lat.GetDouble(), lon.GetDouble()));
     }
 
-    /// <summary>按网络 IP 粗定位（ip-api，城市粒度）；失败返回 null。</summary>
+    /// <summary>按网络 IP 粗定位（城市粒度）；失败返回 null。</summary>
     public async Task<GeoPlace?> LocateByIpAsync(CancellationToken cancellationToken)
     {
-        // 明文 HTTP 是上游限制的明知取舍：ip-api 免费版仅支持 HTTP（HTTPS 需付费），
-        // 暴露面为经未加密信道返回的 lat/lon/城市名（仅天气展示定位，无凭据）；
-        // 中间人最多篡改天气定位的展示，不影响其余任何链路。
+        GeoPlace? place = null;
+        try
+        {
+            place = await LocateViaIpApiAsync(cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            // 多半是 Android：那边关闭了明文流量，见下
+            Serilog.Log.Debug(ex, "ip-api locate failed, falling back to ipwho.is");
+        }
+
+        return place ?? await LocateViaIpWhoAsync(cancellationToken);
+    }
+
+    // 明文 HTTP 是上游限制的明知取舍：ip-api 免费版仅支持 HTTP（HTTPS 需付费），
+    // 暴露面为经未加密信道返回的 lat/lon/城市名（仅天气展示定位，无凭据）；
+    // 中间人最多篡改天气定位的展示，不影响其余任何链路。
+    // Android 关闭了明文流量，这一家在那边必然失败，所以定位不到时退到支持 HTTPS 的另一家。
+    private async Task<GeoPlace?> LocateViaIpApiAsync(CancellationToken cancellationToken)
+    {
         var lang = AppLanguage.Current == "en" ? "en" : "zh-CN";
         var url = $"http://ip-api.com/json?fields=status,lat,lon,city,regionName,country&lang={lang}";
         using var response = await _http.GetAsync(url, cancellationToken);
@@ -302,6 +319,31 @@ public sealed class WeatherService : IWeatherService
         return new GeoPlace(
             string.IsNullOrWhiteSpace(city) ? AppLanguage.T("当前位置", "Current location") : city,
             GetString("regionName"),
+            GetString("country"),
+            lat.GetDouble(),
+            lon.GetDouble());
+    }
+
+    // 另一家支持 HTTPS 的 IP 定位：success 为真才带 latitude/longitude，地名默认英文，lang=zh-CN 时是中文
+    private async Task<GeoPlace?> LocateViaIpWhoAsync(CancellationToken cancellationToken)
+    {
+        var url = AppLanguage.Current == "en" ? "https://ipwho.is/" : "https://ipwho.is/?lang=zh-CN";
+        using var response = await _http.GetAsync(url, cancellationToken);
+        response.EnsureSuccessStatusCode();
+        using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellationToken));
+        var root = doc.RootElement;
+        if (!root.TryGetProperty("success", out var success) || success.ValueKind != JsonValueKind.True ||
+            !root.TryGetProperty("latitude", out var lat) || lat.ValueKind != JsonValueKind.Number ||
+            !root.TryGetProperty("longitude", out var lon) || lon.ValueKind != JsonValueKind.Number)
+            return null;
+
+        string GetString(string prop) => root.TryGetProperty(prop, out var el) && el.ValueKind == JsonValueKind.String
+            ? el.GetString() ?? string.Empty
+            : string.Empty;
+        var city = GetString("city");
+        return new GeoPlace(
+            string.IsNullOrWhiteSpace(city) ? AppLanguage.T("当前位置", "Current location") : city,
+            GetString("region"),
             GetString("country"),
             lat.GetDouble(),
             lon.GetDouble());

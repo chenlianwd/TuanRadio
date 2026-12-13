@@ -362,6 +362,101 @@ public class DjSetArtistMatcherTests
         Assert.Same(setArtistLive, Assert.Single(selected));
     }
 
+    [Theory]
+    [InlineData("李荣浩 麻雀")]
+    [InlineData("麻雀 李荣浩")]
+    [InlineData("李荣浩 - 麻雀")]
+    public void SelectItemCandidates_ArtistAndTitleSplitBeatsSameTitleByOthers(string query)
+    {
+        var band = new OnlineTrack { Title = "麻雀", Artist = "麻雀乐队" };
+        var otherSong = new OnlineTrack { Title = "模特", Artist = "李荣浩" };
+        var wanted = new OnlineTrack { Title = "麻雀", Artist = "李荣浩" };
+
+        var selected = SelectItem(query, null, band, otherSong, wanted);
+
+        Assert.Same(wanted, Assert.Single(selected));
+    }
+
+    [Fact]
+    public void SelectItemCandidates_ArtistAndTitleSplitKeepsArtistsDecoratedVersion()
+    {
+        var otherSong = new OnlineTrack { Title = "模特", Artist = "李荣浩" };
+        var live = new OnlineTrack { Title = "麻雀 (Live)", Artist = "李荣浩" };
+
+        var selected = SelectItem("李荣浩 麻雀", null, otherSong, live);
+
+        Assert.Same(live, Assert.Single(selected));
+    }
+
+    [Fact]
+    public void SelectItemCandidates_ArtistAndTitleSplitFallsBackToArtistMatches()
+    {
+        var band = new OnlineTrack { Title = "麻雀", Artist = "麻雀乐队" };
+        var otherSong = new OnlineTrack { Title = "模特", Artist = "李荣浩" };
+
+        var selected = SelectItem("李荣浩 麻雀", null, band, otherSong);
+
+        Assert.Equal(new[] { band, otherSong }, selected);
+    }
+
+    [Theory]
+    [InlineData("李荣浩 - 麻雀", "李荣浩")]
+    [InlineData("李荣浩 – 麻雀", "")]
+    public void SelectItemCandidates_StructuredTitleAcceptsArtistAndTitleInOneTitle(
+        string returnedTitle, string returnedArtist)
+    {
+        var command = DjChatReplyParser.Parse("""
+            <cmd>{"action":"play_set","queries":[{"title":"麻雀"}]}</cmd>
+            """).Command!;
+        var rawQuery = Assert.Single(command.Queries);
+        var details = command.ItemDetails![rawQuery];
+        var item = DjSetArtistMatcher.ResolveItem(rawQuery, details);
+        var combined = new OnlineTrack { Title = returnedTitle, Artist = returnedArtist };
+
+        var selected = DjSetArtistMatcher.SelectItemCandidates(rawQuery, item, null, [combined], details);
+
+        Assert.Same(combined, Assert.Single(selected));
+    }
+
+    [Theory]
+    [InlineData("李荣浩", "李荣浩 - 麻雀")]
+    [InlineData("", "李荣浩 – 麻雀")]
+    [InlineData(" ", "李荣浩—麻雀 (Live)")]
+    public void SelectItemCandidates_StructuredTitlePrefersSetArtistsCombinedTitle(string artist, string title)
+    {
+        var command = DjChatReplyParser.Parse("""
+            <cmd>{"action":"play_set","queries":[{"title":"麻雀"}]}</cmd>
+            """).Command!;
+        var rawQuery = Assert.Single(command.Queries);
+        var details = command.ItemDetails![rawQuery];
+        var item = DjSetArtistMatcher.ResolveItem(rawQuery, details);
+        var otherExact = new OnlineTrack { Title = "麻雀", Artist = "周杰伦" };
+        var setCombined = new OnlineTrack { Title = title, Artist = artist };
+        var otherCombined = new OnlineTrack { Title = "其他歌手 - 麻雀", Artist = "" };
+        var cover = new OnlineTrack { Title = "李荣浩 - 麻雀", Artist = "其他歌手" };
+
+        var selected = DjSetArtistMatcher.SelectItemCandidates(
+            rawQuery, item, "李荣浩", [otherExact, otherCombined, cover, setCombined], details);
+
+        Assert.Same(setCombined, Assert.Single(selected));
+    }
+
+    [Fact]
+    public void SelectItemCandidates_StructuredTitleRejectsCombinedTitleOfAnotherSong()
+    {
+        var command = DjChatReplyParser.Parse("""
+            <cmd>{"action":"play_set","queries":[{"title":"麻雀"}]}</cmd>
+            """).Command!;
+        var rawQuery = Assert.Single(command.Queries);
+        var details = command.ItemDetails![rawQuery];
+        var item = DjSetArtistMatcher.ResolveItem(rawQuery, details);
+        var otherSong = new OnlineTrack { Title = "李荣浩 - 模特", Artist = "李荣浩" };
+
+        var selected = DjSetArtistMatcher.SelectItemCandidates(rawQuery, item, "李荣浩", [otherSong], details);
+
+        Assert.Empty(selected);
+    }
+
     private static IReadOnlyList<OnlineTrack> SelectItem(
         string query, string? setArtistHint, params OnlineTrack[] candidates)
         => DjSetArtistMatcher.SelectItemCandidates(

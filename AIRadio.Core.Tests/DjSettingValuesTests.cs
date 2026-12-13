@@ -101,4 +101,23 @@ public sealed class DjSettingValuesTests
         Assert.False(DjSettingValues.TryParseSleepTimer(doc.RootElement, out var value));
         Assert.Equal(new DjSleepTimerValue(SleepTimerMode.Disabled, 0), value);
     }
+
+    // ---------- 当前值的摘要 ----------
+
+    [Theory]
+    [InlineData(SleepTimerMode.Disabled, 0, true, false, 5, "sleep_timer=off, tts_enabled=true, is_shuffled=false, curated_set_size=5")]
+    [InlineData(SleepTimerMode.EndOfTrack, 0, false, true, 8, "sleep_timer=end_of_track, tts_enabled=false, is_shuffled=true, curated_set_size=8")]
+    [InlineData(SleepTimerMode.Duration, 1750, false, false, 5, "sleep_timer=30m, tts_enabled=false, is_shuffled=false, curated_set_size=5")]
+    [InlineData(SleepTimerMode.Duration, 30, false, false, 5, "sleep_timer=1m, tts_enabled=false, is_shuffled=false, curated_set_size=5")]
+    [InlineData(SleepTimerMode.Duration, 0, false, false, 5, "sleep_timer=1m, tts_enabled=false, is_shuffled=false, curated_set_size=5")]   // 到期前最后一刻也不写成 0m
+    [InlineData(SleepTimerMode.Duration, 15000, false, false, 5, "sleep_timer=180m, tts_enabled=false, is_shuffled=false, curated_set_size=5")]
+    public void DescribeCurrentValues_UsesTheWritingTaughtToTheModel(
+        SleepTimerMode mode,
+        int remainingSeconds,
+        bool ttsEnabled,
+        bool shuffled,
+        int defaultSetCount,
+        string expected)
+        => Assert.Equal(expected, DjSettingValues.DescribeCurrentValues(
+            mode, TimeSpan.FromSeconds(remainingSeconds), ttsEnabled, shuffled, defaultSetCount));
 }

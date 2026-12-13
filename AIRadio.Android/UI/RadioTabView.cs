@@ -1,7 +1,9 @@
 using AIRadio.Android.Services;
 using AIRadio.Desktop.Models;
 using AIRadio.Desktop.Services;
+using System.Globalization;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
@@ -14,7 +16,8 @@ using Orientation = Avalonia.Layout.Orientation;
 namespace AIRadio.Android.UI;
 
 /// <summary>
-/// 电台主控页签：复古双模舞台、进度条、播控、AI 电台开台、场景与睡眠定时及未配置引导横幅。
+/// 电台主控页签：复古双模舞台（左右滑动切歌）、进度条、播控、DJ 反馈行、播客倍速、
+/// AI 电台开台、场景与睡眠定时，以及未配置引导和更新横幅。
 /// </summary>
 public sealed class RadioTabView : UserControl
 {
@@ -22,6 +25,12 @@ public sealed class RadioTabView : UserControl
     private readonly TextBlock _aiBannerText;
     private readonly Button _aiBannerAction;
     private readonly Button _aiBannerDismiss;
+
+    // 发现新版本时亮起的横幅：点开去发布页自己装，可以关掉
+    private readonly Border _updateBanner;
+    private readonly TextBlock _updateBannerText;
+    private readonly Button _updateBannerAction;
+    private readonly Button _updateBannerDismiss;
 
     private readonly RetroVisualStageView _stage = new();
     private readonly Border _nowPlayingCard;
@@ -43,6 +52,17 @@ public sealed class RadioTabView : UserControl
     private readonly Button _sleepButton;
     private readonly Button _shuffleButton;
 
+    // 播客单集才有的一行：快退 15 秒、倍速（六档循环）、快进 30 秒
+    private readonly Grid _podcastRow;
+    private readonly Button _rewindButton;
+    private readonly Button _playbackRateButton;
+    private readonly Button _forwardButton;
+
+    // DJ 反馈行：喜欢 / 不喜欢 / 再来类似 / 换安静一点 / 换燃一点 / 讲讲这首歌
+    private readonly WrapPanel _feedbackRow;
+    private readonly Button[] _feedbackButtons;
+    private readonly Button _storyButton;
+
     private readonly Border _djCard;
     private readonly TextBlock _djTitleText;
     private readonly TextBlock _djLineText;
@@ -57,42 +77,35 @@ public sealed class RadioTabView : UserControl
 
     public RadioTabView()
     {
-        _aiBannerText = new TextBlock
-        {
-            FontSize = 12,
-            TextWrapping = TextWrapping.Wrap,
-            VerticalAlignment = VerticalAlignment.Center
-        };
+        _aiBannerText = MakeBannerText();
         _labels.Register(() => _aiBannerText.Text = AppLanguage.T(
             "AI DJ 尚未开启，可免费领取智谱 GLM 启用",
             "AI DJ isn't set up yet. Claim a free Zhipu GLM key to enable it."));
-        _aiBannerAction = MakeButton(() => AppLanguage.T("免费开启", "Set up for free"), () => OpenFreeAiSetupRequested?.Invoke());
-        _aiBannerAction.Padding = new Thickness(10, 5);
-        _aiBannerDismiss = MakeButton(() => "×", OnDismissAiBanner);
-        _aiBannerDismiss.Padding = new Thickness(8, 4);
+        _aiBannerAction = MakeBannerAction(() => AppLanguage.T("免费开启", "Set up for free"), () => OpenFreeAiSetupRequested?.Invoke());
+        _aiBannerDismiss = MakeBannerDismiss(OnDismissAiBanner);
+        _aiBanner = MakeBanner(_aiBannerText, _aiBannerAction, _aiBannerDismiss);
 
-        var bannerGrid = new Grid
-        {
-            ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"),
-            ColumnSpacing = 6,
-            Children = { _aiBannerText, _aiBannerAction, _aiBannerDismiss }
-        };
-        Grid.SetColumn(_aiBannerText, 0);
-        Grid.SetColumn(_aiBannerAction, 1);
-        Grid.SetColumn(_aiBannerDismiss, 2);
-
-        _aiBanner = new Border
-        {
-            CornerRadius = new CornerRadius(12),
-            Padding = new Thickness(12, 8),
-            BorderThickness = new Thickness(1),
-            Child = bannerGrid
-        };
+        // 文案带着版本号，在 Refresh 里现取
+        _updateBannerText = MakeBannerText();
+        _updateBannerAction = MakeBannerAction(() => AppLanguage.T("去下载", "Get it"), () => _host?.OpenUpdatePage());
+        _updateBannerDismiss = MakeBannerDismiss(() => { if (_host is { } host) _ = host.DismissUpdateNoticeAsync(); });
+        _updateBanner = MakeBanner(_updateBannerText, _updateBannerAction, _updateBannerDismiss);
+        _updateBanner.IsVisible = false;
 
         _stage.SpectrumStyleCycled += style =>
         {
             if (_host is { } host)
                 _ = host.UpdateAppearanceAsync(spectrumStyle: style);
+        };
+        // 舞台上左滑下一首、右滑上一首；舞台上的按钮照常响应点按，从按钮上起手的滑动不参与
+        _stage.Swiped += direction =>
+        {
+            if (_host is not { } host)
+                return;
+            if (direction < 0)
+                host.Next();
+            else
+                host.Previous();
         };
 
         _titleText = new TextBlock
@@ -159,6 +172,45 @@ public sealed class RadioTabView : UserControl
         Grid.SetColumn(_playPauseButton, 1);
         Grid.SetColumn(_nextButton, 2);
 
+        _rewindButton = MakeButton(() => "-15s", () => _host?.SeekPlaybackRelative(TimeSpan.FromSeconds(-15)));
+        _playbackRateButton = MakeButton(
+            () => FormatPlaybackRate(_host?.Audio.PlaybackRate ?? 1.0f),
+            () => { if (_host is { } host) _ = host.CyclePodcastPlaybackRateAsync(); });
+        // 倍速按钮只显示档位，读屏要说出它是什么
+        _labels.Register(() => AutomationProperties.SetName(_playbackRateButton, AppLanguage.T("播放倍速", "Playback speed")));
+        _forwardButton = MakeButton(() => "+30s", () => _host?.SeekPlaybackRelative(TimeSpan.FromSeconds(30)));
+        _podcastRow = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,1.3*,*"),
+            ColumnSpacing = 8,
+            Margin = new Thickness(0, 6, 0, 0),
+            IsVisible = false,
+            Children = { _rewindButton, _playbackRateButton, _forwardButton }
+        };
+        Grid.SetColumn(_rewindButton, 0);
+        Grid.SetColumn(_playbackRateButton, 1);
+        Grid.SetColumn(_forwardButton, 2);
+
+        _feedbackButtons =
+        [
+            MakeFeedbackButton(() => AppLanguage.T("喜欢", "Like"), () => _host?.SendTrackFeedback(MusicFeedbackAction.Like)),
+            MakeFeedbackButton(() => AppLanguage.Get("S_Dislike"), () => _host?.SendTrackFeedback(MusicFeedbackAction.Dislike)),
+            MakeFeedbackButton(() => AppLanguage.Get("S_Similar"), () => _host?.SendTrackFeedback(MusicFeedbackAction.Similar)),
+            MakeFeedbackButton(() => AppLanguage.Get("S_Calmer"), () => _host?.SendTrackFeedback(MusicFeedbackAction.Calmer)),
+            MakeFeedbackButton(() => AppLanguage.Get("S_Energetic"), () => _host?.SendTrackFeedback(MusicFeedbackAction.Energetic)),
+            MakeFeedbackButton(() => AppLanguage.Get("S_SongStory"), () => _ = TellSongStoryAsync())
+        ];
+        _storyButton = _feedbackButtons[5];
+        _feedbackRow = new WrapPanel
+        {
+            Orientation = Orientation.Horizontal,
+            ItemSpacing = 6,
+            LineSpacing = 6,
+            Margin = new Thickness(0, 8, 0, 0),
+            IsVisible = false
+        };
+        _feedbackRow.Children.AddRange(_feedbackButtons);
+
         var trackInfo = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("Auto,*"),
@@ -177,7 +229,7 @@ public sealed class RadioTabView : UserControl
             Child = new StackPanel
             {
                 Spacing = 4,
-                Children = { trackInfo, _progressSlider, timeRow, transportGrid, _sessionError }
+                Children = { trackInfo, _progressSlider, timeRow, transportGrid, _podcastRow, _feedbackRow, _sessionError }
             }
         };
 
@@ -221,7 +273,7 @@ public sealed class RadioTabView : UserControl
             {
                 Margin = new Thickness(14, 10, 14, 18),
                 Spacing = 12,
-                Children = { _aiBanner, _stage, _nowPlayingCard, quickActions, _djCard }
+                Children = { _aiBanner, _updateBanner, _stage, _nowPlayingCard, quickActions, _djCard }
             }
         };
     }
@@ -245,11 +297,12 @@ public sealed class RadioTabView : UserControl
         _palette = palette;
         _stage.ApplyTheme(palette);
 
-        _aiBanner.Background = palette.BrushSurface;
-        _aiBanner.BorderBrush = palette.BrushAccent;
-        _aiBannerText.Foreground = palette.BrushTextPrimary;
+        StyleBanner(_aiBanner, _aiBannerText, palette);
         StylePrimaryButton(_aiBannerAction, palette);
         StyleSecondaryButton(_aiBannerDismiss, palette);
+        StyleBanner(_updateBanner, _updateBannerText, palette);
+        StylePrimaryButton(_updateBannerAction, palette);
+        StyleSecondaryButton(_updateBannerDismiss, palette);
 
         _nowPlayingCard.Background = palette.BrushSurface;
         _nowPlayingCard.BorderBrush = palette.BrushBorder;
@@ -267,6 +320,12 @@ public sealed class RadioTabView : UserControl
         StyleSecondaryButton(_sceneButton, palette);
         StyleSecondaryButton(_sleepButton, palette);
         StyleSecondaryButton(_shuffleButton, palette);
+
+        StyleSecondaryButton(_rewindButton, palette);
+        StyleSecondaryButton(_playbackRateButton, palette);
+        StyleSecondaryButton(_forwardButton, palette);
+        foreach (var button in _feedbackButtons)
+            StyleSecondaryButton(button, palette);
 
         _djCard.Background = palette.BrushSurface;
         _djCard.BorderBrush = palette.BrushBorder;
@@ -288,9 +347,18 @@ public sealed class RadioTabView : UserControl
 
         var s = host.SettingsStore.Current;
         _aiBanner.IsVisible = !host.IsAiConfigured && !s.AiSetupPromptDismissed;
+
+        _updateBanner.IsVisible = host.ShowUpdateBanner;
+        _updateBannerText.Text = host.UpdateStatusText;
+
         _stage.ApplyVisualConfig(s.SpectrumStyle, s.StarfieldEnabled, s.VisualPerformanceTier);
 
         var track = host.Audio.CurrentTrack;
+        var isPodcast = track?.IsPodcastEpisode == true;
+        _podcastRow.IsVisible = isPodcast;
+        _playbackRateButton.Content = FormatPlaybackRate(host.Audio.PlaybackRate);
+        // 反馈只对歌曲有意义；还没开播时这一行不占地方
+        _feedbackRow.IsVisible = DjFeedbackRules.IsSong(track);
         var quality = track?.DisplayQuality;
         _stage.UpdatePlaybackState(host.CurrentRadioState, host.SceneMode.CurrentMode, host.Audio.IsPlaying, quality, host.LastLiveMetadata);
         _stage.UpdateLyrics(host.CurrentLyrics, host.Audio.CurrentPosition);
@@ -447,6 +515,85 @@ public sealed class RadioTabView : UserControl
         if (_host is { } host)
             _ = host.UpdateAppearanceAsync(dismissAiBanner: true);
     }
+
+    // 故事要等大模型写完，期间按钮先按下不表，免得连点出两段
+    private async Task TellSongStoryAsync()
+    {
+        if (_host is not { } host)
+            return;
+
+        _storyButton.IsEnabled = false;
+        try
+        {
+            await host.TellSongStoryAsync();
+        }
+        finally
+        {
+            _storyButton.IsEnabled = true;
+        }
+    }
+
+    // 顶部横幅共用的样子：一句话、一个动作、一个关闭
+    private static TextBlock MakeBannerText() => new()
+    {
+        FontSize = 12,
+        TextWrapping = TextWrapping.Wrap,
+        VerticalAlignment = VerticalAlignment.Center
+    };
+
+    private Button MakeBannerAction(Func<string> text, Action onClick)
+    {
+        var button = MakeButton(text, onClick);
+        button.Padding = new Thickness(10, 5);
+        return button;
+    }
+
+    private Button MakeBannerDismiss(Action onClick)
+    {
+        var button = MakeButton(() => "×", onClick);
+        button.Padding = new Thickness(8, 4);
+        return button;
+    }
+
+    private static Border MakeBanner(TextBlock text, Button action, Button dismiss)
+    {
+        var grid = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"),
+            ColumnSpacing = 6,
+            Children = { text, action, dismiss }
+        };
+        Grid.SetColumn(text, 0);
+        Grid.SetColumn(action, 1);
+        Grid.SetColumn(dismiss, 2);
+        return new Border
+        {
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(12, 8),
+            BorderThickness = new Thickness(1),
+            Child = grid
+        };
+    }
+
+    private static void StyleBanner(Border banner, TextBlock text, AndroidThemePalette p)
+    {
+        banner.Background = p.BrushSurface;
+        banner.BorderBrush = p.BrushAccent;
+        text.Foreground = p.BrushTextPrimary;
+    }
+
+    // 反馈行的按钮比播控按钮矮一档，六个才排得下
+    private Button MakeFeedbackButton(Func<string> text, Action onClick)
+    {
+        var button = MakeButton(text, onClick);
+        button.Padding = new Thickness(10, 7);
+        button.FontSize = 12;
+        return button;
+    }
+
+    // 与桌面端的写法一致：1.0x、1.25x、2.0x
+    private static string FormatPlaybackRate(float rate)
+        => rate.ToString("0.0#", CultureInfo.InvariantCulture) + "x";
 
     private Button MakeButton(Func<string> text, Action onClick)
     {

@@ -1,0 +1,99 @@
+using AIRadio.Desktop.Services;
+using AIRadio.Desktop.Services.Music;
+
+namespace AIRadio.Android.Services;
+
+public sealed partial class AndroidRadioHost
+{
+    private int _musicSourcesVersion;
+    public int MusicSourcesVersion => Volatile.Read(ref _musicSourcesVersion);
+    public bool LocalMusicEnabled => MusicBroker.IsProviderEnabled(LocalLibrary.Descriptor.Id);
+
+    public MusicSourcePolicy SourcePolicy
+        => SettingsStore.Current.MusicSourcePolicy switch
+        {
+            "stability" => MusicSourcePolicy.Stability,
+            "quality" => MusicSourcePolicy.Quality,
+            _ => MusicSourcePolicy.Coverage
+        };
+
+    // 当前顺序里的音源与启停，设置页照这个渲染：排过的在前面，没排过的按默认顺序跟在后面
+    public IReadOnlyList<(MusicProviderDescriptor Descriptor, bool Enabled)> GetMusicSources()
+    {
+        var disabled = SettingsStore.Current.DisabledMusicSources;
+        return MusicBroker.GetProviderDescriptors()
+            .Select((descriptor, index) => (descriptor, index))
+            .OrderBy(item => RankOf(item.descriptor.Id))
+            .ThenBy(item => item.index)
+            .Select(item => (item.descriptor, Enabled: !disabled.Contains(item.descriptor.Id, StringComparer.OrdinalIgnoreCase)))
+            .ToList();
+    }
+
+    // 关不掉最后一个启用的音源，否则搜歌全瘫；关不掉时返回一句说明，改成了返回 null
+    public async Task<string?> SetMusicSourceEnabledAsync(string id, bool enabled)
+    {
+        var sources = GetMusicSources();
+        if (!enabled && sources.All(item => !item.Enabled || string.Equals(item.Descriptor.Id, id, StringComparison.OrdinalIgnoreCase)))
+            return AppLanguage.T("至少需要保留一个启用的音源。", "At least one music source must stay on.");
+
+        var disabled = SettingsStore.Current.DisabledMusicSources;
+        disabled.RemoveAll(saved => string.Equals(saved, id, StringComparison.OrdinalIgnoreCase));
+        if (!enabled)
+            disabled.Add(id);
+        await ApplyMusicSourcesAsync().ConfigureAwait(false);
+        return null;
+    }
+
+    // 把一个音源往前（-1）或往后（+1）挪一位
+    public async Task MoveMusicSourceAsync(string id, int direction)
+    {
+        var order = GetMusicSources().Select(item => item.Descriptor.Id).ToList();
+        var index = order.FindIndex(item => string.Equals(item, id, StringComparison.OrdinalIgnoreCase));
+        var target = index + direction;
+        if (index < 0 || target < 0 || target >= order.Count)
+            return;
+
+        (order[index], order[target]) = (order[target], order[index]);
+        SettingsStore.Current.MusicSourceOrder = order;
+        await ApplyMusicSourcesAsync().ConfigureAwait(false);
+    }
+
+    public async Task SetMusicSourcePolicyAsync(MusicSourcePolicy policy)
+    {
+        SettingsStore.Current.MusicSourcePolicy = policy switch
+        {
+            MusicSourcePolicy.Stability => "stability",
+            MusicSourcePolicy.Quality => "quality",
+            _ => "coverage"
+        };
+        await ApplyMusicSourcesAsync().ConfigureAwait(false);
+    }
+
+    // 改完先让聚合层按新设置生效（顺序、启停与全局策略），再落盘、通知界面
+    private async Task ApplyMusicSourcesAsync()
+    {
+        ApplyMusicSources();
+        await SettingsStore.SaveAsync().ConfigureAwait(false);
+        SettingsUpdated?.Invoke();
+        NotifyUpdated();
+    }
+
+    private void ApplyMusicSources()
+    {
+        SettingsStore.Current.MusicSourceOrder ??= [];
+        SettingsStore.Current.DisabledMusicSources ??= [];
+        var sources = GetMusicSources();
+        MusicBroker.ConfigureProviders(
+            sources.Select(item => item.Descriptor.Id).ToArray(),
+            sources.Where(item => !item.Enabled).Select(item => item.Descriptor.Id).ToArray());
+        MusicBroker.SourcePolicy = SourcePolicy;
+        Interlocked.Increment(ref _musicSourcesVersion);
+    }
+
+    private int RankOf(string id)
+    {
+        var order = SettingsStore.Current.MusicSourceOrder;
+        var index = order.FindIndex(saved => string.Equals(saved, id, StringComparison.OrdinalIgnoreCase));
+        return index < 0 ? int.MaxValue : index;
+    }
+}

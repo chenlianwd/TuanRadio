@@ -1609,6 +1609,29 @@ public class ChatViewModelTests
     }
 
     [Fact]
+    public async Task SendMessage_PlaySet_GenericQueryFollowsListenerAskedArtist()
+    {
+        var started = await SendLlmPlaySetAsync("来三首李荣浩的歌",
+            """<cmd>{"action":"play_set","query":"李荣浩","count":3}</cmd>""",
+            ("李荣浩", [new OnlineTrack { Id = "w", Title = "好运来", Artist = "祖海" },
+                new OnlineTrack { Id = "s", Title = "麻雀", Artist = "李荣浩" }]));
+
+        Assert.Equal(new[] { "麻雀" }, started.Select(t => t.Title).ToArray());
+    }
+
+    [Fact]
+    public async Task SendMessage_PlaySet_SpaceSeparatedItemIsNotTakenBySameTitleBand()
+    {
+        var started = await SendLlmPlaySetAsync("来一首",
+            """<cmd>{"action":"play_set","queries":["李荣浩 麻雀"],"count":1}</cmd>""",
+            ("李荣浩 麻雀", [new OnlineTrack { Id = "b", Title = "麻雀", Artist = "麻雀乐队" },
+                new OnlineTrack { Id = "m", Title = "麻雀", Artist = "李荣浩" }]));
+
+        var played = Assert.Single(started);
+        Assert.Equal(("麻雀", "李荣浩"), (played.Title, played.Artist));
+    }
+
+    [Fact]
     public async Task SendMessage_PlaySet_SameQueryAndThemeKeepsSourceOrder()
     {
         var started = await SendLlmPlaySetAsync("来两首摇滚",
