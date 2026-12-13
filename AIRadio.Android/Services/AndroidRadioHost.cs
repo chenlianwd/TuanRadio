@@ -181,6 +181,8 @@ public sealed partial class AndroidRadioHost : IDisposable
 
         ListeningProfile = new ListeningProfileService(Llm, Paths);
         Dj = new DJService(Llm, Tts, MusicBroker, ListeningProfile);
+        // 提示词里只列这个平台能通过对话改的设置；要在 DJ 第一次上岗（组装提示词）之前定下
+        Dj.SetSettingCatalogProvider(BuildDjSettingCatalog);
         ApplyCharacterProfile(SettingsStore.Current.CharacterId, SettingsStore.Current.TtsEnabled);
         Recommendation = new RecommendationService(Llm, MusicBroker, ListeningProfile);
 
@@ -553,22 +555,52 @@ public sealed partial class AndroidRadioHost : IDisposable
         try
         {
             var rawReply = await Dj.GenerateChatResponseAsync(trimmed, cancellationToken).ConfigureAwait(false);
-            var cleanReply = await HandleDjDirectivesAndStripAsync(rawReply, cancellationToken).ConfigureAwait(false);
+            var reply = ReadDjReply(rawReply);
 
-            AddChatMessage(new ChatMessage
+            // 先落实对话里要改的设置，再决定这句回复读不读：「别说话了」当轮就静默
+            var settingNotice = await ApplyDjSettingChangesAsync(reply).ConfigureAwait(false);
+
+            // 只含控制块的回复没有可显示的话（例如只回了一条暂停指令）
+            var speech = Task.CompletedTask;
+            if (!string.IsNullOrWhiteSpace(reply.DisplayText))
             {
-                Role = MessageRole.Assistant,
-                AuthorName = Dj.DjName,
-                AuthorId = Dj.DjId,
-                Content = cleanReply,
-                Timestamp = DateTime.Now
-            });
+                AddChatMessage(new ChatMessage
+                {
+                    Role = MessageRole.Assistant,
+                    AuthorName = Dj.DjName,
+                    AuthorId = Dj.DjId,
+                    Content = reply.DisplayText,
+                    Timestamp = DateTime.Now
+                });
 
-            LastDjLine = cleanReply;
-            if (Dj.TtsEnabled && !string.IsNullOrWhiteSpace(cleanReply))
-                _ = Orchestrator.SpeakDjTextAsync(cleanReply, CancellationToken.None);
+                LastDjLine = reply.DisplayText;
+                if (Dj.TtsEnabled)
+                    speech = Orchestrator.SpeakDjTextAsync(reply.DisplayText, CancellationToken.None);
+            }
 
-            return cleanReply;
+            // 没改成、或这个版本改不了的设置，DJ 多半已经在上面说了「调好了」，得讲清楚实际没生效
+            if (settingNotice is not null)
+                AddChatMessage(new ChatMessage
+                {
+                    Role = MessageRole.System,
+                    Content = settingNotice,
+                    Timestamp = DateTime.Now
+                });
+
+            // DJ 答应了放歌却漏发指令时，从听众原话补出来。调用失败时 DJ 说的是「再说一遍」，不补
+            var command = reply.Command;
+            if (Dj.LastChatFailure is null)
+            {
+                var patch = DjChatIntentRules.PatchOmittedCommand(
+                    trimmed, reply.DisplayText, command, reply.HasSettingChanges);
+                if (patch is not null)
+                    command = patch.Command;
+            }
+
+            if (command is not null)
+                _ = Task.Run(() => ExecuteDjCommandAsync(command, speech), cancellationToken);
+
+            return reply.DisplayText;
         }
         catch (Exception ex)
         {
@@ -749,7 +781,8 @@ public sealed partial class AndroidRadioHost : IDisposable
         }
     }
 
-    public async Task<IReadOnlyList<OnlineTrack>> SearchOpenCatalogAsync(string query, CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<OnlineTrack>> SearchOpenCatalogAsync(
+        string query, CancellationToken cancellationToken = default, int limit = 15)
     {
         if (string.IsNullOrWhiteSpace(query))
             return Array.Empty<OnlineTrack>();
@@ -760,7 +793,7 @@ public sealed partial class AndroidRadioHost : IDisposable
         try
         {
             AppendLog($"Search: {query}");
-            var results = await MusicBroker.SearchAsync(query.Trim(), 15).WaitAsync(cancellationToken).ConfigureAwait(false);
+            var results = await MusicBroker.SearchAsync(query.Trim(), limit).WaitAsync(cancellationToken).ConfigureAwait(false);
             AppendLog($"Search hits: {results.Count}");
             return results;
         }
@@ -889,32 +922,270 @@ public sealed partial class AndroidRadioHost : IDisposable
         };
     }
 
-    private async Task<string> HandleDjDirectivesAndStripAsync(string rawReply, CancellationToken cancellationToken)
+    // 取出气泡文本、播放指令和要改的设置。情绪标签、控制块和旧格式指令都不进气泡。
+    private DjChatReply ReadDjReply(string rawReply)
     {
         if (string.IsNullOrWhiteSpace(rawReply))
-            return string.Empty;
+            return new DjChatReply(string.Empty, null, Array.Empty<DjSettingChangeRequest>());
 
-        var match = PlayDirectiveRegex().Match(rawReply);
-        if (match.Success)
+        var parsed = DjChatReplyParser.Parse(rawReply);
+
+        // 旧格式 [PLAY: …] / [QUEUE: …]：提示词没教过，只为兼容保留，按单首点歌处理
+        var command = parsed.Command;
+        var legacy = PlayDirectiveRegex().Match(rawReply);
+        if (command is null && legacy.Success && !string.IsNullOrWhiteSpace(legacy.Groups[1].Value))
         {
-            var query = match.Groups[1].Value.Trim();
-            if (!string.IsNullOrWhiteSpace(query))
+            command = new DjPlaybackCommand(
+                DjPlaybackAction.Play, legacy.Groups[1].Value.Trim(), Array.Empty<string>(), 0);
+        }
+
+        // 只含指令的回复没有可显示的话：不回退到原文，否则指令会原样露进气泡
+        return parsed with
+        {
+            DisplayText = AnyDirectiveRegex().Replace(parsed.DisplayText, string.Empty).Trim(),
+            Command = command
+        };
+    }
+
+    // 对话里能改的设置只有睡眠定时、DJ 说话开关和随机播放，取值的写法与桌面端共用一套。
+    // DJ 提了要改设置却没全部落实时返回一句提示；没提、或全部落实时返回 null。
+    private async Task<string?> ApplyDjSettingChangesAsync(DjChatReply reply)
+    {
+        if (!reply.SettingBlockSeen)
+            return null;
+
+        // 认不出要改什么也算没落实：DJ 多半已经在回复里说了「调好了」
+        var allApplied = reply.SettingChanges.Count > 0;
+        foreach (var change in reply.SettingChanges)
+        {
+            if (!await TryApplyDjSettingChangeAsync(change).ConfigureAwait(false))
+                allApplied = false;
+        }
+
+        // 电台页的定时按钮靠状态刷新换文案
+        NotifyUpdated();
+        return allApplied ? null : AppLanguage.T(
+            "有些设置没法通过对话修改，请在界面上手动调整。",
+            "Some settings can't be changed from chat. Please change them on screen yourself.");
+    }
+
+    // 落实一项设置变更。这个版本改不了的、取值认不出的、落实途中出错的，都返回 false
+    private async Task<bool> TryApplyDjSettingChangeAsync(DjSettingChangeRequest change)
+    {
+        try
+        {
+            switch (DjSettingValues.NormalizeKey(change.Key))
             {
-                _ = Task.Run(async () =>
+                case "sleep_timer" when DjSettingValues.TryParseSleepTimer(change.RawValue, out var timer):
+                    if (timer.Mode == SleepTimerMode.EndOfTrack)
+                        SleepTimer.StartEndOfTrackTimer();
+                    else if (timer.Mode == SleepTimerMode.Duration)
+                        SleepTimer.StartDurationTimer(TimeSpan.FromMinutes(timer.Minutes));
+                    else
+                        SleepTimer.CancelTimer();
+                    return true;
+                case "tts_enabled" when DjSettingValues.TryParseBool(change.RawValue, out var ttsEnabled):
+                    if (ttsEnabled != Dj.TtsEnabled)
+                        await SetTtsEnabledAsync(ttsEnabled).ConfigureAwait(false);
+                    return true;
+                case "is_shuffled" when DjSettingValues.TryParseBool(change.RawValue, out var shuffled):
+                    SetPlaybackShuffle(shuffled);
+                    return true;
+                default:
+                    return false;
+            }
+        }
+        catch (Exception ex)
+        {
+            // 设置落实失败只算这一项没成，不能把 DJ 的回复也变成「回复失败」
+            AppendLog($"DJ setting failed: {ex.GetType().Name}");
+            return false;
+        }
+    }
+
+    // 提示词“设置规则”里列给模型的条目：只列这个平台真能通过对话改的设置
+    private static string BuildDjSettingCatalog()
+        => """
+- Only these keys are supported: sleep_timer (1-180 minutes|"end_of_track"|"off"), tts_enabled (bool), is_shuffled (bool).
+- Every other setting (volume, repeat mode, themes, host, language and so on) cannot be changed from chat on this platform: NEVER emit set_pref for it; politely direct the listener to change it on screen.
+""";
+
+    // DJ 的播放指令落到现成的播控能力上。speech 是这句回复的朗读，取推荐前要等它说完。
+    private async Task ExecuteDjCommandAsync(DjPlaybackCommand command, Task speech)
+    {
+        try
+        {
+            switch (command.Action)
+            {
+                case DjPlaybackAction.Play:
+                    await PlaySearchedTracksAsync([command.Query!], null, 1).ConfigureAwait(false);
+                    break;
+                case DjPlaybackAction.PlaySet:
+                    await PlaySearchedTracksAsync(command.Queries, command.Query, command.Count).ConfigureAwait(false);
+                    break;
+                case DjPlaybackAction.Next:
+                    Next();
+                    break;
+                case DjPlaybackAction.Pause:
+                    Pause();
+                    break;
+                case DjPlaybackAction.Resume:
+                    await PlayAsync().ConfigureAwait(false);
+                    break;
+                case DjPlaybackAction.RecommendMore:
+                    await PlayFreshRecommendationAsync(speech).ConfigureAwait(false);
+                    break;
+                case DjPlaybackAction.ChangeMood:
+                    ApplyRequestedMood(command.Query!);
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"DJ command failed: {ex.GetType().Name}");
+        }
+    }
+
+    // 按关键词搜歌并播起来：逐首关键词各取一个结果，不够首数时用兜底关键词（歌手或主题）回填。
+    // 第一首解析出来就开播，其余解析一首入队一首，听众不用等整组搜完。
+    private async Task PlaySearchedTracksAsync(IReadOnlyList<string> itemQueries, string? fallbackQuery, int count)
+    {
+        var placed = new List<OnlineTrack>();
+        var anchored = false;
+        var superseded = false;
+        Track? anchor = null;
+
+        // 把这一首播上或入队。返回 false 表示这首没被采纳，或者听众已经另选了别的
+        async Task<bool> PlaceAsync(OnlineTrack hit)
+        {
+            if (anchored)
+            {
+                // 首曲已经被换掉，说明听众另选了别的，剩下的不再追加。暂停、继续不换曲，不算
+                if (!ReferenceEquals(Audio.CurrentTrack, anchor))
                 {
-                    try
-                    {
-                        var hits = await SearchOpenCatalogAsync(query, CancellationToken.None).ConfigureAwait(false);
-                        if (hits.Count > 0)
-                            await PlayOnlineTrackAsync(hits[0], CancellationToken.None).ConfigureAwait(false);
-                    }
-                    catch { }
-                }, cancellationToken);
+                    superseded = true;
+                    return false;
+                }
+
+                // 解析不出来就没有入队：返回 false，让调用方换下一个搜索结果
+                if (!await EnqueueOnlineTrackAsync(hit).ConfigureAwait(false))
+                    return false;
+
+                placed.Add(hit);
+                return true;
+            }
+
+            var result = await PlayOnlineTrackAsync(hit).ConfigureAwait(false);
+            if (result != TrackSelectionResult.Submitted)
+            {
+                superseded = result == TrackSelectionResult.Superseded;
+                return false;
+            }
+
+            anchored = true;
+            anchor = Audio.CurrentTrack;
+            placed.Add(hit);
+            return true;
+        }
+
+        foreach (var query in itemQueries)
+        {
+            if (superseded || placed.Count >= count)
+                break;
+            if (string.IsNullOrWhiteSpace(query))
+                continue;
+
+            var hits = await SearchOpenCatalogAsync(query, CancellationToken.None, limit: 3).ConfigureAwait(false);
+            foreach (var hit in hits)
+            {
+                if (IsUnwantedOrDuplicate(hit, query, placed))
+                    continue;
+                // 一条关键词只取一个结果；这首解析不出来就换下一个结果
+                if (await PlaceAsync(hit).ConfigureAwait(false) || superseded)
+                    break;
             }
         }
 
-        var cleaned = AnyDirectiveRegex().Replace(rawReply, string.Empty).Trim();
-        return string.IsNullOrWhiteSpace(cleaned) ? rawReply.Trim() : cleaned;
+        if (!superseded && placed.Count < count && !string.IsNullOrWhiteSpace(fallbackQuery))
+        {
+            var hits = await SearchOpenCatalogAsync(fallbackQuery).ConfigureAwait(false);
+            foreach (var hit in hits)
+            {
+                if (superseded || placed.Count >= count)
+                    break;
+                if (IsUnwantedOrDuplicate(hit, fallbackQuery, placed))
+                    continue;
+                await PlaceAsync(hit).ConfigureAwait(false);
+            }
+        }
+
+        if (!anchored && !superseded)
+        {
+            AddChatMessage(new ChatMessage
+            {
+                Role = MessageRole.Assistant,
+                Content = AppLanguage.T("没找到这首歌，换个关键词试试？", "Couldn't find that track; try another keyword?"),
+                Timestamp = DateTime.Now
+            });
+        }
+    }
+
+    // 同一首歌在不同音源下编号不同，再按歌名加歌手认一次
+    private static bool IsUnwantedOrDuplicate(OnlineTrack hit, string query, IReadOnlyList<OnlineTrack> placed)
+        => CandidateRanker.IsUnwantedVersion(hit, query)
+           || placed.Any(track =>
+               track.Id == hit.Id ||
+               (string.Equals(track.Title.Trim(), hit.Title.Trim(), StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(track.Artist.Trim(), hit.Artist.Trim(), StringComparison.OrdinalIgnoreCase)));
+
+    // 推荐一首新歌。编排器取下一首推荐时会先停掉正在播的语音，所以等这句回复说完再取。
+    private async Task PlayFreshRecommendationAsync(Task speech)
+    {
+        try
+        {
+            await speech.ConfigureAwait(false);
+        }
+        catch
+        {
+            // 朗读失败不影响取推荐
+        }
+
+        var recommended = await Orchestrator.GetNextTrackAsync(CancellationToken.None).ConfigureAwait(false);
+        if (recommended is null)
+        {
+            AddChatMessage(new ChatMessage
+            {
+                Role = MessageRole.Assistant,
+                Content = AppLanguage.T(
+                    "暂时没找到新的可播放推荐。你可以给我一个风格或歌手关键词，我继续帮你找。",
+                    "No new playable recommendations right now. Give me a genre or artist keyword and I'll keep looking."),
+                Timestamp = DateTime.Now
+            });
+            return;
+        }
+
+        RunTransportCommand(() => Audio.PlayOneShot(recommended));
+        AddChatMessage(new ChatMessage
+        {
+            Role = MessageRole.Assistant,
+            Content = AppLanguage.T(
+                $"给你推荐《{recommended.Title}》 - {recommended.DisplayArtist}。",
+                $"Here's a pick for you: \"{recommended.Title}\" - {recommended.DisplayArtist}."),
+            Timestamp = DateTime.Now
+        });
+    }
+
+    private void ApplyRequestedMood(string mood)
+    {
+        Recommendation.SetMoodBias(mood);
+        AddChatMessage(new ChatMessage
+        {
+            Role = MessageRole.Assistant,
+            Content = AppLanguage.T(
+                $"我会把接下来的推荐调成 {mood} 一点。",
+                $"I'll tune the next picks toward {mood}."),
+            Timestamp = DateTime.Now
+        });
     }
 
     private async Task LoadLyricsForTrackAsync(Track track)

@@ -74,6 +74,18 @@ public sealed partial class AndroidRadioHost
         });
     }
 
+    public void SetPlaybackShuffle(bool enabled)
+    {
+        RunTransportCommand(() =>
+        {
+            if (Audio.IsShuffled == enabled)
+                return;
+            Audio.SetShuffle(enabled);
+            CheckpointPlaybackSession();
+            NotifyUpdated();
+        });
+    }
+
     // 会话恢复完成前到达的播控命令排到恢复之后执行，并与界面、系统播控同在主线程
     private void RunTransportCommand(Action command)
         => _sessionGate.Run(() => AndroidUiDispatcher.Instance.Post(command));
