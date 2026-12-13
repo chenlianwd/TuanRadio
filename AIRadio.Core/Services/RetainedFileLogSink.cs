@@ -88,6 +88,56 @@ public sealed class RetainedFileLogSink : ILogEventSink, IDisposable
         }
     }
 
+    /// <summary>按时间先后读出本接收器最新的日志，最多 maxChars 个 UTF-16 代码单元。</summary>
+    public string ReadRecentText(int maxChars)
+    {
+        if (maxChars <= 0)
+            return string.Empty;
+
+        string[] files;
+        try
+        {
+            files = OwnLogFiles();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return string.Empty;
+        }
+
+        var chunks = new List<string>();
+        var remaining = maxChars;
+        foreach (var file in files)
+        {
+            string text;
+            try
+            {
+                // 滚动时旧文件可能已经被删除，当前文件仍允许共享读取。
+                using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var reader = new StreamReader(stream);
+                text = reader.ReadToEnd();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                continue;
+            }
+
+            if (text.Length >= remaining)
+            {
+                var start = text.Length - remaining;
+                if (char.IsLowSurrogate(text[start]))
+                    start++;
+                chunks.Add(text[start..]);
+                break;
+            }
+
+            chunks.Add(text);
+            remaining -= text.Length;
+        }
+
+        chunks.Reverse();
+        return string.Concat(chunks);
+    }
+
     private void WriteUnsafe(byte[] bytes)
     {
         var today = _clock.GetLocalNow().ToString("yyyyMMdd", CultureInfo.InvariantCulture);

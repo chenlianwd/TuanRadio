@@ -1,8 +1,4 @@
 using System;
-using System.IO;
-using System.Linq;
-using System.Text;
-using System.Threading;
 using System.Threading.Tasks;
 using Android.Runtime;
 using AIRadio.Desktop.Services;
@@ -16,21 +12,22 @@ namespace AIRadio.Android.Platform;
 /// </summary>
 internal static class AndroidDiagnostics
 {
-    private const string FileBaseName = "tuanradio-";
-    private static int _crashHooksInstalled;
-
-    public static string LogDirectory { get; private set; } = string.Empty;
+    // 新前缀让试用版本写过的旧日志留在私有目录，避免把曾经记录的服务端响应带进分享内容。
+    private const string FileBaseName = "tuanradio-diagnostics-";
+    private static RetainedFileLogSink? _sink;
 
     public static void Install(IAppPaths paths)
     {
-        LogDirectory = paths.GetAppDataPath("logs");
+        // 宿主在单例锁内调用，即使重建宿主，文件接收器与异常钩子也沿用同一份。
+        if (_sink is not null)
+            return;
+
+        var sink = new RetainedFileLogSink(paths.GetAppDataPath("logs"), FileBaseName, retainedFileCount: 10);
         Log.Logger = new LoggerConfiguration()
             .MinimumLevel.Information()
-            .WriteTo.Sink(new RetainedFileLogSink(LogDirectory, FileBaseName, retainedFileCount: 10))
+            .WriteTo.Sink(sink)
             .CreateLogger();
-
-        if (Interlocked.Exchange(ref _crashHooksInstalled, 1) != 0)
-            return;
+        _sink = sink;
 
         // 与桌面端一致：未观察的任务异常记下并标记已观察；未处理异常记为致命
         TaskScheduler.UnobservedTaskException += (_, e) =>
@@ -48,34 +45,5 @@ internal static class AndroidDiagnostics
 
     /// <summary>按时间先后读出最近的日志，总量不超过 maxChars 个字符。</summary>
     public static string ReadRecentText(int maxChars)
-    {
-        if (!Directory.Exists(LogDirectory))
-            return string.Empty;
-
-        // 从最新的一份往旧读，装满为止；读完再按时间先后排回去
-        var chunks = new List<string>();
-        var total = 0;
-        foreach (var file in Directory.EnumerateFiles(LogDirectory, FileBaseName + "*.log")
-                     .OrderByDescending(name => name, StringComparer.Ordinal))
-        {
-            var text = ReadShared(file);
-            if (text.Length > maxChars - total)
-                text = text[..(maxChars - total)];
-            chunks.Add(text);
-            total += text.Length;
-            if (total >= maxChars)
-                break;
-        }
-
-        chunks.Reverse();
-        return string.Concat(chunks);
-    }
-
-    // 接收器开着最新的一份，按读写共享方式打开才读得到
-    private static string ReadShared(string file)
-    {
-        using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        using var reader = new StreamReader(stream);
-        return reader.ReadToEnd();
-    }
+        => _sink?.ReadRecentText(maxChars) ?? string.Empty;
 }

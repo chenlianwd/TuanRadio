@@ -159,14 +159,15 @@ public sealed class SleepTimerService : ISleepTimerService
     }
 
     public void StartEndOfTrackTimer()
-    {
-        if (_audioService.CurrentTrack?.IsLiveStream == true)
-        {
-            return;
-        }
+        => TryStartEndOfTrackTimer();
 
+    public bool TryStartEndOfTrackTimer()
+    {
         lock (_gate)
         {
+            if (_audioService.CurrentTrack?.IsLiveStream == true)
+                return false;
+
             _timerSubscription?.Dispose();
             _timerSubscription = null;
 
@@ -181,6 +182,7 @@ public sealed class SleepTimerService : ISleepTimerService
             RemainingTime = TimeSpan.Zero;
             Mode = SleepTimerMode.EndOfTrack;
             UpdateDisplayStatus();
+            return true;
         }
     }
 

@@ -40,7 +40,8 @@ public static class RetryPolicy
             {
                 attempt++;
                 var delay = baseDelayMs * Math.Pow(2, attempt - 1);
-                Log.Warning(ex, "Retry {Attempt}/{Max} after {Delay}ms", attempt, maxRetries, delay);
+                Log.Warning("Retry {Attempt}/{Max} after {Delay}ms ({ExceptionType})",
+                    attempt, maxRetries, delay, ex.GetType().Name);
                 await Task.Delay(TimeSpan.FromMilliseconds(delay), cancellationToken);
             }
         }

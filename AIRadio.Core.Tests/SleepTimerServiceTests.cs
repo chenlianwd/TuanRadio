@@ -101,7 +101,7 @@ public class SleepTimerServiceTests
         var track = new Track { Title = "Test Song", SourceId = "netease" };
         _audioMock.SetupGet(a => a.CurrentTrack).Returns(track);
 
-        service.StartEndOfTrackTimer();
+        Assert.True(service.TryStartEndOfTrackTimer());
         Assert.True(service.IsActive);
         Assert.Equal(SleepTimerMode.EndOfTrack, service.Mode);
 
@@ -139,9 +139,12 @@ public class SleepTimerServiceTests
         var liveTrack = new Track { Title = "Live Radio", SourceId = "radio-browser:station-1" };
         _audioMock.SetupGet(a => a.CurrentTrack).Returns(liveTrack);
 
-        service.StartEndOfTrackTimer();
-        Assert.False(service.IsActive);
-        Assert.Equal(SleepTimerMode.Disabled, service.Mode);
+        service.StartDurationTimer(TimeSpan.FromMinutes(30));
+
+        Assert.False(service.TryStartEndOfTrackTimer());
+        Assert.True(service.IsActive);
+        Assert.Equal(SleepTimerMode.Duration, service.Mode);
+        Assert.Equal(TimeSpan.FromMinutes(30), service.RemainingTime);
     }
 
     [Fact]

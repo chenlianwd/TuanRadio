@@ -474,14 +474,14 @@ public class AudioServiceEngineContractTests
         var firstIntent = audio.BeginTrackSelection();
         var secondIntent = audio.BeginTrackSelection();
 
-        Assert.True(audio.TryPlayTrackSelection(second, secondIntent));
-        Assert.False(audio.TryPlayTrackSelection(first, firstIntent));
+        Assert.NotNull(audio.TryPlayTrackSelection(second, secondIntent));
+        Assert.Null(audio.TryPlayTrackSelection(first, firstIntent));
         var interruptedIntent = audio.BeginTrackSelection();
         audio.Stop();
-        Assert.False(audio.TryPlayTrackSelection(first, interruptedIntent));
+        Assert.Null(audio.TryPlayTrackSelection(first, interruptedIntent));
         var pausedIntent = audio.BeginTrackSelection();
         audio.Pause();
-        Assert.False(audio.TryPlayTrackSelection(first, pausedIntent));
+        Assert.Null(audio.TryPlayTrackSelection(first, pausedIntent));
         Assert.Equal(second.Id, Assert.Single(engine.OpenedRequests).TrackId);
     }
 
@@ -495,8 +495,87 @@ public class AudioServiceEngineContractTests
 
         audio.AddToQueue(MakeLocalTrack("Queued"));
 
-        Assert.True(audio.TryPlayTrackSelection(requested, intent));
+        Assert.NotNull(audio.TryPlayTrackSelection(requested, intent));
         Assert.Equal(requested.Id, Assert.Single(engine.OpenedRequests).TrackId);
+    }
+
+    [Fact]
+    public void DelayedDjSelection_CannotReserveOrSubmitAfterManualSelection()
+    {
+        var engine = new FakePlaybackEngine();
+        using var audio = new AudioService(engine, new FakeTtsOutput());
+        var selectionAtChat = audio.TrackSelectionVersion;
+        var djSelection = audio.TryBeginTrackSelection(selectionAtChat);
+        Assert.NotNull(djSelection);
+
+        var manualTrack = MakeLocalTrack("Manual");
+        var manualSelection = audio.BeginTrackSelection();
+        var djTrack = MakeLocalTrack("DJ");
+
+        Assert.Null(audio.TryBeginTrackSelection(selectionAtChat));
+        Assert.Null(audio.TryPlayTrackSelection(djTrack, djSelection.Value));
+        Assert.False(audio.TryPlayOneShot(djTrack, djSelection.Value));
+        Assert.NotNull(audio.TryPlayTrackSelection(manualTrack, manualSelection));
+        Assert.Equal(manualTrack.Id, Assert.Single(engine.OpenedRequests).TrackId);
+    }
+
+    [Fact]
+    public void DjRecommendation_WhenStillCurrent_PlaysInASingleTrackContext()
+    {
+        var engine = new FakePlaybackEngine();
+        using var audio = new AudioService(engine, new FakeTtsOutput());
+        var recommendation = MakeLocalTrack("Recommended");
+
+        Assert.True(audio.TryPlayOneShot(recommendation, audio.BeginTrackSelection()));
+
+        Assert.Same(recommendation, audio.CurrentTrack);
+        Assert.Same(recommendation, Assert.Single(audio.PlaybackQueue));
+        Assert.Equal(recommendation.Id, Assert.Single(engine.OpenedRequests).TrackId);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DelayedDjQueueAppend_CannotModifyManualSelectionOrReplacementQueue(bool replaceQueue)
+    {
+        using var audio = new AudioService(new FakePlaybackEngine(), new FakeTtsOutput());
+        var first = MakeLocalTrack("DJ first");
+        var guard = audio.TryPlayTrackSelection(first, audio.BeginTrackSelection());
+        Assert.NotNull(guard);
+
+        var manual = MakeLocalTrack("Manual");
+        if (replaceQueue)
+            audio.StartPlaybackContext([first, manual]); // 首曲引用没换，队列已被用户接管。
+        else
+            audio.BeginTrackSelection(); // 用户选的新曲尚在取流。
+
+        Assert.False(audio.IsCurrentQueueAppend(guard.Value));
+        Assert.Null(audio.TryAppendToQueue(MakeLocalTrack("DJ later"), guard.Value));
+        Assert.Same(first, audio.CurrentTrack);
+        Assert.Equal(replaceQueue ? new[] { first, manual } : Array.Empty<Track>(), audio.PlaybackQueue);
+    }
+
+    [Fact]
+    public void DjQueueAppend_CanContinueThroughPauseAndResumeAndAdvanceItsGuard()
+    {
+        var engine = new FakePlaybackEngine();
+        using var audio = new AudioService(engine, new FakeTtsOutput());
+        var first = MakeLocalTrack("First");
+        var second = MakeLocalTrack("Second");
+        var third = MakeLocalTrack("Third");
+        var guard = audio.TryPlayTrackSelection(first, audio.BeginTrackSelection());
+        Assert.NotNull(guard);
+        var generation = Assert.Single(engine.OpenedRequests).Generation;
+        engine.EmitPlaying(generation);
+        audio.Pause();
+        engine.EmitPaused(generation);
+        audio.Play();
+
+        var updated = audio.TryAppendToQueue(second, guard.Value);
+        Assert.NotNull(updated);
+        Assert.Null(audio.TryAppendToQueue(third, guard.Value));
+        Assert.NotNull(audio.TryAppendToQueue(third, updated.Value));
+        Assert.Equal(new[] { first, second, third }, audio.PlaybackQueue);
     }
 
     [Fact]

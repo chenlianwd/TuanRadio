@@ -567,6 +567,7 @@ public sealed partial class AndroidRadioHost : IDisposable
             return hint;
         }
 
+        var selectionVersion = Audio.TrackSelectionVersion;
         IsChatBusy = true;
         NotifyUpdated();
         try
@@ -614,8 +615,26 @@ public sealed partial class AndroidRadioHost : IDisposable
                     command = patch.Command;
             }
 
-            if (command is not null)
-                _ = Task.Run(() => ExecuteDjCommandAsync(command, speech), cancellationToken);
+            if (command is not null && !cancellationToken.IsCancellationRequested)
+            {
+                if (command.Action is DjPlaybackAction.Play or DjPlaybackAction.PlaySet or DjPlaybackAction.RecommendMore)
+                {
+                    // 整条点播只登记一次。在放行下一轮聊天前完成登记，保留模型回复期间的手动选曲。
+                    await _playbackSessionReady.ConfigureAwait(false);
+                    long? reservedSelection = null;
+                    await AndroidUiDispatcher.Instance.InvokeAsync(() =>
+                    {
+                        if (!cancellationToken.IsCancellationRequested)
+                            reservedSelection = Audio.TryBeginTrackSelection(selectionVersion);
+                    }).ConfigureAwait(false);
+                    if (reservedSelection is not { } version)
+                        return reply.DisplayText;
+
+                    selectionVersion = version;
+                }
+
+                _ = Task.Run(() => ExecuteDjCommandAsync(command, speech, selectionVersion), cancellationToken);
+            }
 
             return reply.DisplayText;
         }
@@ -829,18 +848,27 @@ public sealed partial class AndroidRadioHost : IDisposable
 
     internal async Task<TrackSelectionResult> PlayOnlineTrackAsync(
         OnlineTrack onlineTrack, CancellationToken cancellationToken = default)
+        => (await ResolveAndPlayOnlineTrackAsync(onlineTrack, cancellationToken).ConfigureAwait(false)).Result;
+
+    private async Task<(TrackSelectionResult Result, AudioService.QueueAppendGuard? QueueGuard)> ResolveAndPlayOnlineTrackAsync(
+        OnlineTrack onlineTrack, CancellationToken cancellationToken, long? reservedSelection = null)
     {
         if (cancellationToken.IsCancellationRequested)
-            return TrackSelectionResult.Superseded;
+            return (TrackSelectionResult.Superseded, null);
 
-        long version = 0;
+        long? version = null;
         await AndroidUiDispatcher.Instance.InvokeAsync(() =>
         {
-            version = _trackSelectionVersion = Audio.BeginTrackSelection();
+            if (reservedSelection is { } existingVersion && !Audio.IsCurrentTrackSelection(existingVersion))
+                return;
+
+            version = _trackSelectionVersion = reservedSelection ?? Audio.BeginTrackSelection();
             IsProcessing = true;
             HasFailure = false;
             NotifyUpdated();
         }).ConfigureAwait(false);
+        if (version is not { } activeVersion)
+            return (TrackSelectionResult.Superseded, null);
 
         Track? track = null;
         Exception? error = null;
@@ -854,13 +882,14 @@ public sealed partial class AndroidRadioHost : IDisposable
         }
 
         var result = TrackSelectionResult.Superseded;
+        AudioService.QueueAppendGuard? queueGuard = null;
         await AndroidUiDispatcher.Instance.InvokeAsync(() =>
         {
-            if (version != _trackSelectionVersion)
+            if (activeVersion != _trackSelectionVersion)
                 return;
 
             IsProcessing = false;
-            if (!cancellationToken.IsCancellationRequested && Audio.IsCurrentTrackSelection(version))
+            if (!cancellationToken.IsCancellationRequested && Audio.IsCurrentTrackSelection(activeVersion))
             {
                 if (track is null)
                 {
@@ -870,7 +899,7 @@ public sealed partial class AndroidRadioHost : IDisposable
                         : $"Play online error: {error.GetType().Name}");
                     result = TrackSelectionResult.Unavailable;
                 }
-                else if (Audio.TryPlayTrackSelection(track, version))
+                else if ((queueGuard = Audio.TryPlayTrackSelection(track, activeVersion)).HasValue)
                 {
                     AppendLog($"Play online: {track.Title}");
                     result = TrackSelectionResult.Submitted;
@@ -878,7 +907,7 @@ public sealed partial class AndroidRadioHost : IDisposable
             }
             NotifyUpdated();
         }).ConfigureAwait(false);
-        return result;
+        return (result, queueGuard);
     }
 
     public async Task<bool> EnqueueOnlineTrackAsync(OnlineTrack onlineTrack, CancellationToken cancellationToken = default)
@@ -890,15 +919,20 @@ public sealed partial class AndroidRadioHost : IDisposable
                 return false;
 
             Audio.AddToQueue(track);
-            CheckpointPlaybackSession();
-            AppendLog($"Queued: {track.Title}");
-            NotifyUpdated();
+            ReportOnlineTrackQueued(track);
             return true;
         }
         catch
         {
             return false;
         }
+    }
+
+    private void ReportOnlineTrackQueued(Track track)
+    {
+        CheckpointPlaybackSession();
+        AppendLog($"Queued: {track.Title}");
+        NotifyUpdated();
     }
 
     public async Task SpeakTestNarrationAsync(CancellationToken cancellationToken = default)
@@ -995,8 +1029,9 @@ public sealed partial class AndroidRadioHost : IDisposable
             {
                 case "sleep_timer" when DjSettingValues.TryParseSleepTimer(change.RawValue, out var timer):
                     if (timer.Mode == SleepTimerMode.EndOfTrack)
-                        SleepTimer.StartEndOfTrackTimer();
-                    else if (timer.Mode == SleepTimerMode.Duration)
+                        return SleepTimer.TryStartEndOfTrackTimer();
+
+                    if (timer.Mode == SleepTimerMode.Duration)
                         SleepTimer.StartDurationTimer(TimeSpan.FromMinutes(timer.Minutes));
                     else
                         SleepTimer.CancelTimer();
@@ -1028,17 +1063,17 @@ public sealed partial class AndroidRadioHost : IDisposable
 """;
 
     // DJ 的播放指令落到现成的播控能力上。speech 是这句回复的朗读，取推荐前要等它说完。
-    private async Task ExecuteDjCommandAsync(DjPlaybackCommand command, Task speech)
+    private async Task ExecuteDjCommandAsync(DjPlaybackCommand command, Task speech, long selectionVersion)
     {
         try
         {
             switch (command.Action)
             {
                 case DjPlaybackAction.Play:
-                    await PlaySearchedTracksAsync([command.Query!], null, 1).ConfigureAwait(false);
+                    await PlaySearchedTracksAsync([command.Query!], null, 1, selectionVersion).ConfigureAwait(false);
                     break;
                 case DjPlaybackAction.PlaySet:
-                    await PlaySearchedTracksAsync(command.Queries, command.Query, command.Count).ConfigureAwait(false);
+                    await PlaySearchedTracksAsync(command.Queries, command.Query, command.Count, selectionVersion).ConfigureAwait(false);
                     break;
                 case DjPlaybackAction.Next:
                     Next();
@@ -1050,7 +1085,7 @@ public sealed partial class AndroidRadioHost : IDisposable
                     await PlayAsync().ConfigureAwait(false);
                     break;
                 case DjPlaybackAction.RecommendMore:
-                    await PlayFreshRecommendationAsync(speech).ConfigureAwait(false);
+                    await PlayFreshRecommendationAsync(speech, selectionVersion).ConfigureAwait(false);
                     break;
                 case DjPlaybackAction.ChangeMood:
                     ApplyRequestedMood(command.Query!);
@@ -1065,49 +1100,68 @@ public sealed partial class AndroidRadioHost : IDisposable
 
     // 按关键词搜歌并播起来：逐首关键词各取一个结果，不够首数时用兜底关键词（歌手或主题）回填。
     // 第一首解析出来就开播，其余解析一首入队一首，听众不用等整组搜完。
-    private async Task PlaySearchedTracksAsync(IReadOnlyList<string> itemQueries, string? fallbackQuery, int count)
+    private async Task PlaySearchedTracksAsync(IReadOnlyList<string> itemQueries, string? fallbackQuery, int count, long selectionVersion)
     {
         var placed = new List<OnlineTrack>();
-        var anchored = false;
         var superseded = false;
-        Track? anchor = null;
+        AudioService.QueueAppendGuard? queueGuard = null;
+
+        bool IsCurrent() => queueGuard is { } guard
+            ? Audio.IsCurrentQueueAppend(guard)
+            : Audio.IsCurrentTrackSelection(selectionVersion);
 
         // 把这一首播上或入队。返回 false 表示这首没被采纳，或者听众已经另选了别的
         async Task<bool> PlaceAsync(OnlineTrack hit)
         {
-            if (anchored)
+            if (!IsCurrent())
             {
-                // 首曲已经被换掉，说明听众另选了别的，剩下的不再追加。暂停、继续不换曲，不算
-                if (!ReferenceEquals(Audio.CurrentTrack, anchor))
+                superseded = true;
+                return false;
+            }
+
+            if (queueGuard is { } guard)
+            {
+                Track? track;
+                try
+                {
+                    track = await ResolveOnlineTrackToTrackAsync(hit, CancellationToken.None).ConfigureAwait(false);
+                }
+                catch
+                {
+                    return false;
+                }
+                if (track is null)
+                    return false;
+
+                // 取流完成后由播放服务同时检查首曲和队列归属，并提交追加。
+                queueGuard = Audio.TryAppendToQueue(track, guard);
+                if (queueGuard is null)
                 {
                     superseded = true;
                     return false;
                 }
 
-                // 解析不出来就没有入队：返回 false，让调用方换下一个搜索结果
-                if (!await EnqueueOnlineTrackAsync(hit).ConfigureAwait(false))
-                    return false;
-
-                placed.Add(hit);
-                return true;
+                ReportOnlineTrackQueued(track);
             }
-
-            var result = await PlayOnlineTrackAsync(hit).ConfigureAwait(false);
-            if (result != TrackSelectionResult.Submitted)
+            else
             {
-                superseded = result == TrackSelectionResult.Superseded;
-                return false;
+                var (result, submittedGuard) = await ResolveAndPlayOnlineTrackAsync(
+                    hit, CancellationToken.None, selectionVersion).ConfigureAwait(false);
+                if (result != TrackSelectionResult.Submitted)
+                {
+                    superseded = result == TrackSelectionResult.Superseded;
+                    return false;
+                }
+                queueGuard = submittedGuard;
             }
 
-            anchored = true;
-            anchor = Audio.CurrentTrack;
             placed.Add(hit);
             return true;
         }
 
         foreach (var query in itemQueries)
         {
-            if (superseded || placed.Count >= count)
+            if (superseded || placed.Count >= count || !IsCurrent())
                 break;
             if (string.IsNullOrWhiteSpace(query))
                 continue;
@@ -1123,7 +1177,7 @@ public sealed partial class AndroidRadioHost : IDisposable
             }
         }
 
-        if (!superseded && placed.Count < count && !string.IsNullOrWhiteSpace(fallbackQuery))
+        if (!superseded && placed.Count < count && !string.IsNullOrWhiteSpace(fallbackQuery) && IsCurrent())
         {
             var hits = await SearchOpenCatalogAsync(fallbackQuery).ConfigureAwait(false);
             foreach (var hit in hits)
@@ -1136,7 +1190,7 @@ public sealed partial class AndroidRadioHost : IDisposable
             }
         }
 
-        if (!anchored && !superseded)
+        if (placed.Count == 0 && !superseded && Audio.IsCurrentTrackSelection(selectionVersion))
         {
             AddChatMessage(new ChatMessage
             {
@@ -1156,7 +1210,7 @@ public sealed partial class AndroidRadioHost : IDisposable
                 string.Equals(track.Artist.Trim(), hit.Artist.Trim(), StringComparison.OrdinalIgnoreCase)));
 
     // 推荐一首新歌。编排器取下一首推荐时会先停掉正在播的语音，所以等这句回复说完再取。
-    private async Task PlayFreshRecommendationAsync(Task speech)
+    private async Task PlayFreshRecommendationAsync(Task speech, long selectionVersion)
     {
         try
         {
@@ -1167,9 +1221,15 @@ public sealed partial class AndroidRadioHost : IDisposable
             // 朗读失败不影响取推荐
         }
 
+        if (!Audio.IsCurrentTrackSelection(selectionVersion))
+            return;
+
         var recommended = await Orchestrator.GetNextTrackAsync(CancellationToken.None).ConfigureAwait(false);
         if (recommended is null)
         {
+            if (!Audio.IsCurrentTrackSelection(selectionVersion))
+                return;
+
             AddChatMessage(new ChatMessage
             {
                 Role = MessageRole.Assistant,
@@ -1181,7 +1241,12 @@ public sealed partial class AndroidRadioHost : IDisposable
             return;
         }
 
-        RunTransportCommand(() => Audio.PlayOneShot(recommended));
+        var submitted = false;
+        await AndroidUiDispatcher.Instance.InvokeAsync(() =>
+            submitted = Audio.TryPlayOneShot(recommended, selectionVersion)).ConfigureAwait(false);
+        if (!submitted)
+            return;
+
         AddChatMessage(new ChatMessage
         {
             Role = MessageRole.Assistant,

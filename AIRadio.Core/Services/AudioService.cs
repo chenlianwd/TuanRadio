@@ -1440,11 +1440,20 @@ public partial class AudioService : IAudioService, IDisposable
         => PlayTrackForRadioOrUser(track, expectedGeneration: null);
 
     internal long BeginTrackSelection()
+        => BeginTrackSelection(expectedVersion: null)!.Value;
+
+    internal long? TryBeginTrackSelection(long expectedVersion)
+        => BeginTrackSelection(expectedVersion);
+
+    private long? BeginTrackSelection(long? expectedVersion)
     {
         CancellationTokenSource? supersededNextCts;
         long selectionVersion;
         lock (_playbackIntentGate)
         {
+            if (expectedVersion is { } version && (IsDisposed || version != _trackSelectionVersion))
+                return null;
+
             selectionVersion = ++_trackSelectionVersion;
             _playbackIntentVersion++;
             supersededNextCts = DetachActiveNextCallbackUnsafe();
@@ -1459,7 +1468,7 @@ public partial class AudioService : IAudioService, IDisposable
             return !IsDisposed && version == _trackSelectionVersion;
     }
 
-    internal bool TryPlayTrackSelection(Track track, long version)
+    internal QueueAppendGuard? TryPlayTrackSelection(Track track, long version)
         => PlayTrackForRadioOrUser(track, expectedGeneration: null, expectedSelectionVersion: version);
 
     private void InvalidateTrackSelection()
@@ -1472,28 +1481,30 @@ public partial class AudioService : IAudioService, IDisposable
         => !IsDisposed && !IsStaleGeneration(generation) && _repeatMode == "radio" && _nextGate.CurrentCount != 0;
 
     internal bool TryAdvanceRadio(Track? track, int generation)
-        => PlayTrackForRadioOrUser(track, generation);
+        => PlayTrackForRadioOrUser(track, generation).HasValue;
 
-    private bool PlayTrackForRadioOrUser(Track? track, int? expectedGeneration, long? expectedSelectionVersion = null)
+    internal readonly record struct QueueAppendGuard(long IntentVersion, Track? CurrentTrack);
+
+    private QueueAppendGuard? PlayTrackForRadioOrUser(Track? track, int? expectedGeneration, long? expectedSelectionVersion = null)
     {
-        if (IsDisposed) return false;
         CancellationTokenSource? supersededNextCts;
+        QueueAppendGuard guard;
         lock (_playbackIntentGate)
         {
-            if (expectedSelectionVersion is { } version && version != _trackSelectionVersion)
-                return false;
+            if (IsDisposed || expectedSelectionVersion is { } version && version != _trackSelectionVersion)
+                return null;
             if (expectedGeneration is { } generation)
             {
                 if (!IsRadioAdvanceCurrent(generation))
-                    return false;
+                    return null;
                 if (TryAdvancePlaybackContextCore(allowWrap: false, clearOnExhausted: true, out _))
-                    return true;
+                    return new QueueAppendGuard(_playbackIntentVersion, CurrentTrack);
             }
 
             if (track == null)
-                return false;
+                return null;
             ResetAutomaticSkipGuard();
-            _playbackIntentVersion++;
+            var intentVersion = ++_playbackIntentVersion;
             if (expectedGeneration is null)
                 _trackSelectionVersion++;
             supersededNextCts = DetachActiveNextCallbackUnsafe();
@@ -1501,18 +1512,25 @@ public partial class AudioService : IAudioService, IDisposable
                 _sequentialShufflePlayed.Clear();
             ClearPlaybackContextCore();
             // 直播电台流不得作为常驻曲目写入主歌单：标记为瞬态，切回歌曲时自动清理
-            PlayTrackInstance(track, isContextTrack: track.IsLiveStream);
+            lock (_playerOperationGate)
+            {
+                PlayTrackInstance(track, isContextTrack: track.IsLiveStream);
+                guard = new QueueAppendGuard(intentVersion, CurrentTrack);
+            }
         }
         CancelSupersededNextCallback(supersededNextCts);
-        return true;
+        return guard;
     }
 
     public void StartPlaybackContext(IEnumerable<Track> tracks, int startIndex = 0, bool shuffle = false, string? contextName = null)
+        => StartPlaybackContextCore(tracks, startIndex, shuffle, contextName, expectedSelectionVersion: null);
+
+    private bool StartPlaybackContextCore(IEnumerable<Track> tracks, int startIndex, bool shuffle, string? contextName,
+        long? expectedSelectionVersion)
     {
-        if (IsDisposed) return;
-        ResetAutomaticSkipGuard();
+        if (IsDisposed) return false;
         var items = tracks.Where(track => track != null).ToList();
-        if (items.Count == 0) return;
+        if (items.Count == 0) return false;
 
         startIndex = Math.Clamp(startIndex, 0, items.Count - 1);
         if (shuffle)
@@ -1524,6 +1542,10 @@ public partial class AudioService : IAudioService, IDisposable
         CancellationTokenSource? supersededNextCts;
         lock (_playbackIntentGate)
         {
+            if (IsDisposed || expectedSelectionVersion is { } version && version != _trackSelectionVersion)
+                return false;
+
+            ResetAutomaticSkipGuard();
             _playbackIntentVersion++;
             _trackSelectionVersion++;
             supersededNextCts = DetachActiveNextCallbackUnsafe();
@@ -1541,6 +1563,7 @@ public partial class AudioService : IAudioService, IDisposable
             PlayTrackInstance(items[startIndex], isContextTrack: true);
         }
         CancelSupersededNextCallback(supersededNextCts);
+        return true;
     }
 
     public void PlayOneShot(Track track, string? contextName = null)
@@ -1550,6 +1573,10 @@ public partial class AudioService : IAudioService, IDisposable
         // （列表循环）或非 wrap 耗尽（电台/顺序）回落到各模式既有分支
         StartPlaybackContext(new[] { track }, startIndex: 0, shuffle: false, contextName);
     }
+
+    internal bool TryPlayOneShot(Track track, long selectionVersion)
+        => StartPlaybackContextCore([track], startIndex: 0, shuffle: false, contextName: null,
+            expectedSelectionVersion: selectionVersion);
 
     public void PlayNextInQueue(Track track)
     {
@@ -1580,23 +1607,48 @@ public partial class AudioService : IAudioService, IDisposable
     {
         if (IsDisposed || track == null) return;
         lock (_playbackIntentGate)
+            AppendToQueueCore(track);
+    }
+
+    internal QueueAppendGuard? TryAppendToQueue(Track track, QueueAppendGuard guard)
+    {
+        lock (_playbackIntentGate)
+        lock (_playerOperationGate)
         {
-            _playbackIntentVersion++;
-            lock (_contextGate)
-            {
-                if (_playbackQueue.Count == 0)
-                {
-                    var current = CurrentTrack;
-                    if (current != null)
-                    {
-                        _playbackQueue.Add(new PlaybackQueueEntry(current));
-                        _playbackQueueIndex = 0;
-                    }
-                }
-                _playbackQueue.Add(new PlaybackQueueEntry(track));
-                PlaybackQueueChanged?.Invoke();
-            }
+            if (!CanAppendToQueue(guard))
+                return null;
+
+            return new QueueAppendGuard(AppendToQueueCore(track), guard.CurrentTrack);
         }
+    }
+
+    internal bool IsCurrentQueueAppend(QueueAppendGuard guard)
+    {
+        lock (_playbackIntentGate)
+            return CanAppendToQueue(guard);
+    }
+
+    private bool CanAppendToQueue(QueueAppendGuard guard)
+        => !IsDisposed && guard.IntentVersion == _playbackIntentVersion && ReferenceEquals(guard.CurrentTrack, CurrentTrack);
+
+    private long AppendToQueueCore(Track track)
+    {
+        var intentVersion = ++_playbackIntentVersion;
+        lock (_contextGate)
+        {
+            if (_playbackQueue.Count == 0)
+            {
+                var current = CurrentTrack;
+                if (current != null)
+                {
+                    _playbackQueue.Add(new PlaybackQueueEntry(current));
+                    _playbackQueueIndex = 0;
+                }
+            }
+            _playbackQueue.Add(new PlaybackQueueEntry(track));
+            PlaybackQueueChanged?.Invoke();
+        }
+        return intentVersion;
     }
 
     public void ClearPlaybackContext()

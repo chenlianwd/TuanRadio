@@ -265,14 +265,15 @@ public sealed class LlmApiException : Exception
 {
     public ApiFailureInfo Failure { get; }
 
+    // Detail 可能含服务端回显，界面从 Failure 取详细提示；记录异常时只带本地生成的标题。
     public LlmApiException(ApiFailureInfo failure)
-        : base($"{failure.Title}: {failure.Detail}")
+        : base(failure.Title)
     {
         Failure = failure;
     }
 
     public LlmApiException(ApiFailureInfo failure, Exception innerException)
-        : base($"{failure.Title}: {failure.Detail}", innerException)
+        : base(failure.Title, innerException)
     {
         Failure = failure;
     }

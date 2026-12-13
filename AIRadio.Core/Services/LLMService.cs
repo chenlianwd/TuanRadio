@@ -142,7 +142,7 @@ public class LLMService : ILLMService
         }
         catch (Exception ex)
         {
-            Log.Warning(ex, "LLM raw chat failed");
+            Log.Warning("LLM raw chat failed ({ExceptionType})", ex.GetType().Name);
             throw new LlmApiException(ApiFailureInfo.FromException(ex));
         }
     }
@@ -286,7 +286,7 @@ public class LLMService : ILLMService
         }
         catch (Exception ex)
         {
-            Log.Warning(ex, "LLM chat failed");
+            Log.Warning("LLM chat failed ({ExceptionType})", ex.GetType().Name);
             throw new LlmApiException(ApiFailureInfo.FromException(ex));
         }
     }
@@ -410,7 +410,7 @@ public class LLMService : ILLMService
 
             if (!response.IsSuccessStatusCode)
             {
-                Log.Warning("LLM API error {StatusCode}: {Body}", response.StatusCode, responseJson);
+                Log.Warning("LLM API error {StatusCode}", (int)response.StatusCode);
                 throw new LlmApiException(ApiFailureInfo.FromStatusCode(response.StatusCode, responseJson));
             }
 
@@ -436,7 +436,7 @@ public class LLMService : ILLMService
                 return contentText;
             }
 
-            Log.Warning("Unrecognized LLM response format: {Response}", responseJson[..Math.Min(200, responseJson.Length)]);
+            Log.Warning("Unrecognized OpenAI chat completion response format");
             throw new LlmApiException(new ApiFailureInfo(
                 ApiFailureKind.InvalidResponse,
                 "AI 返回了无法识别的格式",
@@ -508,7 +508,7 @@ public class LLMService : ILLMService
 
             if (!response.IsSuccessStatusCode)
             {
-                Log.Warning("Anthropic API error {StatusCode}: {Body}", response.StatusCode, responseJson);
+                Log.Warning("Anthropic API error {StatusCode}", (int)response.StatusCode);
                 throw new LlmApiException(ApiFailureInfo.FromStatusCode(response.StatusCode, responseJson));
             }
 
@@ -576,8 +576,7 @@ public class LLMService : ILLMService
                 }
             }
 
-            Log.Warning("Unrecognized Anthropic response format: {Response}",
-                responseJson[..Math.Min(200, responseJson.Length)]);
+            Log.Warning("Unrecognized Anthropic response format");
             throw new LlmApiException(new ApiFailureInfo(
                 ApiFailureKind.InvalidResponse,
                 "AI 返回了无法识别的格式",

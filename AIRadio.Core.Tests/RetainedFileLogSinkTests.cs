@@ -190,6 +190,46 @@ public sealed class RetainedFileLogSinkTests : IDisposable
         Assert.All(lines, line => Assert.Matches(@"^\d{4}-\d{2}-\d{2} [\d:.]+ [+-]\d{2}:\d{2} \[INF\] line \d+$", line));
     }
 
+    [Fact]
+    public void ReadRecentText_FromAnOpenFileKeepsTheTail()
+    {
+        using var sink = CreateSink();
+        sink.Emit(Event("old marker"));
+        sink.Emit(Event(new string('x', 64 * 1024)));
+        sink.Emit(Event("latest marker"));
+
+        var shared = sink.ReadRecentText(64 * 1024);
+
+        Assert.Equal(64 * 1024, shared.Length);
+        Assert.DoesNotContain("old marker", shared);
+        Assert.EndsWith("latest marker" + Environment.NewLine, shared);
+    }
+
+    [Fact]
+    public void ReadRecentText_PreservesChronologyAndIgnoresLegacyFiles()
+    {
+        const string newPrefix = "tuanradio-diagnostics-";
+        Directory.CreateDirectory(_directory);
+        File.WriteAllText(Path.Combine(_directory, "tuanradio-20261215-000.log"), "legacy file");
+        File.WriteAllText(Path.Combine(_directory, newPrefix + "20261213-010.log"), "older 尾巴\n");
+        File.WriteAllText(Path.Combine(_directory, newPrefix + "20261214-000.log"), "最新\n");
+        using var sink = new RetainedFileLogSink(_directory, newPrefix, clock: _clock);
+
+        Assert.Equal("尾巴\n最新\n", sink.ReadRecentText(6));
+        Assert.Equal("older 尾巴\n最新\n", sink.ReadRecentText(80));
+    }
+
+    [Fact]
+    public void ReadRecentText_DoesNotSplitASurrogatePair()
+    {
+        Directory.CreateDirectory(_directory);
+        File.WriteAllText(Path.Combine(_directory, BaseName + "20261213-000.log"), "😀后");
+        using var sink = CreateSink();
+
+        Assert.Equal("后", sink.ReadRecentText(2));
+        Assert.Equal("😀后", sink.ReadRecentText(3));
+    }
+
     private RetainedFileLogSink CreateSink(int retainedFileCount = 10, long maxFileBytes = 2L * 1024 * 1024)
         => new(_directory, BaseName, retainedFileCount, maxFileBytes, _clock);
 
