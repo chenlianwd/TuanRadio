@@ -1530,6 +1530,179 @@ public class ChatViewModelTests
             m.Content.Contains("負けないで") && m.Content.Contains("揺れる想い") && m.Content.Contains("マイ フレンド"));
     }
 
+    [Theory]
+    [InlineData("artist", DjSetFallbackKind.Artist)]
+    [InlineData("theme", DjSetFallbackKind.Theme)]
+    [InlineData("query", DjSetFallbackKind.Unspecified)]
+    public void ParseDjResponse_PlaySetPreservesFallbackKindInCommandQueue(string field, DjSetFallbackKind kind)
+    {
+        var response = ChatViewModel.ParseDjResponse(
+            $$"""<cmd>{"action":"play_set","{{field}}":"回填词","queries":[{"title":"爱我的人"},{"artist":"李荣浩","title":"麻雀"}],"count":3}</cmd>""");
+
+        Assert.True(ChatViewModel.TryParsePlaySetCommand(response.Command, out var command));
+        Assert.Equal("回填词", command.Query);
+        Assert.Equal(kind, command.FallbackKind);
+        Assert.Equal(new DjSetItemDetails(null, "爱我的人"), command.ItemDetails!["爱我的人"]);
+        Assert.Equal(new DjSetItemDetails("李荣浩", "麻雀"), command.ItemDetails["李荣浩 麻雀"]);
+    }
+
+    [Theory]
+    [InlineData(true, true, "canonical", "坂井泉水", "負けないで")]
+    [InlineData(false, true, "canonical,alias", "ZARD", "負けないで")]
+    [InlineData(false, false, "canonical,alias,next", "ZARD", "揺れる想い")]
+    public async Task SendMessage_PlaySet_TriesFirstSongAliasBeforeTheNextSong(
+        bool canonicalPlayable, bool aliasPlayable, string expectedAttempts, string expectedArtist, string expectedTitle)
+    {
+        var (vm, djMock, audioMock, searchMock) = CreateVm();
+        djMock.SetupGet(x => x.IsLlmConfigured).Returns(true);
+        djMock.Setup(x => x.GenerateChatResponseAsync("好，就来两首", It.IsAny<CancellationToken>()))
+            .ReturnsAsync("""
+                <cmd>{"action":"play_set","query":"ZARD","artist":"ZARD","queries":[{"artist":"坂井泉水","title":"負けないで"},{"artist":"ZARD","title":"揺れる想い"}],"count":2}</cmd>
+                """);
+
+        var canonical = new OnlineTrack { Id = "canonical", Title = "負けないで", Artist = "坂井泉水" };
+        var alias = new OnlineTrack { Id = "alias", Title = "負けないで", Artist = "ZARD" };
+        var wrongArtist = new OnlineTrack { Id = "wrong", Title = "負けないで", Artist = "其他歌手" };
+        var next = new OnlineTrack { Id = "next", Title = "揺れる想い", Artist = "ZARD" };
+        searchMock.Setup(x => x.SearchAsync("坂井泉水 負けないで", It.IsAny<int>()))
+            .ReturnsAsync(new List<OnlineTrack> { wrongArtist, alias, canonical });
+        searchMock.Setup(x => x.SearchAsync("ZARD 揺れる想い", It.IsAny<int>()))
+            .ReturnsAsync(new List<OnlineTrack> { next });
+
+        var attempts = new List<string>();
+        searchMock.Setup(x => x.GetPlayUrlAsync(It.IsAny<string>())).Returns((string id) =>
+        {
+            attempts.Add(id);
+            var playable = id switch
+            {
+                "canonical" => canonicalPlayable,
+                "alias" => aliasPlayable,
+                _ => true,
+            };
+            return Task.FromResult<string?>(playable ? $"https://example.com/{id}.mp3" : null);
+        });
+
+        Track? firstPlayed = null;
+        audioMock.Setup(x => x.StartPlaybackContext(It.IsAny<IEnumerable<Track>>(), 0, false, It.IsAny<string?>()))
+            .Callback<IEnumerable<Track>, int, bool, string?>((tracks, _, _, _) => firstPlayed = tracks.First());
+        audioMock.Setup(x => x.PlayOneShot(It.IsAny<Track>(), It.IsAny<string?>()))
+            .Callback<Track, string?>((track, _) => firstPlayed = track);
+
+        vm.InputText = "好，就来两首";
+        await vm.SendMessageCommand.Execute().FirstAsync();
+
+        Assert.Equal(expectedAttempts.Split(','), attempts);
+        Assert.NotNull(firstPlayed);
+        Assert.Equal(expectedArtist, firstPlayed.Artist);
+        Assert.Equal(expectedTitle, firstPlayed.Title);
+    }
+
+    [Fact]
+    public async Task SendMessage_PlaySet_SameQueryAndArtistRestrictsFallbackToTheArtist()
+    {
+        var started = await SendLlmPlaySetAsync("来三首李荣浩的歌",
+            """<cmd>{"action":"play_set","query":"李荣浩","artist":"李荣浩","count":3}</cmd>""",
+            ("李荣浩", [new OnlineTrack { Id = "w", Title = "好运来", Artist = "祖海" },
+                new OnlineTrack { Id = "s", Title = "麻雀", Artist = "李荣浩" }]));
+
+        Assert.Equal(new[] { "麻雀" }, started.Select(t => t.Title).ToArray());
+    }
+
+    [Fact]
+    public async Task SendMessage_PlaySet_SameQueryAndThemeKeepsSourceOrder()
+    {
+        var started = await SendLlmPlaySetAsync("来两首摇滚",
+            """<cmd>{"action":"play_set","query":"摇滚","theme":"摇滚","count":2}</cmd>""",
+            ("摇滚", [new OnlineTrack { Id = "a", Title = "梦回唐朝", Artist = "唐朝" },
+                new OnlineTrack { Id = "b", Title = "假想", Artist = "摇滚乐队" }]));
+
+        Assert.Equal(new[] { "梦回唐朝", "假想" }, started.Select(t => t.Title).ToArray());
+    }
+
+    [Fact]
+    public async Task SendMessage_PlaySet_StructuredTitleIsMatchedAsAWhole()
+    {
+        var started = await SendLlmPlaySetAsync("来两首",
+            """<cmd>{"action":"play_set","queries":[{"title":"爱我的人"},{"title":"稻香"}],"count":2}</cmd>""",
+            ("爱我的人", [new OnlineTrack { Id = "d", Title = "人", Artist = "爱我乐队" },
+                new OnlineTrack { Id = "r", Title = "爱我的人", Artist = "裘海正" }]),
+            ("稻香", [new OnlineTrack { Id = "n", Title = "稻香", Artist = "周杰伦" }]));
+
+        Assert.Equal(new[] { "爱我的人", "稻香" }, started.Select(t => t.Title).ToArray());
+    }
+
+    [Fact]
+    public async Task SendMessage_PlaySet_StructuredArtistAndTitleAreBothChecked()
+    {
+        var started = await SendLlmPlaySetAsync("来两首",
+            """<cmd>{"action":"play_set","queries":[{"artist":"李荣浩","title":"麻雀"},{"artist":"周杰伦","title":"稻香"}],"count":2}</cmd>""",
+            ("李荣浩 麻雀", [new OnlineTrack { Id = "b", Title = "麻雀", Artist = "麻雀乐队" },
+                new OnlineTrack { Id = "o", Title = "不将就", Artist = "李荣浩" },
+                new OnlineTrack { Id = "m", Title = "麻雀", Artist = "李荣浩" }]),
+            ("周杰伦 稻香", [new OnlineTrack { Id = "n", Title = "稻香", Artist = "周杰伦" }]));
+
+        Assert.Equal(
+            new[] { ("麻雀", "李荣浩"), ("稻香", "周杰伦") },
+            started.Select(t => (t.Title, t.Artist)).ToArray());
+    }
+
+    [Fact]
+    public async Task SendMessage_PlaySet_BareTitleStaysWithTheSetArtist()
+    {
+        var started = await SendLlmPlaySetAsync("来两首李荣浩的歌",
+            """<cmd>{"action":"play_set","query":"李荣浩","queries":["麻雀","不将就"],"count":2}</cmd>""",
+            ("麻雀", [new OnlineTrack { Id = "b", Title = "麻雀", Artist = "麻雀乐队" },
+                new OnlineTrack { Id = "live", Title = "麻雀 (Live)", Artist = "李荣浩" }]),
+            ("不将就", [new OnlineTrack { Id = "o", Title = "不将就", Artist = "李荣浩" }]));
+
+        Assert.Equal(
+            new[] { ("麻雀 (Live)", "李荣浩"), ("不将就", "李荣浩") },
+            started.Select(t => (t.Title, t.Artist)).ToArray());
+    }
+
+    [Fact]
+    public async Task SendMessage_PlaySet_StructuredItemAcceptsArtistAndTitleInOneTitle()
+    {
+        var started = await SendLlmPlaySetAsync("来两首",
+            """<cmd>{"action":"play_set","queries":[{"artist":"李荣浩","title":"麻雀"},{"artist":"周杰伦","title":"稻香"}],"count":2}</cmd>""",
+            ("李荣浩 麻雀", [new OnlineTrack { Id = "c", Title = "李荣浩 - 麻雀", Artist = string.Empty }]),
+            ("周杰伦 稻香", [new OnlineTrack { Id = "n", Title = "稻香", Artist = "周杰伦" }]));
+
+        Assert.Equal(new[] { "李荣浩 - 麻雀", "稻香" }, started.Select(t => t.Title).ToArray());
+    }
+
+    // 让 DJ 回一条点播指令，按给定结果搜歌，返回最终起播的曲目（多曲走播放上下文，单曲走插播）
+    private static async Task<List<Track>> SendLlmPlaySetAsync(
+        string input,
+        string reply,
+        params (string Query, OnlineTrack[] Results)[] searches)
+    {
+        var (vm, djMock, audioMock, searchMock) = CreateVm();
+        try
+        {
+            djMock.SetupGet(x => x.IsLlmConfigured).Returns(true);
+            djMock.Setup(x => x.GenerateChatResponseAsync(input, It.IsAny<CancellationToken>())).ReturnsAsync(reply);
+            foreach (var (query, results) in searches)
+                searchMock.Setup(x => x.SearchAsync(query, It.IsAny<int>())).ReturnsAsync(results.ToList());
+            searchMock.Setup(x => x.GetPlayUrlAsync(It.IsAny<string>()))
+                .ReturnsAsync((string id) => $"https://example.com/{id}.mp3");
+
+            var started = new List<Track>();
+            audioMock.Setup(x => x.StartPlaybackContext(It.IsAny<IEnumerable<Track>>(), 0, false, It.IsAny<string?>()))
+                .Callback<IEnumerable<Track>, int, bool, string?>((tracks, _, _, _) => started.AddRange(tracks));
+            audioMock.Setup(x => x.PlayOneShot(It.IsAny<Track>(), It.IsAny<string?>()))
+                .Callback<Track, string?>((track, _) => started.Add(track));
+
+            vm.InputText = input;
+            await vm.SendMessageCommand.Execute().FirstAsync();
+            return started;
+        }
+        finally
+        {
+            vm.Dispose();
+        }
+    }
+
     [Fact]
     public async Task SendMessage_LlmPlaySet_DropsItemsWhoseSearchResultsAreByOtherArtists()
     {
@@ -1590,15 +1763,6 @@ public class ChatViewModelTests
 
         Assert.NotNull(started);
         Assert.Equal(new[] { "Shape of You", "Love Story" }, started!.Select(t => t.Title).ToArray());
-    }
-
-    [Theory]
-    [InlineData("李荣浩 - 麻雀", 2)]
-    [InlineData("李荣浩 麻雀", 2)]
-    [InlineData("麻雀", 0)]
-    public void ExtractItemArtistHints_OnlyMultiSegmentItemsCarryHints(string item, int expectedCount)
-    {
-        Assert.Equal(expectedCount, ChatViewModel.ExtractItemArtistHints(item).Count);
     }
 
     [Fact]

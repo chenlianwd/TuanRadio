@@ -123,14 +123,19 @@ public sealed class DjChatReplyParserTests
     }
 
     [Theory]
-    [InlineData("\"artist\":\"周杰伦\",\"count\":3")]
-    [InlineData("\"theme\":\"周杰伦\",\"count\":3")]
-    [InlineData("\"query\":\"周杰伦\",\"count\":3")]
-    public void Parse_PlaySet_AcceptsArtistOrThemeAsFallbackQuery(string fields)
+    [InlineData("\"artist\":\"周杰伦\",\"count\":3", DjSetFallbackKind.Artist)]
+    [InlineData("\"theme\":\"周杰伦\",\"count\":3", DjSetFallbackKind.Theme)]
+    [InlineData("\"query\":\"周杰伦\",\"count\":3", DjSetFallbackKind.Unspecified)]
+    [InlineData("\"query\":\"周杰伦\",\"artist\":\"其他歌手\",\"count\":3", DjSetFallbackKind.Unspecified)]
+    [InlineData("\"query\":\"周杰伦\",\"artist\":\"周杰伦\",\"count\":3", DjSetFallbackKind.Artist)]
+    [InlineData("\"query\":\"周杰伦\",\"artist\":\"其他歌手\",\"theme\":\"周杰伦\",\"count\":3", DjSetFallbackKind.Theme)]
+    [InlineData("\"query\":\" \",\"artist\":\"周杰伦\",\"theme\":\"抒情\",\"count\":3", DjSetFallbackKind.Artist)]
+    public void Parse_PlaySet_PreservesFallbackKindAndFieldPrecedence(string fields, DjSetFallbackKind kind)
     {
         var parsed = DjChatReplyParser.Parse("""<cmd>{"action":"play_set",""" + fields + "}</cmd>");
 
         AssertPlaySet(parsed.Command, "周杰伦", 3);
+        Assert.Equal(kind, parsed.Command!.FallbackKind);
     }
 
     [Fact]
@@ -140,6 +145,23 @@ public sealed class DjChatReplyParserTests
             """<cmd>{"action":"play_set","queries":[{"query":"晴天"},{"artist":"周杰伦","title":"七里香"},{"title":"稻香"},{"query":"晴天"},42,{"artist":"周杰伦"}]}</cmd>""");
 
         AssertPlaySet(parsed.Command, null, 3, "晴天", "周杰伦 七里香", "稻香");
+        var details = Assert.IsAssignableFrom<IReadOnlyDictionary<string, DjSetItemDetails>>(parsed.Command!.ItemDetails);
+        Assert.Equal(2, details.Count);
+        Assert.Equal(new DjSetItemDetails("周杰伦", "七里香"), details["周杰伦 七里香"]);
+        Assert.Equal(new DjSetItemDetails(null, "稻香"), details["稻香"]);
+    }
+
+    [Fact]
+    public void Parse_PlaySet_PreservesStructuredDetailsForAnEarlierDuplicateQuery()
+    {
+        var parsed = DjChatReplyParser.Parse("""
+            <cmd>{"action":"play_set","queries":["shape of you",{"query":"Shape of You","artist":"Ed Sheeran","title":"Shape of You"}]}</cmd>
+            """);
+
+        AssertPlaySet(parsed.Command, null, 5, "shape of you");
+        var details = Assert.Single(parsed.Command!.ItemDetails!);
+        Assert.Equal("shape of you", details.Key);
+        Assert.Equal(new DjSetItemDetails("Ed Sheeran", "Shape of You"), details.Value);
     }
 
     [Fact]

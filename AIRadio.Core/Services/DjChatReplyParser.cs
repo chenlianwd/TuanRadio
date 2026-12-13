@@ -17,7 +17,23 @@ public sealed record DjPlaybackCommand(
     string? Query,
     IReadOnlyList<string> Queries,
     int Count,
-    string? Title = null);
+    string? Title = null)
+{
+    /// <summary>一组点播的回填词类型。通用 query 交给播放端按上下文判断。</summary>
+    public DjSetFallbackKind FallbackKind { get; init; }
+
+    /// <summary>以逐首检索词为键，保留条目中独立声明的歌手和歌名。</summary>
+    public IReadOnlyDictionary<string, DjSetItemDetails>? ItemDetails { get; init; }
+}
+
+public sealed record DjSetItemDetails(string? Artist, string? Title);
+
+public enum DjSetFallbackKind
+{
+    Unspecified,
+    Artist,
+    Theme,
+}
 
 public enum DjPlaybackAction
 {
@@ -202,13 +218,12 @@ public static partial class DjChatReplyParser
 
     private static DjPlaybackCommand? ParsePlaySet(JsonElement root, int defaultPlaySetSize)
     {
-        var hasQuery = TryGetTrimmedString(root, "query", out var query)
-            || TryGetTrimmedString(root, "artist", out query)
-            || TryGetTrimmedString(root, "theme", out query);
+        var (query, fallbackKind) = ReadSetFallback(root);
         var hasTitle = TryGetTrimmedString(root, "title", out var title);
 
         var queries = new List<string>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seen = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var itemDetails = new Dictionary<string, DjSetItemDetails>(StringComparer.OrdinalIgnoreCase);
         foreach (var property in PlaySetListProperties)
         {
             if (!root.TryGetProperty(property, out var list) || list.ValueKind != JsonValueKind.Array)
@@ -216,11 +231,21 @@ public static partial class DjChatReplyParser
 
             foreach (var item in list.EnumerateArray())
             {
-                var entry = ReadPlaySetItem(item);
-                if (string.IsNullOrEmpty(entry) || !seen.Add(entry))
+                var (entry, details) = ReadPlaySetItem(item);
+                if (string.IsNullOrEmpty(entry))
                     continue;
 
+                if (seen.TryGetValue(entry, out var existingIndex))
+                {
+                    if (details is not null)
+                        itemDetails.TryAdd(queries[existingIndex], details);
+                    continue;
+                }
+
+                seen.Add(entry, queries.Count);
                 queries.Add(entry);
+                if (details is not null)
+                    itemDetails.Add(entry, details);
                 if (queries.Count >= MaxPlaySetSize)
                     break;
             }
@@ -229,7 +254,7 @@ public static partial class DjChatReplyParser
                 break;
         }
 
-        if (queries.Count == 0 && !hasQuery)
+        if (queries.Count == 0 && query.Length == 0)
             return null;
 
         // 明确列出的曲目不足两首时回落到默认首数
@@ -241,29 +266,53 @@ public static partial class DjChatReplyParser
 
         return new DjPlaybackCommand(
             DjPlaybackAction.PlaySet,
-            hasQuery ? query : null,
+            query.Length > 0 ? query : null,
             queries,
             Math.Clamp(count, MinPlaySetSize, MaxPlaySetSize),
-            hasTitle ? title : null);
+            hasTitle ? title : null)
+        {
+            FallbackKind = fallbackKind,
+            ItemDetails = itemDetails.Count > 0 ? itemDetails : null,
+        };
     }
 
-    private static string? ReadPlaySetItem(JsonElement item)
+    private static (string Query, DjSetFallbackKind Kind) ReadSetFallback(JsonElement root)
+    {
+        var hasArtist = TryGetTrimmedString(root, "artist", out var artist);
+        var hasTheme = TryGetTrimmedString(root, "theme", out var theme);
+        if (TryGetTrimmedString(root, "query", out var query))
+        {
+            // query 优先作为检索词。同一个词带有显式类型时，保留该类型。
+            var normalized = DjChatIntentRules.NormalizeForMusicCompare(query);
+            if (normalized.Length > 0 && hasArtist && normalized == DjChatIntentRules.NormalizeForMusicCompare(artist))
+                return (query, DjSetFallbackKind.Artist);
+            if (normalized.Length > 0 && hasTheme && normalized == DjChatIntentRules.NormalizeForMusicCompare(theme))
+                return (query, DjSetFallbackKind.Theme);
+            return (query, DjSetFallbackKind.Unspecified);
+        }
+
+        if (hasArtist)
+            return (artist, DjSetFallbackKind.Artist);
+        return hasTheme ? (theme, DjSetFallbackKind.Theme) : (string.Empty, DjSetFallbackKind.Unspecified);
+    }
+
+    private static (string? Query, DjSetItemDetails? Details) ReadPlaySetItem(JsonElement item)
     {
         if (item.ValueKind == JsonValueKind.String)
-            return item.GetString()?.Trim();
+            return (item.GetString()?.Trim(), null);
         if (item.ValueKind != JsonValueKind.Object)
-            return null;
+            return (null, null);
 
-        if (TryGetTrimmedString(item, "query", out var query))
-            return query;
         var hasArtist = TryGetTrimmedString(item, "artist", out var artist);
         var hasTitle = TryGetTrimmedString(item, "title", out var title);
-        return (hasArtist, hasTitle) switch
-        {
-            (true, true) => $"{artist} {title}",
-            (false, true) => title,
-            _ => null,
-        };
+        var details = hasArtist || hasTitle
+            ? new DjSetItemDetails(hasArtist ? artist : null, hasTitle ? title : null)
+            : null;
+        if (TryGetTrimmedString(item, "query", out var query))
+            return (query, details);
+        if (!hasTitle)
+            return (null, null);
+        return (hasArtist ? $"{artist} {title}" : title, details);
     }
 
     private static bool TryGetTrimmedString(JsonElement root, string property, out string value)

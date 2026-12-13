@@ -633,7 +633,7 @@ public sealed partial class AndroidRadioHost : IDisposable
                     selectionVersion = version;
                 }
 
-                _ = Task.Run(() => ExecuteDjCommandAsync(command, speech, selectionVersion), cancellationToken);
+                _ = Task.Run(() => ExecuteDjCommandAsync(command, speech, selectionVersion, trimmed), cancellationToken);
             }
 
             return reply.DisplayText;
@@ -1063,17 +1063,16 @@ public sealed partial class AndroidRadioHost : IDisposable
 """;
 
     // DJ 的播放指令落到现成的播控能力上。speech 是这句回复的朗读，取推荐前要等它说完。
-    private async Task ExecuteDjCommandAsync(DjPlaybackCommand command, Task speech, long selectionVersion)
+    private async Task ExecuteDjCommandAsync(
+        DjPlaybackCommand command, Task speech, long selectionVersion, string userText)
     {
         try
         {
             switch (command.Action)
             {
                 case DjPlaybackAction.Play:
-                    await PlaySearchedTracksAsync([command.Query!], null, 1, selectionVersion).ConfigureAwait(false);
-                    break;
                 case DjPlaybackAction.PlaySet:
-                    await PlaySearchedTracksAsync(command.Queries, command.Query, command.Count, selectionVersion).ConfigureAwait(false);
+                    await PlaySearchedTracksAsync(command, selectionVersion, userText).ConfigureAwait(false);
                     break;
                 case DjPlaybackAction.Next:
                     Next();
@@ -1100,8 +1099,12 @@ public sealed partial class AndroidRadioHost : IDisposable
 
     // 按关键词搜歌并播起来：逐首关键词各取一个结果，不够首数时用兜底关键词（歌手或主题）回填。
     // 第一首解析出来就开播，其余解析一首入队一首，听众不用等整组搜完。
-    private async Task PlaySearchedTracksAsync(IReadOnlyList<string> itemQueries, string? fallbackQuery, int count, long selectionVersion)
+    private async Task PlaySearchedTracksAsync(DjPlaybackCommand command, long selectionVersion, string userText)
     {
+        var isSet = command.Action == DjPlaybackAction.PlaySet;
+        IReadOnlyList<string> itemQueries = isSet ? command.Queries : [command.Query!];
+        var count = isSet ? command.Count : 1;
+        var fallback = isSet ? DjSetArtistMatcher.ResolveFallback(command.Query, command.FallbackKind, userText) : null;
         var placed = new List<OnlineTrack>();
         var superseded = false;
         AudioService.QueueAppendGuard? queueGuard = null;
@@ -1159,17 +1162,25 @@ public sealed partial class AndroidRadioHost : IDisposable
             return true;
         }
 
-        foreach (var query in itemQueries)
+        foreach (var rawQuery in itemQueries)
         {
             if (superseded || placed.Count >= count || !IsCurrent())
                 break;
+
+            var details = command.ItemDetails?.GetValueOrDefault(rawQuery);
+            var item = isSet ? DjSetArtistMatcher.ResolveItem(rawQuery, details) : null;
+            var query = item?.Query ?? rawQuery;
             if (string.IsNullOrWhiteSpace(query))
                 continue;
 
             var hits = await SearchOpenCatalogAsync(query, CancellationToken.None, limit: 3).ConfigureAwait(false);
-            foreach (var hit in hits)
+            var clean = hits.Where(hit => !CandidateRanker.IsUnwantedVersion(hit, query)).ToList();
+            var candidates = item is not null
+                ? DjSetArtistMatcher.SelectItemCandidates(rawQuery, item, fallback?.ArtistHint, clean, details)
+                : clean;
+            foreach (var hit in candidates)
             {
-                if (IsUnwantedOrDuplicate(hit, query, placed))
+                if (IsDuplicateTrack(hit, placed))
                     continue;
                 // 一条关键词只取一个结果；这首解析不出来就换下一个结果
                 if (await PlaceAsync(hit).ConfigureAwait(false) || superseded)
@@ -1177,14 +1188,17 @@ public sealed partial class AndroidRadioHost : IDisposable
             }
         }
 
-        if (!superseded && placed.Count < count && !string.IsNullOrWhiteSpace(fallbackQuery) && IsCurrent())
+        if (!superseded && placed.Count < count && fallback is not null &&
+            !string.IsNullOrWhiteSpace(fallback.Query) && IsCurrent())
         {
-            var hits = await SearchOpenCatalogAsync(fallbackQuery).ConfigureAwait(false);
-            foreach (var hit in hits)
+            var hits = await SearchOpenCatalogAsync(fallback.Query).ConfigureAwait(false);
+            var clean = hits.Where(hit => !CandidateRanker.IsUnwantedVersion(hit, fallback.Query)).ToList();
+            var candidates = DjSetArtistMatcher.OrderFallbackCandidates(fallback, clean);
+            foreach (var hit in candidates)
             {
                 if (superseded || placed.Count >= count)
                     break;
-                if (IsUnwantedOrDuplicate(hit, fallbackQuery, placed))
+                if (IsDuplicateTrack(hit, placed))
                     continue;
                 await PlaceAsync(hit).ConfigureAwait(false);
             }
@@ -1202,12 +1216,11 @@ public sealed partial class AndroidRadioHost : IDisposable
     }
 
     // 同一首歌在不同音源下编号不同，再按歌名加歌手认一次
-    private static bool IsUnwantedOrDuplicate(OnlineTrack hit, string query, IReadOnlyList<OnlineTrack> placed)
-        => CandidateRanker.IsUnwantedVersion(hit, query)
-           || placed.Any(track =>
-               track.Id == hit.Id ||
-               (string.Equals(track.Title.Trim(), hit.Title.Trim(), StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(track.Artist.Trim(), hit.Artist.Trim(), StringComparison.OrdinalIgnoreCase)));
+    private static bool IsDuplicateTrack(OnlineTrack hit, IReadOnlyList<OnlineTrack> placed)
+        => placed.Any(track =>
+            track.Id == hit.Id ||
+            (string.Equals(track.Title.Trim(), hit.Title.Trim(), StringComparison.OrdinalIgnoreCase) &&
+             string.Equals(track.Artist.Trim(), hit.Artist.Trim(), StringComparison.OrdinalIgnoreCase)));
 
     // 推荐一首新歌。编排器取下一首推荐时会先停掉正在播的语音，所以等这句回复说完再取。
     private async Task PlayFreshRecommendationAsync(Task speech, long selectionVersion)

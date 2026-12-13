@@ -215,14 +215,17 @@ public sealed class DjChatIntentRulesTests
 
     // ---------- 单曲点歌升级成一组 ----------
 
-    [Fact]
-    public void UpgradeSinglePlayToSet_KeepsModelPickAsFirstTrack()
+    [Theory]
+    [InlineData("连播坂井泉水", DjSetFallbackKind.Unspecified)]
+    [InlineData("帮我编排一组坂井泉水的歌", DjSetFallbackKind.Artist)]
+    public void UpgradeSinglePlayToSet_KeepsModelPickAsFirstTrack(string userText, DjSetFallbackKind expectedKind)
     {
-        var requestedSet = DjChatIntentRules.TryParseSetRequest("连播坂井泉水")!;
+        var requestedSet = DjChatIntentRules.TryParseSetRequest(userText)!;
 
         var upgraded = DjChatIntentRules.UpgradeSinglePlayToSet("坂井泉水 負けないで", requestedSet);
 
         AssertCommand(DjPlaybackAction.PlaySet, "坂井泉水", ["坂井泉水 負けないで"], 5, upgraded);
+        Assert.Equal(expectedKind, upgraded.FallbackKind);
         Assert.Equal("坂井泉水", upgraded!.Title);
     }
 
@@ -245,7 +248,8 @@ public sealed class DjChatIntentRulesTests
             "帮我编排一组坂井泉水的歌", "好呀，马上安排", command: null, hasSettingChanges: false);
 
         AssertCommand(DjPlaybackAction.PlaySet, "坂井泉水", [], 5, patch?.Command);
-        Assert.False(patch!.PreferArtistMatch);
+        Assert.Equal(DjSetFallbackKind.Artist, patch!.Command.FallbackKind);
+        Assert.False(patch.PreferArtistMatch);
     }
 
     [Fact]

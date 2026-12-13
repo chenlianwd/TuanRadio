@@ -13,6 +13,7 @@ using System.Linq;
 using System.Reactive;
 using System.Reactive.Linq;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -1172,7 +1173,11 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
         {
             DjPlaybackAction.Play => $"play:{command.Query}",
             DjPlaybackAction.PlaySet => EncodePlaySetCommand(
-                new CuratedSetCommand(command.Title, command.Query, command.Queries, command.Count)),
+                new CuratedSetCommand(command.Title, command.Query, command.Queries, command.Count)
+                {
+                    FallbackKind = command.FallbackKind,
+                    ItemDetails = command.ItemDetails,
+                }),
             DjPlaybackAction.ChangeMood => $"change_mood:{command.Query}",
             DjPlaybackAction.Next => "next",
             DjPlaybackAction.Pause => "pause",
@@ -1220,7 +1225,7 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
                 parsed.Count > 0 ? parsed.Count : (queries.Count >= MinCuratedSetSize ? queries.Count : DefaultCuratedSetSize),
                 MinCuratedSetSize,
                 MaxCuratedSetSize);
-            setCommand = new CuratedSetCommand(title, query, queries, count);
+            setCommand = parsed with { Title = title, Query = query, Queries = queries, Count = count };
             return true;
         }
         catch (JsonException)
@@ -1383,7 +1388,10 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
         }
 
         isArtistRequest = request.IsArtistRequest;
-        setCommand = new CuratedSetCommand(request.Title, request.Query, Array.Empty<string>(), request.Count);
+        setCommand = new CuratedSetCommand(request.Title, request.Query, Array.Empty<string>(), request.Count)
+        {
+            FallbackKind = request.IsArtistRequest ? DjSetFallbackKind.Artist : DjSetFallbackKind.Unspecified,
+        };
         return true;
     }
 
@@ -1751,6 +1759,7 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
             var candidateCap = Math.Min(targetCount + 3, MaxCuratedSetSize + 3);
             var candidates = new List<OnlineTrack>();
             var firstTrackBackups = new List<OnlineTrack>();
+            var fallback = DjSetArtistMatcher.ResolveFallback(setCommand.Query, setCommand.FallbackKind);
 
             // 1. 先按 LLM 给出的具体曲目清单逐条搜索（高命中率、能精准选出歌手代表作）
             foreach (var rawItemQuery in setCommand.Queries)
@@ -1758,7 +1767,9 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
                 if (candidates.Count >= targetCount)
                     break;
 
-                var itemQuery = NormalizeMusicSearchQuery(rawItemQuery, out var itemIsArtist);
+                var details = setCommand.ItemDetails?.GetValueOrDefault(rawItemQuery);
+                var item = DjSetArtistMatcher.ResolveItem(rawItemQuery, details);
+                var itemQuery = item.Query;
                 if (string.IsNullOrWhiteSpace(itemQuery))
                     continue;
 
@@ -1771,41 +1782,16 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
                     var clean = results
                         .Where(r => !CandidateRanker.IsUnwantedVersion(r, itemQuery))
                         .ToList();
-                    var pool = clean.Count > 0 ? clean : results;
-
-                    // 歌手把关：条目自带歌手信息（横杠或空格分词）时，没有任何结果的歌手能对上就整条丢弃，
-                    // 避免模型给错歌名时被搜到的同名异人歌曲（别的歌手的《好运来》）混入专场；
-                    // 条目没有歌手信息时，仅在池内确有本专场歌手的结果时优先取之，不硬过滤（兼容别名歌手）
-                    var itemArtistHints = ExtractItemArtistHints(rawItemQuery);
-                    var setArtistHint = setCommand.Query is null ? null : NormalizeMusicSearchQuery(setCommand.Query, out _);
-                    if (itemArtistHints.Count > 0)
+                    var available = clean.Count > 0 ? clean : results;
+                    var pool = DjSetArtistMatcher.SelectItemCandidates(
+                        rawItemQuery, item, fallback.ArtistHint, available, details);
+                    if (pool.Count == 0)
                     {
-                        var hinted = FilterByArtistNames(pool, itemArtistHints.Append(setArtistHint));
-                        if (hinted.Count == 0)
-                        {
-                            // 多词纯歌名（如 "Shape of You"）会被拆成多段：整条查询恰为某结果的完整歌名时不是歌手线索，原池放行
-                            var wholeQuery = NormalizeForMusicCompare(itemQuery);
-                            var titleOnly = pool
-                                .Where(r => NormalizeForMusicCompare(r.Title) == wholeQuery)
-                                .ToList();
-                            if (titleOnly.Count > 0)
-                                hinted = titleOnly;
-                        }
-                        if (hinted.Count == 0)
-                        {
-                            Log.Debug("DJ set item dropped, no result matches artist: {Query}", itemQuery);
-                            continue;
-                        }
-                        pool = hinted;
-                    }
-                    else if (!string.IsNullOrWhiteSpace(setArtistHint))
-                    {
-                        var preferred = FilterByArtistNames(pool, new[] { setArtistHint });
-                        if (preferred.Count > 0)
-                            pool = preferred;
+                        Log.Debug("DJ set item dropped, no result matches artist: {Query}", itemQuery);
+                        continue;
                     }
 
-                    var best = SelectBestDistinctTrack(itemQuery, pool, itemIsArtist, candidates);
+                    var best = SelectBestDistinctTrack(itemQuery, pool, item.IsArtistRequest, candidates);
                     if (best == null)
                         continue;
 
@@ -1813,9 +1799,11 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
                     candidates.Add(best);
                     if (isFirst)
                     {
-                        firstTrackBackups.AddRange(pool
+                        // 起播首选仍走逐首匹配，同曲别名留给首曲取流失败时重试。
+                        var aliases = DjSetArtistMatcher.FindSameSongAliases(best, fallback.ArtistHint, available);
+                        firstTrackBackups.AddRange(aliases.Concat(pool.Where(r => IsConfidentMusicMatch(itemQuery, r)))
                             .Where(r => !string.Equals(r.Id, best.Id, StringComparison.OrdinalIgnoreCase))
-                            .Where(r => IsConfidentMusicMatch(itemQuery, r))
+                            .DistinctBy(r => r.Id, StringComparer.OrdinalIgnoreCase)
                             .Take(2));
                     }
                 }
@@ -1830,44 +1818,34 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
             }
 
             // 2. 仅在候选仍不足目标首数时，才用主题/歌手兜底词回填（避免显式曲目已满编时多打一次冗余搜索）
-            if (candidates.Count < targetCount && !string.IsNullOrWhiteSpace(setCommand.Query))
+            if (candidates.Count < targetCount && !string.IsNullOrWhiteSpace(fallback.Query))
             {
-                var fallbackQuery = NormalizeMusicSearchQuery(setCommand.Query, out var isArtistFallback);
-                if (!string.IsNullOrWhiteSpace(fallbackQuery))
+                var fallbackQuery = fallback.Query;
+                try
                 {
-                    try
+                    var fetchLimit = Math.Clamp(targetCount * 3, 10, 20);
+                    var results = await SearchMusicAsync(fallbackQuery, fetchLimit, _lifetimeCts.Token);
+                    var clean = results
+                        .Where(r => !CandidateRanker.IsUnwantedVersion(r, fallbackQuery))
+                        .ToList();
+                    var ordered = DjSetArtistMatcher.OrderFallbackCandidates(
+                        fallback, clean.Count > 0 ? clean : results);
+                    foreach (var item in ordered)
                     {
-                        var fetchLimit = Math.Clamp(targetCount * 3, 10, 20);
-                        var results = await SearchMusicAsync(fallbackQuery, fetchLimit, _lifetimeCts.Token);
-                        var clean = results
-                            .Where(r => !CandidateRanker.IsUnwantedVersion(r, fallbackQuery))
-                            .ToList();
-                        var fallbackPool = clean.Count > 0 ? clean : results;
-                        if (isArtistFallback)
-                        {
-                            // 歌手专场回填：池内有该歌手的结果就只留这些；一条都对不上（别名歌手）才放行原池
-                            var onlyArtist = FilterByArtistNames(fallbackPool, new[] { fallbackQuery });
-                            if (onlyArtist.Count > 0)
-                                fallbackPool = onlyArtist;
-                        }
-                        var ordered = OrderSetCandidates(fallbackQuery, fallbackPool, isArtistFallback);
-                        foreach (var item in ordered)
-                        {
-                            if (candidates.Count >= candidateCap)
-                                break;
-                            if (IsDuplicateSetCandidate(item, candidates))
-                                continue;
-                            candidates.Add(item);
-                        }
+                        if (candidates.Count >= candidateCap)
+                            break;
+                        if (IsDuplicateSetCandidate(item, candidates))
+                            continue;
+                        candidates.Add(item);
                     }
-                    catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested)
-                    {
-                        throw;
-                    }
-                    catch (Exception ex)
-                    {
-                        Log.Warning(ex, "DJ set fallback search failed for query: {Query}", fallbackQuery);
-                    }
+                }
+                catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    Log.Warning(ex, "DJ set fallback search failed for query: {Query}", fallbackQuery);
                 }
             }
 
@@ -1981,42 +1959,6 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
         }
     }
 
-    /// <summary>
-    /// 从编排条目里取可能的歌手线索：横杠两侧、空格分出的各段（≥2 字）。
-    /// 单段条目（只有歌名）没有线索，返回空。
-    /// </summary>
-    internal static List<string> ExtractItemArtistHints(string rawItemQuery)
-    {
-        var normalized = NormalizeSongQuery(rawItemQuery ?? string.Empty);
-        var parts = Regex.Split(normalized, @"\s*[-—–]\s*|\s+")
-            .Select(NormalizeForMusicCompare)
-            .Where(p => p.Length >= 2)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-        return parts.Count >= 2 ? parts : new List<string>();
-    }
-
-    internal static List<OnlineTrack> FilterByArtistNames(
-        IReadOnlyList<OnlineTrack> pool,
-        IEnumerable<string?> names)
-    {
-        var wanted = names
-            .Select(NormalizeForMusicCompare)
-            .Where(n => n.Length >= 2)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-        if (wanted.Count == 0)
-            return pool.ToList();
-
-        return pool.Where(track =>
-        {
-            var artist = NormalizeForMusicCompare(track.Artist);
-            return artist.Length > 0 && wanted.Any(w =>
-                artist.Contains(w, StringComparison.OrdinalIgnoreCase) ||
-                w.Contains(artist, StringComparison.OrdinalIgnoreCase));
-        }).ToList();
-    }
-
     private static OnlineTrack? SelectBestDistinctTrack(
         string query,
         IReadOnlyList<OnlineTrack> results,
@@ -2029,38 +1971,6 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
         if (distinct.Count == 0)
             return null;
         return SelectBestTrack(query, distinct, preferArtistMatch);
-    }
-
-    private static List<OnlineTrack> OrderSetCandidates(
-        string query,
-        IReadOnlyList<OnlineTrack> results,
-        bool preferArtistMatch)
-    {
-        if (results.Count <= 1)
-            return results.ToList();
-
-        var normalizedQuery = NormalizeForMusicCompare(query);
-        if (normalizedQuery.Length < 2)
-            return results.ToList();
-
-        // 优先排歌手名命中的条目，但不硬过滤别名歌手（如搜"坂井泉水"命中 Artist="ZARD"）
-        var artistMatched = new List<OnlineTrack>();
-        var others = new List<OnlineTrack>();
-        foreach (var track in results)
-        {
-            var artist = NormalizeForMusicCompare(track.Artist);
-            var isMatch = artist.Length > 0 &&
-                (artist.Equals(normalizedQuery, StringComparison.OrdinalIgnoreCase) ||
-                 artist.Contains(normalizedQuery, StringComparison.OrdinalIgnoreCase) ||
-                 normalizedQuery.Contains(artist, StringComparison.OrdinalIgnoreCase));
-            if (isMatch || (preferArtistMatch && NormalizeForMusicCompare(track.Title).Contains(normalizedQuery, StringComparison.OrdinalIgnoreCase)))
-                artistMatched.Add(track);
-            else
-                others.Add(track);
-        }
-
-        artistMatched.AddRange(others);
-        return artistMatched;
     }
 
     private static bool IsDuplicateSetCandidate(
@@ -2239,4 +2149,11 @@ internal sealed record CuratedSetCommand(
     string? Title,
     string? Query,
     IReadOnlyList<string> Queries,
-    int Count);
+    int Count)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public DjSetFallbackKind FallbackKind { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyDictionary<string, DjSetItemDetails>? ItemDetails { get; init; }
+}

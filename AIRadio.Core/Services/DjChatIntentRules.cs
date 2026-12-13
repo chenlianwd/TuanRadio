@@ -347,7 +347,10 @@ public static class DjChatIntentRules
             requestedSet.Query,
             queries,
             requestedSet.Count,
-            Title: requestedSet.Title);
+            Title: requestedSet.Title)
+        {
+            FallbackKind = requestedSet.IsArtistRequest ? DjSetFallbackKind.Artist : DjSetFallbackKind.Unspecified,
+        };
     }
 
     /// <summary>
@@ -378,7 +381,10 @@ public static class DjChatIntentRules
                     requestedSet.Query,
                     Array.Empty<string>(),
                     requestedSet.Count,
-                    Title: requestedSet.Title));
+                    Title: requestedSet.Title)
+                {
+                    FallbackKind = requestedSet.IsArtistRequest ? DjSetFallbackKind.Artist : DjSetFallbackKind.Unspecified,
+                });
             }
 
             // 只认带动词的点歌：没说动词的裸歌名（弱命中）可能是闲聊，不补
