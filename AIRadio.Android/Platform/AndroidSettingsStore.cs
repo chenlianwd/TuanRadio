@@ -47,6 +47,31 @@ public sealed class AndroidSettingsStore
         _filePath = paths.GetAppDataPath("android-settings.json");
     }
 
+    /// <summary>
+    /// 启动时同步预读界面语言设置。其余设置仍在后台异步加载（晚于首帧），但语言必须赶在界面
+    /// 构建之前定下，否则手动指定的语言会先闪一帧系统语言。只取语言一项，读不到或读不懂时
+    /// 保持默认，完整加载随后照常进行。
+    /// </summary>
+    public void PreloadLanguageMode()
+    {
+        try
+        {
+            if (!File.Exists(_filePath))
+                return;
+
+            var json = File.ReadAllText(_filePath);
+            var loaded = string.IsNullOrWhiteSpace(json)
+                ? null
+                : JsonSerializer.Deserialize(json, AndroidSettingsJsonContext.Default.AndroidAppSettings);
+            if (loaded is not null)
+                Current.LanguageMode = loaded.LanguageMode;
+        }
+        catch (Exception ex)
+        {
+            global::Android.Util.Log.Warn("TuanRadioAndroid", $"Preload language warning: {ex.GetType().Name}");
+        }
+    }
+
     public async Task<AndroidAppSettings> LoadAsync(CancellationToken cancellationToken = default)
     {
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);

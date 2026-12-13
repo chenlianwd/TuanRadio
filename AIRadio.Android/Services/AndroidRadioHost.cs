@@ -135,6 +135,8 @@ public sealed partial class AndroidRadioHost : IDisposable
         SecureStorage = new AndroidSecureStorage(appContext);
         ExternalLauncher = new AndroidExternalLauncher(appContext);
         SettingsStore = new AndroidSettingsStore(Paths);
+        // 语言同步预读：手动指定的语言要赶在界面构建与 DJ 首次上岗之前定下
+        SettingsStore.PreloadLanguageMode();
         // 语言变化通知统一经界面线程发出（核心服务也会订阅），须早于第一次应用语言
         AppLanguage.SetUiMarshal(AndroidUiDispatcher.Instance.Post);
         ResolveUiLanguage();
@@ -1391,7 +1393,7 @@ public sealed partial class AndroidRadioHost : IDisposable
         try
         {
             var settings = await SettingsStore.LoadAsync().ConfigureAwait(false);
-            // 手动指定的语言要等设置读出来才能生效，所以设置一读出就切换，尽量赶在首帧之前
+            // 兜底：启动时的同步预读失败而这里加载成功时，切到手动指定的语言
             RefreshLanguage();
             await LoadVoiceTranscriptionAsync().ConfigureAwait(false);
             ApplyCharacterProfile(settings.CharacterId, settings.TtsEnabled);

@@ -56,6 +56,7 @@ public sealed class DiscoverTabView : UserControl
     private bool _libraryBusy;
     private string? _libraryError;
     private bool _showingFavorites;
+    private bool _radioShowingSearch;
     private int _searchVersion;
     private const int LocalPageSize = 20;
 
@@ -235,10 +236,14 @@ public sealed class DiscoverTabView : UserControl
             _subTabButtons[i].Content = subTabLabels[i];
         if (_searchList.Children.Count == 0)
             _searchStatus.Text = AppLanguage.T("输入关键词开始跨源搜歌。", "Type a keyword to search across sources.");
-        _radioStatus.Text = AppLanguage.T("精选 HTTPS 网络电台（点击即播）", "Featured HTTPS stations (tap to play)");
+        // 电台搜索结果与搜歌结果一样保留当时的语言；当前显示精选列表时才按新语言重建
+        if (!_radioShowingSearch)
+        {
+            _radioStatus.Text = AppLanguage.T("精选 HTTPS 网络电台（点击即播）", "Featured HTTPS stations (tap to play)");
+            _radioList.Children.Clear();
+        }
         if (_podcastEpisodesPanel.Children.Count == 0)
             _podcastStatus.Text = AppLanguage.T("点选下方播客订阅加载单集列表。", "Tap a subscription below to load its episodes.");
-        _radioList.Children.Clear();
         _podcastFeedsPanel.Children.Clear();
         Refresh();
     }
@@ -587,6 +592,7 @@ public sealed class DiscoverTabView : UserControl
         var custom = await host.CustomRadio.LoadStationsAsync();
         Dispatcher.UIThread.Post(() =>
         {
+            _radioShowingSearch = false;
             _radioList.Children.Clear();
             foreach (var st in custom)
             {
@@ -629,6 +635,7 @@ public sealed class DiscoverTabView : UserControl
 
         Dispatcher.UIThread.Post(() =>
         {
+            _radioShowingSearch = httpsOnly.Count > 0;
             _radioList.Children.Clear();
             _radioStatus.Text = httpsOnly.Count == 0
                 ? AppLanguage.T("未找到 HTTPS 电台，可尝试下方精选电台。", "No HTTPS stations found. Try the featured stations below.")

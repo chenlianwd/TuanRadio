@@ -144,7 +144,7 @@ public sealed class RadioTabView : UserControl
         Grid.SetColumn(_elapsedText, 0);
         Grid.SetColumn(_totalText, 1);
 
-        _prevButton = MakeButton(() => AppLanguage.T("⏮ 上一首", "⏮ Previous"), () => _host?.Previous());
+        _prevButton = MakeButton(() => AppLanguage.T("⏮ 上一首", "⏮ Prev"), () => _host?.Previous());
         _playPauseButton = MakeButton(() => AppLanguage.T("▶ 播放", "▶ Play"), () => _ = OnPlayPauseAsync());
         _nextButton = MakeButton(() => AppLanguage.T("下一首 ⏭", "Next ⏭"), () => _host?.Next());
 

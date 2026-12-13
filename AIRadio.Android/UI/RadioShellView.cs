@@ -295,12 +295,20 @@ public sealed class RadioShellView : UserControl
             AppLanguage.T("⚙ 设置", "⚙ Settings")
         };
         for (var i = 0; i < _navButtons.Length; i++)
-            _navButtons[i].Content = navLabels[i];
+            _navButtons[i].Content = NavLabel(navLabels[i]);
         _radioTab.ApplyLanguage();
         _chatTab.ApplyLanguage();
         _discoverTab.ApplyLanguage();
         _settingsTab.ApplyLanguage();
     }
+
+    // 英文标签比中文长：窄屏或大字号下放不下时换行显示，而不是被截掉；放得下时与纯文本一样
+    private static TextBlock NavLabel(string text) => new()
+    {
+        Text = text,
+        TextWrapping = TextWrapping.Wrap,
+        TextAlignment = TextAlignment.Center
+    };
 
     private void ApplySettingsTheme()
     {
