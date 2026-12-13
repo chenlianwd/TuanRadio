@@ -39,7 +39,8 @@ public class SafeZipExtractorTests : IDisposable
         {
             Write(archive, "ollama.exe", "exe");
             Write(archive, "lib/ollama/cpu.dll", new string('a', 200_000));
-            Write(archive, "lib/ollama/gpu/cuda.dll", "gpu");
+            archive.CreateEntry(@"lib\ollama\gpu\");
+            Write(archive, @"lib\ollama\gpu\cuda.dll", "gpu");
         });
         var dest = Path.Combine(_dir, "runtime");
         var reports = new List<double>();
@@ -59,6 +60,7 @@ public class SafeZipExtractorTests : IDisposable
     [InlineData("../evil.txt")]
     [InlineData("..\\evil.txt")]
     [InlineData("lib/../../evil.txt")]
+    [InlineData("../RUNTIME/evil.txt")]
     public async Task EntryEscapingDestination_IsRejectedBeforeAnythingIsWritten(string entryName)
     {
         var zipPath = CreateZip(archive =>
@@ -71,6 +73,7 @@ public class SafeZipExtractorTests : IDisposable
         await Assert.ThrowsAsync<InvalidDataException>(
             () => SafeZipExtractor.ExtractAsync(zipPath, dest, null, CancellationToken.None));
 
+        Assert.False(Directory.Exists(dest), "发现越界条目前不得写入其他条目");
         Assert.False(File.Exists(Path.Combine(_dir, "evil.txt")), "越界条目不得落盘");
     }
 

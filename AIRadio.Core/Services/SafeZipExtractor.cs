@@ -25,22 +25,29 @@ internal static class SafeZipExtractor
         CancellationToken cancellationToken)
     {
         using var archive = ZipFile.OpenRead(zipPath);
-        var entries = archive.Entries
-            .Where(entry => !string.IsNullOrEmpty(entry.Name))
-            .ToList();
-        var total = entries.Sum(entry => entry.Length);
         var destRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(destDir)) + Path.DirectorySeparatorChar;
+        var entries = archive.Entries
+            .Where(entry => !string.IsNullOrEmpty(entry.Name) && !entry.FullName.EndsWith('\\'))
+            .Select(entry =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                // ZIP 条目也可能使用 Windows 分隔符，两种写法都要参与路径校验。
+                var entryPath = entry.FullName.Replace('\\', Path.DirectorySeparatorChar);
+                var targetPath = Path.GetFullPath(Path.Combine(destRoot, entryPath));
+                if (!targetPath.StartsWith(destRoot, StringComparison.Ordinal))
+                    throw new InvalidDataException($"压缩包内的条目越出了目标目录：{entry.FullName}");
+
+                return (Entry: entry, TargetPath: targetPath);
+            })
+            .ToList();
+        var total = entries.Sum(item => item.Entry.Length);
 
         long done = 0;
         var lastReported = 0L;
-        foreach (var entry in entries)
+        foreach (var (entry, targetPath) in entries)
         {
             cancellationToken.ThrowIfCancellationRequested();
-
-            // GetFullPath 会把 .. 与多余的分隔符规整掉，之后再比对前缀才作数
-            var targetPath = Path.GetFullPath(Path.Combine(destRoot, entry.FullName));
-            if (!targetPath.StartsWith(destRoot, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException($"压缩包内的条目越出了目标目录：{entry.FullName}");
 
             Directory.CreateDirectory(Path.GetDirectoryName(targetPath)!);
             using (var source = entry.Open())
