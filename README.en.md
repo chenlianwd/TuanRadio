@@ -73,6 +73,7 @@ The standalone Android app runs without a PC. Device testing is pending. Downloa
 
 - **Radio and AI DJ** support swipe controls, song feedback and stories. If tracks are queued, mood changes take effect at the next recommendation. Local rules handle common song requests when the model is unavailable or unconfigured. Online search still needs a connection. Hold-to-talk requires cloud transcription.
 - **Discover and Settings** support local music, QR sign-in for NetEase and Kugou, podcast speed controls and AI summaries based on episode notes. You can reorder sources and choose a fallback strategy. Disabling a source lets the current track finish. Queued online tracks are checked again before playback. Unavailable or disabled local documents never trigger online fallback searches.
+- **Source connections** appear under Settings → Music sources. OpenSubsonic tests your HTTPS server URL, username and password before saving. Jamendo needs a Client ID. SoundCloud needs a Client ID and Client Secret. Credentials are encrypted on the device. Disabling a source keeps its credentials. Tap Clear and confirm to delete them. Kuwo and Migu are currently unavailable on Android.
 - **Learn from chats is off by default.** Enable it under Settings → How the DJ sees you → Learn from chats. The app keeps up to 20 excerpts locally, each up to 200 characters. It sends them to your configured AI service for a summary, typically after eight excerpts or on manual refresh. Success clears the excerpts used. Turning the option off clears the excerpts and personality summary from your profile while keeping music preferences.
 - **Weather** uses your public IP to estimate your city and queries Open-Meteo for local conditions. The DJ may include the location name and weather in requests to your configured AI service.
 
@@ -161,7 +162,7 @@ AIRadio.Android/            Standalone Android app (net10.0-android36.0, Avaloni
   Platform/                 Media3 playback/TTS engines, AndroidKeyStore storage, AudioRecord capture, permissions & settings
   Services/                 Foreground MediaSession service and process-scoped radio host
   UI/                       Dark/Light × 5 palettes, starfield/9-style spectrum/clock-lyrics stage, and 4-tab mobile UI
-AIRadio.Core.Tests/         Cross-platform core & native provider differential tests (1,190+ tests)
+AIRadio.Core.Tests/         Shared core, native provider and headless Android host tests (1,200+ tests)
 AIRadio.Desktop.Tests/      Windows desktop & Avalonia headless test suite (1,640+ tests)
 tools/                      Release pipeline (publish.ps1), branding scripts, screenshot utilities
 ```

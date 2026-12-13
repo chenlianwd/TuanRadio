@@ -74,6 +74,7 @@ dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests/AIRadio.Desktop.Tests.cs
 
 - **电台与 AI DJ** 支持滑动切歌、歌曲反馈和歌曲故事。队列已有待播歌曲时，调整氛围从下次推荐生效。未配置大模型或调用失败时，常用点歌指令由本地规则处理，在线搜歌仍需联网。按住说话需配置云端转写。
 - **发现与设置** 支持本地曲库、网易云和酷狗扫码登录、播客倍速与基于单集简介的 AI 速读。可调整音源顺序和换源策略。停用音源后，当前歌曲可播完，队列中的在线歌曲会在开播前重新检查来源。本地文档失效或停用后不会转交在线音源搜索。
+- **音源连接** 在「设置 → 音源顺序与启停」下方。OpenSubsonic 需填写 HTTPS 地址和账号密码，连接成功才保存。Jamendo 需要 Client ID，SoundCloud 需要 Client ID 和 Client Secret。凭据加密保存在手机上。停用会保留凭据，点「清除」并确认可删除。酷我和咪咕当前未接入 Android。
 - **聊天归纳默认关闭**。在「设置 → DJ 对你的印象 → 从聊天归纳性格」开启后，本地最多暂存 20 条消息片段，每条最多 200 字。通常积累 8 条后或手动重新归纳时，片段会交给你配置的 AI 服务。归纳成功会清除已用片段，关闭开关会清除画像中的片段和性格印象，保留听歌偏好。
 - **天气** 通过公网 IP 估算城市，向 Open-Meteo 查询该地区的天气。地名和天气可能随 DJ 上下文发送给你配置的 AI 服务。
 
@@ -160,7 +161,7 @@ AIRadio.Android/            Android 独立移动版（net10.0-android36.0，Aval
   Platform/                 Media3 播放/TTS 引擎、AndroidKeyStore 安全存储、AudioRecord 录音、权限与偏好持久化
   Services/                 MediaSession 前台服务与进程级电台运行时
   UI/                       深浅色 × 5 套主题、星空/9 种频谱/时钟歌词双模舞台与 4 页签移动界面
-AIRadio.Core.Tests/         跨平台核心与原生音源差分测试套件（1190+ 用例）
+AIRadio.Core.Tests/         跨平台核心、原生音源差分与 Android 无设备宿主测试（1200+ 用例）
 AIRadio.Desktop.Tests/      Windows 桌面与 Avalonia Headless 测试套件（1640+ 用例）
 tools/                      publish.ps1 自动化出包流水线、品牌图标导出与截图工具
 ```
