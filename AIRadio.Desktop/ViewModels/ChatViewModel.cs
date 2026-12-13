@@ -70,9 +70,10 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
     private bool _restartConversationListening;
     private const int MaxChatMessages = 200;
     private const string PlaySetCommandPrefix = "play_set:";
-    private const int DefaultCuratedSetSize = 5;
-    private const int MinCuratedSetSize = 2;
-    private const int MaxCuratedSetSize = 10;
+    // 一组点播的首数上下限与解析器共用一份（控制块在核心库解析）
+    private const int DefaultCuratedSetSize = DjChatReplyParser.DefaultPlaySetSize;
+    private const int MinCuratedSetSize = DjChatReplyParser.MinPlaySetSize;
+    private const int MaxCuratedSetSize = DjChatReplyParser.MaxPlaySetSize;
     private readonly CancellationTokenSource _lifetimeCts = new();
     private int _disposed;
     [Reactive] public partial bool HasFailure { get; set; }
@@ -932,39 +933,17 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
                     _lifetimeCts.Token);
             }
 
-            // 虚假承诺自愈：大模型若在台词中答应播放/编排/推歌但漏带 <cmd> 控制块，或对明确“编排一组”诉求只发了单曲 play，
-            // 从明确意图自愈补齐/升级为 play_set。双门槛防误触：点歌仅认显式动词命中（bare title 弱命中不自愈），
-            // 泛推荐仅认全句白名单命中，且台词不得含拒绝语义（LLM 已明确说"找不到/无法"时不得推翻其判断强制切歌）；
-            // 若本轮模型明确发出了 set_pref 且未发播放指令，不得再以点歌/编排正则劫持（例如“把默认编排首数改成 8 首”）。
-            if (!LooksLikeRefusal(parsed.DisplayText))
+            // 虚假承诺自愈（规则在核心库，与 Android 共用）：大模型在台词中答应播放/编排/推歌但漏带 <cmd> 控制块，
+            // 或对明确“编排一组”只发了单曲点歌时，从听众原话补出该执行的指令。台词不得含拒绝语义
+            // （LLM 已明确说"找不到/无法"时不得推翻其判断强制切歌）；本轮带了设置变更时不补，
+            // 免得模型在处理设置时，原话里提到的歌名被当成了点歌。
+            var patch = DjChatIntentRules.PatchOmittedCommand(
+                text, parsed.DisplayText, parsed.PlaybackCommand, hasSettingChanges, defaultSetSize);
+            if (patch is not null)
             {
-                if (string.IsNullOrWhiteSpace(command) && !hasSettingChanges)
-                {
-                    if (TryParseSetRequest(text, out var impliedSet, out _, EffectiveDefaultCuratedSetSize))
-                    {
-                        command = EncodePlaySetCommand(impliedSet);
-                        Log.Information("Heuristically patched omitted play_set command for user request: {Query}", impliedSet.Query);
-                    }
-                    else if (TryParseSongRequest(text, out var impliedQuery, out var impliedRequiresConfident, out var impliedIsArtist, out _, out _) &&
-                        !impliedRequiresConfident &&
-                        !string.IsNullOrWhiteSpace(impliedQuery))
-                    {
-                        command = impliedIsArtist ? $"play_artist:{impliedQuery}" : $"play:{impliedQuery}";
-                        Log.Information("Heuristically patched omitted play command for user request: {Command}", command);
-                    }
-                    else if (IsFreshRecommendationRequest(text) && !LooksLikeClarificationOrNamedSong(parsed.DisplayText))
-                    {
-                        command = "recommend_more";
-                        Log.Information("Heuristically patched omitted recommend_more command for user request");
-                    }
-                }
-                else if (!string.IsNullOrWhiteSpace(command) &&
-                         TryExtractSinglePlayQuery(command, out var singlePlayQuery) &&
-                         TryParseSetRequest(text, out var requestedSet, out _, EffectiveDefaultCuratedSetSize))
-                {
-                    command = EncodePlaySetCommand(UpgradeSinglePlayToSet(singlePlayQuery, requestedSet));
-                    Log.Information("Upgraded single play command to play_set for multi-track request: {Query}", requestedSet.Query);
-                }
+                command = EncodeCommandPatch(patch);
+                Log.Information("Heuristically patched omitted {Action} command for user request: {Query}",
+                    patch.Command.Action, patch.Command.Query ?? string.Empty);
             }
 
             // 大模型请求推荐时前置解析曲目并合并为单气泡单播报，避免先播台词再追加模板消息与二次 TTS
@@ -1164,220 +1143,50 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
 
     public static DjResponse ParseDjResponse(string response, int defaultCuratedSetSize)
     {
-        var clampedDefaultSetSize = Math.Clamp(defaultCuratedSetSize, MinCuratedSetSize, MaxCuratedSetSize);
+        // 控制块的取法在核心库（桌面与 Android 共用）：控制块一律不进气泡，调整设置的块取出变更，
+        // 播放的块取首个解析成功的指令，多条纯点歌合并成一组
+        var reply = DjChatReplyParser.Parse(response, defaultCuratedSetSize);
+
         var emotion = "neutral";
         var emotionMatch = Regex.Match(response, @"\[(happy|sad|calm|neutral|angry|surprised)\]", RegexOptions.IgnoreCase);
         if (emotionMatch.Success)
             emotion = emotionMatch.Groups[1].Value.ToLowerInvariant();
 
-        var displayText = Regex.Replace(response, @"\[(happy|sad|calm|neutral|angry|surprised)\]", "", RegexOptions.IgnoreCase);
-        string? command = null;
-
-        // 剥离所有 <cmd>...</cmd> 防泄漏进气泡；按「设置控制块 (set_pref)」与「播放控制块」分流，
-        // 允许同轮至多 1 组设置变更（≤3 项）与 1 条播放指令协同生效。
-        // 播放侧保持既有规则：默认首块生效，多条纯 play 合并为 play_set。
-        var parsedPlaybackCommands = new List<string?>();
-        var settingChanges = new List<DjSettingChangeRequest>();
-        displayText = Regex.Replace(
-            displayText,
-            @"<cmd>([\s\S]*?)</cmd>",
-            match =>
-            {
-                var rawJson = match.Groups[1].Value.Trim();
-                if (TryParseSetPrefJsonCommand(rawJson, settingChanges))
-                    return string.Empty;
-                parsedPlaybackCommands.Add(ParseJsonCommand(rawJson, clampedDefaultSetSize));
-                return string.Empty;
-            },
-            RegexOptions.IgnoreCase);
-        if (parsedPlaybackCommands.Count > 0)
-        {
-            if (parsedPlaybackCommands.Count >= 2 &&
-                parsedPlaybackCommands.All(c => c != null && c.StartsWith("play:", StringComparison.Ordinal)))
-            {
-                var mergedQueries = parsedPlaybackCommands
-                    .Select(c => c!["play:".Length..].Trim())
-                    .Where(q => !string.IsNullOrWhiteSpace(q))
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .Take(MaxCuratedSetSize)
-                    .ToList();
-                command = mergedQueries.Count >= 2
-                    ? EncodePlaySetCommand(new CuratedSetCommand(null, null, mergedQueries, mergedQueries.Count))
-                    : parsedPlaybackCommands[0];
-            }
-            else
-            {
-                command = parsedPlaybackCommands[0];
-            }
-        }
-        // 旧文本尾标格式（【play:…】/【next】等）已按计划移除：协议只认 JSON 控制块，
-        // 系统提示词自始只教学 JSON 格式，遗留解析分支不再保留
-
         return new DjResponse(
-            displayText.Trim(),
-            command,
+            reply.DisplayText,
+            EncodePlaybackCommand(reply.Command),
             emotion,
-            settingChanges.Count > 0 ? settingChanges : null);
+            reply.HasSettingChanges ? reply.SettingChanges : null)
+        {
+            PlaybackCommand = reply.Command
+        };
     }
 
-    private static bool TryParseSetPrefJsonCommand(string json, List<DjSettingChangeRequest> sink)
+    // 核心库给的是结构化指令，这边的指令队列按编码后的字符串传递
+    private static string? EncodePlaybackCommand(DjPlaybackCommand? command)
     {
-        try
-        {
-            using var doc = JsonDocument.Parse(json);
-            var root = doc.RootElement;
-            if (root.ValueKind != JsonValueKind.Object)
-                return false;
-            if (!root.TryGetProperty("action", out var actionEl) || actionEl.ValueKind != JsonValueKind.String)
-                return false;
-
-            var action = actionEl.GetString()?.Trim().ToLowerInvariant();
-            if (action is not ("set_pref" or "set_setting" or "update_setting"))
-                return false;
-
-            if (root.TryGetProperty("changes", out var changesEl) && changesEl.ValueKind == JsonValueKind.Array)
-            {
-                foreach (var item in changesEl.EnumerateArray())
-                {
-                    if (sink.Count >= DjSettingController.MaxChangesPerTurn)
-                        break;
-                    if (item.ValueKind != JsonValueKind.Object)
-                        continue;
-                    if (TryGetTrimmedString(item, "key", out var key) &&
-                        item.TryGetProperty("value", out var valEl))
-                    {
-                        sink.Add(new DjSettingChangeRequest(key, valEl.Clone()));
-                    }
-                }
-                return true;
-            }
-
-            // 小模型简写容错：{"action":"set_pref","key":"volume","value":50}
-            if (sink.Count < DjSettingController.MaxChangesPerTurn &&
-                TryGetTrimmedString(root, "key", out var singleKey) &&
-                root.TryGetProperty("value", out var singleVal))
-            {
-                sink.Add(new DjSettingChangeRequest(singleKey, singleVal.Clone()));
-            }
-            return true;
-        }
-        catch (JsonException)
-        {
-            return false;
-        }
-        catch (InvalidOperationException)
-        {
-            return false;
-        }
-    }
-
-    private static string? ParseJsonCommand(string json, int defaultCuratedSetSize = DefaultCuratedSetSize)
-    {
-        try
-        {
-            using var doc = JsonDocument.Parse(json);
-            var root = doc.RootElement;
-            if (!root.TryGetProperty("action", out var actionElement))
-                return null;
-            // GetString 对非字符串 JSON 值抛 InvalidOperationException（不在 JsonException 之列），
-            // 必须先判 ValueKind；query/mood 为空时也不能产出 "play:" 这类空参指令
-            var action = actionElement.ValueKind == JsonValueKind.String
-                ? actionElement.GetString()?.Trim().ToLowerInvariant()
-                : null;
-            return action switch
-            {
-                "play" when TryGetTrimmedString(root, "query", out var query) => $"play:{query}",
-                "play_set" => ParsePlaySetJsonCommand(root, defaultCuratedSetSize),
-                "next" => "next",
-                "pause" => "pause",
-                "resume" => "resume",
-                "recommend_more" => "recommend_more",
-                "change_mood" when TryGetTrimmedString(root, "mood", out var mood) => $"change_mood:{mood}",
-                _ => null
-            };
-        }
-        catch (JsonException)
-        {
-            return null;
-        }
-        catch (InvalidOperationException)
-        {
-            // TryGetProperty 只在 ValueKind==Object 时返回 bool，畸形结构（如根为数组）走这里
-            return null;
-        }
-    }
-
-    private static string? ParsePlaySetJsonCommand(JsonElement root, int defaultCuratedSetSize = DefaultCuratedSetSize)
-    {
-        TryGetTrimmedString(root, "title", out var title);
-        var hasQuery = TryGetTrimmedString(root, "query", out var query)
-            || TryGetTrimmedString(root, "artist", out query)
-            || TryGetTrimmedString(root, "theme", out query);
-
-        var queries = new List<string>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var arrayProp in new[] { "queries", "tracks", "songs" })
-        {
-            if (!root.TryGetProperty(arrayProp, out var arr) || arr.ValueKind != JsonValueKind.Array)
-                continue;
-
-            foreach (var item in arr.EnumerateArray())
-            {
-                string? entry = null;
-                if (item.ValueKind == JsonValueKind.String)
-                {
-                    entry = item.GetString()?.Trim();
-                }
-                else if (item.ValueKind == JsonValueKind.Object)
-                {
-                    var hasItemQuery = TryGetTrimmedString(item, "query", out var itemQuery);
-                    if (hasItemQuery)
-                    {
-                        entry = itemQuery;
-                    }
-                    else
-                    {
-                        TryGetTrimmedString(item, "artist", out var itemArtist);
-                        TryGetTrimmedString(item, "title", out var itemTitle);
-                        if (!string.IsNullOrWhiteSpace(itemArtist) && !string.IsNullOrWhiteSpace(itemTitle))
-                            entry = $"{itemArtist} {itemTitle}";
-                        else if (!string.IsNullOrWhiteSpace(itemTitle))
-                            entry = itemTitle;
-                    }
-                }
-
-                if (!string.IsNullOrWhiteSpace(entry) && seen.Add(entry))
-                {
-                    queries.Add(entry);
-                    if (queries.Count >= MaxCuratedSetSize)
-                        break;
-                }
-            }
-
-            if (queries.Count > 0)
-                break;
-        }
-
-        if (queries.Count == 0 && !hasQuery)
+        if (command is null)
             return null;
 
-        var defaultCount = queries.Count >= MinCuratedSetSize
-            ? Math.Clamp(queries.Count, MinCuratedSetSize, MaxCuratedSetSize)
-            : Math.Clamp(defaultCuratedSetSize, MinCuratedSetSize, MaxCuratedSetSize);
-        var count = defaultCount;
-        if (root.TryGetProperty("count", out var countEl) &&
-            countEl.ValueKind == JsonValueKind.Number &&
-            countEl.TryGetInt32(out var parsedCount))
+        return command.Action switch
         {
-            count = Math.Clamp(parsedCount, MinCuratedSetSize, MaxCuratedSetSize);
-        }
-
-        return EncodePlaySetCommand(new CuratedSetCommand(
-            string.IsNullOrWhiteSpace(title) ? null : title,
-            hasQuery ? query : null,
-            queries,
-            count));
+            DjPlaybackAction.Play => $"play:{command.Query}",
+            DjPlaybackAction.PlaySet => EncodePlaySetCommand(
+                new CuratedSetCommand(command.Title, command.Query, command.Queries, command.Count)),
+            DjPlaybackAction.ChangeMood => $"change_mood:{command.Query}",
+            DjPlaybackAction.Next => "next",
+            DjPlaybackAction.Pause => "pause",
+            DjPlaybackAction.Resume => "resume",
+            DjPlaybackAction.RecommendMore => "recommend_more",
+            _ => null,
+        };
     }
+
+    // 补出来的点歌若是「某位歌手的歌」，检索时优先取这位歌手的
+    private static string? EncodeCommandPatch(DjCommandPatch patch)
+        => patch.Command.Action == DjPlaybackAction.Play && patch.PreferArtistMatch
+            ? $"play_artist:{patch.Command.Query}"
+            : EncodePlaybackCommand(patch.Command);
 
     internal static string EncodePlaySetCommand(CuratedSetCommand setCommand)
         => PlaySetCommandPrefix + JsonSerializer.Serialize(setCommand);
@@ -1418,55 +1227,6 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
         {
             return false;
         }
-    }
-
-    private static bool TryExtractSinglePlayQuery(string command, out string query)
-    {
-        if (command.StartsWith("play_artist:", StringComparison.OrdinalIgnoreCase))
-        {
-            query = command["play_artist:".Length..].Trim();
-            return !string.IsNullOrWhiteSpace(query);
-        }
-
-        if (command.StartsWith("play:", StringComparison.OrdinalIgnoreCase))
-        {
-            query = command["play:".Length..].Trim();
-            return !string.IsNullOrWhiteSpace(query);
-        }
-
-        query = string.Empty;
-        return false;
-    }
-
-    private static CuratedSetCommand UpgradeSinglePlayToSet(string singlePlayQuery, CuratedSetCommand requestedSet)
-    {
-        var queries = new List<string>();
-        var normalizedSingle = NormalizeForMusicCompare(singlePlayQuery);
-        var normalizedSetQuery = NormalizeForMusicCompare(requestedSet.Query);
-        // 若模型给出了具体首曲（例如 "坂井泉水 負けないで"），保留为第 1 首，再用主题词补齐整组
-        if (!string.IsNullOrWhiteSpace(normalizedSingle) &&
-            !string.Equals(normalizedSingle, normalizedSetQuery, StringComparison.OrdinalIgnoreCase))
-        {
-            queries.Add(singlePlayQuery.Trim());
-        }
-
-        return new CuratedSetCommand(
-            requestedSet.Title,
-            requestedSet.Query ?? singlePlayQuery.Trim(),
-            queries,
-            requestedSet.Count);
-    }
-
-    private static bool TryGetTrimmedString(JsonElement root, string property, out string value)
-    {
-        value = string.Empty;
-        if (!root.TryGetProperty(property, out var element) || element.ValueKind != JsonValueKind.String)
-            return false;
-        var trimmed = element.GetString()!.Trim();
-        if (string.IsNullOrWhiteSpace(trimmed))
-            return false;
-        value = trimmed;
-        return true;
     }
 
     private async Task<bool> HasConfidentSongMatchAsync(string query)
@@ -1604,110 +1364,9 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
     private List<Track> GetRecentlyPlayedSnapshot()
         => _recommendationService?.RecentlyPlayed?.ToList() ?? new List<Track>();
 
-    private const string GenericLeadPrefixPattern =
-        @"^(?:(?:请问|请|麻烦|你帮我|你给我|帮我|给我|为我|你能不能|你能|你可以|能不能|可以|能|我想要|我想|我要|想要|想|要|再|就|那就|随便|切|跳到|继续)\s*){0,6}";
-
-    private const string QueryLeadPrefixPattern =
-        @"^(?:(?:请问|请|麻烦|你帮我|你给我|帮我|给我|为我|你能不能|你能|你可以|能不能|可以|能|我想要|我想|我要|想要|想|要|再|还|就|那就|随便|有没有|有什么|有)\s*){0,6}";
-
-    private const string GenericQualifierPattern =
-        @"(?:随便|好听的?|新的?|别的?|其他的?|同类型的?|类似的?|相似的?|没听过的?)?";
-
-    private const string GenericNounPattern = @"(?:歌|歌曲|音乐|曲子)?";
-
-    private const string RequestTrailingParticlePattern = @"(?:吧|啊|呀|哦|呗|嘛|吗|呢|好吗|行吗|可以吗)?$";
-
-    private static readonly Regex FreshSwitchOrPlayRegex = new(
-        $@"{GenericLeadPrefixPattern}(?:来一首|来首|换一首|换首|下一首)\s*{GenericQualifierPattern}\s*{GenericNounPattern}\s*{RequestTrailingParticlePattern}",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
-
-    private static readonly Regex FreshRecommendRegex = new(
-        $@"{QueryLeadPrefixPattern}(?:推荐|推歌|推(?=\s*(?:一?首|几首|点|些|个)))\s*(?:一下|下|一?首|几首|点|些|个|一个|的)?\s*{GenericQualifierPattern}\s*{GenericNounPattern}\s*{RequestTrailingParticlePattern}",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
-
-    private static readonly Regex FreshSameGenreRegex = new(
-        $@"{QueryLeadPrefixPattern}(?:来|听|换|放)?\s*(?:点|些|一?首)?\s*同类型的?\s*{GenericNounPattern}\s*(?:吧|啊|呀|哦|呗|嘛)?$",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
-
-    private static readonly Regex FreshWeakRecommendRegex = new(
-        $@"{QueryLeadPrefixPattern}(?:播放|放|听|来|换|点)?\s*(?:一?首|点|些)?\s*(?:(?:类似|相似|没听过|别的|其他|同类型)(?:的|一点的?|点的?|风格的?|曲风的?|样式的?|那种|这种|\s){{0,4}}(?:歌|歌曲|音乐|曲子)|新歌)\s*{RequestTrailingParticlePattern}",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
-
+    // 认意图的规则（求推荐、编排一组、点歌）在核心库，桌面与 Android 共用；下面几层只是转发
     internal static bool IsFreshRecommendationRequest(string text)
-    {
-        if (string.IsNullOrWhiteSpace(text))
-            return false;
-
-        // 含书名号（《泪桥》/《下一首》/像《泪桥》一样的歌）或整段引号指向具体曲目，
-        // 不得被泛推荐捷径劫持并丢弃用户给出的曲目信息。
-        var trimmedRaw = text.Trim();
-        if (trimmedRaw.Contains('《') && trimmedRaw.Contains('》'))
-            return false;
-        if (Regex.IsMatch(trimmedRaw, @"^[“""].+[”""]$"))
-            return false;
-
-        var normalized = NormalizeSongQuery(trimmedRaw).TrimEnd('?', '？', '!', '！', '。', '.', '~', '～').Trim();
-        // 泛推荐捷径会丢弃整句原文调用无参 RecommendFreshTrackAsync，因此仅在整句简短且
-        // 前后均不含具体歌名、歌手、风格、非音乐话题或否定词时生效（全句 ^...$ 白名单锚定）。
-        if (string.IsNullOrWhiteSpace(normalized) || normalized.Length > 32)
-            return false;
-        if (Regex.IsMatch(normalized, @"^(?:请|麻烦|帮我|给我)?\s*(?:播放|放|听|我想听|想听)\s+"))
-            return false;
-
-        // 1. “来首/来一首/换一首/下一首”：排除前后实体、否定句及“还有下一首吗/换一首了”等陈述或询问句。
-        if (FreshSwitchOrPlayRegex.IsMatch(normalized))
-            return true;
-
-        // 2. “推荐/推歌”：排除指定歌手/风格/非音乐对象，以及“我给你推荐一首歌/你推荐的歌/谢谢推荐”等非求推语境。
-        if (FreshRecommendRegex.IsMatch(normalized))
-            return true;
-
-        // 3. 短句式“同类型”（如“同类型”“来点同类型的”），排除“这两首是同类型吗”。
-        if (FreshSameGenreRegex.IsMatch(normalized))
-            return true;
-
-        // 4. 弱意图词（类似/相似/没听过/别的/其他/同类型 + 音乐名词，或受前导约束的“新歌”），
-        //    排除“我们聊点别的”“有类似的软件吗”“类似周杰伦的歌”“周杰伦还有别的歌吗”“不要放别的歌”。
-        return FreshWeakRecommendRegex.IsMatch(normalized);
-    }
-
-    // 强音乐量词（几首/N首/歌单/专场等）：本身即明确指向多曲点播
-    private static readonly Regex StrongSetQuantifierRequestRegex = new(
-        @"(?:编排|排|安排|整理|挑选|挑|选|来|放|播放|播|听|点|连播|连放)\s*(?:一下|下)?\s*(?<quant>几首|几支|多首|(?:一个|个|一份|张|套|场)?(?:歌单|专场|合集|串烧)|(?<num>[2-9]\d*|1\d+|[两二三四五六七八九十])首)\s*(?:的)?\s*(?<subject>.+)$",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
-
-    // 弱量词（一组/一批/一些等）：仅在 subject 含音乐名词或曲风词时生效，防误劫持"安排一些学习计划/挑一组配色"类闲聊
-    private static readonly Regex WeakSetQuantifierRequestRegex = new(
-        @"(?:编排|排|安排|整理|挑选|挑|选|来|放|播放|播|听|点|连播|连放)\s*(?:一下|下)?\s*(?:一组|一串|一批|一轮|一些)\s*(?:的)?\s*(?<subject>.+)$",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
-
-    private static readonly Regex StrongSetVerbRequestRegex = new(
-        @"(?:连播|连放)\s*(?:一下|下)?\s*(?<subject>.+)$",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
-
-    private static readonly Regex WeakCurateVerbRequestRegex = new(
-        @"编排\s*(?:一下|下)?\s*(?<subject>.+)$",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
-
-    private static readonly Regex SetSuffixRequestRegex = new(
-        @"(?:编排|排|安排|整理|来|放|播放|播|听|点)\s*(?:一下|下|一个|个|一份|一场|场|一张|张)?\s*(?<subject>.+?)\s*(?:的)?\s*(?:专场|合集|串烧|歌单)\s*(?:吧|啊|呀|哦|呗|嘛|呢|好吗|行吗|可以吗)?$",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
-
-    private static readonly Regex EnglishSetRequestRegex = new(
-        @"\b(?:(?:queue|curate|play)\s+a\s+(?:set|playlist|mix|queue|marathon)\s+(?:of|by|for)|(?:make|create)\s+a\s+(?:playlist|mix)\s+(?:of|by|for)|(?:queue|curate|make|create|play)\s+(?<num>[2-9]\d*|1\d+|some|several|a\s+few)\s+(?:songs?|tracks?)\s+(?:by|from|of))\s+(?<subject>.+)$",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
-
-    private static readonly Regex SetMusicCueRegex = new(
-        @"歌|歌曲|音乐|曲子|曲目|金曲|代表作|老歌|新歌|纯音乐|轻音乐|歌单|专场|合集|串烧|爵士|摇滚|民谣|古典|流行|说唱|电音|国风|古风|蓝调|灵魂乐|bgm|ost|lo-?fi|city\s*pop|r&b|k-?pop|j-?pop|acg|jazz|rock|folk|classical|pop|rap|hip-?hop|electronic|blues|soul|funk|indie",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
-
-    private static readonly Regex SetTrailingParticleRegex = new(
-        @"(?:吧|啊|呀|哦|呗|嘛|呢|好吗|行吗|可以吗|please)+$",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
-
-    private static readonly Regex SetArtistQualifierRegex = new(
-        @"^(?<artist>.+?)\s*的\s*(?:经典)?(?:老)?(?:歌|歌曲|音乐|曲子|代表作|金曲)$",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        => DjChatIntentRules.IsFreshRecommendationRequest(text);
 
     internal static bool TryParseSetRequest(
         string text,
@@ -1715,113 +1374,17 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
         out bool isArtistRequest,
         int defaultCount = DefaultCuratedSetSize)
     {
-        setCommand = default!;
-        isArtistRequest = false;
-        var normalized = NormalizeSongQuery(text);
-        if (string.IsNullOrWhiteSpace(normalized))
+        var request = DjChatIntentRules.TryParseSetRequest(text, defaultCount);
+        if (request is null)
+        {
+            setCommand = default!;
+            isArtistRequest = false;
             return false;
-
-        // 含问号的多为询问句（"坂井泉水有几首歌？"），不误判为编排指令
-        if (normalized.Contains('?') || normalized.Contains('？'))
-            return false;
-
-        var requiresMusicCue = false;
-        var isEnglish = false;
-        Match match = StrongSetQuantifierRequestRegex.Match(normalized);
-        if (!match.Success)
-            match = SetSuffixRequestRegex.Match(normalized);
-        if (!match.Success)
-            match = StrongSetVerbRequestRegex.Match(normalized);
-        if (!match.Success)
-        {
-            match = WeakSetQuantifierRequestRegex.Match(normalized);
-            requiresMusicCue = match.Success;
-        }
-        if (!match.Success)
-        {
-            match = WeakCurateVerbRequestRegex.Match(normalized);
-            requiresMusicCue = match.Success;
-        }
-        if (!match.Success)
-        {
-            match = EnglishSetRequestRegex.Match(normalized);
-            isEnglish = match.Success;
         }
 
-        if (!match.Success)
-            return false;
-
-        var lead = normalized[..match.Index];
-        if (IsNegatedIntent(lead) ||
-            (isEnglish && Regex.IsMatch(lead, @"\b(?:don't|do\s+not|never|stop|no)\s*$", RegexOptions.IgnoreCase)))
-            return false;
-
-        var rawSubject = match.Groups["subject"].Value.Trim();
-        rawSubject = SetTrailingParticleRegex.Replace(rawSubject, string.Empty).Trim();
-        rawSubject = NormalizeSongQuery(rawSubject);
-        if (requiresMusicCue && !SetMusicCueRegex.IsMatch(rawSubject))
-            return false;
-
-        rawSubject = Regex.Replace(rawSubject, @"\s*(?:的)?(?:专场|合集|串烧|歌单)$", string.Empty).Trim();
-        if (isEnglish)
-            rawSubject = Regex.Replace(rawSubject, @"\s+(?:songs?|tracks?|music)$", string.Empty, RegexOptions.IgnoreCase).Trim();
-
-        if (string.IsNullOrWhiteSpace(rawSubject) || rawSubject.Length > 40)
-            return false;
-
-        var artistMatch = SetArtistQualifierRegex.Match(rawSubject);
-        var subject = rawSubject;
-        if (artistMatch.Success)
-        {
-            var artist = NormalizeSongQuery(artistMatch.Groups["artist"].Value);
-            if (!string.IsNullOrWhiteSpace(artist))
-            {
-                subject = artist;
-                isArtistRequest = true;
-            }
-        }
-        else if (isEnglish && Regex.IsMatch(match.Value, @"\b(?:by|from)\s+", RegexOptions.IgnoreCase))
-        {
-            isArtistRequest = true;
-        }
-
-        if (string.IsNullOrWhiteSpace(subject) ||
-            IsGenericMusicRequest(subject) ||
-            Regex.IsMatch(subject, @"^(?:什么|哪些|哪个|哪首|谁|随便|几首|一组)"))
-            return false;
-
-        var count = ParseRequestedSetCount(match.Groups["num"].Value, defaultCount);
-        setCommand = new CuratedSetCommand(
-            Title: subject,
-            Query: subject,
-            Queries: Array.Empty<string>(),
-            Count: count);
+        isArtistRequest = request.IsArtistRequest;
+        setCommand = new CuratedSetCommand(request.Title, request.Query, Array.Empty<string>(), request.Count);
         return true;
-    }
-
-    private static int ParseRequestedSetCount(string? token, int defaultCount = DefaultCuratedSetSize)
-    {
-        var fallback = Math.Clamp(defaultCount, MinCuratedSetSize, MaxCuratedSetSize);
-        if (string.IsNullOrWhiteSpace(token))
-            return fallback;
-
-        var trimmed = token.Trim();
-        if (int.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out var numeric))
-            return Math.Clamp(numeric, MinCuratedSetSize, MaxCuratedSetSize);
-
-        return trimmed switch
-        {
-            "两" or "二" => 2,
-            "三" => 3,
-            "四" => 4,
-            "五" => 5,
-            "六" => 6,
-            "七" => 7,
-            "八" => 8,
-            "九" => 9,
-            "十" => 10,
-            _ => fallback
-        };
     }
 
     private static string FormatLocalSetRequestDisplayText(CuratedSetCommand setCommand, bool isArtistRequest)
@@ -1852,50 +1415,13 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
         out string? parsedArtist,
         out string? parsedTitle)
     {
-        query = string.Empty;
-        requiresConfidentMatch = false;
-        isArtistRequest = false;
-        parsedArtist = null;
-        parsedTitle = null;
-        var normalized = NormalizeSongQuery(text);
-        if (string.IsNullOrWhiteSpace(normalized))
-            return false;
-
-        var explicitMatch = Regex.Match(
-            normalized,
-            @"^(?:请|麻烦|帮我|给我)?\s*再?\s*(?:帮我|给我)?\s*(?:播放|放一下|放下|放|听一下|听下|听|来一首|来首|换一首|换首|点一首|点首|我想听|想听)\s*(?:一首|首)?\s*(?<query>.+)$",
-            RegexOptions.IgnoreCase);
-        if (!explicitMatch.Success)
-        {
-            // 第二条无行首锚定：覆盖"能不能播放X"类句式。匹配起点若落在否定语境内
-            // （"不想听/不要听/别再放/停止播放 X"——否定词与动词间可夹再/想/要等修饰词），
-            // 判定否定意图不解析，防从否定词后截取出播放指令
-            explicitMatch = Regex.Match(
-                normalized,
-                @"(播放|放一下|放下|放|听一下|听下|听|来一首|来首|换一首|换首|点一首|点首|我想听|想听)\s+(?:一首|首)?\s*(?<query>.+)$",
-                RegexOptions.IgnoreCase);
-            if (explicitMatch.Success && IsNegatedIntent(normalized[..explicitMatch.Index]))
-                return false;
-        }
-
-        if (explicitMatch.Success)
-        {
-            var rawQuery = explicitMatch.Groups["query"].Value;
-            query = NormalizeMusicSearchQuery(rawQuery, out isArtistRequest, out parsedArtist, out parsedTitle);
-            return !string.IsNullOrWhiteSpace(query) && !IsGenericMusicRequest(query);
-        }
-
-        // 书名号/引号整段包裹 = 显式歌名信号：与问候语撞名的歌（《晚安》《在吗》）靠它
-        // 秒播逃生，没人用书名号打招呼；跳过闲聊守卫，仍受下方精确匹配预检把关
-        var isExplicitTitle = Regex.IsMatch(text.Trim(), @"^[《“""](.{1,24})[》”""]$");
-
-        if (!LooksLikeBareSongTitle(normalized, isExplicitTitle))
-            return false;
-
-        query = normalized;
-        parsedTitle = normalized;
-        requiresConfidentMatch = true;
-        return true;
+        var request = DjChatIntentRules.TryParseSongRequest(text);
+        query = request?.Query ?? string.Empty;
+        requiresConfidentMatch = request is { RequiresConfidentMatch: true };
+        isArtistRequest = request is { IsArtistRequest: true };
+        parsedArtist = request?.Artist;
+        parsedTitle = request?.Title;
+        return request is not null;
     }
 
     private static string NormalizeMusicSearchQuery(string query, out bool isArtistRequest)
@@ -1907,61 +1433,11 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
         out string? parsedArtist,
         out string? parsedTitle)
     {
-        isArtistRequest = false;
-        parsedArtist = null;
-        parsedTitle = null;
-        var normalized = NormalizeSongQuery(query);
-
-        // 模式 1：歌手专场点歌，如"李荣浩的歌" / "周杰伦的音乐"
-        var artistOnlyMatch = Regex.Match(
-            normalized,
-            @"^(?<artist>.+?)\s*的\s*(?:歌|歌曲|音乐)$",
-            RegexOptions.IgnoreCase);
-        if (artistOnlyMatch.Success)
-        {
-            var artist = NormalizeSongQuery(artistOnlyMatch.Groups["artist"].Value);
-            if (!string.IsNullOrWhiteSpace(artist) && !IsGenericMusicRequest(artist))
-            {
-                isArtistRequest = true;
-                parsedArtist = artist;
-                return artist;
-            }
-        }
-
-        // 模式 2：显式横杠连接，如"李荣浩 - 麻雀"
-        var dashMatch = Regex.Match(
-            normalized,
-            @"^(?<artist>.+?)\s*[-—–]\s*(?<title>.+)$");
-        if (dashMatch.Success)
-        {
-            var artist = NormalizeSongQuery(dashMatch.Groups["artist"].Value);
-            var title = NormalizeSongQuery(dashMatch.Groups["title"].Value);
-            if (!string.IsNullOrWhiteSpace(artist) && !string.IsNullOrWhiteSpace(title))
-            {
-                parsedArtist = artist;
-                parsedTitle = title;
-                return $"{artist} {title}";
-            }
-        }
-
-        // 模式 3："歌手 的 歌名"，如"李荣浩的麻雀" / "周杰伦的晴天"
-        var artistSongMatch = Regex.Match(
-            normalized,
-            @"^(?<artist>.+?)\s*的\s*(?<title>.+)$");
-        if (artistSongMatch.Success)
-        {
-            var artist = NormalizeSongQuery(artistSongMatch.Groups["artist"].Value);
-            var title = NormalizeSongQuery(artistSongMatch.Groups["title"].Value);
-            if (!string.IsNullOrWhiteSpace(artist) && !string.IsNullOrWhiteSpace(title) && !IsGenericMusicRequest(artist))
-            {
-                parsedArtist = artist;
-                parsedTitle = title;
-                return $"{artist} {title}";
-            }
-        }
-
-        parsedTitle = normalized;
-        return normalized;
+        var normalized = DjChatIntentRules.NormalizeSearchQuery(query);
+        isArtistRequest = normalized.IsArtistRequest;
+        parsedArtist = normalized.Artist;
+        parsedTitle = normalized.Title;
+        return normalized.Query;
     }
 
     private async Task<(string? artist, string? title)> VerifyArtistAndTitleWithSearchAsync(
@@ -2062,86 +1538,7 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
     }
 
     private static string NormalizeSongQuery(string text)
-    {
-        var value = text.Trim();
-        value = Regex.Replace(value, @"^[\s""'“”‘’《<]+|[\s""'“”‘’》>。.!！]+$", "");
-        value = Regex.Replace(value, @"\s+", " ");
-        return value.Trim();
-    }
-
-    private static bool LooksLikeBareSongTitle(string text, bool isExplicitTitle = false)
-    {
-        if (text.Length is < 1 or > 24)
-            return false;
-        // 启发式守卫只对裸打文本生效：书名号显式歌名是强信号，跳过
-        if (!isExplicitTitle)
-        {
-            if (Regex.IsMatch(text, @"[?？,，。.!！;；:]"))
-                return false;
-            // 问候/招呼开头不是歌名；乐库里存在与问候语同名的歌（如《在吗》）时，
-            // 裸歌名路径会抢答成点歌，必须在此拦下（想点这些名字用"放/听/播放"动词句式
-            // 或加书名号）
-            if (Regex.IsMatch(text, @"^(为什么|怎么|如何|你好|您好|谢谢|多谢|再见|拜拜|晚安|在吗|在不在|在么|哈喽|哈啰|嗨|喂|你是谁|你叫什么|辛苦了|早|上午好|中午好|下午好|晚上好)", RegexOptions.IgnoreCase)
-                || Regex.IsMatch(text, @"^(hi|hello|hey)(\s|$)", RegexOptions.IgnoreCase))
-                return false;
-            // 句中带疑问/寒暄用语、或句末带语气助词的是闲聊问句，不是歌名
-            if (Regex.IsMatch(text, @"什么|怎么|怎样|咋样|咋办|如何|多少|几点|有没有|是不是|能不能|会不会|好不好|行不行|哪个|哪些|哪首|天气|气温|温度|下雨")
-                || Regex.IsMatch(text, @"[吗么呢吧啊呀哦喔哈啦呗嘛]$"))
-                return false;
-            if (Regex.IsMatch(text, @"^(换|切|跳过|下一首|上一首|换歌|换一首|切歌|暂停|继续|播放|停止|快进|后退)"))
-                return false;
-        }
-
-        return Regex.IsMatch(text, @"^[\p{IsCJKUnifiedIdeographs}A-Za-z0-9\s\-'&.]+$");
-    }
-
-    private static bool IsGenericMusicRequest(string text)
-    {
-        return Regex.IsMatch(
-            text,
-            @"^(?:歌|歌曲|音乐|曲子|一首歌|首歌|点歌|新歌|一遍|一次|一会|一会儿|(?:好听|别|其他|同类型|类似|相似|没听过)的?(?:歌|歌曲|音乐|曲子)?)$",
-            RegexOptions.IgnoreCase);
-    }
-
-    /// <summary>
-    /// 判定动词前引导文本是否构成否定语境：从尾部剥去常见修饰词链（再/想/要/一下/给我等）
-    /// 后若以否定词收尾（"不想再/不要/别再/停止"），视为否定意图，不得截取出播放指令。
-    /// 单纯否定字眼不紧贴动词时不误伤："今天心情不好，想听 X"剥链后以"好"/标点收尾，仍为正向。
-    /// </summary>
-    private static bool IsNegatedIntent(string lead)
-    {
-        if (string.IsNullOrEmpty(lead))
-            return false;
-        var trimmed = Regex.Replace(lead, @"(再|想|要|一下|点|了|会|能|得|给|我|你|您)+$", "");
-        return Regex.IsMatch(trimmed, @"(不|别|莫|勿|没|停止)$");
-    }
-
-    /// <summary>
-    /// 台词是否为拒绝语义（找不到/无法播放等）。LLM 已明确拒绝或未找到曲目时，
-    /// 即使用户文本能解析出点歌意图，自愈逻辑也不得推翻其判断强制播放。
-    /// 只收高置信拒绝词："抱歉/版权/下架"在正向答应台词中共现率偏高（"抱歉让你久等，
-    /// 这就安排"/"版权方冷门但我找到了"），纳入会误拦真实承诺。
-    /// </summary>
-    internal static bool LooksLikeRefusal(string? text)
-    {
-        if (string.IsNullOrWhiteSpace(text))
-            return false;
-        return Regex.IsMatch(
-            text,
-            @"找不到|搜不到|没有找到|没能找到|没法|无法|暂时不|暂时没|不能播|sorry|cannot|can't|couldn't|unable|not available|no result",
-            RegexOptions.IgnoreCase);
-    }
-
-    /// <summary>
-    /// 台词是反问澄清（"想听什么风格？"）或已自行点名曲目（《晴天》）时，不得自愈补发泛推荐：
-    /// 前者是模型在等用户回答，后者会让气泡里点名的歌与实际播出的推荐曲不一致。
-    /// </summary>
-    internal static bool LooksLikeClarificationOrNamedSong(string? text)
-    {
-        if (string.IsNullOrWhiteSpace(text))
-            return false;
-        return text.IndexOfAny(new[] { '?', '？', '《' }) >= 0;
-    }
+        => DjChatIntentRules.NormalizeSongQuery(text);
 
     private static bool IsConfidentMusicMatch(string query, OnlineTrack track)
     {
@@ -2160,9 +1557,7 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
     }
 
     private static string NormalizeForMusicCompare(string? value)
-    {
-        return Regex.Replace((value ?? string.Empty).ToLowerInvariant(), @"[\s""'“”‘’《》<>。.!！?？,，;；:\-_/\\]+", "");
-    }
+        => DjChatIntentRules.NormalizeForMusicCompare(value);
 
     private static string StripEmoji(string text)
     {
@@ -2833,6 +2228,9 @@ public sealed record DjResponse(
     string Emotion,
     IReadOnlyList<DjSettingChangeRequest>? SettingChanges = null)
 {
+    /// <summary>指令的结构化形式；Command 是它编码后交给指令队列的字符串。</summary>
+    public DjPlaybackCommand? PlaybackCommand { get; init; }
+
     public IReadOnlyList<DjSettingChangeRequest> ResolvedSettingChanges =>
         SettingChanges ?? Array.Empty<DjSettingChangeRequest>();
 }

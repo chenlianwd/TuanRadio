@@ -1,0 +1,104 @@
+using System.Text.Json;
+using AIRadio.Desktop.Services;
+
+namespace AIRadio.Desktop.Tests;
+
+public sealed class DjSettingValuesTests
+{
+    // ---------- 键名 ----------
+
+    [Theory]
+    [InlineData("shuffle", "is_shuffled")]
+    [InlineData(" TTS ", "tts_enabled")]
+    [InlineData("repeat", "repeat_mode")]
+    [InlineData("Volume", "volume")]            // 不是别名：只转小写
+    [InlineData("unknown_key", "unknown_key")]
+    public void NormalizeKey_FoldsAliasesAndLowercases(string rawKey, string expected)
+        => Assert.Equal(expected, DjSettingValues.NormalizeKey(rawKey));
+
+    // ---------- 布尔 ----------
+
+    [Theory]
+    [InlineData("true", true)]
+    [InlineData("false", false)]
+    [InlineData("\"on\"", true)]
+    [InlineData("\" OFF \"", false)]
+    [InlineData("\"开启\"", true)]
+    [InlineData("\"关\"", false)]
+    [InlineData("\"1\"", true)]
+    [InlineData("\"0\"", false)]
+    [InlineData("\"yes\"", true)]
+    [InlineData("\"no\"", false)]
+    [InlineData("\"Enabled\"", true)]
+    [InlineData("\"disabled\"", false)]
+    public void TryParseBool_AcceptsJsonBooleansAndCommonWords(string json, bool expected)
+    {
+        using var doc = JsonDocument.Parse(json);
+
+        Assert.True(DjSettingValues.TryParseBool(doc.RootElement, out var value));
+        Assert.Equal(expected, value);
+    }
+
+    [Theory]
+    [InlineData("1")]               // 裸数字不算布尔
+    [InlineData("0")]
+    [InlineData("null")]
+    [InlineData("\"maybe\"")]
+    [InlineData("\"\"")]
+    [InlineData("[]")]
+    public void TryParseBool_RejectsAnythingElse(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+
+        Assert.False(DjSettingValues.TryParseBool(doc.RootElement, out _));
+    }
+
+    // ---------- 睡眠定时 ----------
+
+    [Theory]
+    [InlineData("false", SleepTimerMode.Disabled, 0)]
+    [InlineData("0", SleepTimerMode.Disabled, 0)]
+    [InlineData("-5", SleepTimerMode.Disabled, 0)]
+    [InlineData("\"off\"", SleepTimerMode.Disabled, 0)]
+    [InlineData("\"关闭\"", SleepTimerMode.Disabled, 0)]
+    [InlineData("\"cancel\"", SleepTimerMode.Disabled, 0)]
+    [InlineData("\"none\"", SleepTimerMode.Disabled, 0)]
+    [InlineData("0.4", SleepTimerMode.Disabled, 0)]                // 不足半分钟按 0 算
+    [InlineData("\"end_of_track\"", SleepTimerMode.EndOfTrack, 0)]
+    [InlineData("\"END_OF_TRACK\"", SleepTimerMode.EndOfTrack, 0)]
+    [InlineData("\"track_end\"", SleepTimerMode.EndOfTrack, 0)]
+    [InlineData("\"after_track\"", SleepTimerMode.EndOfTrack, 0)]
+    [InlineData("\"end-of-track\"", SleepTimerMode.EndOfTrack, 0)]
+    [InlineData("\"播完当前\"", SleepTimerMode.EndOfTrack, 0)]
+    [InlineData("\"播完这首\"", SleepTimerMode.EndOfTrack, 0)]
+    [InlineData("30", SleepTimerMode.Duration, 30)]
+    [InlineData("29.6", SleepTimerMode.Duration, 30)]      // 四舍五入到整分钟
+    [InlineData("0.6", SleepTimerMode.Duration, 1)]
+    [InlineData("999", SleepTimerMode.Duration, 180)]      // 上限三小时
+    [InlineData("\"45m\"", SleepTimerMode.Duration, 45)]
+    [InlineData("\"45min\"", SleepTimerMode.Duration, 45)]
+    [InlineData("\"45分钟\"", SleepTimerMode.Duration, 45)]
+    [InlineData("\" 20 M \"", SleepTimerMode.Duration, 20)]
+    public void TryParseSleepTimer_ReadsOffEndOfTrackAndMinutes(string json, SleepTimerMode expectedMode, int expectedMinutes)
+    {
+        using var doc = JsonDocument.Parse(json);
+
+        Assert.True(DjSettingValues.TryParseSleepTimer(doc.RootElement, out var value));
+        Assert.Equal(new DjSleepTimerValue(expectedMode, expectedMinutes), value);
+    }
+
+    [Theory]
+    [InlineData("true")]                    // 只有 false 表示关闭
+    [InlineData("null")]
+    [InlineData("\"later\"")]
+    [InlineData("\"end of track\"")]        // 提示词教的是 end_of_track，带空格的写法不认
+    [InlineData("\"m\"")]
+    [InlineData("[]")]
+    public void TryParseSleepTimer_RejectsAnythingElse(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+
+        Assert.False(DjSettingValues.TryParseSleepTimer(doc.RootElement, out var value));
+        Assert.Equal(new DjSleepTimerValue(SleepTimerMode.Disabled, 0), value);
+    }
+}

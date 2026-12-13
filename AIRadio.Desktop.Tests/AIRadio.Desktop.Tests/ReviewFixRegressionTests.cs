@@ -67,6 +67,25 @@ public class ReviewFixRegressionTests
         Assert.Equal("好的马上了  中间文案  结尾", response.DisplayText);
     }
 
+    // 首个播放块畸形不得连累后面的指令：模型偶发把第一个块写坏，后面的仍是有效指令
+    [Fact]
+    public void ParseDjResponse_InvalidFirstBlock_LaterCommandsStillWork()
+    {
+        var response = ChatViewModel.ParseDjResponse(
+            "好的 <cmd>{坏块}</cmd> <cmd>{\"action\":\"play\",\"query\":\"晴天\"}</cmd>");
+        Assert.Equal("play:晴天", response.Command);
+        Assert.Equal("好的", response.DisplayText);
+    }
+
+    // 坏块之后的多条点歌不合并成一组：坏块原本是什么无从得知，只取首个有效的
+    [Fact]
+    public void ParseDjResponse_InvalidBlock_BreaksMergingOfLaterPlays()
+    {
+        var response = ChatViewModel.ParseDjResponse(
+            "<cmd>{坏块}</cmd><cmd>{\"action\":\"play\",\"query\":\"晴天\"}</cmd><cmd>{\"action\":\"play\",\"query\":\"稻香\"}</cmd>");
+        Assert.Equal("play:晴天", response.Command);
+    }
+
     // query 值内含 "}" 的回归锚点：旧正则靠尾部 </cmd> 锚点回溯也能匹配完整 JSON
     // （并非修复动机，勿据此回退标记切取）；标记切取对普通花括号行为等价且更直白。
     // 值内含 "</cmd>" 字面量的极端形态两侧实现同限（需 JSON 感知扫描），由

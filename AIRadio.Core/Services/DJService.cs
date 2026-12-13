@@ -22,6 +22,7 @@ public class DJService : IDJService
     private volatile RadioSceneMode _sceneMode = RadioSceneMode.Default;
     private volatile Func<string?>? _settingsSummaryProvider;
     private volatile Func<int>? _curatedSetSizeProvider;
+    private volatile Func<string?>? _settingCatalogProvider;
     private int _fallbackVariantCounter;
     private string _currentEmotion = "neutral";
     private readonly List<ChatMessage> _chatHistory = new();
@@ -94,6 +95,40 @@ public class DJService : IDJService
         _curatedSetSizeProvider = curatedSetSizeProvider;
     }
 
+    /// <summary>
+    /// 设定提示词里列给模型的「能通过对话调整的设置」清单（每条以“- ”起头）。不设时用桌面端的完整清单；
+    /// 传空白清单表示这个平台一项设置都不能从对话里改。清单在组装提示词时读取，要先于 Initialize 设定。
+    /// </summary>
+    public void SetSettingCatalogProvider(Func<string?>? catalogProvider)
+        => _settingCatalogProvider = catalogProvider;
+
+    // 桌面端的完整清单；平台没给自己的清单时用它
+    private static readonly string DefaultSettingCatalog = """
+- Instant low-risk keys: volume (0-100 or "+15"/"-15"/"mute"), repeat_mode (radio|list|single|none), is_shuffled (bool), curated_set_size (2-10), podcast_playback_rate (0.75|1.0|1.25|1.5|1.75|2.0), sleep_timer (1-180 minutes|"end_of_track"|"off"), scene_mode (default|focus), favorite_current (bool), tts_enabled (bool), speech_mix_mode (duck|pause), radio_sound_fx_enabled (bool), dj_transition_interval (0=off,1-10), theme_mode (dark|light|system), accent_palette (mint|amber|synthwave|ice|winter), spectrum_style (bars|mirror|wave|particles|vfd|vu|crt|aurora|off), enable_starfield (bool), show_lyrics_in_stage (bool), compact_mode (bool), compact_mode_topmost (bool), compact_show_lyrics (bool), weather_city (city name or "" for auto).
+- Confirm-required keys (tell the listener to click Confirm below before it takes effect): character_id (host id or name), character_edge_prosody ({"rate_pct":-25..25,"pitch_hz":-10..10}), language (zh|en), sleep_timer_close_app (bool), close_action (tray|exit|ask), listener_profile_enabled (bool), music_source_policy (coverage|stability|quality), music_provider_enabled ({"provider":"id","enabled":bool}), open_subsonic_quality (auto|original|data-saver).
+""";
+
+    // 提示词里的「设置规则」一段：哪些设置能改由平台的清单决定，其余几句（何时允许、禁区、与播放指令并存）各平台相同
+    private string BuildSettingRules()
+    {
+        var catalog = (_settingCatalogProvider?.Invoke() ?? DefaultSettingCatalog).Trim();
+        var keys = catalog.Length > 0
+            ? catalog
+            : "- No setting can be changed from chat on this platform: NEVER emit set_pref; politely direct the listener to Settings.";
+
+        // 首尾的空行是与前后两段之间的换行：跟着字面量走，行尾才与上下文一致
+        return """
+
+Settings rules ("set_pref", up to 3 items per turn; ONLY when listener explicitly asks to change a setting, NEVER when merely asking what a setting currently is):
+
+""" + keys + """
+
+- Forbidden (NEVER emit set_pref; politely direct the listener to Settings): API keys, LLM provider/model/URL, proxy, Ollama runtime, music accounts/cookies, web remote/port/token, clearing playlist/profile, editing host prompt, updates.
+You may emit at most one "set_pref" block AND at most one playback block in the same reply if the listener asks for both.
+
+""";
+    }
+
     /// <summary>更新聊天链的电台现场快照：当前在播曲目与会话播放历史（换曲经 TrackChanged 在 UI 线程、
     /// 进入播放态经 StateChanged 在 LibVLC 事件线程推送，_memoryGate 保证双字段一致性；
     /// nowPlaying 传 null 表示电台空闲）。串场提示词的 current/next 由调用方逐次传入，不经此快照。</summary>
@@ -155,11 +190,7 @@ Append a JSON control block after the emotion tag ONLY when the listener explici
 <cmd>{"action":"set_pref","changes":[{"key":"setting_key","value":new_value}]}</cmd>
 Use "play" for a single song request. Use "play_set" whenever the listener asks to curate, queue, or play multiple songs, a set, or an artist marathon: unless they ask for a specific count, use the current default curated_set_size from station settings (2-10), provide matching "artist song" entries in "queries", and include "query" as the artist/theme fallback plus "count".
 Never claim you queued multiple songs unless you actually emit "play_set".
-Settings rules ("set_pref", up to 3 items per turn; ONLY when listener explicitly asks to change a setting, NEVER when merely asking what a setting currently is):
-- Instant low-risk keys: volume (0-100 or "+15"/"-15"/"mute"), repeat_mode (radio|list|single|none), is_shuffled (bool), curated_set_size (2-10), podcast_playback_rate (0.75|1.0|1.25|1.5|1.75|2.0), sleep_timer (1-180 minutes|"end_of_track"|"off"), scene_mode (default|focus), favorite_current (bool), tts_enabled (bool), speech_mix_mode (duck|pause), radio_sound_fx_enabled (bool), dj_transition_interval (0=off,1-10), theme_mode (dark|light|system), accent_palette (mint|amber|synthwave|ice|winter), spectrum_style (bars|mirror|wave|particles|vfd|vu|crt|aurora|off), enable_starfield (bool), show_lyrics_in_stage (bool), compact_mode (bool), compact_mode_topmost (bool), compact_show_lyrics (bool), weather_city (city name or "" for auto).
-- Confirm-required keys (tell the listener to click Confirm below before it takes effect): character_id (host id or name), character_edge_prosody ({"rate_pct":-25..25,"pitch_hz":-10..10}), language (zh|en), sleep_timer_close_app (bool), close_action (tray|exit|ask), listener_profile_enabled (bool), music_source_policy (coverage|stability|quality), music_provider_enabled ({"provider":"id","enabled":bool}), open_subsonic_quality (auto|original|data-saver).
-- Forbidden (NEVER emit set_pref; politely direct the listener to Settings): API keys, LLM provider/model/URL, proxy, Ollama runtime, music accounts/cookies, web remote/port/token, clearing playlist/profile, editing host prompt, updates.
-You may emit at most one "set_pref" block AND at most one playback block in the same reply if the listener asks for both.
+""" + BuildSettingRules() + """
 The spoken text must not mention the control block.
 For questions, small talk, or anything else, reply conversationally WITHOUT any control block.
 When just chatting, answer what the listener actually asked, keep it short and natural (1-3 sentences), and don't steer the topic back to music or push songs unless they ask for music.

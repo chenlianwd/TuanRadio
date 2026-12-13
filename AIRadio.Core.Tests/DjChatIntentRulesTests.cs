@@ -1,0 +1,417 @@
+using AIRadio.Desktop.Services;
+
+namespace AIRadio.Desktop.Tests;
+
+public sealed class DjChatIntentRulesTests
+{
+    // ---------- 求推荐 ----------
+
+    [Theory]
+    [InlineData("我们聊点别的", false)]          // 弱意图词单独出现：日常聊天，不得劫持为换歌
+    [InlineData("有类似的软件吗", false)]
+    [InlineData("新歌这个词我不太懂", false)]
+    [InlineData("放一首歌", false)]              // 显式播放意图走歌曲解析分支
+    [InlineData("来首泪桥", false)]              // "来首+歌名"是明确点歌，不得劫持为盲推
+    [InlineData("来一首晴天", false)]
+    [InlineData("给我来首伍佰的泪桥", false)]
+    [InlineData("来首周杰伦的歌", false)]
+    [InlineData("再来首稻香", false)]
+    [InlineData("换一首泪桥", false)]
+    [InlineData("来首安静的歌", false)]
+    [InlineData("来首《泪桥》", false)]
+    [InlineData("推荐一首周杰伦的歌", false)]    // 指定歌手/风格/对象的推荐不走无参盲推
+    [InlineData("周杰伦的歌推荐一首", false)]    // 实体前置句式同样不得被盲推劫持
+    [InlineData("泪桥来一首", false)]
+    [InlineData("周杰伦的歌来一首", false)]
+    [InlineData("周杰伦还有别的歌吗", false)]
+    [InlineData("明天去成都旅游有什么推荐", false)]
+    [InlineData("谢谢推荐", false)]
+    [InlineData("这是你推荐的歌吗", false)]
+    [InlineData("我给你推荐一首歌", false)]      // 反向推荐/陈述回顾/存在性询问不触发盲推
+    [InlineData("我有推荐", false)]
+    [InlineData("你推荐的歌", false)]
+    [InlineData("你推荐了", false)]
+    [InlineData("换一首了", false)]
+    [InlineData("还有下一首吗", false)]
+    [InlineData("有下一首吗", false)]
+    [InlineData("推荐点轻音乐", false)]
+    [InlineData("推荐一家餐厅", false)]
+    [InlineData("类似周杰伦的歌", false)]
+    [InlineData("不要推荐", false)]              // 否定句与询问句不触发盲推
+    [InlineData("别换一首", false)]
+    [InlineData("不要放别的歌", false)]
+    [InlineData("为什么推荐", false)]
+    [InlineData("下一首是什么", false)]
+    [InlineData("这两首是同类型吗", false)]
+    [InlineData("推荐一首歌", true)]
+    [InlineData("推荐一首歌！？", true)]
+    [InlineData("有什么推荐", true)]             // 强意图词单独出现仍视为推荐（既有语义）
+    [InlineData("有什么推荐吗？", true)]
+    [InlineData("推歌", true)]
+    [InlineData("推首歌", true)]
+    [InlineData("再推荐点同类型的歌", true)]
+    [InlineData("换一首", true)]
+    [InlineData("换一首～", true)]
+    [InlineData("换一首歌", true)]
+    [InlineData("来首", true)]
+    [InlineData("来一首", true)]
+    [InlineData("来首歌", true)]
+    [InlineData("来一首歌", true)]
+    [InlineData("再来一首", true)]
+    [InlineData("来首新歌", true)]
+    [InlineData("来点新歌", true)]
+    [InlineData("有没有新歌", true)]
+    [InlineData("来首别的歌", true)]
+    [InlineData("同类型", true)]
+    [InlineData("来点同类型的", true)]
+    [InlineData("来点别的歌", true)]             // 弱意图词 + 歌曲名词 → 推荐
+    [InlineData("有没有类似的音乐", true)]
+    public void IsFreshRecommendationRequest_OnlyMatchesWholeSentenceRequests(string text, bool expected)
+        => Assert.Equal(expected, DjChatIntentRules.IsFreshRecommendationRequest(text));
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void IsFreshRecommendationRequest_EmptyText_IsFalse(string? text)
+        => Assert.False(DjChatIntentRules.IsFreshRecommendationRequest(text));
+
+    // ---------- 编排一组 ----------
+
+    [Theory]
+    [InlineData("对编排几首 坂井泉水的歌啊", "坂井泉水", 5, true)]
+    [InlineData("帮我编排一组坂井泉水的歌", "坂井泉水", 5, true)]
+    [InlineData("编排坂井泉水的歌", "坂井泉水", 5, true)]
+    [InlineData("连播坂井泉水", "坂井泉水", 5, false)]
+    [InlineData("给我排5首周杰伦的歌", "周杰伦", 5, true)]
+    [InlineData("排12首周杰伦的歌", "周杰伦", 10, true)]
+    [InlineData("来三首毛不易的歌", "毛不易", 3, true)]
+    [InlineData("来个坂井泉水专场", "坂井泉水", 5, false)]
+    [InlineData("放一组深夜爵士", "深夜爵士", 5, false)]
+    [InlineData("queue 4 songs by ZARD", "ZARD", 4, true)]
+    [InlineData("queue 15 songs by ZARD", "ZARD", 10, true)]
+    public void TryParseSetRequest_MatchesMultiTrackCuratePhrasings(
+        string input,
+        string expectedQuery,
+        int expectedCount,
+        bool expectedArtist)
+    {
+        var request = DjChatIntentRules.TryParseSetRequest(input);
+
+        Assert.NotNull(request);
+        Assert.Equal(expectedQuery, request!.Query);
+        Assert.Equal(expectedQuery, request.Title);
+        Assert.Equal(expectedCount, request.Count);
+        Assert.Equal(expectedArtist, request.IsArtistRequest);
+    }
+
+    [Theory]
+    [InlineData("播放李荣浩的歌")]
+    [InlineData("播放周杰伦的晴天")]
+    [InlineData("放点轻松的")]
+    [InlineData("帮我推荐几首歌")]
+    [InlineData("编排几首歌")]
+    [InlineData("不要编排坂井泉水的歌")]
+    [InlineData("坂井泉水有几首歌？")]
+    [InlineData("排几首什么歌")]
+    [InlineData("帮我安排一些学习计划")]
+    [InlineData("帮我编排一下今天的行程")]
+    [InlineData("帮我挑一组好看的配色")]
+    [InlineData("给我来一组笑话")]
+    [InlineData("给我整理一批工作资料")]
+    [InlineData("make a set of slides")]
+    [InlineData(null)]
+    [InlineData("")]
+    public void TryParseSetRequest_IgnoresSingleSongGenericNegatedAndChitchat(string? input)
+        => Assert.Null(DjChatIntentRules.TryParseSetRequest(input));
+
+    [Theory]
+    [InlineData(8, 8)]      // 没说几首时用调用方的默认首数
+    [InlineData(99, 10)]    // 默认首数也夹在 2..10
+    [InlineData(1, 2)]
+    public void TryParseSetRequest_FallsBackToClampedDefaultCount(int defaultCount, int expected)
+    {
+        var request = DjChatIntentRules.TryParseSetRequest("帮我编排一组坂井泉水的歌", defaultCount);
+
+        Assert.Equal(expected, request!.Count);
+    }
+
+    [Fact]
+    public void TryParseSetRequest_ExplicitCountWinsOverDefault()
+    {
+        var request = DjChatIntentRules.TryParseSetRequest("来三首毛不易的歌", defaultCount: 8);
+
+        Assert.Equal(3, request!.Count);
+    }
+
+    // ---------- 点歌 ----------
+
+    [Fact]
+    public void TryParseSongRequest_SplitsArtistAndTitle()
+    {
+        var request = DjChatIntentRules.TryParseSongRequest("想听李荣浩的麻雀");
+
+        Assert.Equal(new DjSongRequest("李荣浩 麻雀", false, false, "李荣浩", "麻雀"), request);
+    }
+
+    [Fact]
+    public void TryParseSongRequest_ArtistOnly_IsArtistRequest()
+    {
+        var request = DjChatIntentRules.TryParseSongRequest("播放李荣浩的歌");
+
+        Assert.Equal(new DjSongRequest("李荣浩", false, true, "李荣浩", null), request);
+    }
+
+    [Fact]
+    public void TryParseSongRequest_BareTitleWithDash_NeedsConfidentMatch()
+    {
+        // 没有动词的裸文本只是弱命中：调用方要先确认库里真有这首歌
+        var request = DjChatIntentRules.TryParseSongRequest("李荣浩 - 麻雀");
+
+        Assert.Equal(new DjSongRequest("李荣浩 - 麻雀", true, false, null, "李荣浩 - 麻雀"), request);
+    }
+
+    [Fact]
+    public void TryParseSongRequest_BookTitleMarks_ExplicitTitle()
+    {
+        var request = DjChatIntentRules.TryParseSongRequest("《晚安》");
+
+        // 与问候语撞名的歌靠书名号过守卫；仍是弱命中，要过精确匹配预检
+        Assert.Equal(new DjSongRequest("晚安", true, false, null, "晚安"), request);
+        Assert.Null(DjChatIntentRules.TryParseSongRequest("晚安"));
+    }
+
+    [Theory]
+    [InlineData("不想听 周杰伦的歌")]
+    [InlineData("不要听 周杰伦")]
+    [InlineData("别再放 周杰伦")]
+    [InlineData("不想再听 周杰伦")]
+    [InlineData("播放歌")]           // 没有具体歌名的泛请求
+    [InlineData("在吗")]
+    [InlineData("今天天气怎么样")]
+    [InlineData(null)]
+    [InlineData("")]
+    public void TryParseSongRequest_NegatedGenericOrChitchat_IsNull(string? input)
+        => Assert.Null(DjChatIntentRules.TryParseSongRequest(input));
+
+    [Fact]
+    public void TryParseSongRequest_NegationWordAwayFromVerb_StillParses()
+    {
+        // “心情不好”的“不”不紧贴动词，不是否定请求
+        var request = DjChatIntentRules.TryParseSongRequest("今天心情不好，想听 周杰伦");
+
+        Assert.Equal(new DjSongRequest("周杰伦", false, false, null, "周杰伦"), request);
+    }
+
+    [Fact]
+    public void NormalizeSearchQuery_SplitsTheThreeShapes()
+    {
+        Assert.Equal(new DjSongQuery("李荣浩", true, "李荣浩", null), DjChatIntentRules.NormalizeSearchQuery("李荣浩的歌"));
+        Assert.Equal(new DjSongQuery("李荣浩 麻雀", false, "李荣浩", "麻雀"), DjChatIntentRules.NormalizeSearchQuery("李荣浩 - 麻雀"));
+        Assert.Equal(new DjSongQuery("周杰伦 晴天", false, "周杰伦", "晴天"), DjChatIntentRules.NormalizeSearchQuery("周杰伦的晴天"));
+        Assert.Equal(new DjSongQuery("晴天", false, null, "晴天"), DjChatIntentRules.NormalizeSearchQuery("晴天"));
+        Assert.Equal(new DjSongQuery(string.Empty, false, null, string.Empty), DjChatIntentRules.NormalizeSearchQuery(null));
+    }
+
+    // ---------- 单曲点歌升级成一组 ----------
+
+    [Fact]
+    public void UpgradeSinglePlayToSet_KeepsModelPickAsFirstTrack()
+    {
+        var requestedSet = DjChatIntentRules.TryParseSetRequest("连播坂井泉水")!;
+
+        var upgraded = DjChatIntentRules.UpgradeSinglePlayToSet("坂井泉水 負けないで", requestedSet);
+
+        AssertCommand(DjPlaybackAction.PlaySet, "坂井泉水", ["坂井泉水 負けないで"], 5, upgraded);
+        Assert.Equal("坂井泉水", upgraded!.Title);
+    }
+
+    [Fact]
+    public void UpgradeSinglePlayToSet_SameAsSetQuery_AddsNothing()
+    {
+        var requestedSet = DjChatIntentRules.TryParseSetRequest("连播坂井泉水")!;
+
+        var upgraded = DjChatIntentRules.UpgradeSinglePlayToSet("坂井泉水 ", requestedSet);
+
+        AssertCommand(DjPlaybackAction.PlaySet, "坂井泉水", [], 5, upgraded);
+    }
+
+    // ---------- 模型漏发指令时补发 ----------
+
+    [Fact]
+    public void PatchOmittedCommand_SetRequested_CuratesASet()
+    {
+        var patch = DjChatIntentRules.PatchOmittedCommand(
+            "帮我编排一组坂井泉水的歌", "好呀，马上安排", command: null, hasSettingChanges: false);
+
+        AssertCommand(DjPlaybackAction.PlaySet, "坂井泉水", [], 5, patch?.Command);
+        Assert.False(patch!.PreferArtistMatch);
+    }
+
+    [Fact]
+    public void PatchOmittedCommand_PlaysTheModelOmitted()
+    {
+        var patch = DjChatIntentRules.PatchOmittedCommand(
+            "想听李荣浩的麻雀", "好呀，这就为你放李荣浩的麻雀", command: null, hasSettingChanges: false);
+
+        AssertCommand(DjPlaybackAction.Play, "李荣浩 麻雀", [], 0, patch?.Command);
+        Assert.False(patch!.PreferArtistMatch);
+    }
+
+    [Fact]
+    public void PatchOmittedCommand_ArtistSongs_PrefersTheArtist()
+    {
+        var patch = DjChatIntentRules.PatchOmittedCommand(
+            "播放李荣浩的歌", "这就安排", command: null, hasSettingChanges: false);
+
+        AssertCommand(DjPlaybackAction.Play, "李荣浩", [], 0, patch?.Command);
+        Assert.True(patch!.PreferArtistMatch);
+    }
+
+    [Fact]
+    public void PatchOmittedCommand_BareTitleWithoutVerb_IsNotPatched()
+    {
+        // 没说动词的裸歌名只是弱命中，可能是闲聊：模型没发指令就不补
+        var patch = DjChatIntentRules.PatchOmittedCommand(
+            "今天好累", "辛苦啦，深呼吸一下，我陪你聊聊", command: null, hasSettingChanges: false);
+
+        Assert.Null(patch);
+        Assert.Null(DjChatIntentRules.PatchOmittedCommand(
+            "麻雀", "好呀", command: null, hasSettingChanges: false));
+    }
+
+    [Theory]
+    [InlineData("我们聊点别的")]
+    [InlineData("不要推荐")]
+    [InlineData("有类似的软件吗")]
+    [InlineData("这是你推荐的歌吗")]
+    public void PatchOmittedCommand_NotARequest_IsNotPatched(string userText)
+        => Assert.Null(DjChatIntentRules.PatchOmittedCommand(userText, "好的", command: null, hasSettingChanges: false));
+
+    [Fact]
+    public void PatchOmittedCommand_FreshRecommendation_RecommendsMore()
+    {
+        var patch = DjChatIntentRules.PatchOmittedCommand(
+            "推荐一首歌", "好的，给你推荐一首", command: null, hasSettingChanges: false);
+
+        AssertCommand(DjPlaybackAction.RecommendMore, null, [], 0, patch?.Command);
+    }
+
+    [Theory]
+    [InlineData("想听什么风格的呢？")]     // 模型在反问，等听众回答
+    [InlineData("那就听听《晴天》吧")]     // 模型自己点名了曲目，补泛推荐会对不上
+    public void PatchOmittedCommand_ReplyAsksBackOrNamesASong_IsNotPatched(string replyText)
+        => Assert.Null(DjChatIntentRules.PatchOmittedCommand("推荐一首歌", replyText, command: null, hasSettingChanges: false));
+
+    [Theory]
+    [InlineData("播放李荣浩的麻雀", "抱歉，这首歌暂时找不到呢")]
+    [InlineData("推荐一首歌", "Sorry, I can't find anything to play.")]
+    [InlineData("帮我编排一组坂井泉水的歌", "版权原因，无法播放")]
+    public void PatchOmittedCommand_ReplyRefuses_IsNotPatched(string userText, string replyText)
+        => Assert.Null(DjChatIntentRules.PatchOmittedCommand(userText, replyText, command: null, hasSettingChanges: false));
+
+    [Fact]
+    public void PatchOmittedCommand_SettingChangeRequestedThisTurn_IsNotPatched()
+    {
+        // 同一句话里既点了歌又要改设置：模型只发了设置变更、没发点歌指令时，不替它补点歌
+        const string userText = "播放晴天，顺便把音量调到 50";
+        const string replyText = "好的，音量调好了，马上放晴天";
+
+        var patch = DjChatIntentRules.PatchOmittedCommand(userText, replyText, command: null, hasSettingChanges: true);
+
+        Assert.Null(patch);
+        // 没带设置变更时，同一句话会补出点歌
+        AssertCommand(DjPlaybackAction.Play, "晴天，顺便把音量调到 50", [], 0,
+            DjChatIntentRules.PatchOmittedCommand(userText, replyText, command: null, hasSettingChanges: false)?.Command);
+    }
+
+    [Fact]
+    public void PatchOmittedCommand_SinglePlayForASetRequest_UpgradesToSet()
+    {
+        var single = new DjPlaybackCommand(DjPlaybackAction.Play, "坂井泉水 負けないで", [], 0);
+
+        var patch = DjChatIntentRules.PatchOmittedCommand(
+            "连播坂井泉水", "这就安排", single, hasSettingChanges: false);
+
+        AssertCommand(DjPlaybackAction.PlaySet, "坂井泉水", ["坂井泉水 負けないで"], 5, patch?.Command);
+    }
+
+    [Theory]
+    [InlineData(DjPlaybackAction.Next)]
+    [InlineData(DjPlaybackAction.Pause)]
+    [InlineData(DjPlaybackAction.PlaySet)]
+    public void PatchOmittedCommand_OtherCommandsAreLeftAlone(DjPlaybackAction action)
+    {
+        var command = new DjPlaybackCommand(action, "坂井泉水", [], 5);
+
+        var patch = DjChatIntentRules.PatchOmittedCommand(
+            "连播坂井泉水", "好的", command, hasSettingChanges: false);
+
+        Assert.Null(patch);
+    }
+
+    [Fact]
+    public void PatchOmittedCommand_UsesTheCallerDefaultSetSize()
+    {
+        var patch = DjChatIntentRules.PatchOmittedCommand(
+            "帮我编排一组坂井泉水的歌", "好呀", command: null, hasSettingChanges: false, defaultPlaySetSize: 8);
+
+        Assert.Equal(8, patch?.Command.Count);
+    }
+
+    // ---------- 归一化 ----------
+
+    [Fact]
+    public void NormalizeSongQuery_StripsQuotesPunctuationAndExtraSpaces()
+    {
+        Assert.Equal("晴天", DjChatIntentRules.NormalizeSongQuery("  《晴天》。 "));
+        Assert.Equal("稻香 周杰伦", DjChatIntentRules.NormalizeSongQuery("稻香   周杰伦"));
+        Assert.Equal(string.Empty, DjChatIntentRules.NormalizeSongQuery(null));
+    }
+
+    [Fact]
+    public void NormalizeForMusicCompare_IgnoresCaseSpacesAndPunctuation()
+    {
+        Assert.Equal(
+            DjChatIntentRules.NormalizeForMusicCompare("Jay Chou"),
+            DjChatIntentRules.NormalizeForMusicCompare("jay-chou"));
+        Assert.Equal(string.Empty, DjChatIntentRules.NormalizeForMusicCompare(null));
+    }
+
+    // ---------- 台词语义 ----------
+
+    [Theory]
+    [InlineData("抱歉，这首歌暂时找不到呢", true)]
+    [InlineData("版权原因，无法播放这首歌", true)]
+    [InlineData("Sorry, I can't find that one.", true)]
+    [InlineData("好呀，这就为你放李荣浩的麻雀", false)]
+    [InlineData("抱歉让你久等啦，这就给你安排", false)]   // 礼貌用语不算拒绝
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    public void LooksLikeRefusal_OnlyHighConfidenceRefusals(string? reply, bool expected)
+        => Assert.Equal(expected, DjChatIntentRules.LooksLikeRefusal(reply));
+
+    [Theory]
+    [InlineData("想听什么风格的呢？", true)]
+    [InlineData("那就听听《晴天》吧", true)]
+    [InlineData("好的，这就安排", false)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    public void LooksLikeClarificationOrNamedSong_DetectsQuestionsAndBookTitles(string? reply, bool expected)
+        => Assert.Equal(expected, DjChatIntentRules.LooksLikeClarificationOrNamedSong(reply));
+
+    // 指令里的逐首关键词是列表，记录的相等比较比的是引用，逐项比
+    private static void AssertCommand(
+        DjPlaybackAction action,
+        string? query,
+        string[] queries,
+        int count,
+        DjPlaybackCommand? actual)
+    {
+        Assert.NotNull(actual);
+        Assert.Equal(action, actual!.Action);
+        Assert.Equal(query, actual.Query);
+        Assert.Equal(queries, actual.Queries);
+        Assert.Equal(count, actual.Count);
+    }
+}

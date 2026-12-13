@@ -18,7 +18,8 @@ namespace AIRadio.Desktop.Services;
 /// </summary>
 public sealed class DjSettingController : IDjSettingController
 {
-    public const int MaxChangesPerTurn = 3;
+    // 每轮最多认几项，与核心库的回复解析器共用一份
+    public const int MaxChangesPerTurn = DjChatReplyParser.MaxSettingChangesPerTurn;
 
     private readonly MainWindowViewModel _main;
     private readonly SettingsViewModel _settings;
@@ -1471,30 +1472,7 @@ public sealed class DjSettingController : IDjSettingController
     // ---- 归一化与别名折叠（容错本地 4B 小模型，同时严格收口到白名单值域） ----
 
     private static string NormalizeKeyAlias(string rawKey)
-    {
-        var key = rawKey.Trim().ToLowerInvariant();
-        return key switch
-        {
-            "set_size" or "default_set_size" => "curated_set_size",
-            "repeat" => "repeat_mode",
-            "shuffle" => "is_shuffled",
-            "tts" => "tts_enabled",
-            "speech_mix" => "speech_mix_mode",
-            "radio_fx" or "sound_fx" => "radio_sound_fx_enabled",
-            "dj_interval" or "transition_interval" => "dj_transition_interval",
-            "theme" => "theme_mode",
-            "palette" or "color_theme" => "accent_palette",
-            "spectrum" => "spectrum_style",
-            "starfield" or "backdrop" => "enable_starfield",
-            "lyrics" or "show_lyrics" => "show_lyrics_in_stage",
-            "compact" => "compact_mode",
-            "host" or "dj" or "character" => "character_id",
-            "prosody" or "voice_prosody" => "character_edge_prosody",
-            "podcast_rate" or "playback_rate" => "podcast_playback_rate",
-            "favorite" => "favorite_current",
-            _ => key
-        };
-    }
+        => DjSettingValues.NormalizeKey(rawKey);
 
     private static int VolumeToPercent(float volume)
         => Math.Clamp((int)Math.Round(volume * 100f), 0, 100);
@@ -1560,26 +1538,7 @@ public sealed class DjSettingController : IDjSettingController
     }
 
     private static bool TryParseBool(JsonElement raw, out bool value)
-    {
-        value = false;
-        if (raw.ValueKind == JsonValueKind.True) { value = true; return true; }
-        if (raw.ValueKind == JsonValueKind.False) { value = false; return true; }
-        if (raw.ValueKind == JsonValueKind.String)
-        {
-            var s = (raw.GetString() ?? string.Empty).Trim().ToLowerInvariant();
-            if (s is "true" or "on" or "yes" or "1" or "enable" or "enabled" or "开" or "开启")
-            {
-                value = true;
-                return true;
-            }
-            if (s is "false" or "off" or "no" or "0" or "disable" or "disabled" or "关" or "关闭")
-            {
-                value = false;
-                return true;
-            }
-        }
-        return false;
-    }
+        => DjSettingValues.TryParseBool(raw, out value);
 
     private static bool TryParseInt(JsonElement raw, out int value)
     {
@@ -1658,50 +1617,14 @@ public sealed class DjSettingController : IDjSettingController
 
     private static bool TryParseSleepTimer(JsonElement raw, out SleepTimerSettingValue value)
     {
-        value = new SleepTimerSettingValue(SleepTimerMode.Disabled, 0);
-        if (raw.ValueKind == JsonValueKind.False)
+        if (!DjSettingValues.TryParseSleepTimer(raw, out var parsed))
         {
             value = new SleepTimerSettingValue(SleepTimerMode.Disabled, 0);
-            return true;
-        }
-        if (raw.ValueKind == JsonValueKind.Number && raw.TryGetDouble(out var mins) && double.IsFinite(mins))
-        {
-            var rounded = (int)Math.Round(mins);
-            if (rounded <= 0)
-            {
-                value = new SleepTimerSettingValue(SleepTimerMode.Disabled, 0);
-                return true;
-            }
-            value = new SleepTimerSettingValue(SleepTimerMode.Duration, Math.Clamp(rounded, 1, 180));
-            return true;
-        }
-        if (raw.ValueKind != JsonValueKind.String)
             return false;
-
-        var s = (raw.GetString() ?? string.Empty).Trim().ToLowerInvariant();
-        if (s is "off" or "cancel" or "none" or "disabled" or "0" or "取消" or "关闭")
-        {
-            value = new SleepTimerSettingValue(SleepTimerMode.Disabled, 0);
-            return true;
-        }
-        if (s is "end_of_track" or "track_end" or "after_track" or "current_track" or "end-of-track" or "播完当前" or "播完这首")
-        {
-            value = new SleepTimerSettingValue(SleepTimerMode.EndOfTrack, 0);
-            return true;
         }
 
-        var numStr = s.EndsWith("min", StringComparison.Ordinal) ? s[..^3].Trim()
-            : s.EndsWith("m", StringComparison.Ordinal) ? s[..^1].Trim()
-            : s.EndsWith("分钟", StringComparison.Ordinal) ? s[..^2].Trim()
-            : s;
-        if (int.TryParse(numStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedMins))
-        {
-            value = parsedMins <= 0
-                ? new SleepTimerSettingValue(SleepTimerMode.Disabled, 0)
-                : new SleepTimerSettingValue(SleepTimerMode.Duration, Math.Clamp(parsedMins, 1, 180));
-            return true;
-        }
-        return false;
+        value = new SleepTimerSettingValue(parsed.Mode, parsed.Minutes);
+        return true;
     }
 
     private static bool TryParseSceneMode(JsonElement raw, out RadioSceneMode mode)
