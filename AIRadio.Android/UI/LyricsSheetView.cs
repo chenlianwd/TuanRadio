@@ -52,8 +52,8 @@ public sealed class LyricsSheetView : UserControl
         {
             Content = "∨",
             FontSize = 16,
-            Padding = new Thickness(12, 6),
-            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(14, 6),
+            CornerRadius = new CornerRadius(999),
         };
         _closeButton.Click += (_, _) => Close();
         AutomationProperties.SetName(_closeButton, AppLanguage.T("收起歌词", "Collapse lyrics"));
@@ -105,10 +105,10 @@ public sealed class LyricsSheetView : UserControl
     public void ApplyTheme(AndroidThemePalette palette)
     {
         _palette = palette;
-        Background = palette.BrushPage;
-        _closeButton.Background = palette.BrushElevated;
+        Background = palette.BrushBackdrop;
+        _closeButton.Background = palette.BrushGlassChip;
         _closeButton.Foreground = palette.BrushTextPrimary;
-        _closeButton.BorderBrush = palette.BrushBorder;
+        _closeButton.BorderBrush = palette.BrushGlassBorder;
         _closeButton.BorderThickness = new Thickness(1);
         _titleText.Foreground = palette.BrushTextPrimary;
         _artistText.Foreground = palette.BrushTextSecondary;

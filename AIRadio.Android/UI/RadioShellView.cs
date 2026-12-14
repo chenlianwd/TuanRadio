@@ -18,6 +18,7 @@ public sealed class RadioShellView : UserControl
 {
     private readonly Border _topBar;
     private readonly TextBlock _brandTitle;
+    private readonly Border _aiStatusPill;
     private readonly TextBlock _aiStatusBadge;
     private readonly Button _quickThemeButton;
 
@@ -33,12 +34,15 @@ public sealed class RadioShellView : UserControl
     private readonly Button _miniNextBtn;
 
     private readonly Border _bottomNavBorder;
+    private readonly Border _keyboardSpacer;
     private readonly Button[] _navButtons = new Button[4];
 
     private AndroidRadioHost? _host;
     private AndroidThemePalette _palette = AndroidThemePalette.Resolve(true, "amber");
     private int _activeTab;
     private bool _isForeground = true;
+    private bool _keyboardVisible;
+    private double _keyboardBottomDip;
     private string _appliedLanguage = string.Empty;
 
     public RadioShellView()
@@ -46,26 +50,35 @@ public sealed class RadioShellView : UserControl
         _tabs = [_radioTab, _chatTab, _discoverTab, _settingsTab];
         _radioTab.OpenFreeAiSetupRequested += () => SwitchTab(3);
 
-        // 顶部紧凑栏
+        // 顶部通透液态玻璃栏
         _brandTitle = new TextBlock
         {
             Text = "TuanRadio FM",
-            FontSize = 17,
+            FontSize = 18,
             FontWeight = FontWeight.Bold,
             VerticalAlignment = VerticalAlignment.Center
         };
         _aiStatusBadge = new TextBlock
         {
             FontSize = 11,
+            FontWeight = FontWeight.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        _aiStatusPill = new Border
+        {
+            CornerRadius = new CornerRadius(999),
+            Padding = new Thickness(9, 3),
+            BorderThickness = new Thickness(1),
+            Margin = new Thickness(8, 0, 0, 0),
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(8, 0, 0, 0)
+            Child = _aiStatusBadge
         };
         _quickThemeButton = new Button
         {
             Content = "☀/🌙",
             FontSize = 12,
-            CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(10, 5)
+            CornerRadius = new CornerRadius(999),
+            Padding = new Thickness(12, 6)
         };
         _quickThemeButton.Click += (_, _) =>
         {
@@ -78,7 +91,7 @@ public sealed class RadioShellView : UserControl
             ColumnDefinitions = new ColumnDefinitions("*,Auto"),
             Children =
             {
-                new StackPanel { Orientation = Orientation.Horizontal, Children = { _brandTitle, _aiStatusBadge } },
+                new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Children = { _brandTitle, _aiStatusPill } },
                 _quickThemeButton
             }
         };
@@ -87,8 +100,9 @@ public sealed class RadioShellView : UserControl
 
         _topBar = new Border
         {
-            Padding = new Thickness(14, 10, 14, 8),
-            BorderThickness = new Thickness(0, 0, 0, 1),
+            Padding = new Thickness(16, 10, 16, 6),
+            BorderThickness = new Thickness(0),
+            Background = Brushes.Transparent,
             Child = topGrid
         };
 
@@ -120,8 +134,8 @@ public sealed class RadioShellView : UserControl
         _miniPlayPauseBtn = new Button
         {
             Content = "▶",
-            CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(10, 5),
+            CornerRadius = new CornerRadius(999),
+            Padding = new Thickness(12, 6),
             FontSize = 12
         };
         _miniPlayPauseBtn.Click += async (_, _) =>
@@ -133,8 +147,8 @@ public sealed class RadioShellView : UserControl
         _miniNextBtn = new Button
         {
             Content = "⏭",
-            CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(10, 5),
+            CornerRadius = new CornerRadius(999),
+            Padding = new Thickness(11, 6),
             FontSize = 12
         };
         _miniNextBtn.Click += (_, _) => _host?.Next();
@@ -142,7 +156,7 @@ public sealed class RadioShellView : UserControl
         var miniGrid = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"),
-            ColumnSpacing = 6,
+            ColumnSpacing = 8,
             Children = { miniJumpBtn, _miniPlayPauseBtn, _miniNextBtn }
         };
         Grid.SetColumn(miniJumpBtn, 0);
@@ -152,25 +166,28 @@ public sealed class RadioShellView : UserControl
         _miniPlayer = new Border
         {
             IsVisible = false,
-            Padding = new Thickness(12, 6),
-            BorderThickness = new Thickness(0, 1, 0, 0),
+            CornerRadius = new CornerRadius(22),
+            Margin = new Thickness(14, 4, 14, 4),
+            Padding = new Thickness(14, 7),
+            BorderThickness = new Thickness(1),
             Child = miniGrid
         };
 
-        // 底部导航栏（标签文字随界面语言，见 ApplyLanguage）
+        // 悬浮液态玻璃胶囊底部导航栏（iOS Liquid Glass Dock）
         var navGrid = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("*,*,*,*"),
-            ColumnSpacing = 6
+            ColumnSpacing = 4
         };
         for (var i = 0; i < 4; i++)
         {
             var idx = i;
             var btn = new Button
             {
-                CornerRadius = new CornerRadius(10),
+                CornerRadius = new CornerRadius(22),
                 Padding = new Thickness(6, 10),
                 FontSize = 12,
+                FontWeight = FontWeight.SemiBold,
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Center
             };
@@ -182,20 +199,25 @@ public sealed class RadioShellView : UserControl
 
         _bottomNavBorder = new Border
         {
-            Padding = new Thickness(10, 8, 10, 10),
-            BorderThickness = new Thickness(0, 1, 0, 0),
+            CornerRadius = new CornerRadius(28),
+            Margin = new Thickness(14, 4, 14, 10),
+            Padding = new Thickness(6),
+            BorderThickness = new Thickness(1),
             Child = navGrid
         };
 
+        _keyboardSpacer = new Border { Height = 0, Background = Brushes.Transparent };
+
         var shell = new Grid
         {
-            RowDefinitions = new RowDefinitions("Auto,*,Auto,Auto"),
-            Children = { _topBar, contentHost, _miniPlayer, _bottomNavBorder }
+            RowDefinitions = new RowDefinitions("Auto,*,Auto,Auto,Auto"),
+            Children = { _topBar, contentHost, _miniPlayer, _bottomNavBorder, _keyboardSpacer }
         };
         Grid.SetRow(_topBar, 0);
         Grid.SetRow(contentHost, 1);
         Grid.SetRow(_miniPlayer, 2);
         Grid.SetRow(_bottomNavBorder, 3);
+        Grid.SetRow(_keyboardSpacer, 4);
 
         Content = shell;
         ApplyLanguage();
@@ -264,6 +286,23 @@ public sealed class RadioShellView : UserControl
         _isForeground = active;
         _radioTab.SetForegroundActive(_isForeground && _activeTab == 0);
         _settingsTab.SetForegroundActive(_isForeground && _activeTab == 3);
+    }
+
+    internal void SetKeyboardInset(double bottomDip, bool visible)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            var clamped = visible ? Math.Max(0, bottomDip) : 0;
+            if (_keyboardVisible == visible && Math.Abs(_keyboardBottomDip - clamped) < 0.5)
+                return;
+            _keyboardVisible = visible;
+            _keyboardBottomDip = clamped;
+            _keyboardSpacer.Height = clamped;
+            _bottomNavBorder.IsVisible = !visible;
+            UpdateMiniPlayer();
+            if (visible && _activeTab == 1)
+                _chatTab.ScrollToLatest();
+        });
     }
 
     private void SwitchTab(int index)
@@ -336,27 +375,33 @@ public sealed class RadioShellView : UserControl
     private void ApplyTheme(AndroidThemePalette palette)
     {
         _palette = palette;
-        Background = palette.BrushPage;
+        Background = palette.BrushBackdrop;
 
-        _topBar.Background = palette.BrushSurface;
-        _topBar.BorderBrush = palette.BrushBorder;
+        _topBar.Background = Brushes.Transparent;
         _brandTitle.Foreground = palette.BrushTextPrimary;
+        _aiStatusPill.Background = palette.BrushGlassChip;
+        _aiStatusPill.BorderBrush = palette.BrushGlassBorder;
         _aiStatusBadge.Foreground = palette.BrushAccent;
-        _quickThemeButton.Background = palette.BrushElevated;
+        _quickThemeButton.Background = palette.BrushGlassChip;
         _quickThemeButton.Foreground = palette.BrushTextPrimary;
-        _quickThemeButton.BorderBrush = palette.BrushBorder;
+        _quickThemeButton.BorderBrush = palette.BrushGlassBorder;
         _quickThemeButton.BorderThickness = new Thickness(1);
 
-        _miniPlayer.Background = palette.BrushSurface;
-        _miniPlayer.BorderBrush = palette.BrushBorder;
+        _miniPlayer.Background = palette.BrushGlassDock;
+        _miniPlayer.BorderBrush = palette.BrushGlassBorder;
+        _miniPlayer.BoxShadow = palette.GlassShadow;
         _miniTitle.Foreground = palette.BrushTextPrimary;
-        _miniPlayPauseBtn.Background = palette.BrushAccent;
+        _miniPlayPauseBtn.Background = palette.BrushAccentGlass;
         _miniPlayPauseBtn.Foreground = palette.BrushAccentFg;
-        _miniNextBtn.Background = palette.BrushElevated;
+        _miniPlayPauseBtn.BorderThickness = new Thickness(0);
+        _miniNextBtn.Background = palette.BrushGlassChip;
         _miniNextBtn.Foreground = palette.BrushTextPrimary;
+        _miniNextBtn.BorderBrush = palette.BrushGlassBorder;
+        _miniNextBtn.BorderThickness = new Thickness(1);
 
-        _bottomNavBorder.Background = palette.BrushSurface;
-        _bottomNavBorder.BorderBrush = palette.BrushBorder;
+        _bottomNavBorder.Background = palette.BrushGlassDock;
+        _bottomNavBorder.BorderBrush = palette.BrushGlassBorder;
+        _bottomNavBorder.BoxShadow = palette.DockShadow;
 
         _radioTab.ApplyTheme(palette);
         _chatTab.ApplyTheme(palette);
@@ -370,7 +415,7 @@ public sealed class RadioShellView : UserControl
         for (var i = 0; i < _navButtons.Length; i++)
         {
             var active = i == _activeTab;
-            _navButtons[i].Background = active ? _palette.BrushAccent : Brushes.Transparent;
+            _navButtons[i].Background = active ? _palette.BrushAccentGlass : Brushes.Transparent;
             _navButtons[i].Foreground = active ? _palette.BrushAccentFg : _palette.BrushTextSecondary;
             _navButtons[i].BorderThickness = new Thickness(0);
         }
@@ -394,7 +439,7 @@ public sealed class RadioShellView : UserControl
 
     private void UpdateMiniPlayer()
     {
-        if (_host is not { } host || _activeTab == 0 || host.Audio.CurrentTrack is null)
+        if (_keyboardVisible || _host is not { } host || _activeTab == 0 || host.Audio.CurrentTrack is null)
         {
             _miniPlayer.IsVisible = false;
             return;

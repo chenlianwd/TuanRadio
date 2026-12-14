@@ -70,6 +70,17 @@ public interface IMusicSourceBroker : IMusicSearchService
         bool allowPureInstrumental,
         CancellationToken cancellationToken);
 
+    /// <summary>
+    /// 发现页显式跨源/单源搜索：指定 providerId 时只搜该音源；为 null 时并行搜索所有已启用快速源并按优先级交错合并，
+    /// 让用户可以看到并选择不同音源的版本（不影响默认主源短路策略与桌面自动编排）。
+    /// </summary>
+    Task<List<OnlineTrack>> SearchAcrossProvidersAsync(
+        string keyword,
+        int limitPerSource,
+        string? providerId,
+        CancellationToken cancellationToken)
+        => SearchAsync(keyword, limitPerSource, cancellationToken);
+
     /// <summary>曲目级解析（显式覆写默认接口方法：带 ProviderMetadata 与跨源回退；
     /// new 隐藏是有意的——强制实现者显式实现，防静默回落 IMusicSearchService 的弱默认路径）。</summary>
     new Task<string?> GetPlayUrlAsync(OnlineTrack track, CancellationToken cancellationToken);

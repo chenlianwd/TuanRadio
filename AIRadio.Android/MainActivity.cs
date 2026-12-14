@@ -6,6 +6,7 @@ using Android.OS;
 using Android.Views;
 using Android.Runtime;
 using AndroidX.Core.Content;
+using AndroidX.Core.View;
 using AndroidX.Media3.Session;
 using Avalonia.Android;
 using AIRadio.Android.Services;
@@ -25,6 +26,57 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
 {
     private IListenableFuture? _controllerFuture;
     private Media3Controller? _controller;
+    private global::Android.Views.View? _contentRoot;
+
+    protected override void OnCreate(Bundle? savedInstanceState)
+    {
+        base.OnCreate(savedInstanceState);
+
+        // Android 15/16（API 35/36）强制 Edge-to-Edge，单靠 AdjustResize 不会顶起底部输入框。
+        // 挂在 android.R.id.content 上监听 IME insets（不干扰 DecorView 默认系统栏处理），
+        // 并扣除系统 AdjustResize 已经收缩的底部差值，兼顾 Android 8–14 与 Android 15–16 不双重避让。
+        _contentRoot = FindViewById(global::Android.Resource.Id.Content);
+        if (_contentRoot is not null)
+        {
+            ViewCompat.SetOnApplyWindowInsetsListener(_contentRoot, new ImeInsetsListener(this, _contentRoot));
+            ViewCompat.RequestApplyInsets(_contentRoot);
+        }
+    }
+
+    protected override void OnDestroy()
+    {
+        if (_contentRoot is not null)
+        {
+            ViewCompat.SetOnApplyWindowInsetsListener(_contentRoot, null);
+            _contentRoot = null;
+        }
+        base.OnDestroy();
+    }
+
+    private sealed class ImeInsetsListener(MainActivity activity, global::Android.Views.View contentRoot)
+        : Java.Lang.Object, IOnApplyWindowInsetsListener
+    {
+        public WindowInsetsCompat? OnApplyWindowInsets(global::Android.Views.View? v, WindowInsetsCompat? insets)
+        {
+            if (insets is null)
+                return null;
+            var ime = insets.GetInsets(WindowInsetsCompat.Type.Ime());
+            var sys = insets.GetInsets(WindowInsetsCompat.Type.SystemBars());
+            var imeVisible = insets.IsVisible(WindowInsetsCompat.Type.Ime());
+            var density = activity.Resources?.DisplayMetrics?.Density ?? 1f;
+            if (density <= 0)
+                density = 1f;
+            var imeBottom = ime?.Bottom ?? 0;
+            var sysBottom = sys?.Bottom ?? 0;
+            var decorHeight = activity.Window?.DecorView?.Height ?? 0;
+            var alreadyShrunkPx = decorHeight > 0 ? Math.Max(0, decorHeight - contentRoot.Bottom) : 0;
+            var coveredBottomPx = Math.Max(sysBottom, alreadyShrunkPx);
+            var extraBottomPx = imeVisible ? Math.Max(0, imeBottom - coveredBottomPx) : 0;
+            var extraBottomDip = extraBottomPx / density;
+            (Avalonia.Application.Current as App)?.SetKeyboardInset(extraBottomDip, imeVisible);
+            return insets;
+        }
+    }
 
     protected override void OnStart()
     {

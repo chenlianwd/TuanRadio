@@ -47,6 +47,11 @@ public sealed class App : Avalonia.Application
         _view?.SetForegroundActive(active);
     }
 
+    internal void SetKeyboardInset(double bottomDip, bool visible)
+    {
+        _view?.SetKeyboardInset(bottomDip, visible);
+    }
+
     internal void ApplyThemeVariant(bool isDark)
     {
         RequestedThemeVariant = isDark ? ThemeVariant.Dark : ThemeVariant.Light;

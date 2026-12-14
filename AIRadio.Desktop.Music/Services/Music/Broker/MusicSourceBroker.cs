@@ -422,6 +422,68 @@ public class MusicSourceBroker : IMusicSourceBroker
         CancellationToken cancellationToken)
         => SearchCoreAsync(keyword, limit, intent, cancellationToken, includeSlow: true, allowPureInstrumental: allowPureInstrumental);
 
+    public async Task<List<OnlineTrack>> SearchAcrossProvidersAsync(
+        string keyword,
+        int limitPerSource,
+        string? providerId,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var providers = Volatile.Read(ref _activeProviders);
+        if (providers.Length == 0 || string.IsNullOrWhiteSpace(keyword))
+            return new List<OnlineTrack>();
+
+        var perSource = Math.Clamp(limitPerSource, 1, 30);
+        var deadline = DateTimeOffset.UtcNow + SearchOverallDeadline;
+        using var searchCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        searchCts.CancelAfter(SearchOverallDeadline);
+
+        if (!string.IsNullOrWhiteSpace(providerId))
+        {
+            var selected = providers.FirstOrDefault(p =>
+                string.Equals(p.Descriptor.Id, providerId, StringComparison.OrdinalIgnoreCase));
+            if (selected is null)
+                return new List<OnlineTrack>();
+
+            var hits = await SearchWithFallback(
+                selected,
+                keyword,
+                perSource,
+                CapBudget(PrimarySourceTimeout, RemainingBudget(deadline)),
+                searchCts.Token);
+            return hits.Take(perSource).ToList();
+        }
+
+        var fastProviders = providers.Where(p => !p.Descriptor.IsSlowSource).ToArray();
+        if (fastProviders.Length == 0)
+            return new List<OnlineTrack>();
+
+        var budget = CapBudget(SourceTimeout, RemainingBudget(deadline));
+        var tasks = fastProviders
+            .Select(p => SearchWithFallback(p, keyword, perSource, budget, searchCts.Token))
+            .ToArray();
+        var buckets = await Task.WhenAll(tasks);
+
+        // 按用户音源优先级轮询交错合并，确保多个有结果的音源都能展示在前排供用户选择
+        var merged = new List<OnlineTrack>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var maxLen = buckets.Max(b => b.Count);
+        var maxTotal = Math.Max(perSource * 2, 30);
+        for (var idx = 0; idx < maxLen && merged.Count < maxTotal; idx++)
+        {
+            for (var b = 0; b < buckets.Length && merged.Count < maxTotal; b++)
+            {
+                if (idx >= buckets[b].Count)
+                    continue;
+                var item = buckets[b][idx];
+                var key = $"{item.Source}:{item.Id}";
+                if (seen.Add(key))
+                    merged.Add(item);
+            }
+        }
+        return merged;
+    }
+
     private async Task<List<OnlineTrack>> SearchCoreAsync(
         string keyword,
         int limit,

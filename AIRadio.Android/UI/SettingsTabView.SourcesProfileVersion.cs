@@ -3,6 +3,7 @@ using AIRadio.Desktop.Services;
 using AIRadio.Desktop.Services.Music;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
@@ -30,13 +31,29 @@ public sealed partial class SettingsTabView
         _sourcesSignature = signature;
 
         _sourcesList.Children.Clear();
+        var rowBorders = new List<Border>(sources.Count);
         for (var i = 0; i < sources.Count; i++)
         {
+            var startIndex = i;
             var captured = sources[i];
+            var handle = new Border
+            {
+                Background = Brushes.Transparent,
+                Padding = new Thickness(8, 8, 10, 8),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock
+                {
+                    Text = "☰",
+                    FontSize = 15,
+                    Foreground = _palette.BrushTextMuted,
+                    VerticalAlignment = VerticalAlignment.Center
+                }
+            };
             var name = new TextBlock
             {
                 Text = $"{i + 1}. {AppLanguage.MusicSourceName(captured.Descriptor.Id)}",
                 FontSize = 13,
+                FontWeight = FontWeight.Medium,
                 Foreground = _palette.BrushTextPrimary,
                 VerticalAlignment = VerticalAlignment.Center,
                 TextWrapping = TextWrapping.Wrap
@@ -44,14 +61,103 @@ public sealed partial class SettingsTabView
             var toggle = MakeRowButton(
                 AppLanguage.T(captured.Enabled ? "已开启" : "已关闭", captured.Enabled ? "On" : "Off"),
                 () => _ = ToggleMusicSourceAsync(captured.Descriptor.Id, !captured.Enabled));
-            var earlier = MakeRowButton("↑", () => _ = host.MoveMusicSourceAsync(captured.Descriptor.Id, -1));
-            var later = MakeRowButton("↓", () => _ = host.MoveMusicSourceAsync(captured.Descriptor.Id, 1));
-            earlier.IsEnabled = i > 0;
-            later.IsEnabled = i < sources.Count - 1;
-            var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { toggle, earlier, later } };
-            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8, Children = { name, buttons } };
-            Grid.SetColumn(buttons, 1);
-            _sourcesList.Children.Add(row);
+            if (captured.Enabled)
+            {
+                toggle.Background = _palette.BrushAccentGlass;
+                toggle.Foreground = _palette.BrushAccentFg;
+                toggle.BorderThickness = new Thickness(0);
+            }
+
+            var rowGrid = new Grid
+            {
+                ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"),
+                ColumnSpacing = 6,
+                Children = { handle, name, toggle }
+            };
+            Grid.SetColumn(handle, 0);
+            Grid.SetColumn(name, 1);
+            Grid.SetColumn(toggle, 2);
+
+            var rowBorder = new Border
+            {
+                Background = _palette.BrushGlassChip,
+                BorderBrush = _palette.BrushGlassBorder,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(14),
+                Padding = new Thickness(6, 5, 10, 5),
+                Child = rowGrid
+            };
+            rowBorders.Add(rowBorder);
+
+            // 按住左侧 ☰ 拖拽手柄上下拖动排序，捕获指针避免父 ScrollViewer 抢走手势
+            IPointer? dragPointer = null;
+            double startY = 0;
+            int currentTarget = startIndex;
+
+            void ResetDragVisuals()
+            {
+                rowBorder.RenderTransform = null;
+                rowBorder.Opacity = 1.0;
+                rowBorder.ZIndex = 0;
+                foreach (var rb in rowBorders)
+                    rb.BorderBrush = _palette.BrushGlassBorder;
+            }
+
+            handle.PointerPressed += (_, e) =>
+            {
+                if (!e.GetCurrentPoint(handle).Properties.IsLeftButtonPressed)
+                    return;
+                dragPointer = e.Pointer;
+                startY = e.GetPosition(_sourcesList).Y;
+                currentTarget = startIndex;
+                e.Pointer.Capture(handle);
+                rowBorder.Opacity = 0.88;
+                rowBorder.ZIndex = 10;
+                rowBorder.BorderBrush = _palette.BrushAccent;
+                e.Handled = true;
+            };
+
+            handle.PointerMoved += (_, e) =>
+            {
+                if (!ReferenceEquals(dragPointer, e.Pointer))
+                    return;
+                var dy = e.GetPosition(_sourcesList).Y - startY;
+                rowBorder.RenderTransform = new TranslateTransform(0, dy);
+                var rowStep = Math.Max(44.0, rowBorder.Bounds.Height + _sourcesList.Spacing);
+                var nextTarget = Math.Clamp(startIndex + (int)Math.Round(dy / rowStep), 0, sources.Count - 1);
+                if (nextTarget != currentTarget)
+                {
+                    currentTarget = nextTarget;
+                    for (var idx = 0; idx < rowBorders.Count; idx++)
+                        rowBorders[idx].BorderBrush = idx == currentTarget || idx == startIndex
+                            ? _palette.BrushAccent
+                            : _palette.BrushGlassBorder;
+                }
+                e.Handled = true;
+            };
+
+            handle.PointerReleased += (_, e) =>
+            {
+                if (!ReferenceEquals(dragPointer, e.Pointer))
+                    return;
+                dragPointer = null;
+                e.Pointer.Capture(null);
+                var commitTarget = currentTarget;
+                ResetDragVisuals();
+                e.Handled = true;
+                if (commitTarget != startIndex)
+                    _ = host.MoveMusicSourceToIndexAsync(captured.Descriptor.Id, commitTarget);
+            };
+
+            handle.PointerCaptureLost += (_, _) =>
+            {
+                if (dragPointer is null)
+                    return;
+                dragPointer = null;
+                ResetDragVisuals();
+            };
+
+            _sourcesList.Children.Add(rowBorder);
         }
 
         _sourcePolicyWrap.Children.Clear();
@@ -88,8 +194,8 @@ public sealed partial class SettingsTabView
         {
             Content = text,
             FontSize = 12,
-            Padding = new Thickness(10, 6),
-            CornerRadius = new CornerRadius(8)
+            Padding = new Thickness(12, 6),
+            CornerRadius = new CornerRadius(999)
         };
         button.Click += (_, _) => onClick();
         StyleSecondary(button, _palette);

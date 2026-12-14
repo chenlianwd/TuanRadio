@@ -4,6 +4,7 @@ using AIRadio.Desktop.Services;
 using AIRadio.Desktop.Services.Music;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
@@ -18,10 +19,14 @@ namespace AIRadio.Android.UI;
 public sealed partial class DiscoverTabView : UserControl
 {
     private readonly Button[] _subTabButtons = new Button[4];
+    private readonly Border _subTabBar;
     private readonly Control[] _subTabPanels = new Control[4];
 
     // 搜歌子页
     private readonly TextBox _searchBox;
+    private readonly WrapPanel _sourceFilterWrap;
+    private readonly Border _searchAlertBanner;
+    private readonly TextBlock _searchAlertText;
     private readonly TextBlock _searchStatus;
     private readonly StackPanel _searchList;
     private readonly Button _loadKugouPlaylistsButton;
@@ -52,13 +57,20 @@ public sealed partial class DiscoverTabView : UserControl
     private AndroidRadioHost? _host;
     private AndroidThemePalette _palette = AndroidThemePalette.Resolve(true, "amber");
     private readonly UiLabels _labels = new();
+    private readonly List<Button> _staticSecondaryButtons = [];
+    private readonly Button _searchPrimaryButton;
     private int _activeSubTab;
     private bool _libraryBusy;
     private string? _libraryError;
     private bool _showingFavorites;
     private int _searchVersion;
     private int _musicSourcesVersion;
+    private string? _selectedSearchProviderId;
+    private string? _sourceFilterSignature;
+    private string? _lastSearchQuery;
+    private long _lastSearchTicks;
     private const int LocalPageSize = 20;
+    private const int MaxOnlineSearchRenderCount = 30;
 
     public DiscoverTabView()
     {
@@ -66,42 +78,70 @@ public sealed partial class DiscoverTabView : UserControl
         var subTabGrid = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("*,*,*,*"),
-            ColumnSpacing = 6
+            ColumnSpacing = 4
         };
         for (var i = 0; i < 4; i++)
         {
             var idx = i;
             var btn = new Button
             {
-                CornerRadius = new CornerRadius(10),
-                Padding = new Thickness(8, 7),
+                CornerRadius = new CornerRadius(16),
+                Padding = new Thickness(8, 8),
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Center,
-                FontSize = 12
+                FontSize = 12,
+                FontWeight = FontWeight.SemiBold
             };
             btn.Click += (_, _) => SwitchSubTab(idx);
             _subTabButtons[i] = btn;
             Grid.SetColumn(btn, i);
             subTabGrid.Children.Add(btn);
         }
+        _subTabBar = new Border
+        {
+            CornerRadius = new CornerRadius(22),
+            Padding = new Thickness(5),
+            BorderThickness = new Thickness(1),
+            Child = subTabGrid
+        };
 
         // 1. 搜歌面板
-        _searchBox = new TextBox();
+        _searchBox = new TextBox { CornerRadius = new CornerRadius(14) };
         _labels.Register(() => _searchBox.Watermark =
             AppLanguage.T("搜索本地与在线歌曲或歌手…", "Search local and online songs or artists…"));
-        var searchBtn = MakeLocalizedButton(() => AppLanguage.T("搜索", "Search"), () => _ = DoSearchAsync());
+        _searchBox.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter)
+            {
+                e.Handled = true;
+                _ = DoSearchAsync();
+            }
+        };
+        var searchBtn = MakeLocalizedButton(() => AppLanguage.T("搜索", "Search"), () => _ = DoSearchAsync(), registerSecondary: false);
+        _searchPrimaryButton = searchBtn;
         var searchRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8, Children = { _searchBox, searchBtn } };
         Grid.SetColumn(_searchBox, 0);
         Grid.SetColumn(searchBtn, 1);
 
+        _sourceFilterWrap = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 6, LineSpacing = 6 };
+        _searchAlertText = new TextBlock { FontSize = 12, FontWeight = FontWeight.Medium, TextWrapping = TextWrapping.Wrap };
+        _searchAlertBanner = new Border
+        {
+            IsVisible = false,
+            CornerRadius = new CornerRadius(14),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(12, 9),
+            Child = _searchAlertText
+        };
+
         _loadKugouPlaylistsButton = MakeLocalizedButton(() => AppLanguage.T("同步我的酷狗歌单", "Sync my Kugou playlists"), () => _ = LoadKugouPlaylistsAsync());
-        _searchStatus = new TextBlock { FontSize = 12, Text = AppLanguage.T("输入关键词开始跨源搜歌。", "Type a keyword to search across sources.") };
+        _searchStatus = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap, Text = AppLanguage.T("输入关键词开始跨源搜歌。", "Type a keyword to search across sources.") };
         _searchList = new StackPanel { Spacing = 8 };
         _libraryStatus = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
         _pickLibraryButton = MakeLocalizedButton(() => AppLanguage.T("选择音乐目录", "Choose music folder"), () => _ = UpdateLocalLibraryAsync(LibraryAction.Pick));
         _rescanLibraryButton = MakeLocalizedButton(() => AppLanguage.T("重扫目录", "Rescan folder"), () => _ = UpdateLocalLibraryAsync(LibraryAction.Rescan));
         _clearLibraryButton = MakeLocalizedButton(() => AppLanguage.T("移除目录", "Remove folder"), () => _ = UpdateLocalLibraryAsync(LibraryAction.Remove));
-        _localSearchButton = MakeLocalizedButton(() => AppLanguage.T("仅搜本地", "Local only"), () => _ = SearchLocalLibraryAsync());
+        _localSearchButton = MakeLocalizedButton(() => AppLanguage.T("浏览本地", "Browse local"), () => _ = SearchLocalLibraryAsync(query: string.Empty));
         _favoritesButton = MakeLocalizedButton(() => AppLanguage.T("收藏", "Favorites"), () => _ = ShowFavoritesAsync());
         _lastLocalTrackButton = MakeLocalizedButton(() => AppLanguage.T("播放上次的本地歌曲", "Play last local track"), () => _ = PlayLastLocalTrackAsync());
         var libraryActions = new WrapPanel
@@ -115,13 +155,13 @@ public sealed partial class DiscoverTabView : UserControl
             Content = new StackPanel
             {
                 Spacing = 10,
-                Children = { searchRow, libraryActions, _libraryStatus, _lastLocalTrackButton,
-                    _loadKugouPlaylistsButton, _searchStatus, _searchList }
+                Children = { searchRow, _sourceFilterWrap, libraryActions, _libraryStatus, _lastLocalTrackButton,
+                    _loadKugouPlaylistsButton, _searchAlertBanner, _searchStatus, _searchList }
             }
         };
 
         // 2. 队列面板
-        _queueSummary = new TextBlock { FontSize = 12 };
+        _queueSummary = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
         var clearQueueBtn = MakeLocalizedButton(() => AppLanguage.T("清空队列", "Clear queue"), () =>
         {
             _host?.ClearPlaybackQueue();
@@ -150,7 +190,7 @@ public sealed partial class DiscoverTabView : UserControl
         Grid.SetColumn(addPodcastBtn, 1);
         var opmlRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { importOpmlBtn, exportOpmlBtn } };
 
-        _podcastStatus = new TextBlock { FontSize = 12, Text = AppLanguage.T("点选下方播客订阅加载单集列表。", "Tap a subscription below to load its episodes.") };
+        _podcastStatus = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap, Text = AppLanguage.T("点选下方播客订阅加载单集列表。", "Tap a subscription below to load its episodes.") };
         _podcastFeedsPanel = new StackPanel { Spacing = 8 };
         _podcastEpisodesPanel = new StackPanel { Spacing = 8 };
         _subTabPanels[3] = new ScrollViewer
@@ -171,9 +211,9 @@ public sealed partial class DiscoverTabView : UserControl
             RowDefinitions = new RowDefinitions("Auto,*"),
             RowSpacing = 10,
             Margin = new Thickness(14, 10, 14, 12),
-            Children = { subTabGrid, panelHost }
+            Children = { _subTabBar, panelHost }
         };
-        Grid.SetRow(subTabGrid, 0);
+        Grid.SetRow(_subTabBar, 0);
         Grid.SetRow(panelHost, 1);
 
         Content = root;
@@ -197,6 +237,15 @@ public sealed partial class DiscoverTabView : UserControl
         _queueSummary.Foreground = palette.BrushTextMuted;
         _radioStatus.Foreground = palette.BrushTextMuted;
         _podcastStatus.Foreground = palette.BrushTextMuted;
+        _searchAlertBanner.Background = palette.BrushWarningTint;
+        _searchAlertBanner.BorderBrush = palette.BrushAccent;
+        _searchAlertText.Foreground = palette.BrushTextPrimary;
+        _searchPrimaryButton.Background = palette.BrushAccentGlass;
+        _searchPrimaryButton.Foreground = palette.BrushAccentFg;
+        _searchPrimaryButton.BorderThickness = new Thickness(0);
+        foreach (var btn in _staticSecondaryButtons)
+            StyleAsSecondary(btn);
+        _sourceFilterSignature = null;
         RebuildRadioCategories();
         UpdateSubTabStyles();
         Refresh();
@@ -234,11 +283,14 @@ public sealed partial class DiscoverTabView : UserControl
         if (_musicSourcesVersion != _host.MusicSourcesVersion)
         {
             _musicSourcesVersion = _host.MusicSourcesVersion;
+            _sourceFilterSignature = null;
             _searchVersion++;
             _searchList.Children.Clear();
+            _searchAlertBanner.IsVisible = false;
             _searchStatus.Text = AppLanguage.T("输入关键词开始跨源搜歌。", "Type a keyword to search across sources.");
             _showingFavorites = false;
         }
+        RebuildSourceFilterChips(_host);
         _loadKugouPlaylistsButton.IsVisible = _host.KugouPlaylists.IsLoggedIn && _host.MusicBroker.IsProviderEnabled("kugou");
         RefreshLocalLibrary(_host);
         RefreshQueue();
@@ -261,37 +313,100 @@ public sealed partial class DiscoverTabView : UserControl
 
     private void UpdateSubTabStyles()
     {
+        _subTabBar.Background = _palette.BrushGlassDock;
+        _subTabBar.BorderBrush = _palette.BrushGlassBorder;
+        _subTabBar.BoxShadow = _palette.GlassShadow;
         for (var i = 0; i < _subTabButtons.Length; i++)
         {
             var active = i == _activeSubTab;
-            _subTabButtons[i].Background = active ? _palette.BrushAccent : _palette.BrushSurface;
-            _subTabButtons[i].Foreground = active ? _palette.BrushAccentFg : _palette.BrushTextPrimary;
-            _subTabButtons[i].BorderBrush = active ? _palette.BrushAccent : _palette.BrushBorder;
-            _subTabButtons[i].BorderThickness = new Thickness(1);
+            _subTabButtons[i].Background = active ? _palette.BrushAccentGlass : Brushes.Transparent;
+            _subTabButtons[i].Foreground = active ? _palette.BrushAccentFg : _palette.BrushTextSecondary;
+            _subTabButtons[i].BorderThickness = new Thickness(0);
         }
     }
 
-    private async Task DoSearchAsync()
+    private void RebuildSourceFilterChips(AndroidRadioHost host)
+    {
+        var enabled = host.GetMusicSources()
+            .Where(item => item.Enabled)
+            .Select(item => item.Descriptor.Id)
+            .ToList();
+        if (_selectedSearchProviderId is not null &&
+            !enabled.Contains(_selectedSearchProviderId, StringComparer.OrdinalIgnoreCase))
+            _selectedSearchProviderId = null;
+
+        var sig = $"{AppLanguage.Current}|{_palette.Key}|{_palette.IsDark}|{_selectedSearchProviderId}|{string.Join(",", enabled)}";
+        if (sig == _sourceFilterSignature)
+            return;
+        _sourceFilterSignature = sig;
+
+        _sourceFilterWrap.Children.Clear();
+        void AddChip(string label, string? providerId)
+        {
+            var active = string.Equals(_selectedSearchProviderId, providerId, StringComparison.OrdinalIgnoreCase);
+            var chip = new Button
+            {
+                Content = label,
+                FontSize = 11,
+                CornerRadius = new CornerRadius(999),
+                Padding = new Thickness(11, 5),
+                Background = active ? _palette.BrushAccentGlass : _palette.BrushGlassChip,
+                Foreground = active ? _palette.BrushAccentFg : _palette.BrushTextSecondary,
+                BorderBrush = active ? _palette.BrushAccent : _palette.BrushGlassBorder,
+                BorderThickness = new Thickness(1)
+            };
+            chip.Click += (_, _) =>
+            {
+                _selectedSearchProviderId = providerId;
+                _sourceFilterSignature = null;
+                RebuildSourceFilterChips(host);
+                if (!string.IsNullOrWhiteSpace(_searchBox.Text))
+                    _ = DoSearchAsync(force: true);
+                else if (string.Equals(providerId, "local", StringComparison.OrdinalIgnoreCase))
+                    _ = SearchLocalLibraryAsync(query: string.Empty);
+            };
+            _sourceFilterWrap.Children.Add(chip);
+        }
+
+        AddChip(AppLanguage.T("全部音源", "All sources"), null);
+        foreach (var id in enabled)
+            AddChip(AppLanguage.MusicSourceName(id), id);
+    }
+
+    private async Task DoSearchAsync(bool force = false)
     {
         if (_host is not { } host)
             return;
         var query = _searchBox.Text?.Trim();
         if (string.IsNullOrWhiteSpace(query))
             return;
+
+        // 防止回车/按钮双击或软键盘收起瞬间连发两次相同搜索
+        var now = Environment.TickCount64;
+        var dedupeKey = $"{_selectedSearchProviderId ?? "*"}|{query}";
+        if (!force && string.Equals(_lastSearchQuery, dedupeKey, StringComparison.Ordinal) && now - _lastSearchTicks < 450)
+            return;
+        _lastSearchQuery = dedupeKey;
+        _lastSearchTicks = now;
+
         var version = ++_searchVersion;
         _showingFavorites = false;
+        _searchAlertBanner.IsVisible = false;
 
-        _searchStatus.Text = AppLanguage.T($"正在搜索「{query}」...", $"Searching for “{query}”...");
+        var scopeLabel = string.IsNullOrWhiteSpace(_selectedSearchProviderId)
+            ? AppLanguage.T("全部已开启音源", "all enabled sources")
+            : AppLanguage.MusicSourceName(_selectedSearchProviderId);
+        _searchStatus.Text = AppLanguage.T($"正在在「{scopeLabel}」搜索「{query}」...", $"Searching “{query}” in {scopeLabel}...");
         _searchList.Children.Clear();
 
-        var results = await host.SearchOpenCatalogAsync(query);
+        var results = await host.SearchOpenCatalogAsync(query, providerId: _selectedSearchProviderId);
         Dispatcher.UIThread.Post(() =>
         {
             if (version != _searchVersion || !ReferenceEquals(_host, host))
                 return;
             _searchStatus.Text = results.Count == 0
-                ? AppLanguage.T("未找到结果，请换个关键词或检查网络。", "No results. Try another keyword or check the network.")
-                : AppLanguage.T($"共找到 {results.Count} 首曲目：", $"Found {results.Count} tracks:");
+                ? AppLanguage.T("未找到结果，请换个关键词、切换音源或检查网络。", "No results. Try another keyword, switch source, or check the network.")
+                : AppLanguage.T($"共找到 {results.Count} 首曲目（{scopeLabel}）：", $"Found {results.Count} tracks ({scopeLabel}):");
             RenderOnlineTrackList(host, results);
         });
     }
@@ -347,7 +462,8 @@ public sealed partial class DiscoverTabView : UserControl
 
             _libraryStatus.Text = string.Empty;
             if (version == _searchVersion)
-                await SearchLocalLibraryAsync();
+                // 选完或重扫目录后直接列出全部本地歌曲，避免被搜索框里残留的在线歌名过滤为空
+                await SearchLocalLibraryAsync(query: string.Empty);
         }
         catch (Exception ex) when (ex is UnauthorizedAccessException or Java.Lang.SecurityException)
         {
@@ -498,24 +614,46 @@ public sealed partial class DiscoverTabView : UserControl
     private void RenderOnlineTrackList(AndroidRadioHost host, IReadOnlyList<OnlineTrack> tracks)
     {
         _searchList.Children.Clear();
-        foreach (var item in tracks.Take(LocalPageSize))
+        foreach (var item in tracks.Take(MaxOnlineSearchRenderCount))
         {
             var captured = item;
             var local = host.LocalLibrary.FindTrack(captured.Id) is not null;
             var tag = string.IsNullOrWhiteSpace(captured.Source) ? string.Empty : $"[{AppLanguage.MusicSourceName(captured.Source)}] ";
-            var playBtn = MakeCompactButton(AppLanguage.T("▶ 播放", "▶ Play"), async () =>
+            Button? playBtn = null;
+            playBtn = MakeCompactButton(AppLanguage.T("▶ 播放", "▶ Play"), async () =>
             {
-                if (await host.PlayOnlineTrackAsync(captured) == TrackSelectionResult.Unavailable)
-                    _searchStatus.Text = local
-                        ? AppLanguage.T(
-                            "本地歌曲已移除或无法访问，请重扫目录或重新授权。",
-                            "This local track is missing or inaccessible. Rescan the folder or re-authorize access.")
-                        : AppLanguage.T(
-                            "这首歌暂时无法播放，可能已下架或音源已停用。",
-                            "This track can't be played right now. It may have been removed or its music source is off.");
+                if (playBtn is null)
+                    return;
+                _searchAlertBanner.IsVisible = false;
+                playBtn.IsEnabled = false;
+                playBtn.Content = AppLanguage.T("解析中…", "Loading…");
+                try
+                {
+                    var outcome = await host.PlayOnlineTrackAsync(captured);
+                    if (outcome == TrackSelectionResult.Unavailable)
+                    {
+                        var msg = local
+                            ? AppLanguage.T(
+                                $"「{captured.Title}」本地文件已移除或无法访问，请重扫目录或重新授权。",
+                                $"“{captured.Title}” is missing or inaccessible. Rescan the folder or re-authorize access.")
+                            : AppLanguage.T(
+                                $"「{captured.Title}」暂时无法播放（可能需登录/VIP 或受地区限制），试试切换其他音源版本。",
+                                $"“{captured.Title}” can't be played right now (may require sign-in/VIP or be region-locked). Try another source.");
+                        _searchAlertText.Text = msg;
+                        _searchAlertBanner.IsVisible = true;
+                        _searchStatus.Text = msg;
+                    }
+                }
+                finally
+                {
+                    playBtn.Content = AppLanguage.T("▶ 播放", "▶ Play");
+                    playBtn.IsEnabled = true;
+                }
             });
-            playBtn.Background = _palette.BrushAccent;
+            playBtn.Background = _palette.BrushAccentGlass;
             playBtn.Foreground = _palette.BrushAccentFg;
+            playBtn.BorderBrush = _palette.BrushAccent;
+            playBtn.CornerRadius = new CornerRadius(999);
             var queueBtn = MakeCompactButton(AppLanguage.T("+ 队列", "+ Queue"), () => _ = host.EnqueueOnlineTrackAsync(captured));
             var playNextBtn = MakeCompactButton(AppLanguage.T("插播", "Play next"), () => _ = host.PlayOnlineTrackNextAsync(captured));
 
@@ -560,11 +698,12 @@ public sealed partial class DiscoverTabView : UserControl
 
             _searchList.Children.Add(new Border
             {
-                Background = _palette.BrushSurface,
-                BorderBrush = _palette.BrushBorder,
+                Background = _palette.BrushGlassCard,
+                BorderBrush = _palette.BrushGlassBorder,
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(10),
-                Padding = new Thickness(10, 8),
+                CornerRadius = new CornerRadius(18),
+                BoxShadow = _palette.GlassShadow,
+                Padding = new Thickness(12, 10),
                 Child = grid
             });
         }
@@ -920,28 +1059,31 @@ public sealed partial class DiscoverTabView : UserControl
 
         return new Border
         {
-            Background = _palette.BrushSurface,
-            BorderBrush = _palette.BrushBorder,
+            Background = _palette.BrushGlassCard,
+            BorderBrush = _palette.BrushGlassBorder,
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(10, 8),
+            CornerRadius = new CornerRadius(18),
+            BoxShadow = _palette.GlassShadow,
+            Padding = new Thickness(12, 10),
             Child = grid
         };
     }
 
     private void StyleAsSecondary(Button button)
     {
-        button.Background = _palette.BrushElevated;
+        button.Background = _palette.BrushGlassChip;
         button.Foreground = _palette.BrushTextPrimary;
-        button.BorderBrush = _palette.BrushBorder;
+        button.BorderBrush = _palette.BrushGlassBorder;
         button.BorderThickness = new Thickness(1);
     }
 
     // 构造时写死的按钮：登记取词委托，语言变化时整批重跑。列表行里的按钮每次重建，不走这里
-    private Button MakeLocalizedButton(Func<string> text, Action onClick)
+    private Button MakeLocalizedButton(Func<string> text, Action onClick, bool registerSecondary = true)
     {
         var btn = MakeCompactButton(text(), onClick);
         _labels.Register(() => btn.Content = text());
+        if (registerSecondary)
+            _staticSecondaryButtons.Add(btn);
         return btn;
     }
 
@@ -950,8 +1092,8 @@ public sealed partial class DiscoverTabView : UserControl
         var btn = new Button
         {
             Content = text,
-            CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(10, 6),
+            CornerRadius = new CornerRadius(999),
+            Padding = new Thickness(11, 6),
             FontSize = 12,
             VerticalAlignment = VerticalAlignment.Center
         };

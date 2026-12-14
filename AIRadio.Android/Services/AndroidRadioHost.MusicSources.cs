@@ -87,6 +87,24 @@ public sealed partial class AndroidRadioHost
         await ApplyMusicSourcesAsync().ConfigureAwait(false);
     }
 
+    // 把一个音源直接移动到目标序号（供拖拽排序使用）
+    public async Task MoveMusicSourceToIndexAsync(string id, int targetIndex)
+    {
+        var order = GetMusicSources().Select(item => item.Descriptor.Id).ToList();
+        var index = order.FindIndex(item => string.Equals(item, id, StringComparison.OrdinalIgnoreCase));
+        if (index < 0 || order.Count == 0)
+            return;
+        var clamped = Math.Clamp(targetIndex, 0, order.Count - 1);
+        if (clamped == index)
+            return;
+
+        var item = order[index];
+        order.RemoveAt(index);
+        order.Insert(clamped, item);
+        SettingsStore.Current.MusicSourceOrder = order;
+        await ApplyMusicSourcesAsync().ConfigureAwait(false);
+    }
+
     public async Task SetMusicSourcePolicyAsync(MusicSourcePolicy policy)
     {
         SettingsStore.Current.MusicSourcePolicy = policy switch

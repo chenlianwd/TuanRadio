@@ -84,16 +84,21 @@ public sealed class AndroidSecureStorage : ISecureStorage
         }
     }
 
-    private static ISecretKey GetOrCreateSecretKey()
+    private static IKey GetOrCreateSecretKey()
     {
         using var keyStore = KeyStore.GetInstance(KeyStoreProvider)
             ?? throw new InvalidOperationException("AndroidKeyStore is unavailable.");
         keyStore.Load(null);
 
-        if (keyStore.ContainsAlias(KeyAlias) &&
-            keyStore.GetKey(KeyAlias, null) is ISecretKey existing)
+        // .NET Android 绑定中 KeyStore.GetKey 返回的是 Java.Security.IKey 包装对象（IKeyInvoker），
+        // 不能用 C# `is ISecretKey` 判断——否则在真机上恒为 false，会导致每次读取凭据都误新建密钥覆盖旧密钥。
+        // Cipher.Init 本身接收 IKey，直接按 IKey 复用即可。
+        if (keyStore.ContainsAlias(KeyAlias))
         {
-            return existing;
+            var existing = keyStore.GetKey(KeyAlias, null);
+            if (existing is not null)
+                return existing;
+            Log.Warn("TuanRadioAndroid", "AndroidKeyStore alias exists but GetKey returned null; regenerating key.");
         }
 
         using var keyGenerator = KeyGenerator.GetInstance(KeyProperties.KeyAlgorithmAes, KeyStoreProvider)

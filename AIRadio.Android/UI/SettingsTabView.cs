@@ -49,6 +49,8 @@ public sealed partial class SettingsTabView : UserControl
     private readonly Border _accountsCard;
     private readonly TextBlock _neteaseStatusText;
     private readonly TextBlock _neteaseQrHintText;
+    private readonly Border _neteaseQrFrame;
+    private readonly Image _neteaseQrImage;
     private readonly StackPanel _neteaseQrActions;
     private readonly Button _neteaseLoginBtn;
     private readonly Button _neteaseLogoutBtn;
@@ -91,6 +93,14 @@ public sealed partial class SettingsTabView : UserControl
     private readonly Button _openUpdatePageBtn;
 
     private readonly UiLabels _labels = new();
+    private readonly List<Button> _extraSecondaryButtons = [];
+    private readonly List<SettingsGroup> _groups = [];
+    private SettingsGroup _aiGroup = null!;
+    private SettingsGroup _sourcesGroup = null!;
+    private SettingsGroup _charactersGroup = null!;
+    private SettingsGroup _appearanceGroup = null!;
+    private SettingsGroup _contextGroup = null!;
+    private SettingsGroup _systemGroup = null!;
 
     private AndroidRadioHost? _host;
     private AndroidThemePalette _palette = AndroidThemePalette.Resolve(true, "amber");
@@ -99,10 +109,21 @@ public sealed partial class SettingsTabView : UserControl
     private string _selectedProtocol = "openai";
     private bool _awaitingFreeKeyClipboard;
     private string? _activeNeteaseQrUrl;
+    private Bitmap? _neteaseQrBitmap;
     private Bitmap? _kugouQrBitmap;
     private CancellationTokenSource? _neteaseQrCts;
     private CancellationTokenSource? _kugouQrCts;
     private (string Endpoint, string Model)? _displayedSttSettings;
+
+    private sealed class SettingsGroup
+    {
+        public required Border Card { get; init; }
+        public required TextBlock Title { get; init; }
+        public required TextBlock Summary { get; init; }
+        public required TextBlock Chevron { get; init; }
+        public required Control Body { get; init; }
+        public bool Expanded { get; set; }
+    }
 
     public SettingsTabView()
     {
@@ -139,6 +160,7 @@ public sealed partial class SettingsTabView : UserControl
         modelTools.Children.Add(_fetchModelsBtn);
         _llmTestSaveBtn = MakeButton(() => AppLanguage.T("测试连接并保存", "Test connection and save"), () => _ = OnSaveLlmAsync(testFirst: true));
         var llmSaveOnlyBtn = MakeButton(() => AppLanguage.T("直接保存配置", "Save without testing"), () => _ = OnSaveLlmAsync(testFirst: false));
+        _extraSecondaryButtons.Add(llmSaveOnlyBtn);
         _llmStatusText = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
         var llmBtnRow = new Grid
         {
@@ -193,6 +215,16 @@ public sealed partial class SettingsTabView : UserControl
         _neteaseLoginBtn = MakeButton(() => AppLanguage.T("网易云扫码登录", "Sign in to NetEase with QR code"), () => _ = StartNeteaseQrLoginAsync());
         _neteaseLogoutBtn = MakeButton(() => AppLanguage.T("退出网易云", "Sign out of NetEase"), () => _ = LogoutNeteaseAsync());
         _neteaseQrHintText = new TextBlock { FontSize = 11, TextWrapping = TextWrapping.Wrap, IsVisible = false };
+        _neteaseQrImage = new Image { Width = 176, Height = 176 };
+        _neteaseQrFrame = new Border
+        {
+            IsVisible = false,
+            Background = Brushes.White,
+            CornerRadius = new CornerRadius(16),
+            Padding = new Thickness(8),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Child = _neteaseQrImage
+        };
         var copyNeteaseUrlBtn = MakeButton(() => AppLanguage.T("复制登录链接", "Copy sign-in link"), () =>
         {
             if (_host != null && !string.IsNullOrEmpty(_activeNeteaseQrUrl))
@@ -208,6 +240,8 @@ public sealed partial class SettingsTabView : UserControl
             if (_host != null && !string.IsNullOrEmpty(_activeNeteaseQrUrl))
                 _host.ExternalLauncher.TryOpenUrl(_activeNeteaseQrUrl);
         });
+        _extraSecondaryButtons.Add(copyNeteaseUrlBtn);
+        _extraSecondaryButtons.Add(openNeteaseUrlBtn);
         _neteaseQrActions = new StackPanel
         {
             Orientation = Orientation.Horizontal,
@@ -237,6 +271,7 @@ public sealed partial class SettingsTabView : UserControl
                 accountsHeader,
                 _neteaseStatusText,
                 neteaseRow,
+                _neteaseQrFrame,
                 _neteaseQrHintText,
                 _neteaseQrActions,
                 _kugouStatusText,
@@ -259,8 +294,8 @@ public sealed partial class SettingsTabView : UserControl
             {
                 MakeSectionTitle(() => AppLanguage.T("音源顺序与启停", "Music sources")),
                 MakeNote(() => AppLanguage.T(
-                    "排在前面的音源优先。停用后不再搜索该音源，已在播放的歌可以听完。至少保留一个音源。",
-                    "Earlier sources take priority. Disabling a source stops new searches and playback from it. The current song can finish. Keep at least one source on.")),
+                    "按住每行左侧 ☰ 上下拖动即可调整优先级；停用后不再搜索该音源，至少保留一个音源。",
+                    "Drag the ☰ handle on the left to reorder priority. Disabling a source stops new searches from it. Keep at least one source on.")),
                 _sourcesList,
                 _sourcesStatusText,
                 MakeNote(() => AppLanguage.T(
@@ -364,13 +399,42 @@ public sealed partial class SettingsTabView : UserControl
         (_characterCard, _characterEditorCard) = BuildCharacterCards();
         _playbackCard = BuildPlaybackCard();
 
+        // 按 6 组折叠液态玻璃卡片归类，默认全部收起，只展示清爽标题与当前状态摘要
+        _aiGroup = MakeCollapsibleGroup(
+            () => AppLanguage.T("✦ AI 模型与语音转写", "✦ AI Model & Transcription"),
+            _llmCard, _sttCard);
+        _sourcesGroup = MakeCollapsibleGroup(
+            () => AppLanguage.T("♪ 音源账号与排序", "♪ Music Sources & Accounts"),
+            _accountsCard, _sourcesCard);
+        _charactersGroup = MakeCollapsibleGroup(
+            () => AppLanguage.T("🎙 主播与音色", "🎙 Hosts & Voices"),
+            _characterCard, _characterEditorCard);
+        _appearanceGroup = MakeCollapsibleGroup(
+            () => AppLanguage.T("◐ 外观、语言与视觉", "◐ Appearance, Language & Visuals"),
+            _themeCard);
+        _contextGroup = MakeCollapsibleGroup(
+            () => AppLanguage.T("☁ 天气与收听画像", "☁ Weather & Listening Profile"),
+            _weatherCard, _profileCard);
+        _systemGroup = MakeCollapsibleGroup(
+            () => AppLanguage.T("⚙ 后台播放、日志与更新", "⚙ Background Playback, Logs & Updates"),
+            _playbackCard, _logCard, _versionCard);
+
         Content = new ScrollViewer
         {
             Content = new StackPanel
             {
-                Margin = new Thickness(14, 10, 14, 20),
-                Spacing = 12,
-                Children = { _freeCard, _llmCard, _sttCard, _accountsCard, _sourcesCard, _themeCard, _characterCard, _characterEditorCard, _playbackCard, _logCard, _weatherCard, _profileCard, _versionCard }
+                Margin = new Thickness(14, 10, 14, 24),
+                Spacing = 10,
+                Children =
+                {
+                    _freeCard,
+                    _aiGroup.Card,
+                    _sourcesGroup.Card,
+                    _charactersGroup.Card,
+                    _appearanceGroup.Card,
+                    _contextGroup.Card,
+                    _systemGroup.Card
+                }
             }
         };
         ApplyLanguage();
@@ -401,10 +465,26 @@ public sealed partial class SettingsTabView : UserControl
     public void ApplyTheme(AndroidThemePalette palette)
     {
         _palette = palette;
-        foreach (var card in new[] { _freeCard, _llmCard, _sttCard, _accountsCard, _themeCard, _characterCard, _characterEditorCard, _playbackCard, _logCard, _sourcesCard, _weatherCard, _profileCard, _versionCard })
+        _freeCard.Background = palette.BrushWarningTint;
+        _freeCard.BorderBrush = palette.BrushGlassBorder;
+        _freeCard.CornerRadius = new CornerRadius(22);
+        _freeCard.BoxShadow = palette.GlassShadow;
+
+        foreach (var group in _groups)
         {
-            card.Background = palette.BrushSurface;
-            card.BorderBrush = palette.BrushBorder;
+            group.Card.Background = palette.BrushGlassCard;
+            group.Card.BorderBrush = palette.BrushGlassBorder;
+            group.Card.BoxShadow = palette.GlassShadow;
+            group.Title.Foreground = palette.BrushTextPrimary;
+            group.Summary.Foreground = palette.BrushTextMuted;
+            group.Chevron.Foreground = palette.BrushTextMuted;
+        }
+
+        foreach (var card in new[] { _llmCard, _sttCard, _accountsCard, _themeCard, _characterCard, _characterEditorCard, _playbackCard, _logCard, _sourcesCard, _weatherCard, _profileCard, _versionCard })
+        {
+            card.Background = palette.BrushGlassSubtle;
+            card.BorderBrush = palette.BrushGlassBorder;
+            card.CornerRadius = new CornerRadius(16);
         }
         ApplyCharacterTheme(palette);
         ApplyPlaybackTheme(palette);
@@ -437,6 +517,8 @@ public sealed partial class SettingsTabView : UserControl
         StyleSecondary(_chatLearningBtn, palette);
         StyleSecondary(_checkUpdateBtn, palette);
         StyleSecondary(_openUpdatePageBtn, palette);
+        foreach (var extra in _extraSecondaryButtons)
+            StyleSecondary(extra, palette);
 
         _freeStatusText.Foreground = palette.BrushAccent;
         _llmStatusText.Foreground = palette.BrushAccent;
@@ -531,7 +613,56 @@ public sealed partial class SettingsTabView : UserControl
         RefreshProfile(host);
         RefreshCharacters(host);
         RefreshPlayback(host);
+        RefreshGroupSummaries(host);
         RebuildPresetAndAccentChips();
+    }
+
+    private void RefreshGroupSummaries(AndroidRadioHost host)
+    {
+        var s = host.SettingsStore.Current;
+        var preset = LlmProviderCatalog.FindPreset(s.LlmPresetId);
+        var modelLabel = string.IsNullOrWhiteSpace(s.LlmModel)
+            ? AppLanguage.T("未配置模型", "Not configured")
+            : $"{preset?.DisplayName ?? s.LlmPresetId} · {s.LlmModel}";
+        var sttLabel = host.VoiceTranscriptionSettings is not null
+            ? AppLanguage.T("转写已开", "STT on")
+            : AppLanguage.T("转写已关", "STT off");
+        _aiGroup.Summary.Text = $"{modelLabel} · {sttLabel}";
+
+        var enabledSources = host.GetMusicSources().Count(item => item.Enabled);
+        var accounts = new List<string>();
+        if (!string.IsNullOrEmpty(host.Accounts.NeteaseCookie))
+            accounts.Add(AppLanguage.T("网易云已登录", "NetEase signed in"));
+        if (!string.IsNullOrEmpty(host.Accounts.KugouCookie))
+            accounts.Add(AppLanguage.T("酷狗已登录", "Kugou signed in"));
+        var accountSummary = accounts.Count > 0 ? string.Join(" / ", accounts) : AppLanguage.T("未登录账号", "No account signed in");
+        _sourcesGroup.Summary.Text = AppLanguage.T(
+            $"{accountSummary} · {enabledSources} 个音源开启",
+            $"{accountSummary} · {enabledSources} sources on");
+
+        var fxLabel = s.RadioSoundFxEnabled ? AppLanguage.T("调频音效开", "FX on") : AppLanguage.T("调频音效关", "FX off");
+        _charactersGroup.Summary.Text = $"{host.Dj.DjName} · {fxLabel}";
+
+        var themeMode = s.ThemeMode switch
+        {
+            "system" => AppLanguage.T("跟随系统", "System"),
+            "light" => AppLanguage.T("浅色", "Light"),
+            _ => AppLanguage.T("深色", "Dark")
+        };
+        var accentPreset = AndroidThemePalette.AccentPresets.FirstOrDefault(p => p.Key == s.AccentPalette);
+        var accentName = string.IsNullOrEmpty(accentPreset.Key)
+            ? _palette.DisplayName
+            : AppLanguage.T(accentPreset.NameZh, accentPreset.NameEn);
+        var specLabel = s.RealSpectrumEnabled ? AppLanguage.T("真实频谱", "Live spectrum") : AppLanguage.T("模拟频谱", "Simulated");
+        _appearanceGroup.Summary.Text = $"{themeMode} · {accentName} · {specLabel}";
+
+        var tasteLabel = host.ListeningProfile.Enabled ? AppLanguage.T("口味学习开", "Taste learning on") : AppLanguage.T("口味学习关", "Taste learning off");
+        _contextGroup.Summary.Text = $"{host.WeatherPlaceText} · {tasteLabel}";
+
+        var powerLabel = host.ShowBackgroundPlaybackBanner
+            ? AppLanguage.T("建议放开省电限制", "Battery restriction detected")
+            : AppLanguage.T("后台权限正常", "Background ready");
+        _systemGroup.Summary.Text = $"{powerLabel} · v{host.AppVersion}";
     }
 
     private async Task SaveSttSettingsAsync(bool useZhipu)
@@ -850,6 +981,8 @@ public sealed partial class SettingsTabView : UserControl
         CancelNeteaseQrPolling();
         using var cts = _neteaseQrCts = new CancellationTokenSource(TimeSpan.FromMinutes(3));
         _neteaseQrActions.IsVisible = false;
+        _neteaseQrFrame.IsVisible = false;
+        SetNeteaseQrBitmap(null);
         _neteaseQrHintText.IsVisible = true;
         _neteaseQrHintText.Text = AppLanguage.T("正在向网易云申请登录会话...", "Requesting a sign-in session from NetEase...");
 
@@ -865,11 +998,14 @@ public sealed partial class SettingsTabView : UserControl
             }
 
             _activeNeteaseQrUrl = session.LoginUrl;
+            var qrBitmap = QrCodeBitmapRenderer.Render(session.LoginUrl);
             Dispatcher.UIThread.Post(() =>
             {
+                SetNeteaseQrBitmap(qrBitmap);
+                _neteaseQrFrame.IsVisible = qrBitmap is not null;
                 _neteaseQrHintText.Text = AppLanguage.T(
-                    $"请在浏览器或另一台设备使用网易云 App 打开/扫码确认：\n{session.LoginUrl}\n等待扫码确认中...",
-                    $"Open or scan with the NetEase app in a browser or on another device:\n{session.LoginUrl}\nWaiting for confirmation...");
+                    "请用另一台设备的网易云 App 扫上方二维码，或点击下方按钮在浏览器确认（等待扫码中…）",
+                    "Scan the QR code above with the NetEase app on another device, or use the buttons below (waiting…)");
                 _neteaseQrActions.IsVisible = true;
             });
 
@@ -890,6 +1026,8 @@ public sealed partial class SettingsTabView : UserControl
                     {
                         _neteaseQrHintText.Text = AppLanguage.T("网易云登录成功，凭据已加密保存！", "Signed in to NetEase. Credentials are stored encrypted.");
                         _neteaseQrActions.IsVisible = false;
+                        _neteaseQrFrame.IsVisible = false;
+                        SetNeteaseQrBitmap(null);
                         Refresh();
                     });
                     await RefreshAccountStatusAsync();
@@ -901,6 +1039,8 @@ public sealed partial class SettingsTabView : UserControl
                     {
                         _neteaseQrHintText.Text = AppLanguage.T("登录二维码已过期或失败，请重新点击登录。", "The sign-in QR code expired or failed. Tap sign-in again.");
                         _neteaseQrActions.IsVisible = false;
+                        _neteaseQrFrame.IsVisible = false;
+                        SetNeteaseQrBitmap(null);
                     });
                     return;
                 }
@@ -912,6 +1052,8 @@ public sealed partial class SettingsTabView : UserControl
             {
                 _neteaseQrHintText.Text = AppLanguage.T("登录已超时，请重新点击登录。", "Sign-in timed out. Tap sign-in again.");
                 _neteaseQrActions.IsVisible = false;
+                _neteaseQrFrame.IsVisible = false;
+                SetNeteaseQrBitmap(null);
             }
         }
         catch (Exception ex)
@@ -1077,6 +1219,14 @@ public sealed partial class SettingsTabView : UserControl
             _ = host.SetRealSpectrumEnabledAsync(!host.SettingsStore.Current.RealSpectrumEnabled);
     }
 
+    private void SetNeteaseQrBitmap(Bitmap? next)
+    {
+        var previous = _neteaseQrBitmap;
+        _neteaseQrBitmap = next;
+        _neteaseQrImage.Source = next;
+        previous?.Dispose();
+    }
+
     private void SetKugouQrBitmap(Bitmap? next)
     {
         var previous = _kugouQrBitmap;
@@ -1105,17 +1255,90 @@ public sealed partial class SettingsTabView : UserControl
            !text.Contains('\n') &&
            ApiKeyShapeRegex().IsMatch(text);
 
+    private SettingsGroup MakeCollapsibleGroup(Func<string> titleFactory, params Control[] sections)
+    {
+        var title = new TextBlock { FontSize = 15, FontWeight = FontWeight.SemiBold };
+        _labels.Register(() => title.Text = titleFactory());
+        var summary = new TextBlock
+        {
+            FontSize = 12,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        };
+        var chevron = new TextBlock
+        {
+            Text = "›",
+            FontSize = 18,
+            FontWeight = FontWeight.Medium,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(8, 0, 2, 0)
+        };
+
+        var headerText = new StackPanel { Spacing = 2, Children = { title, summary } };
+        var headerGrid = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            Children = { headerText, chevron }
+        };
+        Grid.SetColumn(headerText, 0);
+        Grid.SetColumn(chevron, 1);
+
+        var body = new StackPanel
+        {
+            Spacing = 10,
+            Margin = new Thickness(12, 0, 12, 12),
+            IsVisible = false
+        };
+        foreach (var section in sections)
+            body.Children.Add(section);
+
+        var headerBtn = new Button
+        {
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            CornerRadius = new CornerRadius(20),
+            Padding = new Thickness(16, 14),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Content = headerGrid
+        };
+
+        var card = new Border
+        {
+            CornerRadius = new CornerRadius(22),
+            BorderThickness = new Thickness(1),
+            Child = new StackPanel { Children = { headerBtn, body } }
+        };
+
+        var group = new SettingsGroup
+        {
+            Card = card,
+            Title = title,
+            Summary = summary,
+            Chevron = chevron,
+            Body = body,
+            Expanded = false
+        };
+        headerBtn.Click += (_, _) =>
+        {
+            group.Expanded = !group.Expanded;
+            group.Body.IsVisible = group.Expanded;
+            group.Chevron.Text = group.Expanded ? "⌄" : "›";
+        };
+        _groups.Add(group);
+        return group;
+    }
+
     private Button MakeChip(string text, bool selected, Action onClick)
     {
         var btn = new Button
         {
             Content = text,
             FontSize = 11,
-            CornerRadius = new CornerRadius(12),
-            Padding = new Thickness(10, 5),
-            Background = selected ? _palette.BrushAccent : _palette.BrushElevated,
+            CornerRadius = new CornerRadius(999),
+            Padding = new Thickness(11, 5),
+            Background = selected ? _palette.BrushAccentGlass : _palette.BrushGlassChip,
             Foreground = selected ? _palette.BrushAccentFg : _palette.BrushTextPrimary,
-            BorderBrush = selected ? _palette.BrushAccent : _palette.BrushBorder,
+            BorderBrush = selected ? _palette.BrushAccent : _palette.BrushGlassBorder,
             BorderThickness = new Thickness(1)
         };
         btn.Click += (_, _) => onClick();
@@ -1138,7 +1361,7 @@ public sealed partial class SettingsTabView : UserControl
 
     private static Border WrapCard(Control content) => new()
     {
-        CornerRadius = new CornerRadius(14),
+        CornerRadius = new CornerRadius(16),
         Padding = new Thickness(14),
         BorderThickness = new Thickness(1),
         Child = content
@@ -1148,8 +1371,8 @@ public sealed partial class SettingsTabView : UserControl
     {
         var btn = new Button
         {
-            CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(12, 8),
+            CornerRadius = new CornerRadius(999),
+            Padding = new Thickness(13, 8),
             FontSize = 12,
             HorizontalContentAlignment = HorizontalAlignment.Center
         };
@@ -1160,16 +1383,16 @@ public sealed partial class SettingsTabView : UserControl
 
     private static void StylePrimary(Button btn, AndroidThemePalette p)
     {
-        btn.Background = p.BrushAccent;
+        btn.Background = p.BrushAccentGlass;
         btn.Foreground = p.BrushAccentFg;
         btn.BorderThickness = new Thickness(0);
     }
 
     private static void StyleSecondary(Button btn, AndroidThemePalette p)
     {
-        btn.Background = p.BrushElevated;
+        btn.Background = p.BrushGlassChip;
         btn.Foreground = p.BrushTextPrimary;
-        btn.BorderBrush = p.BrushBorder;
+        btn.BorderBrush = p.BrushGlassBorder;
         btn.BorderThickness = new Thickness(1);
     }
 

@@ -50,6 +50,9 @@ public sealed partial class AndroidRadioHost : IDisposable
     private readonly HttpClient _httpClient;
     private readonly HttpClient _llmHttpClient;
     private IVoiceRecorderSession? _activeRecorder;
+    private int _djInterludeBusy;
+    public bool IsDjInterludeBusy => Volatile.Read(ref _djInterludeBusy) != 0;
+
     private CancellationTokenSource? _lyricCts;
     private readonly SemaphoreSlim _updateGate = new(1, 1);
     private long _lastUpdateCheckMs;
@@ -752,7 +755,7 @@ public sealed partial class AndroidRadioHost : IDisposable
     }
 
     public async Task<IReadOnlyList<OnlineTrack>> SearchOpenCatalogAsync(
-        string query, CancellationToken cancellationToken = default, int limit = 15)
+        string query, CancellationToken cancellationToken = default, int limit = 15, string? providerId = null)
     {
         if (string.IsNullOrWhiteSpace(query))
             return Array.Empty<OnlineTrack>();
@@ -762,9 +765,12 @@ public sealed partial class AndroidRadioHost : IDisposable
         NotifyUpdated();
         try
         {
-            AppendLog($"Search: {query}");
+            AppendLog(string.IsNullOrWhiteSpace(providerId) ? $"Search: {query}" : $"Search [{providerId}]: {query}");
             await SourceCredentials.Ready.WaitAsync(cancellationToken).ConfigureAwait(false);
-            var results = await MusicBroker.SearchAsync(query.Trim(), limit).WaitAsync(cancellationToken).ConfigureAwait(false);
+            var results = await MusicBroker
+                .SearchAcrossProvidersAsync(query.Trim(), limit, providerId, cancellationToken)
+                .WaitAsync(cancellationToken)
+                .ConfigureAwait(false);
             AppendLog($"Search hits: {results.Count}");
             return results;
         }
@@ -891,13 +897,25 @@ public sealed partial class AndroidRadioHost : IDisposable
 
     public async Task SpeakTestNarrationAsync(CancellationToken cancellationToken = default)
     {
-        var line = AppLanguage.T(
-            $"这里是团子电台，我是 {Dj.DjName}，接下来继续为你播放好音乐。",
-            $"This is TuanRadio FM. I'm {Dj.DjName}, and there's more great music coming your way.");
-        LastDjLine = line;
-        AppendLog("Requesting Edge TTS narration...");
-        NotifyUpdated();
-        await Orchestrator.SpeakDjTextAsync(line, cancellationToken).ConfigureAwait(false);
+        // 防重入：正在合成或正在播报时不再排队堆叠重复请求
+        if (IsTtsSpeaking || Interlocked.CompareExchange(ref _djInterludeBusy, 1, 0) != 0)
+            return;
+
+        try
+        {
+            var line = AppLanguage.T(
+                $"这里是团子电台，我是 {Dj.DjName}，接下来继续为你播放好音乐。",
+                $"This is TuanRadio FM. I'm {Dj.DjName}, and there's more great music coming your way.");
+            LastDjLine = line;
+            AppendLog("Requesting Edge TTS narration...");
+            NotifyUpdated();
+            await Orchestrator.SpeakDjTextAsync(line, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _djInterludeBusy, 0);
+            NotifyUpdated();
+        }
     }
 
     private async Task<Track?> ResolveOnlineTrackToTrackAsync(OnlineTrack onlineTrack, CancellationToken cancellationToken)
@@ -1314,13 +1332,22 @@ public sealed partial class AndroidRadioHost : IDisposable
         });
     }
 
+    private const int LyricCacheCapacity = 128;
+
     private async Task LoadLyricsForTrackAsync(Track track)
     {
-        var sourceId = track.SourceId ?? string.Empty;
-        if (!sourceId.StartsWith("netease:", StringComparison.OrdinalIgnoreCase) || !MusicBroker.IsProviderEnabled("netease"))
+        if (track.IsLiveStream || track.IsPodcastEpisode)
             return;
 
-        if (_lyricCache.TryGetValue(sourceId, out var cached))
+        var cacheKey = !string.IsNullOrWhiteSpace(track.SourceId)
+            ? track.SourceId
+            : !string.IsNullOrWhiteSpace(track.Title)
+                ? $"{track.Title}|{track.Artist}"
+                : string.Empty;
+        if (string.IsNullOrWhiteSpace(cacheKey))
+            return;
+
+        if (_lyricCache.TryGetValue(cacheKey, out var cached))
         {
             if (ReferenceEquals(Audio.CurrentTrack, track))
             {
@@ -1330,51 +1357,28 @@ public sealed partial class AndroidRadioHost : IDisposable
             return;
         }
 
-        var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var cts = new CancellationTokenSource(TimeSpan.FromSeconds(8));
         var prev = Interlocked.Exchange(ref _lyricCts, cts);
         try { prev?.Cancel(); prev?.Dispose(); } catch { }
 
         try
         {
-            var songId = sourceId["netease:".Length..];
-            var url = $"https://music.163.com/api/song/lyric?id={Uri.EscapeDataString(songId)}&lv=1&tv=1";
-            using var req = new HttpRequestMessage(HttpMethod.Get, url);
-            req.Headers.TryAddWithoutValidation("Referer", "https://music.163.com");
-            req.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Android 14; Mobile) TuanRadio/0.2");
-            using var resp = await _httpClient.SendAsync(req, cts.Token).ConfigureAwait(false);
-            if (!resp.IsSuccessStatusCode)
-                return;
+            var result = await AndroidLyricsClient.FetchAsync(
+                _httpClient,
+                track,
+                neteaseEnabled: MusicBroker.IsProviderEnabled("netease"),
+                kugouEnabled: MusicBroker.IsProviderEnabled("kugou"),
+                cts.Token).ConfigureAwait(false);
 
-            var body = await resp.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
-            using var doc = JsonDocument.Parse(body);
-            var root = doc.RootElement;
-            if (root.TryGetProperty("nolyric", out var noLyric) && noLyric.ValueKind == JsonValueKind.True)
+            if (result is not null)
             {
-                var inst = new LyricResult { IsInstrumental = true };
-                _lyricCache[sourceId] = inst;
+                if (_lyricCache.Count >= LyricCacheCapacity)
+                    _lyricCache.Clear();
+                _lyricCache[cacheKey] = result;
                 if (ReferenceEquals(Audio.CurrentTrack, track))
                 {
-                    CurrentLyrics = inst;
+                    CurrentLyrics = result;
                     LyricsUpdated?.Invoke();
-                }
-                return;
-            }
-
-            if (root.TryGetProperty("lrc", out var lrcObj) &&
-                lrcObj.ValueKind == JsonValueKind.Object &&
-                lrcObj.TryGetProperty("lyric", out var lrcText) &&
-                lrcText.ValueKind == JsonValueKind.String)
-            {
-                var lines = LrcParser.Parse(lrcText.GetString());
-                if (lines.Count > 0)
-                {
-                    var result = new LyricResult { Lines = lines };
-                    _lyricCache[sourceId] = result;
-                    if (ReferenceEquals(Audio.CurrentTrack, track))
-                    {
-                        CurrentLyrics = result;
-                        LyricsUpdated?.Invoke();
-                    }
                 }
             }
         }

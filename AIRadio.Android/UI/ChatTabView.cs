@@ -31,6 +31,7 @@ public sealed class ChatTabView : UserControl
     private readonly StackPanel _messagesPanel;
     private readonly ScrollViewer _messagesScroll;
     private readonly TextBlock _voiceStatusText;
+    private readonly Border _inputDock;
     private readonly TextBox _inputBox;
     private readonly Button _holdToTalkButton;
     private readonly Button _sendButton;
@@ -69,15 +70,23 @@ public sealed class ChatTabView : UserControl
             Margin = new Thickness(4, 0)
         };
 
-        _inputBox = new TextBox { MinHeight = 40 };
+        _inputBox = new TextBox { MinHeight = 40, CornerRadius = new CornerRadius(18) };
         _labels.Register(() => _inputBox.Watermark = AppLanguage.T("和 AI DJ 聊天或点歌...", "Chat with the AI DJ or request a song..."));
+        _inputBox.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter)
+            {
+                e.Handled = true;
+                _ = SendCurrentInputAsync();
+            }
+        };
         _holdToTalkButton = new Button
         {
-            CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(10, 9),
+            CornerRadius = new CornerRadius(999),
+            Padding = new Thickness(12, 9),
             FontSize = 12
         };
-        _labels.Register(() => _holdToTalkButton.Content = AppLanguage.T("🎙 按住说话", "🎙 Hold to talk"));
+        _labels.Register(() => _holdToTalkButton.Content = AppLanguage.T("🎙 按住", "🎙 Hold"));
         _holdToTalkButton.AddHandler(InputElement.PointerPressedEvent, OnVoicePointerPressed,
             RoutingStrategies.Bubble, handledEventsToo: true);
         _holdToTalkButton.AddHandler(InputElement.PointerReleasedEvent, (_, e) => EndVoiceHold(e.Pointer),
@@ -90,9 +99,10 @@ public sealed class ChatTabView : UserControl
 
         _sendButton = new Button
         {
-            CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(14, 9),
-            FontSize = 13
+            CornerRadius = new CornerRadius(999),
+            Padding = new Thickness(16, 9),
+            FontSize = 13,
+            FontWeight = FontWeight.SemiBold
         };
         _sendButton.Click += (_, _) => _ = SendCurrentInputAsync();
 
@@ -105,6 +115,14 @@ public sealed class ChatTabView : UserControl
         Grid.SetColumn(_holdToTalkButton, 0);
         Grid.SetColumn(_inputBox, 1);
         Grid.SetColumn(_sendButton, 2);
+
+        _inputDock = new Border
+        {
+            CornerRadius = new CornerRadius(24),
+            Padding = new Thickness(8),
+            BorderThickness = new Thickness(1),
+            Child = inputGrid
+        };
 
         _peakTimer.Tick += (_, _) =>
         {
@@ -126,13 +144,13 @@ public sealed class ChatTabView : UserControl
             RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto,Auto"),
             RowSpacing = 8,
             Margin = new Thickness(14, 10, 14, 12),
-            Children = { personaScroller, _promptsWrap, _messagesScroll, _voiceStatusText, inputGrid }
+            Children = { personaScroller, _promptsWrap, _messagesScroll, _voiceStatusText, _inputDock }
         };
         Grid.SetRow(personaScroller, 0);
         Grid.SetRow(_promptsWrap, 1);
         Grid.SetRow(_messagesScroll, 2);
         Grid.SetRow(_voiceStatusText, 3);
-        Grid.SetRow(inputGrid, 4);
+        Grid.SetRow(_inputDock, 4);
 
         Content = root;
     }
@@ -153,13 +171,19 @@ public sealed class ChatTabView : UserControl
             {
                 Content = AppLanguage.T(zh, en),
                 FontSize = 11,
-                CornerRadius = new CornerRadius(12),
-                Padding = new Thickness(10, 5)
+                CornerRadius = new CornerRadius(999),
+                Padding = new Thickness(11, 5),
+                Background = _palette.BrushGlassChip,
+                Foreground = _palette.BrushTextSecondary,
+                BorderBrush = _palette.BrushGlassBorder,
+                BorderThickness = new Thickness(1)
             };
             chip.Click += (_, _) => _ = SendTextAsync(AppLanguage.T(zh, en));
             _promptsWrap.Children.Add(chip);
         }
     }
+
+    internal void ScrollToLatest() => _messagesScroll.ScrollToEnd();
 
     public void Attach(AndroidRadioHost host)
     {
@@ -177,16 +201,21 @@ public sealed class ChatTabView : UserControl
     public void ApplyTheme(AndroidThemePalette palette)
     {
         _palette = palette;
-        _sendButton.Background = palette.BrushAccent;
+        _inputDock.Background = palette.BrushGlassDock;
+        _inputDock.BorderBrush = palette.BrushGlassBorder;
+        _inputDock.BoxShadow = palette.GlassShadow;
+
+        _sendButton.Background = palette.BrushAccentGlass;
         _sendButton.Foreground = palette.BrushAccentFg;
         _sendButton.BorderThickness = new Thickness(0);
 
-        _holdToTalkButton.Background = palette.BrushElevated;
+        _holdToTalkButton.Background = palette.BrushGlassChip;
         _holdToTalkButton.Foreground = palette.BrushTextPrimary;
-        _holdToTalkButton.BorderBrush = palette.BrushBorder;
+        _holdToTalkButton.BorderBrush = palette.BrushGlassBorder;
         _holdToTalkButton.BorderThickness = new Thickness(1);
         _voiceStatusText.Foreground = palette.BrushAccent;
 
+        RebuildPromptChips();
         Refresh();
     }
 
@@ -213,12 +242,12 @@ public sealed class ChatTabView : UserControl
             var btn = new Button
             {
                 Content = isSelected ? $"● {character.DisplayName}" : character.DisplayName,
-                CornerRadius = new CornerRadius(14),
-                Padding = new Thickness(12, 6),
+                CornerRadius = new CornerRadius(999),
+                Padding = new Thickness(13, 6),
                 FontSize = 12,
-                Background = isSelected ? _palette.BrushAccent : _palette.BrushSurface,
+                Background = isSelected ? _palette.BrushAccentGlass : _palette.BrushGlassChip,
                 Foreground = isSelected ? _palette.BrushAccentFg : _palette.BrushTextPrimary,
-                BorderBrush = isSelected ? _palette.BrushAccent : _palette.BrushBorder,
+                BorderBrush = isSelected ? _palette.BrushAccent : _palette.BrushGlassBorder,
                 BorderThickness = new Thickness(1)
             };
             btn.Click += (_, _) => _ = host.SelectCharacterAsync(capturedId);
@@ -234,11 +263,12 @@ public sealed class ChatTabView : UserControl
         {
             _messagesPanel.Children.Add(new Border
             {
-                Background = _palette.BrushSurface,
-                BorderBrush = _palette.BrushBorder,
+                Background = _palette.BrushGlassCard,
+                BorderBrush = _palette.BrushGlassBorder,
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(12),
-                Padding = new Thickness(14),
+                CornerRadius = new CornerRadius(20),
+                BoxShadow = _palette.GlassShadow,
+                Padding = new Thickness(16),
                 Child = new TextBlock
                 {
                     Text = AppLanguage.T(
@@ -271,11 +301,12 @@ public sealed class ChatTabView : UserControl
 
             var bubble = new Border
             {
-                Background = isUser ? _palette.BrushAccent : _palette.BrushSurface,
-                BorderBrush = isUser ? _palette.BrushAccent : _palette.BrushBorder,
+                Background = isUser ? _palette.BrushAccentGlass : _palette.BrushGlassCard,
+                BorderBrush = isUser ? _palette.BrushAccent : _palette.BrushGlassBorder,
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(12),
-                Padding = new Thickness(12, 8),
+                CornerRadius = new CornerRadius(20),
+                BoxShadow = _palette.GlassShadow,
+                Padding = new Thickness(14, 10),
                 MaxWidth = 310,
                 HorizontalAlignment = isUser ? HorizontalAlignment.Right : HorizontalAlignment.Left,
                 Child = new StackPanel { Spacing = 3, Children = { header, body } }

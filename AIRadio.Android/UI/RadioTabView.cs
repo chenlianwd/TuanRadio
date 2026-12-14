@@ -350,8 +350,10 @@ public sealed class RadioTabView : UserControl
         StylePrimaryButton(_batteryBannerAction, palette);
         StyleSecondaryButton(_batteryBannerDismiss, palette);
 
-        _nowPlayingCard.Background = palette.BrushSurface;
-        _nowPlayingCard.BorderBrush = palette.BrushBorder;
+        _nowPlayingCard.Background = palette.BrushGlassCard;
+        _nowPlayingCard.BorderBrush = palette.BrushGlassBorder;
+        _nowPlayingCard.CornerRadius = new CornerRadius(24);
+        _nowPlayingCard.BoxShadow = palette.GlassShadow;
         _titleText.Foreground = palette.BrushTextPrimary;
         _artistText.Foreground = palette.BrushTextSecondary;
         _sessionError.Foreground = palette.BrushTextPrimary;
@@ -374,8 +376,10 @@ public sealed class RadioTabView : UserControl
         foreach (var button in _feedbackButtons)
             StyleSecondaryButton(button, palette);
 
-        _djCard.Background = palette.BrushSurface;
-        _djCard.BorderBrush = palette.BrushBorder;
+        _djCard.Background = palette.BrushGlassCard;
+        _djCard.BorderBrush = palette.BrushGlassBorder;
+        _djCard.CornerRadius = new CornerRadius(22);
+        _djCard.BoxShadow = palette.GlassShadow;
         _djTitleText.Foreground = palette.BrushAccent;
         _djLineText.Foreground = palette.BrushTextSecondary;
     }
@@ -433,9 +437,16 @@ public sealed class RadioTabView : UserControl
             : host.CanResumePlaybackSession ? AppLanguage.T("▶ 续播", "▶ Resume") : AppLanguage.T("▶ 播放", "▶ Play");
         _sessionError.Text = host.PlaybackSessionError;
         _sessionError.IsVisible = !string.IsNullOrEmpty(_sessionError.Text);
+        _startStationButton.IsEnabled = !host.IsProcessing;
         _startStationButton.Content = host.IsProcessing
             ? AppLanguage.T("调台中...", "Tuning...")
             : AppLanguage.T("✦ 开启 AI 电台", "✦ Start AI Radio");
+        _ttsButton.IsEnabled = !host.IsDjInterludeBusy && !host.IsTtsSpeaking;
+        _ttsButton.Content = host.IsDjInterludeBusy
+            ? AppLanguage.T("合成中…", "Synthesizing…")
+            : host.IsTtsSpeaking
+                ? AppLanguage.T("播报中…", "Speaking…")
+                : AppLanguage.T("🎙 DJ 串场", "🎙 DJ interlude");
         _sceneButton.Content = host.SceneMode.CurrentMode switch
         {
             RadioSceneMode.Focus => AppLanguage.T("场景：专注", "Scene: Focus"),
@@ -704,8 +715,10 @@ public sealed class RadioTabView : UserControl
 
     private static void StyleBanner(Border banner, TextBlock text, AndroidThemePalette p)
     {
-        banner.Background = p.BrushSurface;
-        banner.BorderBrush = p.BrushAccent;
+        banner.Background = p.BrushWarningTint;
+        banner.BorderBrush = p.BrushGlassBorder;
+        banner.CornerRadius = new CornerRadius(20);
+        banner.BoxShadow = p.GlassShadow;
         text.Foreground = p.BrushTextPrimary;
     }
 
@@ -713,7 +726,7 @@ public sealed class RadioTabView : UserControl
     private Button MakeFeedbackButton(Func<string> text, Action onClick)
     {
         var button = MakeButton(text, onClick);
-        button.Padding = new Thickness(10, 7);
+        button.Padding = new Thickness(12, 7);
         button.FontSize = 12;
         return button;
     }
@@ -726,11 +739,12 @@ public sealed class RadioTabView : UserControl
     {
         var btn = new Button
         {
-            CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(12, 9),
+            CornerRadius = new CornerRadius(999),
+            Padding = new Thickness(14, 9),
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Center,
-            FontSize = 13
+            FontSize = 13,
+            FontWeight = FontWeight.Medium
         };
         btn.Click += (_, _) => onClick();
         _labels.Register(() => btn.Content = text());
@@ -739,16 +753,16 @@ public sealed class RadioTabView : UserControl
 
     private static void StylePrimaryButton(Button btn, AndroidThemePalette p)
     {
-        btn.Background = p.BrushAccent;
+        btn.Background = p.BrushAccentGlass;
         btn.Foreground = p.BrushAccentFg;
         btn.BorderThickness = new Thickness(0);
     }
 
     private static void StyleSecondaryButton(Button btn, AndroidThemePalette p)
     {
-        btn.Background = p.BrushElevated;
+        btn.Background = p.BrushGlassChip;
         btn.Foreground = p.BrushTextPrimary;
-        btn.BorderBrush = p.BrushBorder;
+        btn.BorderBrush = p.BrushGlassBorder;
         btn.BorderThickness = new Thickness(1);
     }
 

@@ -122,11 +122,11 @@ public sealed partial class DiscoverTabView
             {
                 Content = AppLanguage.T(zh, en),
                 FontSize = 11,
-                CornerRadius = new CornerRadius(12),
-                Padding = new Thickness(10, 5),
-                Background = selected ? _palette.BrushAccent : _palette.BrushElevated,
+                CornerRadius = new CornerRadius(999),
+                Padding = new Thickness(11, 5),
+                Background = selected ? _palette.BrushAccentGlass : _palette.BrushGlassChip,
                 Foreground = selected ? _palette.BrushAccentFg : _palette.BrushTextPrimary,
-                BorderBrush = selected ? _palette.BrushAccent : _palette.BrushBorder,
+                BorderBrush = selected ? _palette.BrushAccent : _palette.BrushGlassBorder,
                 BorderThickness = new Thickness(1)
             };
             var capturedKey = key;

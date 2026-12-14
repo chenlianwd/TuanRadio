@@ -378,7 +378,7 @@ public sealed class RetroVisualStageView : UserControl
         {
             _lyricPrev.Text = string.Empty;
             _lyricCurrent.Text = AppLanguage.T("暂无同步歌词", "No synced lyrics yet");
-            _lyricNext.Text = AppLanguage.T("点播网易云歌曲时自动加载歌词", "Lyrics load automatically when you play a NetEase song");
+            _lyricNext.Text = AppLanguage.T("播放歌曲时自动匹配同步歌词", "Synced lyrics load automatically when available");
             return;
         }
 
