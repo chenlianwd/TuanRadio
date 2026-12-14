@@ -56,40 +56,55 @@ jobs:
           dotnet build AIRadio.Android.csproj -c Release --no-restore \
             -p:AndroidSdkDirectory="$ANDROID_HOME" -p:JavaSdkDirectory="$JAVA_HOME"
 
-      - name: Prepare APK
+      - name: Prepare and sign APK
         env:
           APK_SOURCE: bin/Release/net10.0-android36.0/android-arm64
-        run: |
-          mkdir -p "$RUNNER_TEMP/tuanradio-apk"
-          if [[ "$GITHUB_REF" == refs/tags/android-v* ]]; then
-            cp "$APK_SOURCE/fm.tuanradio.android.apk" "$RUNNER_TEMP/tuanradio-unsigned.apk"
-          else
-            cp "$APK_SOURCE/fm.tuanradio.android-Signed.apk" "$RUNNER_TEMP/tuanradio-apk/TuanRadio-Android-ci-arm64.apk"
-          fi
-
-      - name: Sign tagged APK
-        if: startsWith(github.ref, 'refs/tags/android-v')
-        env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          test -n "$ANDROID_KEYSTORE_BASE64"
-          test -n "$ANDROID_KEYSTORE_PASSWORD"
-          test -n "$ANDROID_KEY_ALIAS"
-          test -n "$ANDROID_KEY_PASSWORD"
-          umask 077
-          keystore=$(mktemp)
-          trap 'rm -f -- "$keystore"' EXIT
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
-          build_tools="$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS"
-          "$build_tools/zipalign" -P 16 -f 4 "$RUNNER_TEMP/tuanradio-unsigned.apk" "$RUNNER_TEMP/tuanradio-aligned.apk"
-          "$build_tools/apksigner" sign --ks "$keystore" --ks-key-alias "$ANDROID_KEY_ALIAS" \
-            --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
-            --v2-signing-enabled true --v3-signing-enabled true \
-            --out "$RUNNER_TEMP/tuanradio-apk/TuanRadio-Android-${GITHUB_REF_NAME#android-}-arm64.apk" \
-            "$RUNNER_TEMP/tuanradio-aligned.apk"
+          mkdir -p "$RUNNER_TEMP/tuanradio-apk"
+          is_tag=false
+          if [[ "$GITHUB_REF" == refs/tags/android-v* ]]; then
+            is_tag=true
+            out_apk="$RUNNER_TEMP/tuanradio-apk/TuanRadio-Android-${GITHUB_REF_NAME#android-}-arm64.apk"
+          else
+            out_apk="$RUNNER_TEMP/tuanradio-apk/TuanRadio-Android-ci-arm64.apk"
+          fi
+
+          has_signing_secrets=false
+          if [[ "${GITHUB_EVENT_NAME:-}" != "pull_request" ]] \
+            && [[ -n "$ANDROID_KEYSTORE_BASE64" ]] \
+            && [[ -n "$ANDROID_KEYSTORE_PASSWORD" ]] \
+            && [[ -n "$ANDROID_KEY_ALIAS" ]] \
+            && [[ -n "$ANDROID_KEY_PASSWORD" ]]; then
+            has_signing_secrets=true
+          fi
+
+          if [[ "$is_tag" == true && "$has_signing_secrets" != true ]]; then
+            printf 'Tagged Android release requires ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD secrets.\n' >&2
+            exit 1
+          fi
+
+          if [[ "$has_signing_secrets" == true ]]; then
+            umask 077
+            keystore=$(mktemp)
+            trap 'rm -f -- "$keystore"' EXIT
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+            build_tools="$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS"
+            "$build_tools/zipalign" -P 16 -f 4 "$APK_SOURCE/fm.tuanradio.android.apk" "$RUNNER_TEMP/tuanradio-aligned.apk"
+            "$build_tools/apksigner" sign --ks "$keystore" --ks-key-alias "$ANDROID_KEY_ALIAS" \
+              --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
+              --v2-signing-enabled true --v3-signing-enabled true \
+              --out "$out_apk" \
+              "$RUNNER_TEMP/tuanradio-aligned.apk"
+          else
+            if [[ "${GITHUB_EVENT_NAME:-}" != "pull_request" ]]; then
+              printf '::notice::ANDROID_KEYSTORE_* secrets not configured; falling back to ephemeral debug signing for preview APK.\n'
+            fi
+            cp "$APK_SOURCE/fm.tuanradio.android-Signed.apk" "$out_apk"
+          fi
 
       - name: Verify APK
         run: |

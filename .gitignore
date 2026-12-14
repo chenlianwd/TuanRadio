@@ -53,3 +53,9 @@ AI电台竞品差距与迭代建议.md
 
 # 发布产物（tools/publish.ps1 输出）
 release/
+
+# Android 本地签名密钥与本地签名配置（绝不提交到仓库）
+*.keystore
+*.jks
+AIRadio.Android/signing.local.props
+AIRadio.Android/*.signing.props

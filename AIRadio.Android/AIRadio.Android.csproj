@@ -26,6 +26,17 @@
     <WarningsNotAsErrors>$(WarningsNotAsErrors);IL2104</WarningsNotAsErrors>
   </PropertyGroup>
 
+  <!-- 本地固定签名配置（由 tools/setup-android-signing.ps1 生成并被 .gitignore 忽略）。
+       与 CI 共享同一把签名证书后，本机包、CI 预览包与正式发版包之间可直接覆盖安装并保留全部用户配置。 -->
+  <Import Project="signing.local.props" Condition="Exists('signing.local.props')" />
+  <PropertyGroup Condition="'$(Configuration)' == 'Release' And '$(AndroidKeyStore)' != 'True' And '$(ANDROID_KEYSTORE_PATH)' != '' And Exists('$(ANDROID_KEYSTORE_PATH)')">
+    <AndroidKeyStore>True</AndroidKeyStore>
+    <AndroidSigningKeyStore>$(ANDROID_KEYSTORE_PATH)</AndroidSigningKeyStore>
+    <AndroidSigningStorePass>env:ANDROID_KEYSTORE_PASSWORD</AndroidSigningStorePass>
+    <AndroidSigningKeyAlias>$(ANDROID_KEY_ALIAS)</AndroidSigningKeyAlias>
+    <AndroidSigningKeyPass>env:ANDROID_KEY_PASSWORD</AndroidSigningKeyPass>
+  </PropertyGroup>
+
   <ItemGroup>
     <PackageReference Include="Avalonia.Android" Version="11.3.9" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.9" />
