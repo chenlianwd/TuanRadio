@@ -124,6 +124,45 @@ public sealed partial class AndroidRadioHost
         });
     }
 
+    // 循环模式四档循环：电台模式 → 列表循环 → 单曲循环 → 关闭循环，随播放会话一起保存
+    public void CyclePlaybackRepeat()
+    {
+        RunTransportCommand(() =>
+        {
+            Audio.SetRepeatMode(NextRepeatMode(Audio.RepeatMode));
+            CheckpointPlaybackSession();
+            NotifyUpdated();
+        });
+    }
+
+    public static string NextRepeatMode(string current) => current switch
+    {
+        "radio" => "list",
+        "list" => "single",
+        "single" => "none",
+        _ => "radio",
+    };
+
+    // 队列逐首移除与挪动。正在播放的那一首不参与：核心库会拒绝，界面也不给它按钮。
+    // 队列变化由订阅统一触发会话保存，这里只负责刷新界面
+    public void RemovePlaybackQueueItem(int index)
+    {
+        RunTransportCommand(() =>
+        {
+            if (Audio.RemovePlaybackQueueItem(index))
+                NotifyUpdated();
+        });
+    }
+
+    public void MovePlaybackQueueItem(int oldIndex, int newIndex)
+    {
+        RunTransportCommand(() =>
+        {
+            if (Audio.MovePlaybackQueueItem(oldIndex, newIndex))
+                NotifyUpdated();
+        });
+    }
+
     // 会话恢复完成前到达的播控命令排到恢复之后执行，并与界面、系统播控同在主线程
     private void RunTransportCommand(Action command)
         => _sessionGate.Run(() => Dispatcher.Post(command));

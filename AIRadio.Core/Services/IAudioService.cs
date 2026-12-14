@@ -67,6 +67,15 @@ public interface IAudioService
     void PlayNextInQueue(Track track);
     void AddToQueue(Track track);
     void ClearPlaybackContext();
+    /// <summary>
+    /// 从播放队列移除指定位置的曲目，正在播放的那一首不能移除（返回 false）；当前曲照常播放。
+    /// </summary>
+    bool RemovePlaybackQueueItem(int index);
+    /// <summary>
+    /// 把播放队列里的一首挪到另一个位置，正在播放的那一首不能挪（返回 false）。挪动不打断当前曲，
+    /// 紧贴当前曲之后的插播曲目仍然优先于随机抽取。
+    /// </summary>
+    bool MovePlaybackQueueItem(int oldIndex, int newIndex);
 
     bool IsShuffled { get; }
     string RepeatMode { get; }

@@ -11,6 +11,8 @@ public sealed class AndroidAppSettings
 {
     public int Version { get; set; } = 1;
     public bool IsDarkTheme { get; set; } = true;
+    // 深浅色三态（AndroidThemeModes）。旧设置里没有这一项（null）：沿用 IsDarkTheme，升级不改观感
+    public string? ThemeMode { get; set; }
     public string AccentPalette { get; set; } = "amber";
     public string SpectrumStyle { get; set; } = "bars";
     public bool StarfieldEnabled { get; set; } = true;
@@ -19,7 +21,14 @@ public sealed class AndroidAppSettings
     public string CharacterId { get; set; } = "haru";
     public bool TtsEnabled { get; set; } = true;
     public bool ChatLearningEnabled { get; set; }
+    // 关闭 = 停止记录收听习惯，DJ 与推荐暂不参考；已有的记录保留，重开即恢复
+    public bool ListeningProfileEnabled { get; set; } = true;
     public bool AiSetupPromptDismissed { get; set; }
+
+    // DJ 聊天气用的城市：留空按网络位置估计；选了城市就带着坐标直取
+    public string? WeatherCity { get; set; }
+    public double? WeatherLatitude { get; set; }
+    public double? WeatherLongitude { get; set; }
 
     // LLM 非敏感端点配置（API Key 独立存 AndroidSecureStorage）
     public string LlmPresetId { get; set; } = LlmProviderCatalog.FreeCloudPresetId;
@@ -38,6 +47,27 @@ public sealed class AndroidAppSettings
     public List<string> MusicSourceOrder { get; set; } = new();
     public List<string> DisabledMusicSources { get; set; } = new();
     public string MusicSourcePolicy { get; set; } = "coverage";
+}
+
+/// <summary>深浅色三态：跟随系统 / 深色 / 浅色。</summary>
+public static class AndroidThemeModes
+{
+    public const string System = "system";
+    public const string Dark = "dark";
+    public const string Light = "light";
+
+    public static string Normalize(string? mode) => mode?.Trim().ToLowerInvariant() switch
+    {
+        Dark => Dark,
+        Light => Light,
+        _ => System
+    };
+
+    // 设置里生效的那一档：没写过的是旧设置，按原来的深浅色解读
+    public static string Resolve(AndroidAppSettings settings)
+        => settings.ThemeMode is null
+            ? (settings.IsDarkTheme ? Dark : Light)
+            : Normalize(settings.ThemeMode);
 }
 
 [JsonSourceGenerationOptions(WriteIndented = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]

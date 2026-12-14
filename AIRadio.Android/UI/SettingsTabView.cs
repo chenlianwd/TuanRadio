@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using AIRadio.Android.Platform;
 using AIRadio.Android.Services;
 using AIRadio.Desktop.Services;
 using Avalonia;
@@ -15,7 +16,7 @@ namespace AIRadio.Android.UI;
 
 /// <summary>
 /// 设置页签：免费开启 AI DJ 向导、12 家大模型多端点配置、网易云/酷狗原生扫码登录、
-/// 音源顺序与启停、深浅色与 5 套主题、视觉性能、诊断日志、收听画像与版本更新。
+/// 音源顺序与启停、深浅色三态与 5 套主题、视觉性能、诊断日志、天气城市、收听画像与版本更新。
 /// </summary>
 public sealed partial class SettingsTabView : UserControl
 {
@@ -55,7 +56,8 @@ public sealed partial class SettingsTabView : UserControl
     private readonly Button _kugouLogoutBtn;
 
     private readonly Border _themeCard;
-    private readonly Button _darkLightBtn;
+    private readonly TextBlock _themeModeCaption;
+    private readonly WrapPanel _themeModeWrap;
     private readonly WrapPanel _accentWrap;
     private readonly Button _starfieldBtn;
     private readonly Button _tierBtn;
@@ -75,6 +77,7 @@ public sealed partial class SettingsTabView : UserControl
     private readonly StackPanel _profileSections;
     private readonly TextBlock _profileStatusText;
     private readonly Button _regenerateProfileBtn;
+    private readonly Button _tasteLearningBtn;
     private readonly Button _chatLearningBtn;
     private readonly Border _versionCard;
     private readonly TextBlock _versionText;
@@ -252,7 +255,9 @@ public sealed partial class SettingsTabView : UserControl
 
         // 5. 外观、视觉性能与播报
         var themeHeader = MakeSectionTitle(() => AppLanguage.T("主题外观与视觉性能", "Theme, appearance and visual performance"));
-        _darkLightBtn = MakeButton(() => AppLanguage.T("切换浅色/深色模式", "Switch light/dark mode"), ToggleDarkLight);
+        _themeModeCaption = new TextBlock { FontSize = 12 };
+        _labels.Register(() => _themeModeCaption.Text = AppLanguage.T("深浅色", "Light or dark"));
+        _themeModeWrap = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 8 };
         _languageCaption = new TextBlock { FontSize = 12 };
         _labels.Register(() => _languageCaption.Text = AppLanguage.T("界面与 DJ 语言", "UI and DJ language"));
         _languageWrap = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 8 };
@@ -260,11 +265,11 @@ public sealed partial class SettingsTabView : UserControl
         _starfieldBtn = MakeButton(() => AppLanguage.T("星空粒子：开", "Starfield: on"), ToggleStarfield);
         _tierBtn = MakeButton(() => AppLanguage.T("视觉帧率：均衡 30FPS", "Frame rate: balanced 30 FPS"), CycleVisualTier);
         _ttsToggleBtn = MakeButton(() => AppLanguage.T("Edge TTS 播报：开", "Edge TTS announcements: on"), ToggleTts);
-        var perfRow = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 8, Children = { _darkLightBtn, _starfieldBtn, _tierBtn, _ttsToggleBtn } };
+        var perfRow = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 8, Children = { _starfieldBtn, _tierBtn, _ttsToggleBtn } };
         _themeCard = WrapCard(new StackPanel
         {
             Spacing = 8,
-            Children = { themeHeader, _languageCaption, _languageWrap, _accentWrap, perfRow }
+            Children = { themeHeader, _themeModeCaption, _themeModeWrap, _languageCaption, _languageWrap, _accentWrap, perfRow }
         });
 
         // 6. 运行日志
@@ -294,6 +299,11 @@ public sealed partial class SettingsTabView : UserControl
         Grid.SetColumn(_regenerateProfileBtn, 1);
         _profileSections = new StackPanel { Spacing = 6 };
         _profileStatusText = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
+        _tasteLearningBtn = MakeButton(() => string.Empty, () =>
+        {
+            if (_host is { } host)
+                _ = host.SetListeningProfileEnabledAsync(!host.ListeningProfile.Enabled);
+        });
         _chatLearningBtn = MakeButton(() => string.Empty, () =>
         {
             if (_host is { } host)
@@ -304,14 +314,17 @@ public sealed partial class SettingsTabView : UserControl
             Spacing = 8,
             Children =
             {
-                profileHeader, _profileSections, _profileStatusText, _chatLearningBtn,
+                profileHeader, _profileSections, _profileStatusText, _tasteLearningBtn, _chatLearningBtn,
                 MakeNote(() => AppLanguage.T(
                     "开启后，本机会暂存最多 20 条聊天片段（每条最多 200 字），交给你配置的 AI 服务归纳性格印象。归纳成功后清除已用片段。关闭会清除画像中的片段和印象，保留听歌偏好。",
                     "When enabled, up to 20 chat excerpts (200 characters each) are stored on this device and sent to your configured AI service to summarize your personality. Used excerpts are cleared after summarizing. Turning this off clears the excerpts and impression while keeping your music preferences."))
             }
         });
 
-        // 8. 版本与更新
+        // 8. 天气城市，放在收听画像前面：都是 DJ 了解听众的背景
+        _weatherCard = BuildWeatherCard();
+
+        // 9. 版本与更新
         _versionText = new TextBlock { FontSize = 12, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
         _updateStatusText = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
         _checkUpdateBtn = MakeButton(() => AppLanguage.T("检查更新", "Check for updates"), () => _ = CheckForUpdateNowAsync());
@@ -331,7 +344,7 @@ public sealed partial class SettingsTabView : UserControl
             {
                 Margin = new Thickness(14, 10, 14, 20),
                 Spacing = 12,
-                Children = { _freeCard, _llmCard, _sttCard, _accountsCard, _sourcesCard, _themeCard, _logCard, _profileCard, _versionCard }
+                Children = { _freeCard, _llmCard, _sttCard, _accountsCard, _sourcesCard, _themeCard, _logCard, _weatherCard, _profileCard, _versionCard }
             }
         };
         ApplyLanguage();
@@ -360,7 +373,7 @@ public sealed partial class SettingsTabView : UserControl
     public void ApplyTheme(AndroidThemePalette palette)
     {
         _palette = palette;
-        foreach (var card in new[] { _freeCard, _llmCard, _sttCard, _accountsCard, _themeCard, _logCard, _sourcesCard, _profileCard, _versionCard })
+        foreach (var card in new[] { _freeCard, _llmCard, _sttCard, _accountsCard, _themeCard, _logCard, _sourcesCard, _weatherCard, _profileCard, _versionCard })
         {
             card.Background = palette.BrushSurface;
             card.BorderBrush = palette.BrushBorder;
@@ -380,12 +393,13 @@ public sealed partial class SettingsTabView : UserControl
         StyleSecondary(_neteaseLogoutBtn, palette);
         StyleSecondary(_kugouLoginBtn, palette);
         StyleSecondary(_kugouLogoutBtn, palette);
-        StyleSecondary(_darkLightBtn, palette);
         StyleSecondary(_starfieldBtn, palette);
         StyleSecondary(_tierBtn, palette);
         StyleSecondary(_ttsToggleBtn, palette);
         StyleSecondary(_shareLogBtn, palette);
+        StyleSecondary(_weatherAutoBtn, palette);
         StyleSecondary(_regenerateProfileBtn, palette);
+        StyleSecondary(_tasteLearningBtn, palette);
         StyleSecondary(_chatLearningBtn, palette);
         StyleSecondary(_checkUpdateBtn, palette);
         StyleSecondary(_openUpdatePageBtn, palette);
@@ -403,6 +417,9 @@ public sealed partial class SettingsTabView : UserControl
         _neteaseQrHintText.Foreground = palette.BrushTextSecondary;
         _kugouStatusText.Foreground = palette.BrushTextPrimary;
         _languageCaption.Foreground = palette.BrushTextSecondary;
+        _themeModeCaption.Foreground = palette.BrushTextSecondary;
+        _weatherPlaceText.Foreground = palette.BrushTextPrimary;
+        _weatherStatusText.Foreground = palette.BrushTextMuted;
         _logText.Foreground = palette.BrushTextMuted;
 
         RebuildPresetAndAccentChips();
@@ -422,6 +439,7 @@ public sealed partial class SettingsTabView : UserControl
         _apiKeyBox.Watermark = AppLanguage.T("API Key（加密存入 Android Keystore）", "API key (stored encrypted in Android Keystore)");
         _sttUrlBox.Watermark = AppLanguage.T("OpenAI 兼容 HTTPS 转写地址", "OpenAI-compatible HTTPS transcription endpoint");
         _sttModelBox.Watermark = AppLanguage.T("转写模型", "Transcription model");
+        _weatherSearchBox.Watermark = AppLanguage.T("输入城市名", "Enter a city name");
         // 音源行、画像各段与版本行里的字是建的时候取的词，换语言后重建
         _sourcesSignature = _profileSignature = null;
         Refresh();
@@ -434,7 +452,6 @@ public sealed partial class SettingsTabView : UserControl
             return;
 
         var s = host.SettingsStore.Current;
-        _darkLightBtn.Content = s.IsDarkTheme ? AppLanguage.T("主题：深色模式", "Theme: dark") : AppLanguage.T("主题：浅色模式", "Theme: light");
         _starfieldBtn.Content = s.StarfieldEnabled ? AppLanguage.T("星空粒子：开", "Starfield: on") : AppLanguage.T("星空粒子：关", "Starfield: off");
         _tierBtn.Content = s.VisualPerformanceTier switch
         {
@@ -466,7 +483,12 @@ public sealed partial class SettingsTabView : UserControl
         _versionText.Text = AppLanguage.T($"当前版本 {host.AppVersion}", $"Version {host.AppVersion}");
         _updateStatusText.Text = host.UpdateStatusText;
         _openUpdatePageBtn.IsVisible = host.PendingUpdate is not null;
+        _weatherPlaceText.Text = host.WeatherPlaceText;
+        _weatherAutoBtn.IsVisible = s.WeatherCity is not null;
         RefreshMusicSources(host);
+        _tasteLearningBtn.Content = host.ListeningProfile.Enabled
+            ? AppLanguage.T("学习我的口味：开", "Learn my taste: on")
+            : AppLanguage.T("学习我的口味：关", "Learn my taste: off");
         _chatLearningBtn.Content = host.ListeningProfile.ChatLearningEnabled
             ? AppLanguage.T("从聊天归纳性格：开", "Learn from chats: on")
             : AppLanguage.T("从聊天归纳性格：关", "Learn from chats: off");
@@ -590,6 +612,24 @@ public sealed partial class SettingsTabView : UserControl
             {
                 if (_host is { } h)
                     _ = h.SetLanguageModeAsync(capturedMode);
+            }));
+        }
+
+        // 深浅色 chips：跟随系统 / 浅色 / 深色
+        _themeModeWrap.Children.Clear();
+        var activeThemeMode = _host?.ThemeMode;
+        foreach (var (mode, name) in new[]
+                 {
+                     (AndroidThemeModes.System, AppLanguage.T("跟随系统", "Follow system")),
+                     (AndroidThemeModes.Light, AppLanguage.T("浅色", "Light")),
+                     (AndroidThemeModes.Dark, AppLanguage.T("深色", "Dark"))
+                 })
+        {
+            var capturedMode = mode;
+            _themeModeWrap.Children.Add(MakeChip(name, mode == activeThemeMode, () =>
+            {
+                if (_host is { } h)
+                    _ = h.SetThemeModeAsync(capturedMode);
             }));
         }
     }
@@ -963,12 +1003,6 @@ public sealed partial class SettingsTabView : UserControl
             Refresh();
         });
         await RefreshAccountStatusAsync();
-    }
-
-    private void ToggleDarkLight()
-    {
-        if (_host is { } host)
-            _ = host.UpdateAppearanceAsync(isDark: !host.SettingsStore.Current.IsDarkTheme);
     }
 
     private void ToggleStarfield()

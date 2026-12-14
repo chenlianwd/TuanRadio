@@ -51,6 +51,7 @@ public sealed class RadioTabView : UserControl
     private readonly Button _sceneButton;
     private readonly Button _sleepButton;
     private readonly Button _shuffleButton;
+    private readonly Button _repeatButton;
 
     // 播客单集才有的一行：快退 15 秒、倍速（六档循环）、快进 30 秒
     private readonly Grid _podcastRow;
@@ -244,13 +245,14 @@ public sealed class RadioTabView : UserControl
         _sceneButton = MakeButton(() => AppLanguage.T("场景：日常", "Scene: Daily"), CycleSceneMode);
         _sleepButton = MakeButton(() => AppLanguage.T("定时：关", "Sleep timer: off"), CycleSleepTimer);
         _shuffleButton = MakeButton(() => AppLanguage.T("顺序播放", "Shuffle: off"), ToggleShuffle);
+        _repeatButton = MakeButton(() => AppLanguage.T("循环：电台模式", "Repeat: DJ radio"), CycleRepeat);
 
         var quickActions = new WrapPanel
         {
             Orientation = Orientation.Horizontal,
             ItemSpacing = 8,
             LineSpacing = 8,
-            Children = { _startStationButton, _ttsButton, _sceneButton, _sleepButton, _shuffleButton }
+            Children = { _startStationButton, _ttsButton, _sceneButton, _sleepButton, _shuffleButton, _repeatButton }
         };
 
         _djTitleText = new TextBlock { Text = "AI DJ · Lumen", FontSize = 12, FontWeight = FontWeight.SemiBold };
@@ -320,6 +322,7 @@ public sealed class RadioTabView : UserControl
         StyleSecondaryButton(_sceneButton, palette);
         StyleSecondaryButton(_sleepButton, palette);
         StyleSecondaryButton(_shuffleButton, palette);
+        StyleSecondaryButton(_repeatButton, palette);
 
         StyleSecondaryButton(_rewindButton, palette);
         StyleSecondaryButton(_playbackRateButton, palette);
@@ -393,6 +396,13 @@ public sealed class RadioTabView : UserControl
         _shuffleButton.Content = host.Audio.IsShuffled
             ? AppLanguage.T("随机播放", "Shuffle: on")
             : AppLanguage.T("顺序播放", "Shuffle: off");
+        _repeatButton.Content = host.Audio.RepeatMode switch
+        {
+            "list" => AppLanguage.T("循环：列表循环", "Repeat: all"),
+            "single" => AppLanguage.T("循环：单曲循环", "Repeat: one"),
+            "none" => AppLanguage.T("循环：关", "Repeat: off"),
+            _ => AppLanguage.T("循环：电台模式", "Repeat: DJ radio")
+        };
         var djName = host.Dj.DjName;
         _djTitleText.Text = host.IsTtsSpeaking
             ? AppLanguage.T($"AI DJ · {djName}（播报中）", $"AI DJ · {djName} (on air)")
@@ -507,6 +517,15 @@ public sealed class RadioTabView : UserControl
         if (_host is not { } host)
             return;
         host.TogglePlaybackShuffle();
+        Refresh();
+    }
+
+    // 循环模式四档循环；命令在主线程排队执行，文案随下一次状态刷新换过来
+    private void CycleRepeat()
+    {
+        if (_host is not { } host)
+            return;
+        host.CyclePlaybackRepeat();
         Refresh();
     }
 

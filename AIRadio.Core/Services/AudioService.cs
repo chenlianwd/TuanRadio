@@ -1660,6 +1660,64 @@ public partial class AudioService : IAudioService, IDisposable
         }
     }
 
+    public bool RemovePlaybackQueueItem(int index)
+    {
+        if (IsDisposed) return false;
+        lock (_playbackIntentGate)
+        lock (_contextGate)
+        {
+            // 正在播放的那一首留在队列里：移除它等于切歌，走显式的切歌入口
+            if ((uint)index >= (uint)_playbackQueue.Count || index == _playbackQueueIndex)
+                return false;
+            var removed = _playbackQueue[index];
+            _playbackQueue.RemoveAt(index);
+            _contextShufflePlayed.Remove(removed);
+            _contextPlaybackHistory.Remove(removed);
+            if (index < _playbackQueueIndex)
+                _playbackQueueIndex--;
+            else if (index - _playbackQueueIndex <= _playNextPendingCount)
+                _playNextPendingCount--;
+            _playbackIntentVersion++;
+            PlaybackQueueChanged?.Invoke();
+        }
+        return true;
+    }
+
+    public bool MovePlaybackQueueItem(int oldIndex, int newIndex)
+    {
+        if (IsDisposed) return false;
+        lock (_playbackIntentGate)
+        lock (_contextGate)
+        {
+            if ((uint)oldIndex >= (uint)_playbackQueue.Count || oldIndex == _playbackQueueIndex)
+                return false;
+            newIndex = Math.Clamp(newIndex, 0, _playbackQueue.Count - 1);
+            if (newIndex == oldIndex) return false;
+
+            var entry = _playbackQueue[oldIndex];
+            var wasPending = oldIndex > _playbackQueueIndex &&
+                             oldIndex - _playbackQueueIndex <= _playNextPendingCount;
+            var current = _playbackQueueIndex;
+            _playbackQueue.RemoveAt(oldIndex);
+            _playbackQueue.Insert(newIndex, entry);
+            // 当前曲在挪动方向上被挤动一位
+            if (oldIndex < current && newIndex >= current)
+                _playbackQueueIndex--;
+            else if (oldIndex > current && newIndex <= current)
+                _playbackQueueIndex++;
+
+            // 插播窗口是当前曲之后连续的待优先曲目。普通曲目挪进窗口要一并优先，插播曲目挪出窗口
+            // 就不再优先：窗口里的曲目始终先于随机抽取，窗口外的顺序以用户挪动的为准
+            var inWindowNow = _playbackQueueIndex < newIndex &&
+                              newIndex - _playbackQueueIndex <= _playNextPendingCount;
+            if (wasPending != inWindowNow)
+                _playNextPendingCount += wasPending ? -1 : 1;
+            _playbackIntentVersion++;
+            PlaybackQueueChanged?.Invoke();
+        }
+        return true;
+    }
+
     private void ClearPlaybackContextCore()
     {
         lock (_contextGate)

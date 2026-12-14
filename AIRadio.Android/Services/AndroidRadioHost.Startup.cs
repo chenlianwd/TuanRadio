@@ -13,9 +13,21 @@ public sealed partial class AndroidRadioHost
     {
         if (!settingsLoaded)
             await SettingsStore.LoadAsync().ConfigureAwait(false);
+        ApplySystemDarkMode();
         ApplyMusicSources();
         ListeningProfile.ChatLearningEnabled = SettingsStore.Current.ChatLearningEnabled;
+        ListeningProfile.Enabled = SettingsStore.Current.ListeningProfileEnabled;
         await ListeningProfile.LoadAsync(CancellationToken.None).ConfigureAwait(false);
+    }
+
+    // 「学习我的口味」开关：关闭后停止记录收听习惯，DJ 与推荐暂不参考；已有的记录保留，重开即恢复
+    public async Task SetListeningProfileEnabledAsync(bool enabled)
+    {
+        ListeningProfile.Enabled = enabled;
+        SettingsStore.Current.ListeningProfileEnabled = enabled;
+        await SettingsStore.SaveAsync().ConfigureAwait(false);
+        SettingsUpdated?.Invoke();
+        NotifyUpdated();
     }
 
     public async Task SetChatLearningAsync(bool enabled)

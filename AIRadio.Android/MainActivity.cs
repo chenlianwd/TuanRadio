@@ -1,6 +1,7 @@
 using Android.App;
 using Android.Content;
 using Android.Content.PM;
+using Android.Content.Res;
 using Android.OS;
 using Android.Views;
 using Android.Runtime;
@@ -70,6 +71,13 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
         base.OnRequestPermissionsResult(requestCode, permissions, grantResults);
 #pragma warning restore CA1416
         AndroidRadioHost.GetOrCreate(this).PlatformBridge.OnRequestPermissionsResult(this, requestCode, grantResults);
+    }
+
+    // 清单里声明了深浅色变化不重建 Activity：跟随系统时由宿主记下新的深浅色并通知换肤
+    public override void OnConfigurationChanged(Configuration newConfig)
+    {
+        base.OnConfigurationChanged(newConfig);
+        AndroidRadioHost.GetOrCreate(this).ApplySystemDarkMode();
     }
 
     protected override void OnActivityResult(int requestCode, Result resultCode, Intent? data)

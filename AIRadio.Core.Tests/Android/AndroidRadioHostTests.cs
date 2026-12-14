@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+using AIRadio.Android.Platform;
 using AIRadio.Android.Services;
 using AIRadio.Desktop.Models;
 using AIRadio.Desktop.Services;
@@ -126,6 +127,288 @@ public sealed class AndroidRadioHostTests : IDisposable
         await play.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Single(host.Audio.PlaybackQueue);
         host.Engine.Verify(e => e.OpenAndPlay(It.IsAny<PlaybackMediaRequest>()), Times.Never);
+    }
+
+    // 循环模式四档循环，第四下回到电台模式（这一档会清空队列，与桌面端一致）；换过的档位随会话保存
+    [Fact]
+    public async Task RepeatMode_CyclesFourModesAndRestartsWithSavedMode()
+    {
+        await SaveSessionAsync();
+        using (var first = Create())
+        {
+            await first.Ready;
+            Assert.Equal("radio", first.Audio.RepeatMode);
+            first.CyclePlaybackRepeat();
+            Assert.Equal("list", first.Audio.RepeatMode);
+            first.CyclePlaybackRepeat();
+            Assert.Equal("single", first.Audio.RepeatMode);
+            await new PlaybackSessionStore(Paths.GetAppDataPath("playback-session.json"))
+                .SaveAsync(first.Audio.CapturePlaybackSession());
+        }
+
+        using var second = Create();
+        await second.Ready;
+        Assert.Equal("single", second.Audio.RepeatMode);
+        second.CyclePlaybackRepeat();
+        Assert.Equal("none", second.Audio.RepeatMode);
+        second.CyclePlaybackRepeat();
+        Assert.Equal("radio", second.Audio.RepeatMode);
+    }
+
+    // 队列逐首移除与挪动经宿主入口落到播放服务，位置原样传下去；正在播放的那一首两项都不动
+    [Fact]
+    public async Task QueueEditing_GoesThroughHostAndLeavesCurrentTrackAlone()
+    {
+        var a = new Track { Id = "netease:a", SourceId = "netease:a", Title = "A" };
+        var b = new Track { Id = "netease:b", SourceId = "netease:b", Title = "B" };
+        var c = new Track { Id = "netease:c", SourceId = "netease:c", Title = "C" };
+        var d = new Track { Id = "netease:d", SourceId = "netease:d", Title = "D" };
+        using var host = Create();
+        await host.Ready;
+        host.Audio.StartPlaybackContext([a, b, c, d], startIndex: 1, contextName: "queue");
+
+        host.RemovePlaybackQueueItem(1);
+        host.MovePlaybackQueueItem(1, 0);
+        Assert.Equal(new[] { "netease:a", "netease:b", "netease:c", "netease:d" }, host.Audio.PlaybackQueue.Select(track => track.SourceId));
+
+        host.MovePlaybackQueueItem(3, 1);
+        Assert.Equal(new[] { "netease:a", "netease:d", "netease:b", "netease:c" }, host.Audio.PlaybackQueue.Select(track => track.SourceId));
+        Assert.Equal(2, host.Audio.PlaybackQueueIndex);
+
+        host.RemovePlaybackQueueItem(0);
+        host.MovePlaybackQueueItem(2, 1);
+        Assert.Equal(new[] { "netease:d", "netease:c", "netease:b" }, host.Audio.PlaybackQueue.Select(track => track.SourceId));
+        Assert.Equal(2, host.Audio.PlaybackQueueIndex);
+        Assert.Same(b, host.Audio.CurrentTrack);
+    }
+
+    // 在线收藏：再点一次取消，最近收藏的排最前；换一个宿主实例仍读得回来，
+    // 解析播放地址要用的音源参数也在，展示用的本地化字段不落盘
+    [Fact]
+    public async Task OnlineFavorites_TogglePersistsNewestFirstAndReloads()
+    {
+        var first = new OnlineTrack
+        {
+            Id = "netease:1", Title = "晴天", Artist = "周杰伦", Album = "叶惠美", DurationMs = 269000, Source = "netease"
+        };
+        first.ProviderMetadata["album_id"] = "18905";
+        var second = new OnlineTrack { Id = "kugou:abc", Title = "麻雀", Artist = "李荣浩", Source = "kugou" };
+        using (var host = Create())
+        {
+            await host.Ready;
+            Assert.False(host.IsOnlineFavorite("netease:1"));
+
+            Assert.True(await host.ToggleOnlineFavoriteAsync(first));
+            Assert.True(await host.ToggleOnlineFavoriteAsync(second));
+            Assert.True(host.IsOnlineFavorite("netease:1"));
+            Assert.Equal(new[] { "kugou:abc", "netease:1" }, host.GetOnlineFavorites().Select(track => track.Id));
+
+            Assert.False(await host.ToggleOnlineFavoriteAsync(second));
+            Assert.False(host.IsOnlineFavorite("kugou:abc"));
+        }
+
+        var json = await File.ReadAllTextAsync(Paths.GetAppDataPath("online-favorites.json"));
+        Assert.DoesNotContain("displayArtist", json, StringComparison.OrdinalIgnoreCase);
+        using var restored = Create();
+        await restored.OnlineFavoritesReady;
+        var reloaded = Assert.Single(restored.GetOnlineFavorites());
+        Assert.Equal("netease:1", reloaded.Id);
+        Assert.Equal("晴天", reloaded.Title);
+        Assert.Equal("周杰伦", reloaded.Artist);
+        Assert.Equal("叶惠美", reloaded.Album);
+        Assert.Equal(269000, reloaded.DurationMs);
+        Assert.Equal("netease", reloaded.Source);
+        Assert.Equal("18905", reloaded.ProviderMetadata["album_id"]);
+    }
+
+    // 收藏文件损坏时当作没有收藏，之后照常可以收藏
+    [Fact]
+    public async Task OnlineFavorites_CorruptFileStartsEmpty()
+    {
+        await File.WriteAllTextAsync(Paths.GetAppDataPath("online-favorites.json"), "{ not json");
+        using var host = Create();
+        await host.OnlineFavoritesReady;
+        Assert.Empty(host.GetOnlineFavorites());
+
+        Assert.True(await host.ToggleOnlineFavoriteAsync(new OnlineTrack { Id = "netease:1", Title = "晴天" }));
+        Assert.Equal("netease:1", Assert.Single(host.GetOnlineFavorites()).Id);
+    }
+
+    // DJ 聊天气用的城市：没选时按网络位置取；选了城市带着坐标取并交给 DJ，记进设置，重启后仍是这个城市；
+    // 恢复自动定位后不再带城市
+    [Fact]
+    public async Task Weather_UsesSelectedPlaceUntilResetToAuto()
+    {
+        var place = new GeoPlace("杭州", "浙江", "中国", 30.27, 120.16);
+        var sunny = new WeatherInfo(WeatherKind.Sunny, 22, "杭州");
+        using (var host = Create())
+        {
+            await host.Ready;
+            host.WeatherService.Setup(w => w.GetWeatherAsync(null, null, null, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new WeatherInfo(WeatherKind.Rain, 18, "当前位置"));
+            host.WeatherService.Setup(w => w.GetWeatherAsync("杭州", 30.27, 120.16, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(sunny);
+
+            await host.RefreshWeatherAsync();
+            Assert.Equal(WeatherKind.Rain, host.CurrentWeather?.Kind);
+            host.WeatherService.Verify(w => w.GetWeatherAsync("杭州", 30.27, 120.16, It.IsAny<CancellationToken>()), Times.Never);
+
+            await host.SetWeatherPlaceAsync(place);
+            Assert.Equal(sunny, host.CurrentWeather);
+            Assert.Equal("杭州", host.WeatherPlaceText);
+            Mock.Get(host.Dj).Verify(dj => dj.UpdateWeatherSnapshot(sunny), Times.Once);
+        }
+
+        using (var reloaded = Create())
+        {
+            await reloaded.Ready;
+            reloaded.WeatherService.Setup(w => w.GetWeatherAsync("杭州", 30.27, 120.16, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(sunny);
+            await reloaded.RefreshWeatherAsync();
+            reloaded.WeatherService.Verify(w => w.GetWeatherAsync("杭州", 30.27, 120.16, It.IsAny<CancellationToken>()), Times.Once);
+            Assert.Equal(sunny, reloaded.CurrentWeather);
+
+            await reloaded.SetWeatherPlaceAsync(null);
+            reloaded.WeatherService.Verify(w => w.GetWeatherAsync(null, null, null, It.IsAny<CancellationToken>()), Times.Once);
+        }
+    }
+
+    // 选城市时若有一次刷新还在跑，等它结束再按新城市刷；否则新城市要等下一次例行刷新才生效
+    [Fact]
+    public async Task Weather_PlaceChangeWaitsForRunningRefresh()
+    {
+        using var host = Create();
+        await host.Ready;
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.WeatherService.Setup(w => w.GetWeatherAsync(null, null, null, It.IsAny<CancellationToken>()))
+            .Returns(async () =>
+            {
+                await release.Task;
+                return new WeatherInfo(WeatherKind.Rain, 18, "当前位置");
+            });
+
+        var running = host.RefreshWeatherAsync();
+        var pending = host.SetWeatherPlaceAsync(new GeoPlace("杭州", "浙江", "中国", 30.27, 120.16));
+        Assert.False(pending.IsCompleted);
+
+        release.SetResult();
+        await pending.WaitAsync(TimeSpan.FromSeconds(5));
+        host.WeatherService.Verify(w => w.GetWeatherAsync("杭州", 30.27, 120.16, It.IsAny<CancellationToken>()), Times.Once);
+        await running;
+    }
+
+    // 深浅色三态：跟随系统时按系统的深浅色显示，系统变了就换肤并通知界面；固定的一档不受系统影响。
+    // 旧设置里没有这一项，按原来的深浅色显示，升级不改观感
+    [Fact]
+    public async Task ThemeMode_FollowsSystemOnlyWhenSelected()
+    {
+        using (var legacy = Create())
+        {
+            await legacy.Ready;
+            legacy.SettingsStore.Current.ThemeMode = null;
+            legacy.SettingsStore.Current.IsDarkTheme = false;
+            await legacy.SettingsStore.SaveAsync();
+        }
+        // 系统是深色，选过浅色的旧安装仍是浅色
+        using (var host = Create())
+        {
+            await host.Ready;
+            Assert.Equal(AndroidThemeModes.Light, host.ThemeMode);
+            Assert.False(host.SettingsStore.Current.IsDarkTheme);
+
+            await host.SetThemeModeAsync(AndroidThemeModes.System);
+            Assert.True(host.SettingsStore.Current.IsDarkTheme);
+        }
+
+        AndroidRadioHost.SystemIsDark = false;
+        try
+        {
+            using var follower = Create();
+            await follower.Ready;
+            Assert.Equal(AndroidThemeModes.System, follower.ThemeMode);
+            // 启动时按系统现在的浅色显示
+            Assert.False(follower.SettingsStore.Current.IsDarkTheme);
+
+            // 选固定深色再选回跟随系统：按系统现在的浅色显示
+            await follower.SetThemeModeAsync(AndroidThemeModes.Dark);
+            Assert.True(follower.SettingsStore.Current.IsDarkTheme);
+            await follower.SetThemeModeAsync(AndroidThemeModes.System);
+            Assert.False(follower.SettingsStore.Current.IsDarkTheme);
+
+            var notified = 0;
+            follower.SettingsUpdated += () => notified++;
+            AndroidRadioHost.SystemIsDark = true;
+            follower.ApplySystemDarkMode();
+            Assert.True(follower.SettingsStore.Current.IsDarkTheme);
+            Assert.Equal(1, notified);
+
+            // 选固定浅色：选的这一下通知界面一次，之后系统再变也不动
+            await follower.SetThemeModeAsync(AndroidThemeModes.Light);
+            follower.ApplySystemDarkMode();
+            Assert.False(follower.SettingsStore.Current.IsDarkTheme);
+            Assert.Equal(2, notified);
+        }
+        finally
+        {
+            AndroidRadioHost.SystemIsDark = true;
+        }
+    }
+
+    // 「学习我的口味」开关随设置保存：关闭期间不记录收听，DJ 与推荐拿到的是空画像；重启后仍是关闭，重开即恢复
+    [Fact]
+    public async Task ListeningProfile_TogglePersistsAndPausesLearning()
+    {
+        var track = new Track { Title = "晴天", Artist = "周杰伦" };
+        using (var host = Create())
+        {
+            await host.Ready;
+            await host.SetListeningProfileEnabledAsync(false);
+            host.ListeningProfile.NotifyPlaybackStarted(track);
+            Assert.Same(ListenerProfileSnapshot.Empty, host.ListeningProfile.GetSnapshot());
+        }
+
+        using var restored = Create();
+        await restored.Ready;
+        Assert.False(restored.ListeningProfile.Enabled);
+        restored.ListeningProfile.NotifyPlaybackStarted(track);
+        Assert.Same(ListenerProfileSnapshot.Empty, restored.ListeningProfile.GetSnapshot());
+
+        await restored.SetListeningProfileEnabledAsync(true);
+        Assert.Equal(0, restored.ListeningProfile.GetSnapshot().TotalEventsIngested);
+        restored.ListeningProfile.NotifyPlaybackStarted(track);
+        Assert.Equal(1, restored.ListeningProfile.GetSnapshot().TotalEventsIngested);
+    }
+
+    // 听众在拒绝某首歌，模型点的却正是被拒的那一首：不执行，在回复下面说明；正向点播与 DJ 换一首别的歌照常执行
+    [Theory]
+    [InlineData("别放晴天了", "晴天", null, false)]
+    [InlineData("放一首晴天", "晴天", null, true)]
+    [InlineData("别放晴天了", "稻香", null, true)]
+    [InlineData("别放这首歌了", "晴天", "晴天", false)]      // 「这首」拿正在播的歌名去比
+    [InlineData("别放这首歌了", "稻香", "晴天", true)]
+    public async Task ModelPlayCommand_IsNotExecutedWhenListenerRefusesPlayback(
+        string text, string query, string? currentTitle, bool executed)
+    {
+        using var host = Create();
+        await host.Ready;
+        host.IsAiConfigured = true;
+        if (currentTitle is not null)
+            host.Audio.StartPlaybackContext([new Track { Title = currentTitle, Artist = "周杰伦" }]);
+        Mock.Get(host.Dj).Setup(dj => dj.GenerateChatResponseAsync(text, It.IsAny<CancellationToken>()))
+            .ReturnsAsync($$"""好的，这就安排。<cmd>{"action":"play","query":"{{query}}"}</cmd>""");
+
+        await host.SendChatAsync(text);
+        await Task.Delay(150);
+
+        Assert.Equal(executed, host.CommandSent.Task.IsCompleted);
+        var notices = host.GetChatMessagesSnapshot()
+            .Where(message => message.Role == MessageRole.System)
+            .Select(message => message.Content)
+            .ToList();
+        if (executed)
+            Assert.Empty(notices);
+        else
+            Assert.Single(notices);
     }
 
     // 凭据在后台线程里从安全存储读出。读完之前到的点歌要等，否则已配置的音源会被当成没配置而漏搜

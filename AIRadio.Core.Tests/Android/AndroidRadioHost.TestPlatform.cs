@@ -30,6 +30,7 @@ public sealed partial class AndroidRadioHost : IDisposable
         BindPlaybackSession();
         _playbackSessionReady = LoadPlaybackSessionAsync();
         _storesReady = Task.WhenAll(_profileReady, SourceCredentials.Ready);
+        _onlineFavoritesReady = LoadOnlineFavoritesAsync();
     }
 
     internal Task Ready => Task.WhenAll(_storesReady, _playbackSessionReady);
@@ -53,6 +54,13 @@ public sealed partial class AndroidRadioHost : IDisposable
     internal readonly List<string> Logs = [];
     private void NotifyUpdated() { }
     internal event Action? SettingsUpdated;
+
+    // 测试里系统深浅色与天气服务都是可控的替身。系统深浅色在宿主启动时读一次，所以要在建实例之前设
+    internal static bool SystemIsDark = true;
+    internal void ApplySystemDarkMode() => SetSystemDarkMode(SystemIsDark);
+    private IWeatherService Weather => WeatherService.Object;
+    internal readonly Mock<IWeatherService> WeatherService = new();
+    public WeatherInfo? CurrentWeather { get; private set; }
 
     internal readonly TaskCompletionSource<(DjPlaybackCommand Command, long Version, IReadOnlyList<OnlineTrack>? Hits)>
         CommandSent = new(TaskCreationOptions.RunContinuationsAsynchronously);

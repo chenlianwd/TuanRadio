@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Reactive.Disposables;
 using System.Text.Json;
 using Android.Content;
+using Android.Content.Res;
 using AIRadio.Android.Platform;
 using AIRadio.Desktop.Models;
 using AIRadio.Desktop.Services;
@@ -50,7 +51,6 @@ public sealed partial class AndroidRadioHost : IDisposable
     private readonly HttpClient _llmHttpClient;
     private IVoiceRecorderSession? _activeRecorder;
     private CancellationTokenSource? _lyricCts;
-    private readonly SemaphoreSlim _weatherGate = new(1, 1);
     private readonly SemaphoreSlim _updateGate = new(1, 1);
     private long _lastUpdateCheckMs;
     private int _updateCheckState; // 0 = 还没查过，1 = 查成了，2 = 没查成
@@ -284,11 +284,13 @@ public sealed partial class AndroidRadioHost : IDisposable
         _ = Task.Run(WritePlaybackSessionsAsync);
         _playbackSessionReady = LoadPlaybackSessionAsync();
         _storesReady = InitializeStoresAsync();
+        _onlineFavoritesReady = LoadOnlineFavoritesAsync();
         AppendLog("AndroidRadioHost ready (AIRadio.Core + Native Providers + Media3)");
 
         // 天气只给 DJ 当背景：启动与回到前台时刷新，切语言时地名要换成新语言；更新检查跟着同一节奏
         WindowResumed += () =>
         {
+            ApplySystemDarkMode();
             _ = RefreshWeatherAsync();
             _ = CheckForUpdateAsync();
         };
@@ -540,7 +542,12 @@ public sealed partial class AndroidRadioHost : IDisposable
         bool? dismissAiBanner = null)
     {
         var s = SettingsStore.Current;
-        if (isDark.HasValue) s.IsDarkTheme = isDark.Value;
+        // 手动切深浅色就是选定固定的一档，不再跟随系统
+        if (isDark.HasValue)
+        {
+            s.IsDarkTheme = isDark.Value;
+            s.ThemeMode = isDark.Value ? AndroidThemeModes.Dark : AndroidThemeModes.Light;
+        }
         if (!string.IsNullOrWhiteSpace(accentPalette)) s.AccentPalette = accentPalette;
         if (!string.IsNullOrWhiteSpace(spectrumStyle)) s.SpectrumStyle = spectrumStyle;
         if (starfieldEnabled.HasValue) s.StarfieldEnabled = starfieldEnabled.Value;
@@ -551,6 +558,14 @@ public sealed partial class AndroidRadioHost : IDisposable
         SettingsUpdated?.Invoke();
         NotifyUpdated();
     }
+
+    // 按系统现在的深浅色对一次：跟随系统时实际显示的深浅以系统为准。
+    // 启动加载设置后、回到前台时、系统切换深浅色时各调用一次
+    public void ApplySystemDarkMode()
+        => SetSystemDarkMode(IsSystemDarkMode(_appContext.Resources?.Configuration));
+
+    private static bool IsSystemDarkMode(Configuration? configuration)
+        => configuration is null || (configuration.UiMode & UiMode.NightMask) == UiMode.NightYes;
 
     public int GetCurrentVoicePeakAmplitude() => _activeRecorder?.PeakAmplitude ?? 0;
 
@@ -800,6 +815,25 @@ public sealed partial class AndroidRadioHost : IDisposable
         NotifyUpdated();
     }
 
+    // 插播：解析后紧贴当前曲之后播放，先于队列里其余的待播歌曲
+    public async Task<bool> PlayOnlineTrackNextAsync(OnlineTrack onlineTrack, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var track = await ResolveOnlineTrackToTrackAsync(onlineTrack, cancellationToken).ConfigureAwait(false);
+            if (track == null)
+                return false;
+
+            Audio.PlayNextInQueue(track);
+            ReportOnlineTrackQueued(track);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     public async Task SpeakTestNarrationAsync(CancellationToken cancellationToken = default)
     {
         var line = AppLanguage.T(
@@ -946,26 +980,6 @@ public sealed partial class AndroidRadioHost : IDisposable
             Dj.TtsEnabled,
             Audio.IsShuffled,
             DjChatReplyParser.DefaultPlaySetSize);
-
-    // 天气只给 DJ 当背景（开台、串场和聊天里能聊到）：按网络位置取，拿不到就不聊，也不提示。
-    // 启动、回到前台和切换语言都会调用；同一时间只刷一次，服务里另有 30 分钟缓存。
-    public async Task RefreshWeatherAsync(CancellationToken cancellationToken = default)
-    {
-        if (!await _weatherGate.WaitAsync(0, cancellationToken).ConfigureAwait(false))
-            return;
-        try
-        {
-            CurrentWeather = await Weather.GetWeatherAsync(null, null, null, cancellationToken).ConfigureAwait(false);
-            Dj.UpdateWeatherSnapshot(CurrentWeather);
-            AppendLog(CurrentWeather is null
-                ? "Weather: unavailable"
-                : $"Weather: {CurrentWeather.Kind} {CurrentWeather.TemperatureC:0}C {CurrentWeather.LocationName}");
-        }
-        finally
-        {
-            _weatherGate.Release();
-        }
-    }
 
     // 更新检查的一句话结果，电台页的横幅与设置页共用
     public string UpdateStatusText

@@ -111,7 +111,13 @@ public sealed partial class SettingsTabView
                       snapshot.LanguageDistribution.Count > 0 || snapshot.TimeBandPreferences.Count > 0;
 
         var lines = new List<(string Text, bool Muted)>();
-        if (!hasCard)
+        if (!host.ListeningProfile.Enabled)
+        {
+            lines.Add((AppLanguage.T(
+                "口味学习已关闭：DJ 暂时不参考你的收听习惯，已有的记录保留。",
+                "Taste learning is off: the DJ isn't using your listening habits for now. What it learned is kept."), false));
+        }
+        else if (!hasCard)
         {
             lines.Add((AppLanguage.T(
                 "多听几首歌，DJ 会慢慢了解你的口味。",
@@ -166,7 +172,14 @@ public sealed partial class SettingsTabView
         if (!hasBlacklist)
             return;
 
-        _profileSections.Children.Add(MakeProfileLine(AppLanguage.Get("S_ProfileBlacklistLabel")));
+        var blacklistHeader = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            ColumnSpacing = 8,
+            Children = { MakeProfileLine(AppLanguage.Get("S_ProfileBlacklistLabel")), MakeRowButton(AppLanguage.T("全部移除", "Remove all"), ClearBlacklist) }
+        };
+        Grid.SetColumn(blacklistHeader.Children[1], 1);
+        _profileSections.Children.Add(blacklistHeader);
         foreach (var item in snapshot.DislikeBlacklist)
         {
             // 条目必有非空歌手（构建条件），空标题时显示歌手即可
@@ -209,6 +222,17 @@ public sealed partial class SettingsTabView
         _profileStatusText.Text = removed
             ? AppLanguage.T("已移除，DJ 不再回避它", "Removed — the DJ won't avoid it anymore")
             : string.Empty;
+    }
+
+    // 「不爱听的歌」整份移除：长期画像与本次会话两处一起撤
+    private void ClearBlacklist()
+    {
+        if (_host is not { } host)
+            return;
+
+        foreach (var item in host.ListeningProfile.GetSnapshot().DislikeBlacklist)
+            host.RemoveProfileBlacklist(item.Title, item.Artist);
+        _profileStatusText.Text = AppLanguage.T("已全部移除，DJ 不再回避这些歌", "Removed — the DJ won't avoid these anymore");
     }
 
     private async Task RegenerateProfileDigestAsync()
