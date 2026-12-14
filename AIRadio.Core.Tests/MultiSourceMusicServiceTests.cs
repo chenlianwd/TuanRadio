@@ -587,8 +587,15 @@ public class MultiSourceMusicServiceTests
             CancellationToken cancellationToken)
         {
             Interlocked.Increment(ref _searchCount);
-            using var registration = cancellationToken.Register(
-                () => _canceled.TrySetResult(true));
+            // 登记不能用 using 撤：令牌取消时，同一次取消里延时任务先被撤掉、这个方法跟着退出，
+            // using 就可能在回调执行之前把登记撤走（取消的线程在两个回调之间被调度出去就会这样），
+            // 回调再也不来。由回调自己收尾，登记不会被提前撤掉
+            CancellationTokenRegistration registration = default;
+            registration = cancellationToken.Register(() =>
+            {
+                registration.Dispose();
+                _canceled.TrySetResult(true);
+            });
             await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
             return new List<OnlineTrack>();
         }
