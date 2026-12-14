@@ -36,6 +36,7 @@ public interface IMusicSourceBroker : IMusicSearchService
 
     /// <summary>注册音源和用户可调顺序；禁用的源仍列在注册列表中供设置页恢复。</summary>
     IReadOnlyList<MusicProviderDescriptor> GetProviderDescriptors();
+    bool IsProviderEnabled(string id) => true;
     void ConfigureProviders(IReadOnlyList<string> orderedIds, IReadOnlyCollection<string> disabledIds);
 
     /// <summary>跨源回退解析：成功时回写 track 身份（Id/Source/ProviderMetadata）。</summary>
@@ -80,6 +81,14 @@ public interface IMusicSourceBroker : IMusicSearchService
         string? providerId,
         CancellationToken cancellationToken)
         => SearchAsync(keyword, limitPerSource, cancellationToken);
+
+    /// <summary>带逐源报告作用域的显式跨源/单源搜索，供桌面端搜索抽屉展示多源合并结果与逐源状态。</summary>
+    Task<SearchOutcome> SearchAcrossProvidersWithReportAsync(
+        string keyword,
+        int limitPerSource,
+        string? providerId,
+        CancellationToken cancellationToken)
+        => SearchFastWithReportAsync(keyword, limitPerSource, cancellationToken);
 
     /// <summary>曲目级解析（显式覆写默认接口方法：带 ProviderMetadata 与跨源回退；
     /// new 隐藏是有意的——强制实现者显式实现，防静默回落 IMusicSearchService 的弱默认路径）。</summary>

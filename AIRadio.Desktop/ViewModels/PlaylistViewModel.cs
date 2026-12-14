@@ -47,6 +47,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
     private readonly CancellationTokenSource _lifetimeCts = new();
     // 常驻按钮文案随语言切换重置；静态事件必须持委托在 Dispose 退订
     private readonly Action _onLanguageChanged;
+    private readonly EventHandler _onProviderConfigChanged;
     private readonly IDisposable _searchTextSub;
     private readonly IDisposable _libraryFilterSub;
     private readonly IDisposable _nowPlayingSub;
@@ -211,6 +212,11 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
     public ReactiveCommand<Unit, Unit> RemoveSelectedTracksCommand { get; }
     public ReactiveCommand<Unit, Unit> FavoriteSelectedTracksCommand { get; }
     public ReactiveCommand<Unit, Unit> ClearPlaylistCommand { get; }
+    [Reactive] public partial List<SearchSourceFilterOption> SearchSourceFilters { get; set; } = new();
+    [Reactive] public partial bool HasMultipleSearchSources { get; set; }
+    [Reactive] public partial string? SelectedSearchProviderId { get; set; }
+
+    public ReactiveCommand<SearchSourceFilterOption, Unit> SelectSearchSourceFilterCommand { get; }
     public ReactiveCommand<Unit, Unit> SearchCommand { get; }
     public ReactiveCommand<Unit, Unit> ShowPlaylistCommand { get; }
     public ReactiveCommand<Unit, Unit> ShowFavoritesCommand { get; }
@@ -344,6 +350,25 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
         {
             TabIndex = 1;
         });
+
+        SelectSearchSourceFilterCommand = ReactiveCommand.CreateFromTask<SearchSourceFilterOption>(async option =>
+        {
+            if (option is null) return;
+            var changed = !string.Equals(SelectedSearchProviderId, option.ProviderId, StringComparison.OrdinalIgnoreCase);
+            SelectedSearchProviderId = option.ProviderId;
+            RefreshSearchSourceFilters();
+            if (changed)
+            {
+                CancelSlowSearch();
+                if (!string.IsNullOrWhiteSpace(SearchText) && !_isSearching)
+                    await SearchAsync();
+            }
+        });
+
+        _onProviderConfigChanged = (_, _) => RefreshSearchSourceFilters();
+        if (_musicSearchService is Services.Music.IMusicSourceBroker filterBroker)
+            filterBroker.ProviderConfigurationChanged += _onProviderConfigChanged;
+        RefreshSearchSourceFilters();
 
         SearchCommand = ReactiveCommand.CreateFromTask(SearchAsync);
         RefreshKugouPlaylistsCommand = ReactiveCommand.CreateFromTask(
@@ -672,6 +697,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
             ApplyKugouFilterAndSort();
             RebuildFavoriteSortOptions();
             ApplyFavoriteFilterAndSort();
+            RefreshSearchSourceFilters();
         };
         AppLanguage.Changed += _onLanguageChanged;
         _searchTextSub = this.WhenAnyValue(x => x.SearchText).Skip(1)
@@ -1132,9 +1158,14 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
     {
         if (_musicSearchService is Services.Music.IMusicSourceBroker multi)
         {
-            // 用作用域报告：并发搜索（电台推荐/DJ 点歌）不会覆盖本次搜索的逐源状态
-            var outcome = await multi.SearchFastWithReportAsync(keyword, limit, _lifetimeCts.Token);
-            return (outcome.Tracks, outcome.Report);
+            // 用作用域报告：并发搜索（电台推荐/DJ 点歌）不会覆盖本次搜索的逐源状态。
+            // 优先走显式跨源/单源搜索，兼容未配置该新方法的旧单测 Mock（返回 null 时退回 SearchFastWithReportAsync）
+            var outcome = await multi.SearchAcrossProvidersWithReportAsync(keyword, limit, SelectedSearchProviderId, _lifetimeCts.Token);
+            if (outcome is null && SelectedSearchProviderId is null)
+                outcome = await multi.SearchFastWithReportAsync(keyword, limit, _lifetimeCts.Token);
+            return outcome is null
+                ? (new List<OnlineTrack>(), Array.Empty<Services.SourceSearchStatus>())
+                : (outcome.Tracks, outcome.Report);
         }
 
         var tracks = await _musicSearchService.SearchAsync(keyword, limit, _lifetimeCts.Token);
@@ -1155,6 +1186,44 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
 
         var url = await _musicSearchService.GetPlayUrlAsync(track.Id);
         return string.IsNullOrWhiteSpace(url) ? null : track.ToTrack(url);
+    }
+
+    public void RefreshSearchSourceFilters()
+    {
+        if (_musicSearchService is not Services.Music.IMusicSourceBroker broker)
+        {
+            SearchSourceFilters = new List<SearchSourceFilterOption>();
+            HasMultipleSearchSources = false;
+            return;
+        }
+
+        var descriptors = broker.GetProviderDescriptors() ?? Array.Empty<Services.Music.MusicProviderDescriptor>();
+        var enabled = descriptors
+            .Where(d => broker.IsProviderEnabled(d.Id))
+            .ToList();
+
+        if (SelectedSearchProviderId is not null &&
+            !enabled.Any(d => string.Equals(d.Id, SelectedSearchProviderId, StringComparison.OrdinalIgnoreCase)))
+            SelectedSearchProviderId = null;
+
+        if (enabled.Count <= 1)
+        {
+            SearchSourceFilters = new List<SearchSourceFilterOption>();
+            HasMultipleSearchSources = false;
+            return;
+        }
+
+        var list = new List<SearchSourceFilterOption>(enabled.Count + 1)
+        {
+            new(null, AppLanguage.T("全部音源", "All sources"), SelectedSearchProviderId is null)
+        };
+        foreach (var d in enabled)
+        {
+            var isSelected = string.Equals(SelectedSearchProviderId, d.Id, StringComparison.OrdinalIgnoreCase);
+            list.Add(new SearchSourceFilterOption(d.Id, AppLanguage.MusicSourceName(d.Id), isSelected));
+        }
+        SearchSourceFilters = list;
+        HasMultipleSearchSources = true;
     }
 
     public async Task LoadKugouPlaylistsAsync(bool force = false)
@@ -1365,7 +1434,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
                 finally
                 {
                     Tracks.CollectionChanged += OnTracksChanged;
-            ApplyFavoriteFilterAndSort();
+                    ApplyFavoriteFilterAndSort();
                 }
 
                 _audioService.AddTracks(imported);
@@ -1675,7 +1744,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
             }
             HasKugouNotSignedInSearchHint = report.Any(status =>
                 status.FailureKind == MusicSourceFailureKind.NotSignedIn && IsKugouSourceName(status.Name));
-            if (results.Count == 0 && _musicSearchService is Services.Music.IMusicSourceBroker broker)
+            if (results.Count == 0 && SelectedSearchProviderId is null && _musicSearchService is Services.Music.IMusicSourceBroker broker)
             {
                 SetSearchStatus(() => AppLanguage.T(
                     $"快速音源未找到“{query}”，正在后台尝试慢源。",
@@ -1959,6 +2028,8 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
         _podcastFilterSub.Dispose();
         Tracks.CollectionChanged -= OnTracksChanged;
         AppLanguage.Changed -= _onLanguageChanged;
+        if (_musicSearchService is Services.Music.IMusicSourceBroker filterBroker)
+            filterBroker.ProviderConfigurationChanged -= _onProviderConfigChanged;
     }
 
     private void PopulateRadioCategories()
@@ -3264,6 +3335,8 @@ internal class PlaylistTrack
     public bool IsOnline { get; set; }
     public bool IsFavorite { get; set; }
 }
+
+public sealed record SearchSourceFilterOption(string? ProviderId, string DisplayName, bool IsSelected);
 
 internal class PlaylistProviderRef
 {

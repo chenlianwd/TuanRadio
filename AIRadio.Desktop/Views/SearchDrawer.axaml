@@ -35,6 +35,24 @@
                             IsEnabled="{Binding PlaylistVM.IsSearching, Converter={StaticResource InverseBoolConverter}}"
                             Command="{Binding PlaylistVM.SearchCommand}"/>
                 </Grid>
+                <ItemsControl x:Name="SearchSourceFilterChips"
+                              ItemsSource="{Binding PlaylistVM.SearchSourceFilters}"
+                              IsVisible="{Binding PlaylistVM.HasMultipleSearchSources}">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <WrapPanel Orientation="Horizontal" ItemSpacing="6" LineSpacing="6"/>
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate DataType="vm:SearchSourceFilterOption">
+                            <ToggleButton Content="{Binding DisplayName}"
+                                          IsChecked="{Binding IsSelected, Mode=OneWay}"
+                                          Command="{Binding $parent[ItemsControl].((vm:MainWindowViewModel)DataContext).PlaylistVM.SelectSearchSourceFilterCommand}"
+                                          CommandParameter="{Binding}"
+                                          Padding="10,4" FontSize="11" CornerRadius="12"/>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8"
                       IsVisible="{Binding PlaylistVM.SearchStatusMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
                     <TextBlock Text="{Binding PlaylistVM.SearchStatusMessage}"

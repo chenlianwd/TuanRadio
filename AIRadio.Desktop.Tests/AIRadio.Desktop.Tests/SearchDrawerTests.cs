@@ -303,4 +303,99 @@ public class SearchDrawerTests
             RxApp.MainThreadScheduler = originalScheduler;
         }
     }
+
+    [AvaloniaFact]
+    public void SearchDrawer_MultiSourceFilterChips_RenderAndFilterSearchResults()
+    {
+        var originalScheduler = RxApp.MainThreadScheduler;
+        RxApp.MainThreadScheduler = CurrentThreadScheduler.Instance;
+        var dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "AIRadio.Tests", Guid.NewGuid().ToString("N"));
+        System.IO.Directory.CreateDirectory(dir);
+
+        var kugou = new FakeDrawerMusicProvider("kugou", "酷狗音乐",
+        [
+            new OnlineTrack { Id = "kugou:1", Source = "kugou", Title = "十年", Artist = "陈奕迅" }
+        ]);
+        var netease = new FakeDrawerMusicProvider("netease", "网易云音乐",
+        [
+            new OnlineTrack { Id = "netease:1", Source = "netease", Title = "十年", Artist = "陈奕迅" }
+        ]);
+        var broker = new AIRadio.Desktop.Services.Music.MusicSourceBroker(kugou, netease);
+
+        var audio = new Mock<IAudioService>();
+        audio.SetupGet(a => a.TrackEnded).Returns(new Subject<Track?>());
+        audio.SetupGet(a => a.TrackChanged).Returns(new Subject<Track?>());
+        audio.SetupGet(a => a.StateChanged).Returns(new Subject<PlaybackState>());
+        audio.SetupGet(a => a.PositionChanged).Returns(new Subject<TimeSpan>());
+        audio.SetupGet(a => a.SpectrumData).Returns(new Subject<float[]>());
+        audio.SetupGet(a => a.TtsStateChanged).Returns(new Subject<bool>());
+        audio.SetupGet(a => a.TtsError).Returns(new Subject<string>());
+        audio.SetupGet(a => a.Playlist).Returns(new List<Track>().AsReadOnly());
+
+        var vm = new MainWindowViewModel(
+            audio.Object,
+            new Mock<IDJService>().Object,
+            new Mock<ILLMService>().Object,
+            new Mock<ISecureStorage>().Object,
+            broker,
+            new Mock<ISttService>().Object,
+            System.IO.Path.Combine(dir, "playlist.json"),
+            System.IO.Path.Combine(dir, "settings.json"));
+
+        Window? window = null;
+        var theme = new FluentTheme();
+        var app = Avalonia.Application.Current!;
+        app.Styles.Add(theme);
+        try
+        {
+            window = new MainWindow { DataContext = vm };
+            window.Show();
+            vm.ToggleSearchCommand.Execute().Subscribe();
+            Dispatcher.UIThread.RunJobs();
+
+            var searchDrawer = window.FindDescendantOfType<SearchDrawer>()!;
+            var chips = searchDrawer.FindControl<ItemsControl>("SearchSourceFilterChips")!;
+            Assert.True(chips.IsVisible);
+
+            var toggleButtons = chips.GetVisualDescendants().OfType<Avalonia.Controls.Primitives.ToggleButton>().ToList();
+            Assert.Equal(3, toggleButtons.Count);
+
+            vm.PlaylistVM.SearchText = "十年";
+            vm.PlaylistVM.SearchCommand.Execute().Subscribe();
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(new[] { "kugou:1", "netease:1" }, vm.PlaylistVM.SearchResults.Select(t => t.Id).ToArray());
+
+            var neteaseButton = toggleButtons.Single(b => (b.CommandParameter as SearchSourceFilterOption)?.ProviderId == "netease");
+            neteaseButton.Command!.Execute(neteaseButton.CommandParameter);
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.Equal("netease", vm.PlaylistVM.SelectedSearchProviderId);
+            Assert.Equal(new[] { "netease:1" }, vm.PlaylistVM.SearchResults.Select(t => t.Id).ToArray());
+        }
+        finally
+        {
+            window?.Close();
+            app.Styles.Remove(theme);
+            vm.Dispose();
+            RxApp.MainThreadScheduler = originalScheduler;
+            try { if (System.IO.Directory.Exists(dir)) System.IO.Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    private sealed class FakeDrawerMusicProvider(string id, string name, List<OnlineTrack> hits)
+        : AIRadio.Desktop.Services.Music.IMusicProvider
+    {
+        public AIRadio.Desktop.Services.Music.MusicProviderDescriptor Descriptor { get; } =
+            new(id, name, AIRadio.Desktop.Services.Music.ProviderNetworkScope.PublicInternet);
+
+        public Task<List<OnlineTrack>> SearchAsync(string keyword, int limit, CancellationToken cancellationToken)
+            => Task.FromResult(hits.Take(limit).ToList());
+
+        public Task<AIRadio.Desktop.Services.Music.MediaResolutionResult> ResolveAsync(
+            ProviderTrackRef track,
+            IReadOnlyDictionary<string, string>? providerMetadata,
+            CancellationToken cancellationToken)
+            => Task.FromResult(AIRadio.Desktop.Services.Music.MediaResolutionResult.Playable(
+                new AIRadio.Desktop.Services.Music.ResolvedMedia(track, new Uri("https://example.com/stream.mp3"))));
+    }
 }

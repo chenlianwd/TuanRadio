@@ -168,6 +168,34 @@ public sealed class AndroidRealDeviceFixesTests
     }
 
     [Fact]
+    public async Task MusicSourceBroker_SearchAcrossProvidersWithReport_ReturnsInterleavedTracksAndPerSourceReport()
+    {
+        var kugou = new FakeSearchProvider("kugou", "酷狗音乐",
+        [
+            new OnlineTrack { Id = "k1", Source = "kugou", Title = "歌K1", Artist = "A" },
+            new OnlineTrack { Id = "k2", Source = "kugou", Title = "歌K2", Artist = "A" }
+        ]);
+        var netease = new FakeSearchProvider("netease", "网易云音乐",
+        [
+            new OnlineTrack { Id = "n1", Source = "netease", Title = "歌N1", Artist = "A" }
+        ]);
+
+        var broker = new MusicSourceBroker(kugou, netease);
+
+        var all = await broker.SearchAcrossProvidersWithReportAsync("测试", 10, providerId: null, CancellationToken.None);
+        Assert.Equal(new[] { "k1", "n1", "k2" }, all.Tracks.Select(t => t.Id).ToArray());
+        Assert.Equal(2, all.Report.Count);
+        Assert.Contains(all.Report, r => r.Name == "酷狗音乐" && r.Status == "ok" && r.Count == 2);
+        Assert.Contains(all.Report, r => r.Name == "网易云音乐" && r.Status == "ok" && r.Count == 1);
+
+        var single = await broker.SearchAcrossProvidersWithReportAsync("测试", 10, providerId: "netease", CancellationToken.None);
+        Assert.Equal(new[] { "n1" }, single.Tracks.Select(t => t.Id).ToArray());
+        var singleReport = Assert.Single(single.Report);
+        Assert.Equal("网易云音乐", singleReport.Name);
+        Assert.Equal(1, singleReport.Count);
+    }
+
+    [Fact]
     public async Task AndroidRadioHost_MoveMusicSourceToIndex_ReordersAndClamps()
     {
         var dir = Directory.CreateTempSubdirectory("TuanRadio-Reorder-");

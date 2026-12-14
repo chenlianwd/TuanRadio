@@ -165,6 +165,14 @@ public class MusicSourceBroker : IMusicSourceBroker
         => SearchInReportScopeAsync(() => SearchCoreAsync(
             keyword, limit, MusicSearchIntent.Explicit, cancellationToken, includeSlow: false));
 
+    public Task<SearchOutcome> SearchAcrossProvidersWithReportAsync(
+        string keyword,
+        int limitPerSource,
+        string? providerId,
+        CancellationToken cancellationToken)
+        => SearchInReportScopeAsync(() => SearchAcrossProvidersAsync(
+            keyword, limitPerSource, providerId, cancellationToken));
+
     public Task<SearchOutcome> SearchSlowWithReportAsync(string keyword, int limit, CancellationToken cancellationToken)
         => SearchInReportScopeAsync(async () =>
         {
@@ -428,15 +436,20 @@ public class MusicSourceBroker : IMusicSourceBroker
         string? providerId,
         CancellationToken cancellationToken)
     {
+        lock (_reportGate)
+        {
+            if (CurrentSearchReport.Value is { } scoped)
+                scoped.Clear();
+            else
+                _lastSearchReport.Clear();
+        }
+
         cancellationToken.ThrowIfCancellationRequested();
         var providers = Volatile.Read(ref _activeProviders);
         if (providers.Length == 0 || string.IsNullOrWhiteSpace(keyword))
             return new List<OnlineTrack>();
 
         var perSource = Math.Clamp(limitPerSource, 1, 30);
-        var deadline = DateTimeOffset.UtcNow + SearchOverallDeadline;
-        using var searchCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        searchCts.CancelAfter(SearchOverallDeadline);
 
         if (!string.IsNullOrWhiteSpace(providerId))
         {
@@ -445,12 +458,13 @@ public class MusicSourceBroker : IMusicSourceBroker
             if (selected is null)
                 return new List<OnlineTrack>();
 
+            var singleTimeout = selected.Descriptor.IsSlowSource ? SlowSourceTimeout : PrimarySourceTimeout;
             var hits = await SearchWithFallback(
                 selected,
                 keyword,
                 perSource,
-                CapBudget(PrimarySourceTimeout, RemainingBudget(deadline)),
-                searchCts.Token);
+                singleTimeout,
+                cancellationToken);
             return hits.Take(perSource).ToList();
         }
 
@@ -458,9 +472,8 @@ public class MusicSourceBroker : IMusicSourceBroker
         if (fastProviders.Length == 0)
             return new List<OnlineTrack>();
 
-        var budget = CapBudget(SourceTimeout, RemainingBudget(deadline));
         var tasks = fastProviders
-            .Select(p => SearchWithFallback(p, keyword, perSource, budget, searchCts.Token))
+            .Select(p => SearchWithFallback(p, keyword, perSource, SourceTimeout, cancellationToken))
             .ToArray();
         var buckets = await Task.WhenAll(tasks);
 

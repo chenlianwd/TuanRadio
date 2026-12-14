@@ -1519,4 +1519,96 @@ public class PlaylistViewModelTests
         void OnTrackChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
             => changedProps.Add(e.PropertyName);
     }
+
+    [Fact]
+    public async Task Search_MultiSourceBroker_ShowsFilterChipsInterleavesAndFiltersByProvider()
+    {
+        var audio = new Mock<IAudioService>();
+        audio.Setup(x => x.TrackEnded).Returns(new Subject<Track?>());
+        audio.Setup(x => x.TrackChanged).Returns(new Subject<Track?>());
+        audio.Setup(x => x.StateChanged).Returns(new Subject<PlaybackState>());
+        audio.Setup(x => x.Playlist).Returns(new List<Track>().AsReadOnly());
+
+        var kugou = new FakeDesktopMusicProvider("kugou", "酷狗音乐", isSlow: false,
+        [
+            new OnlineTrack { Id = "kugou:1", Source = "kugou", Title = "爱在记忆中找你", Artist = "林峯" },
+            new OnlineTrack { Id = "kugou:2", Source = "kugou", Title = "爱在记忆中找你 (Live)", Artist = "林峯" }
+        ]);
+        var netease = new FakeDesktopMusicProvider("netease", "网易云音乐", isSlow: false,
+        [
+            new OnlineTrack { Id = "netease:1", Source = "netease", Title = "爱在记忆中找你", Artist = "林峯" }
+        ]);
+        var broker = new MusicSourceBroker(kugou, netease);
+        using var vm = new PlaylistViewModel(audio.Object, broker, CreateTempPlaylistFile());
+
+        Assert.True(vm.HasMultipleSearchSources);
+        Assert.Equal(3, vm.SearchSourceFilters.Count);
+        Assert.Null(vm.SearchSourceFilters[0].ProviderId);
+        Assert.True(vm.SearchSourceFilters[0].IsSelected);
+
+        // 全部音源：并行交错合并，酷狗与网易云结果都出现
+        vm.SearchText = "爱在记忆中找你";
+        await vm.SearchCommand.Execute();
+        Assert.Equal(new[] { "kugou:1", "netease:1", "kugou:2" }, vm.SearchResults.Select(t => t.Id).ToArray());
+
+        // 切换到网易云单源筛选：自动重搜，只返回网易云
+        var neteaseChip = vm.SearchSourceFilters.Single(f => f.ProviderId == "netease");
+        await vm.SelectSearchSourceFilterCommand.Execute(neteaseChip);
+        Assert.Equal("netease", vm.SelectedSearchProviderId);
+        Assert.Equal(new[] { "netease:1" }, vm.SearchResults.Select(t => t.Id).ToArray());
+
+        // 禁用网易云只剩酷狗：隐藏筛选条并重置已选筛选为全部
+        broker.ConfigureProviders(["kugou", "netease"], ["netease"]);
+        Assert.False(vm.HasMultipleSearchSources);
+        Assert.Empty(vm.SearchSourceFilters);
+        Assert.Null(vm.SelectedSearchProviderId);
+    }
+
+    [Fact]
+    public async Task Search_SingleProviderEmpty_DoesNotTriggerSlowFallback()
+    {
+        var audio = new Mock<IAudioService>();
+        audio.Setup(x => x.TrackEnded).Returns(new Subject<Track?>());
+        audio.Setup(x => x.TrackChanged).Returns(new Subject<Track?>());
+        audio.Setup(x => x.StateChanged).Returns(new Subject<PlaybackState>());
+        audio.Setup(x => x.Playlist).Returns(new List<Track>().AsReadOnly());
+
+        var kugou = new FakeDesktopMusicProvider("kugou", "酷狗音乐", isSlow: false,
+        [
+            new OnlineTrack { Id = "kugou:1", Source = "kugou", Title = "Demo", Artist = "A" }
+        ]);
+        var netease = new FakeDesktopMusicProvider("netease", "网易云音乐", isSlow: false, []);
+        var youtube = new FakeDesktopMusicProvider("youtube", "YouTube", isSlow: true,
+        [
+            new OnlineTrack { Id = "youtube:1", Source = "youtube", Title = "Demo YT", Artist = "A" }
+        ]);
+        var broker = new MusicSourceBroker(kugou, netease, youtube);
+        using var vm = new PlaylistViewModel(audio.Object, broker, CreateTempPlaylistFile());
+
+        var neteaseChip = vm.SearchSourceFilters.Single(f => f.ProviderId == "netease");
+        vm.SearchText = "Demo";
+        await vm.SelectSearchSourceFilterCommand.Execute(neteaseChip);
+        await Task.Delay(50);
+
+        Assert.Empty(vm.SearchResults);
+        Assert.Equal(0, youtube.SearchCalls);
+    }
+
+    private sealed class FakeDesktopMusicProvider(string id, string name, bool isSlow, List<OnlineTrack> hits) : IMusicProvider
+    {
+        public int SearchCalls { get; private set; }
+        public MusicProviderDescriptor Descriptor { get; } = new(id, name, ProviderNetworkScope.PublicInternet, IsSlowSource: isSlow);
+
+        public Task<List<OnlineTrack>> SearchAsync(string keyword, int limit, CancellationToken cancellationToken)
+        {
+            SearchCalls++;
+            return Task.FromResult(hits.Take(limit).ToList());
+        }
+
+        public Task<MediaResolutionResult> ResolveAsync(
+            ProviderTrackRef track,
+            IReadOnlyDictionary<string, string>? providerMetadata,
+            CancellationToken cancellationToken)
+            => Task.FromResult(MediaResolutionResult.Playable(new ResolvedMedia(track, new Uri("https://example.com/stream.mp3"))));
+    }
 }
