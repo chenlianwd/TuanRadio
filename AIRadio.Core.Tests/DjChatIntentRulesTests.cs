@@ -395,6 +395,117 @@ public sealed class DjChatIntentRulesTests
     public void LooksLikeRefusal_OnlyHighConfidenceRefusals(string? reply, bool expected)
         => Assert.Equal(expected, DjChatIntentRules.LooksLikeRefusal(reply));
 
+    // 听众在拒绝或叫停某首歌：只认紧贴动词的否定词，话里有带动词的正向请求时以正向为准
+    [Theory]
+    [InlineData("别放晴天了", true)]
+    [InlineData("不想听周杰伦了", true)]
+    [InlineData("不要听这首歌了", true)]
+    [InlineData("停止播放", true)]
+    [InlineData("别再放这首歌", true)]
+    [InlineData("能不能不放这首歌", true)]
+    [InlineData("不听了，太吵了", true)]
+    [InlineData("Don't play that song", true)]
+    [InlineData("Stop playing this one", true)]
+    [InlineData("放一首晴天", false)]
+    [InlineData("我想听晴天", false)]
+    [InlineData("今天心情不好，想听点安静的", false)]
+    [InlineData("没听过大张伟的歌，放一首", false)]          // 「没听」被否定，但后面有正向的「放」
+    [InlineData("来几首没听过的周杰伦的歌", false)]
+    [InlineData("推荐几首没听过的歌", false)]
+    [InlineData("不要放别的歌，就放晴天", false)]
+    [InlineData("别再放周杰伦了，来首陈奕迅", false)]
+    [InlineData("别放晴天了，换成周杰伦", false)]            // 拒绝一首、另点一位：后半句是正向
+    [InlineData("不想听周杰伦的歌了，改成《晴天》吧", false)]
+    [InlineData("别放这个了，播陈奕迅", false)]
+    [InlineData("别放周杰伦了，来三首陈奕迅的歌", false)]    // 后半句是编排一组的写法
+    [InlineData("别放周杰伦了，安排几首陈奕迅的歌", false)]  // 编排一组的写法可以不带动词表里的字
+    [InlineData("Don't play that song, play Jay Chou instead", false)]
+    [InlineData("别放这首歌了，不想换了", true)]
+    [InlineData("I don't want to listen to this anymore", true)]
+    [InlineData("这首歌不好听", false)]                      // 「不好」说的是听感，没有紧贴动词
+    [InlineData("别放听海了", true)]                          // 紧跟在动词后的动词字是歌名的一部分，不单独算一处
+    [InlineData("别再放播放器吧", true)]
+    [InlineData("别放了听听别的", false)]                    // 隔了字的「听」是另一处动词，没被否定
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    public void RefusesPlayback_OnlyWhenEveryPlaybackVerbIsNegated(string? text, bool expected)
+        => Assert.Equal(expected, DjChatIntentRules.RefusesPlayback(text));
+
+    // 拦的是「点的正是被拒的那一首」：认得出被拒的是哪一首时，DJ 换一首别的歌照常；
+    // 认不出（停止播放、别放了）时点了什么都算；说「这首」时拿正在播的歌名去比
+    [Theory]
+    [InlineData("别放晴天了", "play", "晴天", null, true)]            // 点的正是被拒的那首
+    [InlineData("别放晴天了", "play", "周杰伦 晴天", null, true)]      // 关键词里带着歌手也算
+    [InlineData("别放晴天了", "play", "稻香", null, false)]            // DJ 顺势换一首：照常
+    [InlineData("别放晴天了", "play", "稻香|晴天", null, true)]         // 一组里有一首是被拒的
+    [InlineData("不想听周杰伦了", "play", "七里香", null, false)]
+    [InlineData("不想听周杰伦了", "play", "周杰伦 七里香", null, true)]
+    [InlineData("不想听周杰伦了", "play_set", "周杰伦", null, true)]   // 拒绝的是歌手：编排他的专场也拦
+    [InlineData("别放周杰伦的新歌了", "play", "周杰伦", null, true)]    // 被拒的说得更具体，点的只带歌手
+    [InlineData("不想听英文歌", "play", "安静的歌", null, false)]
+    [InlineData("停止播放", "play", "稻香", null, true)]               // 认不出被拒的是哪一首
+    [InlineData("别放了", "play", "稻香", null, true)]
+    [InlineData("别放歌了", "play", "稻香", null, true)]               // 只说得出一个「歌」字，同样认不出
+    [InlineData("别放这首歌了", "play", "晴天", "晴天", true)]          // 「这首」说的是正在播的
+    [InlineData("别放这首歌了", "play", "稻香", "晴天", false)]
+    [InlineData("别放这首歌了", "play", "稻香", null, true)]           // 不知道正在播什么：拦
+    [InlineData("别放听海了", "play", "听海", null, true)]             // 歌名里带动词字
+    [InlineData("别放晴天了", "next", null, null, false)]              // 只管点歌与编排
+    [InlineData("放一首晴天", "play", "晴天", null, false)]             // 不是拒绝句
+    [InlineData("别放周杰伦了，来首陈奕迅", "play", "周杰伦", null, false)]
+    [InlineData("Don't play Jay Chou", "play", "七里香", null, false)]
+    [InlineData("Don't play Jay Chou", "play", "Jay Chou", null, true)]
+    [InlineData("Stop playing this one", "play", "晴天", "晴天", true)]
+    [InlineData("别放周杰伦的歌了", "play", "晴天 周杰伦", null, true)]   // 说的是「某某的歌」，只看某某
+    [InlineData("别放周杰伦的歌了", "play", "稻香", null, false)]
+    [InlineData("别放《晴天》了", "play", "晴天", null, true)]              // 带书名号也算说出了是哪一首
+    [InlineData("别放《晴天》了", "play", "稻香", null, false)]
+    [InlineData("别放那英的歌了", "play", "那英 征服", null, true)]         // 「那」开头的是名字，不是「那首」
+    [InlineData("别放那英的歌了", "play", "稻香", null, false)]
+    [InlineData("别放这首周杰伦的歌了", "play", "晴天 周杰伦", null, true)] // 指示词后面带着名字：只去掉指示词
+    [InlineData("别放那个男人", "play", "那个男人", null, true)]
+    [InlineData("别放音乐了", "play", "稻香", null, true)]                 // 泛指的说不出是哪一首：点了什么都拦
+    [InlineData("别放歌曲了", "play", "稻香", null, true)]
+    [InlineData("别放它了", "play", "晴天", "晴天", true)]
+    [InlineData("别放它了", "play", "稻香", "晴天", false)]
+    [InlineData("Don't play Love Story anymore", "play", "Love Story", null, true)]      // 英文的歌名里有空格
+    [InlineData("Don't play Love Story anymore", "play", "Love Me Tender", null, false)]
+    [InlineData("Don't play Jay Chou anymore", "play", "Jay Chou 七里香", null, true)]
+    [InlineData("Stop playing music", "play", "Sunny Day", null, true)]
+    [InlineData("Stop playing that song", "play", "晴天", "晴天", true)]
+    [InlineData("Stop playing that song", "play", "稻香", "晴天", false)]
+    [InlineData("别放周杰伦和陈奕迅了", "play", "晴天 周杰伦", null, true)]   // 一次拒了两位，分开比
+    [InlineData("别放周杰伦和陈奕迅了", "play", "七里香 陈奕迅", null, true)]
+    [InlineData("别放周杰伦和陈奕迅了", "play", "稻香", null, false)]
+    [InlineData("Don't play Jay Chou or Eason Chan", "play", "七里香", null, false)]
+    [InlineData("Don't play anything by Jay Chou", "play", "晴天 Jay Chou", null, true)]  // 「anything by 某某」只看某某
+    [InlineData("Don't play anything by Jay Chou", "play", "稻香", null, false)]
+    public void PlaysRefusedSong_OnlyBlocksTheSongTheListenerRefused(
+        string text, string action, string? queries, string? currentTitle, bool expected)
+    {
+        var parts = queries?.Split('|') ?? [];
+        var command = new DjPlaybackCommand(
+            action == "play" ? DjPlaybackAction.Play : action == "play_set" ? DjPlaybackAction.PlaySet : DjPlaybackAction.Next,
+            action == "play_set" ? queries : parts.FirstOrDefault(),
+            parts.Length > 1 ? parts : [],
+            1);
+
+        Assert.Equal(expected, DjChatIntentRules.PlaysRefusedSong(text, command, currentTitle));
+    }
+
+    // 一组点播里条目另行写明的歌名也算：关键词是歌手，被拒的那首藏在条目里
+    [Fact]
+    public void PlaysRefusedSong_ChecksTitlesDeclaredOnSetItems()
+    {
+        var command = new DjPlaybackCommand(
+            DjPlaybackAction.PlaySet, "周杰伦", ["周杰伦"], 2)
+        {
+            ItemDetails = new Dictionary<string, DjSetItemDetails> { ["周杰伦"] = new("周杰伦", "晴天") }
+        };
+
+        Assert.True(DjChatIntentRules.PlaysRefusedSong("别放晴天了", command));
+    }
+
     [Theory]
     [InlineData("想听什么风格的呢？", true)]
     [InlineData("那就听听《晴天》吧", true)]

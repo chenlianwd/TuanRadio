@@ -129,6 +129,21 @@ public sealed partial class AndroidRadioHost
                     command = patch.Command;
             }
 
+            // 听众明明在拒绝某首歌（"别放晴天了"），模型点的却正是被拒的那一首：不执行，在回复下面说明。
+            // DJ 顺势换一首别的歌不受影响。判定规则在核心库，与桌面端共用
+            if (DjChatIntentRules.PlaysRefusedSong(trimmed, command, Audio.CurrentTrack?.Title))
+            {
+                command = null;
+                AddChatMessage(new ChatMessage
+                {
+                    Role = MessageRole.System,
+                    Content = AppLanguage.T(
+                        "听上去你并不想听这首歌，这次没有点播。",
+                        "Sounds like you didn't want that song, so it wasn't queued."),
+                    Timestamp = DateTime.Now
+                });
+            }
+
             if (command is not null && !cancellationToken.IsCancellationRequested)
             {
                 if (command.Action is DjPlaybackAction.Play or DjPlaybackAction.PlaySet or DjPlaybackAction.RecommendMore)

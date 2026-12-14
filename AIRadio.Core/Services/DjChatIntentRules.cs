@@ -543,6 +543,174 @@ public static class DjChatIntentRules
             RegexOptions.IgnoreCase);
     }
 
+    // 定向播放的动词与写法，中文与英文各一份。逐个看它前面是不是否定词：
+    // 有一处没被否定，整句就按正向请求处理。「播放」必须排在单字前：
+    // 否则「停止播放」里的「放」会被单独看成一处没被否定的动词
+    private const string PlaybackVerbPattern =
+        @"播放|放|播|听|来[一二三四五六七八九十两\d]+首|来首|来点|来些|点[一二三四五六七八九十两\d]*首|改成|换|推荐";
+    private const string EnglishPlaybackVerbPattern =
+        @"\b(?<lead>(?:[\w']+\s+){0,3})(?:play(?:ing)?|listen(?:ing)?\s+to)\b";
+    private const string EnglishNegationPattern = @"\b(?:don'?t|do\s+not|stop|no\s+longer|not|won'?t|can'?t|never)\b";
+
+    /// <summary>
+    /// 听众这句话是在拒绝或叫停某首歌（"别放晴天了""不想听周杰伦了""停止播放"），话里又没有任何正向的
+    /// 点播或求推荐。只认紧贴动词的否定词："今天心情不好，想听 X"与"没听过这位歌手，放一首他的"
+    /// 都算正向。这里只回答这句话是不是拒绝；拦模型的指令用 <see cref="PlaysRefusedSong"/>。
+    /// </summary>
+    public static bool RefusesPlayback(string? text)
+        => RefusalText(text) is { } normalized && NegatedPlaybackVerbs(normalized) is { Count: > 0 };
+
+    /// <summary>
+    /// 听众在拒绝某首歌（<see cref="RefusesPlayback"/>），而模型点的正是被拒的那一首："别放晴天了"，
+    /// 模型却回了放《晴天》。被拒的是哪一首从听众原话里取（否定动词后面到停顿为止的那一段，
+    /// 「周杰伦的歌」只看「周杰伦」）；认得出来、而模型点的是别的歌时不算，DJ 顺势换一首别的歌照常。
+    /// 说的是"这首""这首歌"时拿 <paramref name="currentTitle"/>（正在播的那一首的歌名）去比。
+    /// 泛指的说法（"别放音乐了"）与认不出被拒的是哪一首的（"停止播放""别放了"）一样，点了什么都算。
+    /// 只管点歌与编排：下一首、暂停、求推荐等指令不经过这里。
+    /// </summary>
+    public static bool PlaysRefusedSong(string? text, DjPlaybackCommand? command, string? currentTitle = null)
+    {
+        if (command is null || command.Action is not (DjPlaybackAction.Play or DjPlaybackAction.PlaySet)
+            || RefusalText(text) is not { } normalized
+            || NegatedPlaybackVerbs(normalized) is not { } verbs)
+            return false;
+
+        var subjects = new List<string>();
+        var aboutCurrentSong = false;
+        foreach (var verb in verbs)
+        {
+            var refused = RefusedSubject(normalized[(verb.Index + verb.Length)..]);
+            // 「周杰伦和陈奕迅」一次拒了两位，分开比
+            foreach (var piece in Regex.Split(refused, @"和|与|跟|还有|以及|\bor\b|&", RegexOptions.IgnoreCase))
+            {
+                if (RefersToCurrentSong(piece))
+                {
+                    aboutCurrentSong = true;
+                    continue;
+                }
+                var subject = TrimRefusedSubject(piece);
+                // 一个字的、泛指的（「歌」「音乐」）都说不出是哪一首
+                if (subject.Length < 2 || IsGenericRefusalSubject(subject))
+                    continue;
+                subjects.Add(subject);
+            }
+        }
+        if (aboutCurrentSong && !string.IsNullOrWhiteSpace(currentTitle))
+            subjects.Add(currentTitle);
+
+        // 说不出被拒的是哪一首：点了什么都算
+        if (subjects.Count == 0)
+            return true;
+
+        return CommandTargets(command).Any(target => subjects.Any(subject => Mentions(target, subject)));
+    }
+
+    // 归一之后再看是不是拒绝句。话里还有能认出的「编排一组」或求推荐时以它为准（"别放周杰伦了，安排几首陈奕迅的歌"）：
+    // 这两类写法不一定带动词表里的字。单首点歌不用单列，它的显式写法都带着动词表里的字
+    private static string? RefusalText(string? text)
+    {
+        var normalized = NormalizeSongQuery(text);
+        if (string.IsNullOrWhiteSpace(normalized) || TryParseSetRequest(text) is not null || IsFreshRecommendationRequest(text))
+            return null;
+        return normalized;
+    }
+
+    // 句中的播放动词，每一处前面都得有紧贴的否定词；有一处没有就返回 null，整句按正向请求处理。
+    // 紧跟在一个动词后面的动词字多半是歌名的一部分（「别放听海」），不单独算一处
+    private static List<Match>? NegatedPlaybackVerbs(string normalized)
+    {
+        var verbs = new List<Match>();
+        var end = -1;
+        foreach (Match match in Regex.Matches(normalized, PlaybackVerbPattern))
+        {
+            if (match.Index != end)
+            {
+                if (!IsNegatedIntent(normalized[..match.Index]))
+                    return null;
+                verbs.Add(match);
+            }
+            end = match.Index + match.Length;
+        }
+        // 英文的否定词在动词前的几个词里（don't want to play / stop playing）
+        foreach (Match match in Regex.Matches(normalized, EnglishPlaybackVerbPattern, RegexOptions.IgnoreCase))
+        {
+            if (!Regex.IsMatch(match.Groups["lead"].Value, EnglishNegationPattern, RegexOptions.IgnoreCase))
+                return null;
+            verbs.Add(match);
+        }
+        return verbs;
+    }
+
+    // 被拒的是哪一首：动词后面到停顿或句尾语气词为止的那一段，开头的书名号、引号不算。
+    // 英文的歌名里有空格，不在空格处断，只在 anymore、please 这类收尾的词前断
+    private static string RefusedSubject(string tail)
+    {
+        var trimmed = Regex.Replace(tail, @"^[\s\p{P}]+", string.Empty);
+        var cut = Regex.Match(
+            trimmed,
+            @"\p{P}|了|吧|啦|啊|呢|呀|嘛|哦|呗|\b(?:anymore|again|instead|please|(?:for|right)\s+now|at\s+all)\b",
+            RegexOptions.IgnoreCase);
+        return cut.Success ? trimmed[..cut.Index] : trimmed;
+    }
+
+    // 「这首」「那首歌」「它」「this one」说的是正在播的那一首，没说出是哪一首。
+    // 「那」后面不是量词的不算：那英、那一年是名字
+    private static bool RefersToCurrentSong(string subject)
+        => Regex.IsMatch(subject, @"^(?:这|那)(?:一)?(?:首|个|支|条|段)?(?:的)?(?:歌|曲|曲子|歌曲|音乐)?$")
+           || Regex.IsMatch(subject, @"^(?:它|当前|现在|正在|this\b|that\b|it\b|these\b|those\b)", RegexOptions.IgnoreCase);
+
+    // 「周杰伦的歌」「那英的」说的是人，「Jay Chou's songs」「anything by Jay Chou」也是：尾上的「的歌」「的」去掉再比。
+    // 「那个男人」「这首周杰伦的歌」带着开头的指示词，只去掉指示词那几个字
+    private static string TrimRefusedSubject(string subject)
+        => Regex.Replace(
+            subject,
+            @"的(?:歌儿|歌|歌曲|音乐|曲子)$|的$|(?:'s|s)\s+(?:music|songs?)$|^(?:anything|any\s+(?:songs?|tracks?)|songs?|music)\s+(?:by|from)\s+|^(?:这|那)(?:一)?(?:首|个|支|条|段)的?",
+            string.Empty,
+            RegexOptions.IgnoreCase);
+
+    // 泛指的说法没有指向哪一首（「别放音乐了」「stop playing music」），与说不出被拒的是哪一首一样处理
+    private static bool IsGenericRefusalSubject(string subject)
+        => IsGenericMusicRequest(subject)
+           || Regex.IsMatch(
+               subject,
+               @"^(?:(?:any|some|more|of|the|a|an)\s+)*(?:music|songs?|tracks?|tunes?|anything|something|stuff)$",
+               RegexOptions.IgnoreCase);
+
+    // 模型这一条指令会放到哪些歌：关键词、一组点播的逐首关键词，以及条目里另行写明的歌手与歌名
+    private static List<string> CommandTargets(DjPlaybackCommand command)
+    {
+        var targets = new List<string>();
+        Add(command.Query);
+        foreach (var query in command.Queries)
+            Add(query);
+        if (command.ItemDetails is { } details)
+            foreach (var item in details.Values)
+            {
+                Add(item.Artist);
+                Add(item.Title);
+            }
+        return targets;
+
+        void Add(string? part)
+        {
+            if (!string.IsNullOrWhiteSpace(part))
+                targets.Add(part);
+        }
+    }
+
+    // 点的关键词与被拒的那一首说的是不是同一首歌：去掉空白与标点以后，一方包含另一方。
+    // 只有一个字的太容易碰上，不比
+    private static bool Mentions(string target, string subject)
+    {
+        var targetKey = SortKey(target);
+        var subjectKey = SortKey(subject);
+        return targetKey.Length >= 2 && subjectKey.Length >= 2
+            && (targetKey.Contains(subjectKey) || subjectKey.Contains(targetKey));
+    }
+
+    private static string SortKey(string value)
+        => Regex.Replace(value.ToLowerInvariant(), @"[\s\p{P}]+", string.Empty);
+
     /// <summary>
     /// 台词是反问澄清（"想听什么风格？"）或已自行点名曲目（《晴天》）时，不得自愈补发泛推荐：
     /// 前者是模型在等用户回答，后者会让气泡里点名的歌与实际播出的推荐曲不一致。

@@ -947,6 +947,19 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
                     patch.Command.Action, patch.Command.Query ?? string.Empty);
             }
 
+            // 听众明明在拒绝某首歌（"别放晴天了"），模型点的却正是被拒的那一首：不执行，在回复下面说明。
+            // DJ 顺势换一首别的歌不受影响。判定规则在核心库，与 Android 共用
+            if (DjChatIntentRules.PlaysRefusedSong(text, patch?.Command ?? parsed.PlaybackCommand, _audioService.CurrentTrack?.Title))
+            {
+                command = null;
+                var notice = AppLanguage.T(
+                    "听上去你并不想听这首歌，这次没有点播。",
+                    "Sounds like you didn't want that song, so it wasn't queued.");
+                settingOutcome = settingOutcome is null
+                    ? new DjSettingExecutionOutcome(null, null, [notice])
+                    : settingOutcome with { Notices = [..settingOutcome.Notices, notice] };
+            }
+
             // 大模型请求推荐时前置解析曲目并合并为单气泡单播报，避免先播台词再追加模板消息与二次 TTS
             if (command == "recommend_more")
             {

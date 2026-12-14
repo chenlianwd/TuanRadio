@@ -1015,6 +1015,37 @@ public class ChatViewModelTests
         searchMock.Verify(x => x.SearchAsync(It.IsAny<string>(), It.IsAny<int>()), Times.Never);
     }
 
+    [Theory]
+    [InlineData("别放晴天了", "晴天", null, false)]
+    [InlineData("放一首晴天", "晴天", null, true)]
+    [InlineData("别放晴天了", "稻香", null, true)]          // DJ 顺势换一首别的歌：照常
+    [InlineData("别放这首歌了", "晴天", "晴天", false)]      // 「这首」拿正在播的歌名去比
+    [InlineData("别放这首歌了", "稻香", "晴天", true)]
+    public async Task SendMessage_WhenListenerRefusesPlayback_ModelPlayCommandIsDropped(
+        string input, string query, string? currentTitle, bool executed)
+    {
+        // 否定拦截：听众在拒绝某首歌（"别放晴天了"），模型点的却正是被拒的那一首时不执行，
+        // 回复下说明这次没有点播；正向请求与换一首别的歌照常执行
+        var (vm, djMock, audioMock, searchMock) = CreateVm();
+        djMock.SetupGet(x => x.IsLlmConfigured).Returns(true);
+        djMock.Setup(x => x.GenerateChatResponseAsync(input, It.IsAny<CancellationToken>()))
+            .ReturnsAsync($"好的，这就安排[happy]<cmd>{{\"action\":\"play\",\"query\":\"{query}\"}}</cmd>");
+        if (currentTitle is not null)
+            audioMock.SetupGet(x => x.CurrentTrack).Returns(new Track { Title = currentTitle, Artist = "周杰伦" });
+        var matchTrack = new OnlineTrack { Id = "netease:sunny", Title = "晴天", Artist = "周杰伦" };
+        searchMock.Setup(x => x.SearchAsync(It.IsAny<string>(), It.IsAny<int>()))
+            .ReturnsAsync(new List<OnlineTrack> { matchTrack });
+        searchMock.Setup(x => x.GetPlayUrlAsync("netease:sunny"))
+            .ReturnsAsync("http://example.com/sunny.mp3");
+
+        vm.InputText = input;
+        await vm.SendMessageCommand.Execute().FirstAsync();
+
+        audioMock.Verify(x => x.PlayOneShot(It.IsAny<Track>(), It.IsAny<string?>()),
+            executed ? Times.Once() : Times.Never());
+        Assert.Equal(executed ? 0 : 1, vm.Messages.Count(m => m.HasSettingNotices));
+    }
+
     [Fact]
     public async Task SendMessage_WhenLlmConfigured_NegativeWordNotAdjacentToVerb_StillPlays()
     {
