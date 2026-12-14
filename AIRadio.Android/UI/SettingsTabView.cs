@@ -17,7 +17,7 @@ namespace AIRadio.Android.UI;
 /// <summary>
 /// 设置页签：免费开启 AI DJ 向导、12 家大模型多端点配置、网易云/酷狗原生扫码登录、
 /// 音源顺序与启停、深浅色三态与 5 套主题、主播与音色、自定义主播编辑器、
-/// 视觉性能、诊断日志、天气城市、收听画像与版本更新。
+/// 视觉性能、后台播放与省电、诊断日志、天气城市、收听画像与版本更新。
 /// </summary>
 public sealed partial class SettingsTabView : UserControl
 {
@@ -360,8 +360,9 @@ public sealed partial class SettingsTabView : UserControl
             Children = { MakeSectionTitle(() => AppLanguage.T("版本与更新", "Version and updates")), versionRow, _updateStatusText }
         });
 
-        // 主播与音色，以及自定义主播编辑器（编辑器平时收着）
+        // 主播与音色，以及自定义主播编辑器（编辑器平时收着）；后台播放与省电
         (_characterCard, _characterEditorCard) = BuildCharacterCards();
+        _playbackCard = BuildPlaybackCard();
 
         Content = new ScrollViewer
         {
@@ -369,7 +370,7 @@ public sealed partial class SettingsTabView : UserControl
             {
                 Margin = new Thickness(14, 10, 14, 20),
                 Spacing = 12,
-                Children = { _freeCard, _llmCard, _sttCard, _accountsCard, _sourcesCard, _themeCard, _characterCard, _characterEditorCard, _logCard, _weatherCard, _profileCard, _versionCard }
+                Children = { _freeCard, _llmCard, _sttCard, _accountsCard, _sourcesCard, _themeCard, _characterCard, _characterEditorCard, _playbackCard, _logCard, _weatherCard, _profileCard, _versionCard }
             }
         };
         ApplyLanguage();
@@ -400,12 +401,13 @@ public sealed partial class SettingsTabView : UserControl
     public void ApplyTheme(AndroidThemePalette palette)
     {
         _palette = palette;
-        foreach (var card in new[] { _freeCard, _llmCard, _sttCard, _accountsCard, _themeCard, _characterCard, _characterEditorCard, _logCard, _sourcesCard, _weatherCard, _profileCard, _versionCard })
+        foreach (var card in new[] { _freeCard, _llmCard, _sttCard, _accountsCard, _themeCard, _characterCard, _characterEditorCard, _playbackCard, _logCard, _sourcesCard, _weatherCard, _profileCard, _versionCard })
         {
             card.Background = palette.BrushSurface;
             card.BorderBrush = palette.BrushBorder;
         }
         ApplyCharacterTheme(palette);
+        ApplyPlaybackTheme(palette);
 
         StylePrimary(_freeVerifyBtn, palette);
         StylePrimary(_llmTestSaveBtn, palette);
@@ -528,6 +530,7 @@ public sealed partial class SettingsTabView : UserControl
             : AppLanguage.T("从聊天归纳性格：关", "Learn from chats: off");
         RefreshProfile(host);
         RefreshCharacters(host);
+        RefreshPlayback(host);
         RebuildPresetAndAccentChips();
     }
 

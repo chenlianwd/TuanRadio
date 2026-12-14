@@ -5,6 +5,8 @@
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+  <!-- 后台播放引导：让系统直接弹「允许应用一直后台运行」的对话框。只是打开一个系统对话框，不是运行时权限 -->
+  <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
   <application android:allowBackup="false" android:usesCleartextTraffic="false">
     <!-- 导出角色卡这类文件时，经系统分享面板送出去。只对外暴露缓存目录下的 exports/，见 Resources/xml/file_paths.xml -->
     <provider

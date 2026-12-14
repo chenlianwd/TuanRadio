@@ -1,3 +1,4 @@
+using AIRadio.Android.Platform;
 using AIRadio.Android.Services;
 using AIRadio.Desktop.Models;
 using AIRadio.Desktop.Services;
@@ -17,7 +18,7 @@ namespace AIRadio.Android.UI;
 
 /// <summary>
 /// 电台主控页签：复古双模舞台（左右滑动切歌）、进度条、播控、DJ 反馈行、播客倍速、
-/// AI 电台开台、场景与睡眠定时，以及未配置引导和更新横幅。
+/// AI 电台开台、场景与睡眠定时，以及未配置引导、更新与后台播放提醒横幅。
 /// </summary>
 public sealed class RadioTabView : UserControl
 {
@@ -31,6 +32,13 @@ public sealed class RadioTabView : UserControl
     private readonly TextBlock _updateBannerText;
     private readonly Button _updateBannerAction;
     private readonly Button _updateBannerDismiss;
+
+    // 系统省电可能掐断后台播放时亮起的横幅：去处理，或者关掉提醒（设置页里还能找到）
+    private readonly Border _batteryBanner;
+    private readonly TextBlock _batteryBannerText;
+    private readonly Button _batteryBannerAction;
+    private readonly Button _batteryBannerDismiss;
+    private bool _batteryPageFailed;
 
     private readonly RetroVisualStageView _stage = new();
     private readonly Border _nowPlayingCard;
@@ -93,6 +101,13 @@ public sealed class RadioTabView : UserControl
         _updateBannerDismiss = MakeBannerDismiss(() => { if (_host is { } host) _ = host.DismissUpdateNoticeAsync(); });
         _updateBanner = MakeBanner(_updateBannerText, _updateBannerAction, _updateBannerDismiss);
         _updateBanner.IsVisible = false;
+
+        // 文案随「刚才有没有打开设置页成功」变，在 Refresh 里现取
+        _batteryBannerText = MakeBannerText();
+        _batteryBannerAction = MakeBannerAction(() => AppLanguage.T("去设置", "Fix it"), OpenBatterySettings);
+        _batteryBannerDismiss = MakeBannerDismiss(() => { if (_host is { } host) _ = host.DismissBackgroundPlaybackNoticeAsync(); });
+        _batteryBanner = MakeBanner(_batteryBannerText, _batteryBannerAction, _batteryBannerDismiss);
+        _batteryBanner.IsVisible = false;
 
         _stage.SpectrumStyleCycled += style =>
         {
@@ -284,7 +299,7 @@ public sealed class RadioTabView : UserControl
             {
                 Margin = new Thickness(14, 10, 14, 18),
                 Spacing = 12,
-                Children = { _aiBanner, _updateBanner, _stage, _nowPlayingCard, quickActions, _djCard }
+                Children = { _aiBanner, _updateBanner, _batteryBanner, _stage, _nowPlayingCard, quickActions, _djCard }
             }
         };
     }
@@ -319,6 +334,9 @@ public sealed class RadioTabView : UserControl
         StyleBanner(_updateBanner, _updateBannerText, palette);
         StylePrimaryButton(_updateBannerAction, palette);
         StyleSecondaryButton(_updateBannerDismiss, palette);
+        StyleBanner(_batteryBanner, _batteryBannerText, palette);
+        StylePrimaryButton(_batteryBannerAction, palette);
+        StyleSecondaryButton(_batteryBannerDismiss, palette);
 
         _nowPlayingCard.Background = palette.BrushSurface;
         _nowPlayingCard.BorderBrush = palette.BrushBorder;
@@ -367,6 +385,17 @@ public sealed class RadioTabView : UserControl
 
         _updateBanner.IsVisible = host.ShowUpdateBanner;
         _updateBannerText.Text = host.UpdateStatusText;
+
+        _batteryBanner.IsVisible = host.ShowBackgroundPlaybackBanner;
+        if (!_batteryBanner.IsVisible)
+            _batteryPageFailed = false;
+        _batteryBannerText.Text = _batteryPageFailed
+            ? AppLanguage.T(
+                "打不开系统的省电设置页。请手动打开系统设置 → 应用 → TuanRadio → 电池，改为「不受限制」。",
+                "Couldn't open the battery settings page. Open system Settings → Apps → TuanRadio → Battery yourself and set it to Unrestricted.")
+            : AppLanguage.T(
+                "系统省电设置可能打断后台播放，锁屏一段时间后声音会停。",
+                "Battery settings may cut off background playback. Sound can stop after a while with the screen off.");
 
         _stage.ApplyVisualConfig(s.SpectrumStyle, s.StarfieldEnabled, s.VisualPerformanceTier);
 
@@ -551,6 +580,15 @@ public sealed class RadioTabView : UserControl
     {
         if (_host is { } host)
             _ = host.UpdateAppearanceAsync(dismissAiBanner: true);
+    }
+
+    // 横幅上的「去设置」：先试系统的白名单对话框，不行一路退到应用信息页；哪一页都打不开就把话说明白
+    private void OpenBatterySettings()
+    {
+        if (_host is not { } host)
+            return;
+        _batteryPageFailed = !host.TryOpenBackgroundPlaybackPage(BackgroundPlaybackPage.BatteryOptimizationRequest);
+        Refresh();
     }
 
     // 故事要等大模型写完，期间按钮先按下不表，免得连点出两段

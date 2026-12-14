@@ -17,6 +17,7 @@ public sealed partial class AndroidRadioHost
         ApplyMusicSources();
         ApplySpeechPreferences();
         Spectrum.Enabled = SettingsStore.Current.RealSpectrumEnabled;
+        RefreshBackgroundPlaybackState();
         ListeningProfile.ChatLearningEnabled = SettingsStore.Current.ChatLearningEnabled;
         ListeningProfile.Enabled = SettingsStore.Current.ListeningProfileEnabled;
         await ListeningProfile.LoadAsync(CancellationToken.None).ConfigureAwait(false);

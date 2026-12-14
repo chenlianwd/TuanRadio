@@ -207,6 +207,9 @@ public sealed partial class AndroidRadioHost : IDisposable
             SourceCredentials.OpenSubsonic.IsAllowedMediaUri,
             Spectrum.CreateInput());
         TtsOutput = new AndroidTtsOutput(appContext, Spectrum.CreateInput());
+        // 后台播放引导：读系统的省电状态、打开系统设置页（测试里这两样由用例接）
+        BackgroundPlaybackProbe = () => AndroidBatteryPages.ReadState(appContext);
+        BackgroundPlaybackOpener = page => PlatformBridge.TryOpenBackgroundPlaybackPage(appContext, page);
         Audio = new AudioService(PlaybackEngine, TtsOutput, new AndroidRadioSoundFxService());
         ListeningProfile = new ListeningProfileService(Llm, Paths);
         _profileReady = LoadSettingsAndProfileAsync(settingsLoaded);
@@ -336,7 +339,12 @@ public sealed partial class AndroidRadioHost : IDisposable
         return PlatformBridge.TryShareText(AppLanguage.T("TuanRadio 诊断日志", "TuanRadio diagnostics log"), text);
     }
 
-    public void NotifyWindowResumed() => WindowResumed?.Invoke();
+    public void NotifyWindowResumed()
+    {
+        WindowResumed?.Invoke();
+        // 用户多半是去系统设置页处理过了，回来时重新对一次要不要提醒
+        RefreshBackgroundPlaybackState();
+    }
 
     public string? TryReadClipboard() => PlatformBridge.TryReadClipboardText(_appContext);
 
