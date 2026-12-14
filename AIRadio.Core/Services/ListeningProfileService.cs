@@ -1136,7 +1136,7 @@ public sealed class ListeningProfileService : IListeningProfileService, IDisposa
                 File.Delete(tempPath);
                 return;
             }
-            File.Move(tempPath, _profileFile, overwrite: true);
+            AtomicFile.Move(tempPath, _profileFile);
             if (_changeVersion == version)
                 _dirty = false;
         }

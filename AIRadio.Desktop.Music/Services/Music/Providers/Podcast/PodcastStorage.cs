@@ -279,7 +279,7 @@ public sealed class PodcastStorage : IPodcastStorage, IDisposable
             var tmpPath = _filePath + ".tmp";
             var json = JsonSerializer.Serialize(store, MusicIndentedCamelJsonContext.Default.PodcastStoreSnapshot);
             File.WriteAllText(tmpPath, json);
-            File.Move(tmpPath, _filePath, overwrite: true);
+            AtomicFile.Move(tmpPath, _filePath);
             _cachedSnapshot = store;
             _dirty = false;
             _lastFlushUtc = DateTimeOffset.UtcNow;
@@ -362,7 +362,7 @@ public sealed class PodcastStorage : IPodcastStorage, IDisposable
             var tmpPath = _filePath + ".tmp";
             var json = JsonSerializer.Serialize(store, MusicIndentedCamelJsonContext.Default.PodcastStoreSnapshot);
             await File.WriteAllTextAsync(tmpPath, json, ct).ConfigureAwait(false);
-            File.Move(tmpPath, _filePath, overwrite: true);
+            AtomicFile.Move(tmpPath, _filePath);
             _cachedSnapshot = store;
             _dirty = false;
             _lastFlushUtc = DateTimeOffset.UtcNow;

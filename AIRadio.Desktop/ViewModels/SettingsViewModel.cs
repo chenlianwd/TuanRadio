@@ -4247,11 +4247,11 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                         {
                             Log.Warning(ex, "Failed to rotate settings backup, overwriting directly");
-                            File.Move(tempPath, settingsFile, overwrite: true);
+                            AtomicFile.Move(tempPath, settingsFile);
                         }
                     }
                     else
-                        File.Move(tempPath, settingsFile);
+                        AtomicFile.Move(tempPath, settingsFile);
                 }, _lifetimeCts.Token);
                 _inFlightDiskIoTask = writeTask;
             }

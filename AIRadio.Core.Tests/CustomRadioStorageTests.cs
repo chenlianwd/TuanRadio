@@ -1,7 +1,9 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
+using AIRadio.Core.Tests;
 using AIRadio.Desktop.Models;
 using AIRadio.Desktop.Services.Music;
 using Xunit;
@@ -118,5 +120,41 @@ public sealed class CustomRadioStorageTests : IDisposable
 
         var backups = Directory.GetFiles(_tempDir, "custom_stations.json.corrupt.*");
         Assert.Single(backups);
+    }
+
+    // 正式文件正被读着的时候保存不能丢：读的一方放手以后，这一份要落盘
+    [WindowsFact]
+    public async Task Save_WaitsForAReaderOfTheStationsFileToLetGo()
+    {
+        using var storage = new CustomRadioStorage(_storageFile);
+        Assert.True(await storage.AddStationAsync(new RadioStation
+        {
+            StationUuid = RadioStation.CreateCustomUuid(),
+            Name = "Station A",
+            StreamUrl = "https://stream.example.com/a"
+        }));
+
+        var reader = new FileStream(_storageFile, FileMode.Open, FileAccess.Read, FileShare.Read);
+        Task save;
+        try
+        {
+            // 保存放到别的线程上跑。写临时文件那一步偶尔不用等，保存就一路跑在调用它的线程上，
+            // 而占着正式文件的正是这边：同一条线程只能自己等自己，重试的时间会白白用完
+            save = Task.Run(() => storage.SaveStationsAsync(
+            [
+                new RadioStation { StationUuid = RadioStation.CreateCustomUuid(), Name = "Station B", StreamUrl = "https://stream.example.com/b" }
+            ]));
+            Thread.Sleep(40);
+            // 读的一方还占着：这时候不能已经放弃
+            Assert.False(save.IsCompleted);
+        }
+        finally
+        {
+            reader.Dispose();
+        }
+
+        await save;
+
+        Assert.Equal("Station B", Assert.Single(await storage.LoadStationsAsync()).Name);
     }
 }

@@ -1264,6 +1264,71 @@ public class PlaylistViewModelTests
         }
     }
 
+    // 正式文件正被读着的时候保存不能丢：读的一方放手以后，这一次的改动要落盘。
+    // （原先撞上就把这次保存丢掉，要等下一次改动才再存）
+    [Fact]
+    public async Task Save_WaitsForAReaderOfThePlaylistFileInsteadOfDroppingTheSave()
+    {
+        var playlistFile = CreateTempPlaylistFile();
+        var (vm, _, _) = CreateVmWithTrackChannel(playlistFile);
+        try
+        {
+            vm.Tracks.Add(new Track { SourceId = "kugou:a", Title = "A" });
+            await vm.SaveAsync();
+
+            var temporary = playlistFile + ".tmp";
+            vm.Tracks.Add(new Track { SourceId = "kugou:b", Title = "B" });
+            var reader = new FileStream(playlistFile, FileMode.Open, FileAccess.Read, FileShare.Read);
+            var save = vm.SaveAsync();
+            try
+            {
+                // 等保存走到「替换正式文件」那一步：临时文件已经写完。读的一方还占着，这时候不能已经放弃
+                var deadline = DateTime.UtcNow.AddSeconds(5);
+                while (!IsFullyWritten(temporary))
+                {
+                    Assert.True(DateTime.UtcNow < deadline, "保存迟迟没有写出临时文件");
+                    Thread.Sleep(5);
+                }
+                Thread.Sleep(40);
+                Assert.False(save.IsCompleted);
+            }
+            finally
+            {
+                reader.Dispose();
+            }
+            await save;
+
+            Assert.False(File.Exists(temporary));
+            Assert.Equal(new[] { "A", "B" }, ReadSavedTitles(playlistFile));
+        }
+        finally
+        {
+            vm.Dispose();
+        }
+    }
+
+    // 写完关掉以后才能被独占打开；还在写、或者不存在都不算
+    private static bool IsFullyWritten(string path)
+    {
+        try
+        {
+            using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None))
+                return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    private static string[] ReadSavedTitles(string path)
+    {
+        using var doc = JsonDocument.Parse(File.ReadAllText(path));
+        return doc.RootElement.GetProperty("Tracks").EnumerateArray()
+            .Select(item => item.GetProperty("Title").GetString()!)
+            .ToArray();
+    }
+
     [Fact]
     public async Task MoveVisibleTrack_RejectedWhileFilteredOrSyncedViewActive()
     {

@@ -156,7 +156,7 @@ public sealed class CustomCharacterStore : ICustomCharacterStore
             {
                 var json = JsonSerializer.Serialize(payload, CoreSnakeCaseJsonContext.Default.CustomCharacterFilePayload);
                 File.WriteAllText(tmpPath, json);
-                File.Move(tmpPath, CharactersFilePath, overwrite: true);
+                AtomicFile.Move(tmpPath, CharactersFilePath);
             }
             finally
             {
@@ -221,7 +221,7 @@ public sealed class CustomCharacterStore : ICustomCharacterStore
             try
             {
                 File.WriteAllBytes(tmpPath, imageBytes);
-                File.Move(tmpPath, destPath, overwrite: true);
+                AtomicFile.Move(tmpPath, destPath);
             }
             finally
             {

@@ -999,7 +999,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
                     KeepLegacyBackupOrThrow();
                     var tempPath = playlistFile + ".tmp";
                     File.WriteAllText(tempPath, json);
-                    File.Move(tempPath, playlistFile, overwrite: true);
+                    AtomicFile.Move(tempPath, playlistFile);
                 }, _lifetimeCts.Token);
             }
 

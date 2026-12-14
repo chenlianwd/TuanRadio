@@ -226,19 +226,7 @@ public sealed class CustomRadioStorage : ICustomRadioStorage, IDisposable
         var tempPath = _filePath + ".tmp";
         await File.WriteAllTextAsync(tempPath, json, ct).ConfigureAwait(false);
 
-        const int maxAttempts = 3;
-        for (var attempt = 1; attempt <= maxAttempts; attempt++)
-        {
-            try
-            {
-                File.Move(tempPath, _filePath, overwrite: true);
-                return;
-            }
-            catch (IOException) when (attempt < maxAttempts)
-            {
-                await Task.Delay(25 * attempt, ct).ConfigureAwait(false);
-            }
-        }
+        AtomicFile.Move(tempPath, _filePath);
     }
 
     private void TryBackupCorruptFile()
