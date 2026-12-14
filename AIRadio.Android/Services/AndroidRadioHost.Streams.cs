@@ -69,11 +69,4 @@ public sealed partial class AndroidRadioHost
             updated.ProviderMetadata["resume_ms"] = resume;
         return new TrackUrlResolution(url, sourceId, updated.ProviderMetadata, updated.DeclaredCodec, updated.DeclaredBitrateKbps);
     }
-
-    private string? GetAllowedStreamUrl(string? url)
-    {
-        Uri.TryCreate(url, UriKind.Absolute, out var uri);
-        var decision = StreamPolicy.Evaluate(uri);
-        return decision.IsAllowed ? decision.EffectiveUri?.AbsoluteUri : null;
-    }
 }

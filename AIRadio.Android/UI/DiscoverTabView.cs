@@ -15,7 +15,7 @@ namespace AIRadio.Android.UI;
 /// <summary>
 /// 发现页签：整合全音源搜歌（网易云/酷狗/开放曲库）、播放队列、HTTPS 网络电台与播客订阅单集（含 AI 速读）。
 /// </summary>
-public sealed class DiscoverTabView : UserControl
+public sealed partial class DiscoverTabView : UserControl
 {
     private readonly Button[] _subTabButtons = new Button[4];
     private readonly Control[] _subTabPanels = new Control[4];
@@ -37,13 +37,6 @@ public sealed class DiscoverTabView : UserControl
     private readonly TextBlock _queueSummary;
     private readonly StackPanel _queueList;
 
-    // 网络电台子页
-    private readonly TextBox _radioSearchBox;
-    private readonly TextBox _customStationNameBox;
-    private readonly TextBox _customStationUrlBox;
-    private readonly TextBlock _radioStatus;
-    private readonly StackPanel _radioList;
-
     // 播客子页
     private readonly TextBox _podcastUrlBox;
     private readonly TextBlock _podcastStatus;
@@ -52,6 +45,10 @@ public sealed class DiscoverTabView : UserControl
 
     // 大模型写完之前，同一期的速读重复点按不重复生成
     private readonly HashSet<string> _digestingEpisodes = new(StringComparer.OrdinalIgnoreCase);
+    // 单集列表当前属于哪一台播客；退订它时把单集一并收起
+    private string? _episodesFeedUrl;
+    // 等着第二次点按确认退订的那一台
+    private string? _pendingUnsubscribeUrl;
     private AndroidRadioHost? _host;
     private AndroidThemePalette _palette = AndroidThemePalette.Resolve(true, "amber");
     private readonly UiLabels _labels = new();
@@ -59,7 +56,6 @@ public sealed class DiscoverTabView : UserControl
     private bool _libraryBusy;
     private string? _libraryError;
     private bool _showingFavorites;
-    private bool _radioShowingSearch;
     private int _searchVersion;
     private int _musicSourcesVersion;
     private const int LocalPageSize = 20;
@@ -140,38 +136,19 @@ public sealed class DiscoverTabView : UserControl
             Content = new StackPanel { Spacing = 10, Children = { queueHeader, _queueList } }
         };
 
-        // 3. 网络电台面板
-        _radioSearchBox = new TextBox();
-        _labels.Register(() => _radioSearchBox.Watermark = AppLanguage.T(
-            "搜索全球公开 HTTPS 电台（如 jazz / lofi）...", "Search public HTTPS stations worldwide (e.g. jazz / lofi)..."));
-        var radioSearchBtn = MakeLocalizedButton(() => AppLanguage.T("搜索电台", "Search stations"), () => _ = SearchRadioStationsAsync());
-        var radioSearchRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8, Children = { _radioSearchBox, radioSearchBtn } };
-        Grid.SetColumn(_radioSearchBox, 0);
-        Grid.SetColumn(radioSearchBtn, 1);
-
-        _customStationNameBox = new TextBox();
-        _labels.Register(() => _customStationNameBox.Watermark = AppLanguage.T("自定义台名", "Custom station name"));
-        _customStationUrlBox = new TextBox();
-        _labels.Register(() => _customStationUrlBox.Watermark = AppLanguage.T("https://... 音频流地址", "https://... audio stream URL"));
-        var addStationBtn = MakeLocalizedButton(() => AppLanguage.T("添加自定义电台", "Add custom station"), () => _ = AddCustomStationAsync());
-        _radioStatus = new TextBlock { FontSize = 12, Text = AppLanguage.T("精选 HTTPS 网络电台（点击即播）", "Featured HTTPS stations (tap to play)") };
-        _radioList = new StackPanel { Spacing = 8 };
-        _subTabPanels[2] = new ScrollViewer
-        {
-            Content = new StackPanel
-            {
-                Spacing = 10,
-                Children = { radioSearchRow, _customStationNameBox, _customStationUrlBox, addStationBtn, _radioStatus, _radioList }
-            }
-        };
+        // 3. 网络电台面板：流派、搜索、收藏与自定义电台，见 DiscoverTabView.Radio.cs
+        _subTabPanels[2] = BuildRadioPanel();
 
         // 4. 播客面板
         _podcastUrlBox = new TextBox();
         _labels.Register(() => _podcastUrlBox.Watermark = AppLanguage.T("输入播客 RSS 订阅链接（https://...）", "Podcast RSS feed URL (https://...)"));
         var addPodcastBtn = MakeLocalizedButton(() => AppLanguage.T("订阅", "Subscribe"), () => _ = AddPodcastFeedAsync());
+        var importOpmlBtn = MakeLocalizedButton(() => AppLanguage.T("导入 OPML", "Import OPML"), () => _ = ImportPodcastOpmlAsync());
+        var exportOpmlBtn = MakeLocalizedButton(() => AppLanguage.T("导出 OPML", "Export OPML"), () => _ = ExportPodcastOpmlAsync());
         var podcastRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8, Children = { _podcastUrlBox, addPodcastBtn } };
         Grid.SetColumn(_podcastUrlBox, 0);
         Grid.SetColumn(addPodcastBtn, 1);
+        var opmlRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { importOpmlBtn, exportOpmlBtn } };
 
         _podcastStatus = new TextBlock { FontSize = 12, Text = AppLanguage.T("点选下方播客订阅加载单集列表。", "Tap a subscription below to load its episodes.") };
         _podcastFeedsPanel = new StackPanel { Spacing = 8 };
@@ -181,7 +158,7 @@ public sealed class DiscoverTabView : UserControl
             Content = new StackPanel
             {
                 Spacing = 10,
-                Children = { podcastRow, _podcastStatus, _podcastFeedsPanel, _podcastEpisodesPanel }
+                Children = { podcastRow, opmlRow, _podcastStatus, _podcastFeedsPanel, _podcastEpisodesPanel }
             }
         };
 
@@ -220,6 +197,7 @@ public sealed class DiscoverTabView : UserControl
         _queueSummary.Foreground = palette.BrushTextMuted;
         _radioStatus.Foreground = palette.BrushTextMuted;
         _podcastStatus.Foreground = palette.BrushTextMuted;
+        RebuildRadioCategories();
         UpdateSubTabStyles();
         Refresh();
     }
@@ -240,12 +218,8 @@ public sealed class DiscoverTabView : UserControl
             _subTabButtons[i].Content = subTabLabels[i];
         if (_searchList.Children.Count == 0)
             _searchStatus.Text = AppLanguage.T("输入关键词开始跨源搜歌。", "Type a keyword to search across sources.");
-        // 电台搜索结果与搜歌结果一样保留当时的语言；当前显示精选列表时才按新语言重建
-        if (!_radioShowingSearch)
-        {
-            _radioStatus.Text = AppLanguage.T("精选 HTTPS 网络电台（点击即播）", "Featured HTTPS stations (tap to play)");
-            _radioList.Children.Clear();
-        }
+        // 电台搜索结果与搜歌结果一样保留当时的语言；其余电台列表在下次刷新时按新语言重建
+        ApplyRadioLanguage();
         if (_podcastEpisodesPanel.Children.Count == 0)
             _podcastStatus.Text = AppLanguage.T("点选下方播客订阅加载单集列表。", "Tap a subscription below to load its episodes.");
         _podcastFeedsPanel.Children.Clear();
@@ -268,8 +242,7 @@ public sealed class DiscoverTabView : UserControl
         _loadKugouPlaylistsButton.IsVisible = _host.KugouPlaylists.IsLoggedIn && _host.MusicBroker.IsProviderEnabled("kugou");
         RefreshLocalLibrary(_host);
         RefreshQueue();
-        if (_activeSubTab == 2 && _radioList.Children.Count == 0)
-            _ = LoadDefaultRadioStationsAsync();
+        if (_activeSubTab == 2) _ = EnsureRadioListAsync();
         if (_activeSubTab == 3 && _podcastFeedsPanel.Children.Count == 0)
             _ = LoadPodcastFeedsAsync();
     }
@@ -282,7 +255,7 @@ public sealed class DiscoverTabView : UserControl
         UpdateSubTabStyles();
 
         if (index == 1) RefreshQueue();
-        else if (index == 2 && _radioList.Children.Count == 0) _ = LoadDefaultRadioStationsAsync();
+        else if (index == 2) _ = EnsureRadioListAsync();
         else if (index == 3 && _podcastFeedsPanel.Children.Count == 0) _ = LoadPodcastFeedsAsync();
     }
 
@@ -660,98 +633,6 @@ public sealed class DiscoverTabView : UserControl
         return btn;
     }
 
-    private async Task LoadDefaultRadioStationsAsync()
-    {
-        if (_host is not { } host)
-            return;
-
-        var custom = await host.CustomRadio.LoadStationsAsync();
-        Dispatcher.UIThread.Post(() =>
-        {
-            _radioShowingSearch = false;
-            _radioList.Children.Clear();
-            foreach (var st in custom)
-            {
-                var captured = st;
-                _radioList.Children.Add(MakeRowCard($"★ {captured.Name}", captured.StreamUrl, AppLanguage.T("调台", "Tune in"), () =>
-                {
-                    host.PlayRadioStation(captured, userConfigured: true);
-                    return Task.CompletedTask;
-                }));
-            }
-            foreach (var preset in AndroidRadioHost.VerifiedHttpsStations)
-            {
-                var captured = preset;
-                _radioList.Children.Add(MakeRowCard(captured.Name, $"{captured.Genre} · HTTPS Live", AppLanguage.T("调台", "Tune in"), () =>
-                {
-                    host.PlayCuratedStation(captured.Name, captured.StreamUrl);
-                    return Task.CompletedTask;
-                }));
-            }
-        });
-    }
-
-    private async Task SearchRadioStationsAsync()
-    {
-        if (_host is not { } host)
-            return;
-        var keyword = _radioSearchBox.Text?.Trim();
-        if (string.IsNullOrWhiteSpace(keyword))
-        {
-            await LoadDefaultRadioStationsAsync();
-            return;
-        }
-
-        _radioStatus.Text = AppLanguage.T($"正在搜索 HTTPS 电台「{keyword}」...", $"Searching HTTPS stations for “{keyword}”...");
-        var stations = await host.RadioBrowser.SearchStationsAsync(keyword, CancellationToken.None);
-        var httpsOnly = stations
-            .Where(s => s.StreamUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
-            .Take(15)
-            .ToList();
-
-        Dispatcher.UIThread.Post(() =>
-        {
-            _radioShowingSearch = httpsOnly.Count > 0;
-            _radioList.Children.Clear();
-            _radioStatus.Text = httpsOnly.Count == 0
-                ? AppLanguage.T("未找到 HTTPS 电台，可尝试下方精选电台。", "No HTTPS stations found. Try the featured stations below.")
-                : AppLanguage.T($"找到 {httpsOnly.Count} 个 HTTPS 电台：", $"Found {httpsOnly.Count} HTTPS stations:");
-            foreach (var st in httpsOnly)
-            {
-                var captured = st;
-                _radioList.Children.Add(MakeRowCard(captured.Name, $"{captured.Country} · {captured.Codec} {captured.Bitrate}k", AppLanguage.T("调台", "Tune in"), () =>
-                {
-                    host.PlayRadioStation(captured);
-                    return Task.CompletedTask;
-                }));
-            }
-        });
-    }
-
-    private async Task AddCustomStationAsync()
-    {
-        if (_host is not { } host)
-            return;
-        var name = _customStationNameBox.Text?.Trim();
-        var url = _customStationUrlBox.Text?.Trim();
-        if (string.IsNullOrWhiteSpace(url) || !url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
-        {
-            _radioStatus.Text = AppLanguage.T("Android 端仅允许添加 HTTPS 音频流地址。", "Only HTTPS audio stream URLs can be added on Android.");
-            return;
-        }
-
-        await host.CustomRadio.AddStationAsync(new RadioStation
-        {
-            Name = string.IsNullOrWhiteSpace(name) ? url : name,
-            StreamUrl = url,
-            Tags = "自定义电台"
-        });
-        _customStationNameBox.Text = string.Empty;
-        _customStationUrlBox.Text = string.Empty;
-        _radioStatus.Text = AppLanguage.T("已保存自定义 HTTPS 电台。", "Custom HTTPS station saved.");
-        await LoadDefaultRadioStationsAsync();
-    }
-
     private async Task LoadPodcastFeedsAsync()
     {
         if (_host is not { } host)
@@ -764,12 +645,124 @@ public sealed class DiscoverTabView : UserControl
             foreach (var feed in feeds)
             {
                 var captured = feed;
+                // 退订要确认两次：第一次只把这一行的按钮换成「确认退订」
+                var unsubscribeBtn = MakeCompactButton(
+                    IsUnsubscribePending(captured) ? AppLanguage.T("确认退订", "Confirm unsubscribe") : AppLanguage.T("退订", "Unsubscribe"),
+                    () => UnsubscribePodcastFeed(captured));
                 _podcastFeedsPanel.Children.Add(MakeRowCard(
                     $"🎙 {captured.Title}",
                     captured.DisplaySubTitle,
                     AppLanguage.T("加载单集", "Load episodes"),
-                    () => LoadPodcastEpisodesAsync(captured)));
+                    () => LoadPodcastEpisodesAsync(captured),
+                    unsubscribeBtn));
             }
+        });
+    }
+
+    private bool IsUnsubscribePending(PodcastFeed feed)
+        => string.Equals(_pendingUnsubscribeUrl, feed.RssUrl, StringComparison.OrdinalIgnoreCase);
+
+    private void UnsubscribePodcastFeed(PodcastFeed feed)
+    {
+        if (_host is not { } host)
+            return;
+        // 误触只换一次按钮文字，再点一次才真退订
+        if (!IsUnsubscribePending(feed))
+        {
+            _pendingUnsubscribeUrl = feed.RssUrl;
+            _podcastStatus.Text = AppLanguage.T(
+                $"再点一次「确认退订」，退订「{feed.Title}」。",
+                $"Tap “Confirm unsubscribe” again to unsubscribe from “{feed.Title}”.");
+            _ = LoadPodcastFeedsAsync();
+            return;
+        }
+
+        _pendingUnsubscribeUrl = null;
+        _ = CompleteUnsubscribeAsync(host, feed);
+    }
+
+    private async Task CompleteUnsubscribeAsync(AndroidRadioHost host, PodcastFeed feed)
+    {
+        var removed = await host.UnsubscribePodcastAsync(feed.RssUrl);
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!ReferenceEquals(_host, host))
+                return;
+            // 正在看这台的单集时一并收起
+            if (string.Equals(_episodesFeedUrl, feed.RssUrl, StringComparison.OrdinalIgnoreCase))
+            {
+                _episodesFeedUrl = null;
+                _podcastEpisodesPanel.Children.Clear();
+            }
+            _podcastStatus.Text = removed
+                ? AppLanguage.T($"已退订「{feed.Title}」。", $"Unsubscribed from “{feed.Title}”.")
+                : AppLanguage.T("这台播客已经不在订阅里了。", "This podcast is no longer in your subscriptions.");
+        });
+        await LoadPodcastFeedsAsync();
+    }
+
+    private async Task ImportPodcastOpmlAsync()
+    {
+        if (_host is not { } host)
+            return;
+        string? content = null;
+        PodcastOpmlImportResult? result = null;
+        string? failure = null;
+        try
+        {
+            content = await host.PickTextFileAsync("text/x-opml", "application/xml", "text/xml", "text/plain", "application/octet-stream");
+            if (content is not null)
+                result = await host.ImportPodcastOpmlAsync(content);
+        }
+        catch (Exception ex)
+        {
+            failure = ex.Message;
+        }
+        // 用户取消选择时什么都不说；选了却读不出来（太大、打不开）要讲清楚
+        if (content is null && failure is null)
+            return;
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!ReferenceEquals(_host, host))
+                return;
+            if (failure is not null)
+            {
+                _podcastStatus.Text = AppLanguage.T($"导入失败：{failure}", $"Import failed: {failure}");
+                return;
+            }
+            if (result!.Error is not null)
+            {
+                _podcastStatus.Text = AppLanguage.T($"这个文件不是有效的 OPML：{result.Error}", $"This file isn't valid OPML: {result.Error}");
+                return;
+            }
+
+            var parts = new List<string>();
+            if (result.Imported > 0)
+                parts.Add(AppLanguage.T($"导入 {result.Imported} 个", $"{result.Imported} imported"));
+            if (result.Duplicates > 0)
+                parts.Add(AppLanguage.T($"{result.Duplicates} 个已经订阅过", $"{result.Duplicates} already subscribed"));
+            if (result.Blocked > 0)
+                parts.Add(AppLanguage.T($"{result.Blocked} 个地址不合规（只收 HTTPS）", $"{result.Blocked} not allowed (HTTPS only)"));
+            _podcastStatus.Text = (result.Imported == 0 ? AppLanguage.T("没有新的订阅。", "No new subscriptions.") + " " : string.Empty)
+                + string.Join(AppLanguage.T("，", ", "), parts) + (parts.Count == 0 ? string.Empty : AppLanguage.T("。", "."));
+            _podcastFeedsPanel.Children.Clear();
+            _ = LoadPodcastFeedsAsync();
+        });
+    }
+
+    private async Task ExportPodcastOpmlAsync()
+    {
+        if (_host is not { } host)
+            return;
+        var opml = await host.ExportPodcastOpmlAsync();
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!ReferenceEquals(_host, host))
+                return;
+            if (opml is null)
+                _podcastStatus.Text = AppLanguage.T("还没有订阅可以导出。", "Nothing to export yet: no subscriptions.");
+            else if (!host.PlatformBridge.TryShareText(AppLanguage.T("TuanRadio 播客订阅", "TuanRadio podcasts"), opml))
+                _podcastStatus.Text = AppLanguage.T("导出失败：系统分享面板打不开。", "Export failed: the system share sheet is unavailable.");
         });
     }
 
@@ -798,6 +791,7 @@ public sealed class DiscoverTabView : UserControl
         Dispatcher.UIThread.Post(() =>
         {
             _podcastUrlBox.Text = string.Empty;
+            _episodesFeedUrl = parsed.Feed.RssUrl;
             _podcastStatus.Text = AppLanguage.T(
                 $"已订阅「{parsed.Feed.Title}」（{parsed.Episodes.Count} 期单集）",
                 $"Subscribed to “{parsed.Feed.Title}” ({parsed.Episodes.Count} episodes)");
@@ -834,6 +828,7 @@ public sealed class DiscoverTabView : UserControl
 
         Dispatcher.UIThread.Post(() =>
         {
+            _episodesFeedUrl = feed.RssUrl;
             _podcastStatus.Text = AppLanguage.T(
                 $"「{feed.Title}」共 {result.Episodes.Count} 期：",
                 $"“{feed.Title}” has {result.Episodes.Count} episodes:");

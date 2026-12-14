@@ -31,6 +31,9 @@ public sealed partial class AndroidRadioHost : IDisposable
         _playbackSessionReady = LoadPlaybackSessionAsync();
         _storesReady = Task.WhenAll(_profileReady, SourceCredentials.Ready);
         _onlineFavoritesReady = LoadOnlineFavoritesAsync();
+        _stationFavoritesReady = LoadStationFavoritesAsync();
+        CustomRadio = new CustomRadioStorage(paths);
+        Podcasts = new PodcastStorage(paths);
     }
 
     internal Task Ready => Task.WhenAll(_storesReady, _playbackSessionReady);
@@ -62,6 +65,17 @@ public sealed partial class AndroidRadioHost : IDisposable
     internal readonly Mock<IWeatherService> WeatherService = new();
     public WeatherInfo? CurrentWeather { get; private set; }
 
+    // 电台与播客的存储落在临时目录；探测与电台浏览是可控的替身
+    internal readonly CustomRadioStorage CustomRadio;
+    internal readonly PodcastStorage Podcasts;
+    internal readonly PodcastOpmlService PodcastOpml = new();
+    internal readonly PlaylistFileParser PlaylistParser = new();
+    internal readonly StreamTransportPolicy StreamPolicy = new();
+    internal readonly Mock<IRadioStreamProbeService> StationProbeMock = new();
+    private IRadioStreamProbeService StationProbe => StationProbeMock.Object;
+    internal readonly Mock<IRadioBrowserService> RadioBrowserMock = new();
+    private IRadioBrowserService RadioBrowser => RadioBrowserMock.Object;
+
     internal readonly TaskCompletionSource<(DjPlaybackCommand Command, long Version, IReadOnlyList<OnlineTrack>? Hits)>
         CommandSent = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Task ExecuteDjCommandAsync(DjPlaybackCommand command, Task speech, long version,
@@ -87,5 +101,7 @@ public sealed partial class AndroidRadioHost : IDisposable
         UnbindPlaybackSession();
         Audio.Dispose();
         ListeningProfile.Dispose();
+        Podcasts.Dispose();
+        CustomRadio.Dispose();
     }
 }

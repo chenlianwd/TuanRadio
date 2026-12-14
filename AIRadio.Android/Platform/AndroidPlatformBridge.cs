@@ -1,3 +1,4 @@
+using System.Text;
 using Android;
 using Android.App;
 using Android.Content;
@@ -9,17 +10,21 @@ using AndroidX.Core.Content;
 namespace AIRadio.Android.Platform;
 
 /// <summary>
-/// Android Activity 级能力桥接：剪贴板读写、分享文本与运行时权限申请。
+/// Android Activity 级能力桥接：剪贴板读写、分享文本、选择文本文件与运行时权限申请。
 /// </summary>
 public sealed class AndroidPlatformBridge
 {
     public const int RequestRecordAudioCode = 4102;
     private const int RequestMusicFolderCode = 4103;
+    private const int RequestTextFileCode = 4104;
+    // 播放列表与 OPML 都是几 KB 到几十 KB 的小文件；超过这个大小的不当文本文件读
+    private const int MaxTextFileChars = 5 * 1024 * 1024;
 
     private readonly object _gate = new();
     private WeakReference<Activity>? _activityRef;
     private TaskCompletionSource<bool>? _pendingMicPermission;
     private TaskCompletionSource<bool>? _pendingMusicFolder;
+    private TaskCompletionSource<string?>? _pendingTextFile;
 
     public void AttachActivity(Activity activity)
     {
@@ -27,6 +32,8 @@ public sealed class AndroidPlatformBridge
             _activityRef = new WeakReference<Activity>(activity);
     }
 
+    // 只收回麦克风权限的等待：权限弹窗不会让界面停下，离开了就当没问。
+    // 文件与文件夹选择器是另一个全屏界面，打开时本界面一定会停下，结果要等回到前台才送到，所以这里不动它们
     public void DetachActivity(Activity activity)
     {
         TaskCompletionSource<bool>? pending = null;
@@ -188,6 +195,87 @@ public sealed class AndroidPlatformBridge
                 pending?.TrySetException(error);
             else
                 pending?.TrySetResult(imported);
+        }
+    }
+
+    // 弹出系统文件选择器让用户选一个文本文件（播放列表、OPML），内容在结果回来后读出。
+    // 取消、没有可用的界面或读不了时返回 null；同一时间只挂一次选择
+    public Task<string?> PickTextFileAsync(string[] mimeTypes)
+    {
+        Activity? activity;
+        TaskCompletionSource<string?> pending;
+        lock (_gate)
+        {
+            if (_pendingTextFile is not null)
+                return _pendingTextFile.Task;
+            activity = _activityRef is not null && _activityRef.TryGetTarget(out var target) ? target : null;
+            if (activity is null || activity.IsFinishing || activity.IsDestroyed)
+                return Task.FromResult<string?>(null);
+            pending = _pendingTextFile = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        try
+        {
+            using var intent = new Intent(Intent.ActionOpenDocument);
+            intent.AddFlags(ActivityFlags.GrantReadUriPermission);
+            intent.SetType("*/*");
+            intent.PutExtra(Intent.ExtraMimeTypes, mimeTypes);
+            activity.StartActivityForResult(intent, RequestTextFileCode);
+        }
+        catch (Exception ex)
+        {
+            lock (_gate)
+                _pendingTextFile = null;
+            pending.TrySetException(ex);
+        }
+        return pending.Task;
+    }
+
+    // 文件选择器的结果。选择器可能比发起它的进程活得久，所以这里不依赖任何界面状态
+    public async Task ReadPickedTextFileResultAsync(Context context, int requestCode, Result resultCode, Intent? data)
+    {
+        if (requestCode != RequestTextFileCode)
+            return;
+        TaskCompletionSource<string?>? pending;
+        lock (_gate)
+            pending = _pendingTextFile;
+        if (pending is null)
+            return;
+
+        string? text = null;
+        Exception? error = null;
+        try
+        {
+            var uri = data?.Data;
+            if (resultCode == Result.Ok && uri is not null)
+            {
+                var resolver = context.ContentResolver
+                    ?? throw new InvalidOperationException("Android content resolver is unavailable.");
+                using var stream = resolver.OpenInputStream(uri)
+                    ?? throw new IOException("The selected file could not be opened.");
+                using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+                var buffer = new char[MaxTextFileChars + 1];
+                var read = await reader.ReadBlockAsync(buffer.AsMemory(0, buffer.Length)).ConfigureAwait(false);
+                if (read > MaxTextFileChars)
+                    throw new InvalidDataException("The selected file is too large.");
+                text = new string(buffer, 0, read);
+            }
+        }
+        catch (Exception ex)
+        {
+            error = ex;
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                if (ReferenceEquals(_pendingTextFile, pending))
+                    _pendingTextFile = null;
+            }
+            if (error is not null)
+                pending.TrySetException(error);
+            else
+                pending.TrySetResult(text);
         }
     }
 

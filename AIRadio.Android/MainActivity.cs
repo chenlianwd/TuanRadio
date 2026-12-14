@@ -83,7 +83,9 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
     protected override void OnActivityResult(int requestCode, Result resultCode, Intent? data)
     {
         base.OnActivityResult(requestCode, resultCode, data);
-        _ = AndroidRadioHost.GetOrCreate(this).HandleLocalFolderResultAsync(requestCode, resultCode, data);
+        var host = AndroidRadioHost.GetOrCreate(this);
+        _ = host.HandleLocalFolderResultAsync(requestCode, resultCode, data);
+        _ = host.ReadPickedTextFileResultAsync(requestCode, resultCode, data);
     }
 
     private void BindMediaService()

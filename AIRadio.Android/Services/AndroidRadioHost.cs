@@ -85,6 +85,8 @@ public sealed partial class AndroidRadioHost : IDisposable
     public RadioBrowserClient RadioBrowser { get; }
     public PodcastStorage Podcasts { get; }
     public PodcastRssService PodcastRss { get; }
+    public PodcastOpmlService PodcastOpml { get; }
+    public PlaylistFileParser PlaylistParser { get; }
     public ListeningProfileService ListeningProfile { get; }
     public DJService Dj { get; }
     public RecommendationService Recommendation { get; }
@@ -192,6 +194,8 @@ public sealed partial class AndroidRadioHost : IDisposable
         RadioBrowser = new RadioBrowserClient();
         Podcasts = new PodcastStorage(Paths);
         PodcastRss = new PodcastRssService();
+        PodcastOpml = new PodcastOpmlService();
+        PlaylistParser = new PlaylistFileParser();
 
         ListeningProfile = new ListeningProfileService(Llm, Paths);
         _profileReady = LoadSettingsAndProfileAsync(settingsLoaded);
@@ -285,6 +289,7 @@ public sealed partial class AndroidRadioHost : IDisposable
         _playbackSessionReady = LoadPlaybackSessionAsync();
         _storesReady = InitializeStoresAsync();
         _onlineFavoritesReady = LoadOnlineFavoritesAsync();
+        _stationFavoritesReady = LoadStationFavoritesAsync();
         AppendLog("AndroidRadioHost ready (AIRadio.Core + Native Providers + Media3)");
 
         // 天气只给 DJ 当背景：启动与回到前台时刷新，切语言时地名要换成新语言；更新检查跟着同一节奏
@@ -566,6 +571,17 @@ public sealed partial class AndroidRadioHost : IDisposable
 
     private static bool IsSystemDarkMode(Configuration? configuration)
         => configuration is null || (configuration.UiMode & UiMode.NightMask) == UiMode.NightYes;
+
+    // 自定义电台添加前的连通性探测，用到时才建
+    private IRadioStreamProbeService? _stationProbe;
+    private IRadioStreamProbeService StationProbe => _stationProbe ??= new RadioStreamProbeService(_httpClient);
+
+    // 让用户从文件选择器选一个文本文件（播放列表、OPML），返回读出的内容；取消时为 null
+    public Task<string?> PickTextFileAsync(params string[] mimeTypes) => PlatformBridge.PickTextFileAsync(mimeTypes);
+
+    // 文件选择器的结果，由界面的入口转过来
+    public Task ReadPickedTextFileResultAsync(int requestCode, Result resultCode, Intent? data)
+        => PlatformBridge.ReadPickedTextFileResultAsync(_appContext, requestCode, resultCode, data);
 
     public int GetCurrentVoicePeakAmplitude() => _activeRecorder?.PeakAmplitude ?? 0;
 

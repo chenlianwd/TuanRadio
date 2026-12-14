@@ -34,8 +34,8 @@
   <ItemGroup>
     <None Include="NativeProviders\Fixtures\*.json" CopyToOutputDirectory="PreserveNewest" />
     <!-- 直接编译移动端宿主业务分部，使用无设备的构造入口和平台替身。 -->
-    <Compile Include="../AIRadio.Android/Platform/AndroidSettingsStore.cs;../AIRadio.Android/Platform/AndroidOnlineFavoritesStore.cs" Link="Android/%(Filename)%(Extension)" />
-    <Compile Include="../AIRadio.Android/Services/AndroidRadioHost.Chat.cs;../AIRadio.Android/Services/AndroidRadioHost.Startup.cs;../AIRadio.Android/Services/AndroidRadioHost.PlaybackSession.cs;../AIRadio.Android/Services/AndroidRadioHost.MusicSources.cs;../AIRadio.Android/Services/AndroidRadioHost.Favorites.cs;../AIRadio.Android/Services/AndroidRadioHost.Appearance.cs;../AIRadio.Android/Services/AndroidRadioHost.Weather.cs;../AIRadio.Android/Services/AndroidSourceCredentials.cs"
+    <Compile Include="../AIRadio.Android/Platform/AndroidSettingsStore.cs;../AIRadio.Android/Platform/AndroidOnlineFavoritesStore.cs;../AIRadio.Android/Platform/AndroidStationFavoritesStore.cs" Link="Android/%(Filename)%(Extension)" />
+    <Compile Include="../AIRadio.Android/Services/AndroidRadioHost.Chat.cs;../AIRadio.Android/Services/AndroidRadioHost.Startup.cs;../AIRadio.Android/Services/AndroidRadioHost.PlaybackSession.cs;../AIRadio.Android/Services/AndroidRadioHost.MusicSources.cs;../AIRadio.Android/Services/AndroidRadioHost.Favorites.cs;../AIRadio.Android/Services/AndroidRadioHost.Appearance.cs;../AIRadio.Android/Services/AndroidRadioHost.Weather.cs;../AIRadio.Android/Services/AndroidRadioHost.Stations.cs;../AIRadio.Android/Services/AndroidRadioHost.Podcasts.cs;../AIRadio.Android/Services/AndroidSourceCredentials.cs"
              Link="Android/%(Filename)%(Extension)" />
   </ItemGroup>
 
