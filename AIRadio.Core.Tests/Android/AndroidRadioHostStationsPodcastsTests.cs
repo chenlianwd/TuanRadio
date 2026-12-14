@@ -108,6 +108,8 @@ public sealed class AndroidRadioHostStationsPodcastsTests : IDisposable
         using (var reloaded = Create())
         {
             await reloaded.Ready;
+            // 电台收藏是在后台读的，Ready 不等它：读完再查，不然查到的是「还没收藏」
+            await reloaded.StationFavoritesReady;
             var only = Assert.Single(await reloaded.CustomRadio.LoadStationsAsync());
             Assert.Equal(uuid, only.StationUuid);
             Assert.Equal("新名", only.Name);
@@ -120,6 +122,7 @@ public sealed class AndroidRadioHostStationsPodcastsTests : IDisposable
 
         using var last = Create();
         await last.Ready;
+        await last.StationFavoritesReady;
         Assert.False(last.IsFavoriteStation(uuid));
         Assert.Empty(await last.CustomRadio.LoadStationsAsync());
     }
