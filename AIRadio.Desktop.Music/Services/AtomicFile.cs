@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace AIRadio.Desktop.Services;
 
@@ -9,7 +10,7 @@ namespace AIRadio.Desktop.Services;
 /// </summary>
 public static class AtomicFile
 {
-    private const int Attempts = 10;
+    private const int Attempts = 20;
     private const int RetryDelayMs = 20;
 
     // 正式文件恰好被别处打开着读的时候（Windows 上读的一方一般不允许删除共享），这一挪会被拒绝
@@ -28,6 +29,23 @@ public static class AtomicFile
             catch (Exception ex) when (attempt < Attempts && ex is IOException or UnauthorizedAccessException)
             {
                 Thread.Sleep(RetryDelayMs);
+            }
+        }
+    }
+
+    public static async Task MoveAsync(string sourceFileName, string destFileName, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                File.Move(sourceFileName, destFileName, overwrite: true);
+                return;
+            }
+            catch (Exception ex) when (attempt < Attempts && ex is IOException or UnauthorizedAccessException)
+            {
+                await Task.Delay(RetryDelayMs, cancellationToken).ConfigureAwait(false);
             }
         }
     }

@@ -134,16 +134,21 @@ public sealed class CustomRadioStorageTests : IDisposable
             StreamUrl = "https://stream.example.com/a"
         }));
 
+        var temporary = _storageFile + ".tmp";
         var reader = new FileStream(_storageFile, FileMode.Open, FileAccess.Read, FileShare.Read);
-        Task save;
+        var save = storage.SaveStationsAsync(
+        [
+            new RadioStation { StationUuid = RadioStation.CreateCustomUuid(), Name = "Station B", StreamUrl = "https://stream.example.com/b" }
+        ]);
         try
         {
-            // 保存放到别的线程上跑。写临时文件那一步偶尔不用等，保存就一路跑在调用它的线程上，
-            // 而占着正式文件的正是这边：同一条线程只能自己等自己，重试的时间会白白用完
-            save = Task.Run(() => storage.SaveStationsAsync(
-            [
-                new RadioStation { StationUuid = RadioStation.CreateCustomUuid(), Name = "Station B", StreamUrl = "https://stream.example.com/b" }
-            ]));
+            // 等保存走到「替换正式文件」那一步（临时文件写完），避免锁在进入重试前就提前释放
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (!IsFullyWritten(temporary))
+            {
+                Assert.True(DateTime.UtcNow < deadline, "保存迟迟没有写出临时文件");
+                Thread.Sleep(5);
+            }
             Thread.Sleep(40);
             // 读的一方还占着：这时候不能已经放弃
             Assert.False(save.IsCompleted);
@@ -156,5 +161,18 @@ public sealed class CustomRadioStorageTests : IDisposable
         await save;
 
         Assert.Equal("Station B", Assert.Single(await storage.LoadStationsAsync()).Name);
+    }
+
+    private static bool IsFullyWritten(string path)
+    {
+        try
+        {
+            using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None))
+                return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 }

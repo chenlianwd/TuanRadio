@@ -226,7 +226,7 @@ public sealed class CustomRadioStorage : ICustomRadioStorage, IDisposable
         var tempPath = _filePath + ".tmp";
         await File.WriteAllTextAsync(tempPath, json, ct).ConfigureAwait(false);
 
-        AtomicFile.Move(tempPath, _filePath);
+        await AtomicFile.MoveAsync(tempPath, _filePath, ct).ConfigureAwait(false);
     }
 
     private void TryBackupCorruptFile()

@@ -8,6 +8,7 @@ using System.Reactive.Subjects;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using AIRadio.Core.Tests;
 using AIRadio.Desktop.Models;
 using AIRadio.Desktop.Services;
 using AIRadio.Desktop.Services.Music;
@@ -1266,7 +1267,7 @@ public class PlaylistViewModelTests
 
     // 正式文件正被读着的时候保存不能丢：读的一方放手以后，这一次的改动要落盘。
     // （原先撞上就把这次保存丢掉，要等下一次改动才再存）
-    [Fact]
+    [WindowsFact]
     public async Task Save_WaitsForAReaderOfThePlaylistFileInsteadOfDroppingTheSave()
     {
         var playlistFile = CreateTempPlaylistFile();

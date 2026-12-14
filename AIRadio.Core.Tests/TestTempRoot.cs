@@ -16,7 +16,7 @@ internal static class TestTempRoot
     private const string RunPrefix = "r-";
     private const int RunIdLength = 6;
     private const string HoldFileName = "in-use";
-    private const int DeleteAttempts = 10;
+    private const int DeleteAttempts = 20;
     private const int DeleteRetryDelayMs = 20;
     private static readonly TimeSpan FreshDirectoryGrace = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan DeleteBudget = TimeSpan.FromSeconds(1);
@@ -68,7 +68,7 @@ internal static class TestTempRoot
                 // 先把名单拿全再动手：边数边删，难免漏掉几个
                 var entries = Directory.EnumerateFileSystemEntries(_runDirectory).ToList();
                 stuck = entries.Where(entry => !IsHoldFile(entry) && !TryDeleteOnce(entry)).ToList();
-                if (stuck.Count > 0)
+                if (stuck.Count > 0 && DateTime.UtcNow < deadline)
                     Thread.Sleep(DeleteRetryDelayMs);
             }
             while (stuck.Count > 0 && DateTime.UtcNow < deadline);
@@ -78,7 +78,8 @@ internal static class TestTempRoot
                 .Any(entry => !IsHoldFile(entry));
             if (remaining)
                 return;
-            File.Delete(Path.Combine(_runDirectory, HoldFileName));
+            if (!TryDelete(Path.Combine(_runDirectory, HoldFileName), deadline))
+                return;
             TryDelete(_runDirectory, deadline);
         }
         catch
@@ -89,8 +90,9 @@ internal static class TestTempRoot
 
     internal static void DeleteAbandonedRuns(string root)
     {
-        // 靠「占用不上」认出还在跑的测试进程，只在 Windows 上成立：类 Unix 不强制共享模式，怎么都占用得上。
-        // 那边只跑核心库这一个测试工程、一次一个进程，不会误删；同时跑两个的话，后启动的会把先启动的目录清掉
+        // 靠独占打开 in-use 判断对应测试进程是否已退出：Windows 上强制执行文件共享语义，
+        // 类 Unix 下 FileShare.None 依赖文件系统对 flock 的支持，且打开中的文件不阻止目录删除；
+        // 因此下面基于文件占用的两项测试仅在 Windows 上运行
         foreach (var directory in Directory.EnumerateDirectories(root, RunPrefix + "*"))
         {
             if (Path.GetFileName(directory).Length != RunPrefix.Length + RunIdLength)
@@ -179,19 +181,21 @@ public sealed class TestTempRootTests
     [WindowsFact]
     public void AbandonedRuns_AreDeletedWhileOneStillInUseIsKept()
     {
+        // 在隔离的假根目录下验证，避免与并行运行的其他测试进程共用真实 RunRoot 时互相误删夹具
+        var fakeRoot = NewIsolatedRoot();
         // 四个目录：占用文件还开着的（当作还有测试进程在用）、占用文件没人管的（上次没删掉的）、
         // 还没来得及写占用文件的（刚建好的）、没有占用文件而且放了一阵的（删到一半的残留）
-        var inUse = NewRunDirectory("in-use");
-        var abandoned = NewRunDirectory("in-use");
-        var justCreated = NewRunDirectory();
-        var halfDeleted = NewRunDirectory();
+        var inUse = NewRunDirectory(fakeRoot, "in-use");
+        var abandoned = NewRunDirectory(fakeRoot, "in-use");
+        var justCreated = NewRunDirectory(fakeRoot);
+        var halfDeleted = NewRunDirectory(fakeRoot);
         File.WriteAllText(Path.Combine(abandoned, "leftover.txt"), "x");
         Directory.SetLastWriteTimeUtc(halfDeleted, DateTime.UtcNow.AddMinutes(-5));
         try
         {
             using (File.Open(Path.Combine(inUse, "in-use"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             {
-                TestTempRoot.DeleteAbandonedRuns(RunRoot);
+                TestTempRoot.DeleteAbandonedRuns(fakeRoot);
                 Assert.True(Directory.Exists(inUse));
             }
 
@@ -201,39 +205,62 @@ public sealed class TestTempRootTests
         }
         finally
         {
-            foreach (var directory in new[] { inUse, abandoned, justCreated, halfDeleted })
-                if (Directory.Exists(directory))
-                    Directory.Delete(directory, recursive: true);
+            if (Directory.Exists(fakeRoot))
+                Directory.Delete(fakeRoot, recursive: true);
         }
     }
 
     [WindowsFact]
     public async Task Deletion_WaitsForAFileThatIsHeldOnlyBriefly()
     {
-        // 残留里有个文件正被别处占着，一眨眼就放手：这时候不能就此放弃
-        var abandoned = NewRunDirectory("in-use", "held.txt");
+        // 残留里有个文件正被别处占着，一眨眼就放手：这时候不能就此放弃。
+        // 删除放到后台线程，由测试线程控锁并等待，避免高负载下线程池计时器晚于重试预算才放锁
+        var fakeRoot = NewIsolatedRoot();
+        var abandoned = NewRunDirectory(fakeRoot, "in-use", "held.txt");
         var held = new FileStream(Path.Combine(abandoned, "held.txt"), FileMode.Open, FileAccess.Read, FileShare.None);
-        var release = Task.Run(async () => { await Task.Delay(60); held.Dispose(); });
-        bool remained;
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task? delete = null;
         try
         {
-            TestTempRoot.DeleteAbandonedRuns(RunRoot);
-            // 清理夹具之前先记下结果，不然断言永远不会红
-            remained = Directory.Exists(abandoned);
+            try
+            {
+                delete = Task.Run(() =>
+                {
+                    started.TrySetResult();
+                    TestTempRoot.DeleteAbandonedRuns(fakeRoot);
+                });
+                await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                Thread.Sleep(40);
+                // 文件还被占着：这时候不能已经放弃
+                Assert.False(delete.IsCompleted);
+            }
+            finally
+            {
+                held.Dispose();
+            }
+
+            await delete;
+            Assert.False(Directory.Exists(abandoned));
         }
         finally
         {
-            await release;
-            if (Directory.Exists(abandoned))
-                Directory.Delete(abandoned, recursive: true);
+            if (delete is not null)
+                await delete;
+            if (Directory.Exists(fakeRoot))
+                Directory.Delete(fakeRoot, recursive: true);
         }
-
-        Assert.False(remained);
     }
 
-    private static string NewRunDirectory(params string[] files)
+    private static string NewIsolatedRoot()
     {
-        var directory = Path.Combine(RunRoot, "r-" + Guid.NewGuid().ToString("N")[..6]);
+        var root = Path.Combine(Path.GetTempPath(), "abandoned-runs-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(root);
+        return root;
+    }
+
+    private static string NewRunDirectory(string root, params string[] files)
+    {
+        var directory = Path.Combine(root, "r-" + Guid.NewGuid().ToString("N")[..6]);
         Directory.CreateDirectory(directory);
         foreach (var file in files)
             File.WriteAllText(Path.Combine(directory, file), string.Empty);

@@ -289,7 +289,7 @@ public sealed class LocalLibraryProvider : IMusicProvider
                         MusicCompactJsonContext.Default.LocalLibraryIndex,
                         cancellationToken)
                     .ConfigureAwait(false);
-            AtomicFile.Move(temporary, _indexFile);
+            await AtomicFile.MoveAsync(temporary, _indexFile, cancellationToken).ConfigureAwait(false);
         }
         finally
         {

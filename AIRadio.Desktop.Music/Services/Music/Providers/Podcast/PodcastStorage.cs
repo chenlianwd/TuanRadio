@@ -362,7 +362,7 @@ public sealed class PodcastStorage : IPodcastStorage, IDisposable
             var tmpPath = _filePath + ".tmp";
             var json = JsonSerializer.Serialize(store, MusicIndentedCamelJsonContext.Default.PodcastStoreSnapshot);
             await File.WriteAllTextAsync(tmpPath, json, ct).ConfigureAwait(false);
-            AtomicFile.Move(tmpPath, _filePath);
+            await AtomicFile.MoveAsync(tmpPath, _filePath, ct).ConfigureAwait(false);
             _cachedSnapshot = store;
             _dirty = false;
             _lastFlushUtc = DateTimeOffset.UtcNow;
