@@ -148,6 +148,30 @@ public class PlaylistViewModelTests
         Assert.Equal(expected, PlaylistViewModel.FormatSourceStatus(entry));
     }
 
+    // 风控那条按这一端有没有「滑块验证」入口指路：安卓设置页没有这个按钮，就不让人去找
+    [Fact]
+    public void FormatSourceStatus_RiskControlPointsToCaptchaEntryOnlyWhenPresent()
+    {
+        var entry = new SourceSearchStatus("酷狗音乐", "failed", 0, null, null, MusicSourceFailureKind.RiskControl);
+        AppLanguage.Apply("zh");
+        try
+        {
+            Assert.Equal("酷狗音乐触发风控验证，请到设置点击「滑块验证」；播放时会尝试自动弹出验证页",
+                PlaylistViewModel.FormatSourceStatus(entry));
+            Assert.Equal("酷狗音乐触发了风控验证，暂时用不了，过一会儿再试",
+                SourceStatusText.Format(entry, hasCaptchaEntry: false));
+
+            AppLanguage.Apply("en");
+
+            Assert.Equal("Kugou Music triggered a captcha check and can't be used right now; try again later",
+                SourceStatusText.Format(entry, hasCaptchaEntry: false));
+        }
+        finally
+        {
+            AppLanguage.Apply("zh");
+        }
+    }
+
     // Temp directories are created per-test and not cleaned up (M45).
     // OS temp cleanup handles them; for CI, consider adding IDisposable with cleanup.
     private static string CreateTempPlaylistFile()
