@@ -1242,27 +1242,8 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
     private void RebuildLocalizedOptionLists()
     {
         var voiceId = CharacterVoice?.Id;
-        Voices = new List<VoiceOption>
-        {
-            new() { Id = "male-qn-qingse", DisplayName = AppLanguage.T("青涩男声", "Soft male") },
-            new() { Id = "male-qn-jingying", DisplayName = AppLanguage.T("精英男声", "Elite male") },
-            new() { Id = "male-qn-badao", DisplayName = AppLanguage.T("霸道男声", "Bold male") },
-            new() { Id = "female-shaonv", DisplayName = AppLanguage.T("少女音", "Girl voice") },
-            new() { Id = "female-yujie", DisplayName = AppLanguage.T("知性女声", "Refined female") },
-            new() { Id = "female-chengshu", DisplayName = AppLanguage.T("成熟女声", "Grown female") },
-            new() { Id = "zh-CN-YunxiaNeural", DisplayName = AppLanguage.T("少年男声（云夏）", "Youthful male (Yunxia)") },
-            new() { Id = "zh-CN-liaoning-XiaobeiNeural", DisplayName = AppLanguage.T("东北女声（晓北）", "Northeastern female (Xiaobei)") },
-            new() { Id = "zh-CN-shaanxi-XiaoniNeural", DisplayName = AppLanguage.T("陕西女声（晓妮）", "Shaanxi female (Xiaoni)") },
-            new() { Id = "zh-TW-HsiaoChenNeural", DisplayName = AppLanguage.T("台湾女声（晓臻）", "Taiwan female (HsiaoChen)") },
-            new() { Id = "zh-TW-YunJheNeural", DisplayName = AppLanguage.T("台湾男声（云哲）", "Taiwan male (YunJhe)") },
-            new() { Id = "zh-HK-HiuGaaiNeural", DisplayName = AppLanguage.T("粤语女声（晓佳）", "Cantonese female (HiuGaai)") },
-            new() { Id = "zh-HK-WanLungNeural", DisplayName = AppLanguage.T("粤语男声（云龙）", "Cantonese male (WanLung)") },
-            new() { Id = "en-US-AriaNeural", DisplayName = AppLanguage.T("英语女声（Aria）", "English female (Aria)") },
-            new() { Id = "en-US-GuyNeural", DisplayName = AppLanguage.T("英语男声（Guy）", "English male (Guy)") },
-        }
-            // 英语音色只在英文界面（DJ 说英文）下提供，见 VoiceSupportedForLanguage
-            .Where(voice => VoiceSupportedForLanguage(voice.Id, SelectedLanguage))
-            .ToList();
+        // 清单与语言过滤在两端共用的音色清单里：英语音色只在英文界面（DJ 说英文）下提供
+        Voices = EdgeVoiceCatalog.ForLanguage(SelectedLanguage).ToList();
         if (voiceId != null)
             // 回退到主播默认音色而不是列表第一项：与 DJ 实际使用的音色保持一致
             CharacterVoice = Voices.FirstOrDefault(v => v.Id == voiceId)
@@ -2163,19 +2144,8 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
             : (0, 0);
     }
 
-    // Edge 神经音色不能跨语种朗读（实测英语音色遇中文台词返回空音频，日语音色把中文念成
-    // 日文）。DJ 只说中文或英文：英语音色只在英文界面提供，其它语种的音色一律不用；
-    // 中文音色读英文台词可行，两种界面语言下都保留
     internal static bool VoiceSupportedForLanguage(string? voiceId, string? language)
-    {
-        // 音色 Id 形如 zh-CN-XiaoxiaoNeural / en-US-AriaNeural，首段是语种；
-        // 内置旧音色（female-shaonv 等）没有语种前缀，都是中文
-        var voiceLanguage = voiceId is { Length: > 2 } && voiceId[2] == '-'
-            ? voiceId[..2].ToLowerInvariant()
-            : "zh";
-        return voiceLanguage == "zh"
-               || (voiceLanguage == "en" && string.Equals(language, "en", StringComparison.OrdinalIgnoreCase));
-    }
+        => EdgeVoiceCatalog.IsSupportedForLanguage(voiceId, language);
 
     /// <summary>
     /// 主播在当前界面语言下实际生效的音色，回退链与设置页编辑表单一致：
@@ -3522,59 +3492,8 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         }
     }
 
-    /// <summary>
-    /// 每档音色一句专属介绍语：展示各自声线气质、时间中立不预设时段，
-    /// 经 AppLanguage.T 双语；未知 Id 回落通用句。
-    /// </summary>
-    internal static string GetVoicePreviewText(string voiceId) => voiceId switch
-    {
-        "female-shaonv" => AppLanguage.T(
-            "哇，欢迎回来！我就是你的电台 DJ，准备好把心情调到最亮了吗？",
-            "Welcome back! I'm your radio DJ — ready to turn the mood all the way up?"),
-        "female-yujie" => AppLanguage.T(
-            "欢迎回来，我是你的电台 DJ。世界有点吵，我们把音量调到刚刚好。",
-            "Welcome back, I'm your radio DJ. The world is a bit loud — let's set the volume just right."),
-        "female-chengshu" => AppLanguage.T(
-            "好久不见，我是你的电台 DJ。这一首歌，送给认真生活的你。",
-            "Good to have you back. I'm your radio DJ, and this one goes out to you."),
-        "male-qn-qingse" => AppLanguage.T(
-            "嗨，你好呀！我是新来的实习 DJ，第一期节目，请多多关照。",
-            "Hi there! I'm the new intern DJ — go easy on me, it's my first show!"),
-        "male-qn-jingying" => AppLanguage.T(
-            "欢迎收听，我是你的电台 DJ。节奏由我掌控，你只管交给耳朵。",
-            "Welcome. I'm your radio DJ — I set the pace, you just lend me your ears."),
-        "male-qn-badao" => AppLanguage.T(
-            "别换台，这个频道我说了算。我是你的电台 DJ，现在，听我的。",
-            "Don't touch that dial — this channel plays by my rules. I'm your radio DJ. Now, listen."),
-        "zh-CN-YunxiaNeural" => AppLanguage.T(
-            "哈喽！我是活力满满的少年电台 DJ，挑一首好歌，咱们这就出发吧！",
-            "Hey! I'm your upbeat young radio DJ — let's queue up a great track and roll!"),
-        "zh-CN-liaoning-XiaobeiNeural" => AppLanguage.T(
-            "哎呀来啦！我是你的东北电台 DJ，啥烦心事儿都先放放，咱边听歌边唠嗑！",
-            "Hey there! I'm your warm Northeastern radio DJ — put your worries aside and enjoy the music!"),
-        "zh-CN-shaanxi-XiaoniNeural" => AppLanguage.T(
-            "你好呀！我是爽朗的电台 DJ，好歌已经备齐了，舒舒服服听起来吧。",
-            "Hello! I'm your cheerful radio DJ — the playlist is ready, sit back and tune in."),
-        "zh-TW-HsiaoChenNeural" => AppLanguage.T(
-            "哈囉，歡迎收聽！我是你的電台 DJ，讓溫柔的旋律陪你度過這段時光。",
-            "Hello and welcome! I'm your radio DJ, bringing gentle melodies to keep you company."),
-        "zh-TW-YunJheNeural" => AppLanguage.T(
-            "你好，歡迎回到這個頻道。我是你的電台 DJ，接下來放一首輕鬆的好歌給你。",
-            "Hello, welcome back to the station. I'm your radio DJ — next up is an easygoing favorite."),
-        "zh-HK-HiuGaaiNeural" => AppLanguage.T(
-            "哈囉，歡迎收聽！我係你嘅電台 DJ，放鬆心情，一齊聽首靚歌啦。",
-            "Hello and welcome! I'm your Cantonese radio DJ — relax and enjoy a lovely song together."),
-        "zh-HK-WanLungNeural" => AppLanguage.T(
-            "你好，歡迎返到呢個頻道。我係你嘅電台 DJ，而家同你分享下一首好歌。",
-            "Hello, welcome back. I'm your Cantonese radio DJ, sharing the next great track with you."),
-        "en-US-AriaNeural" =>
-            "Hey there! I'm Aria, your radio DJ — sit back, relax, and enjoy the music on air.",
-        "en-US-GuyNeural" =>
-            "Welcome to the station. I'm Guy, your radio DJ, spinning handpicked tracks just for you.",
-        _ => AppLanguage.T(
-            "你好，我是你的电台 DJ，很高兴在这里遇见你。",
-            "Hi, I'm your radio DJ — great to have you here."),
-    };
+    internal static string GetVoicePreviewText(string voiceId)
+        => EdgeVoiceCatalog.GetPreviewText(voiceId);
 
     /// <summary>刷新音源账号昵称状态；依赖本地音乐代理已就绪，代理启动完成后调用。</summary>
     public async Task RefreshAccountStatusAsync()
