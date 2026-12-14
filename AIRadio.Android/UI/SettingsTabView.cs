@@ -35,6 +35,7 @@ public sealed partial class SettingsTabView : UserControl
     private readonly TextBox _apiKeyBox;
     private readonly TextBlock _llmStatusText;
     private readonly Button _llmTestSaveBtn;
+    private readonly Button _fetchModelsBtn;
     private readonly Border _sttCard;
     private readonly TextBox _sttUrlBox;
     private readonly TextBox _sttModelBox;
@@ -72,6 +73,8 @@ public sealed partial class SettingsTabView : UserControl
     private readonly Border _sourcesCard;
     private readonly StackPanel _sourcesList;
     private readonly TextBlock _sourcesStatusText;
+    private readonly Button _diagnoseBtn;
+    private readonly TextBlock _diagnoseText;
     private readonly WrapPanel _sourcePolicyWrap;
     private readonly Border _profileCard;
     private readonly StackPanel _profileSections;
@@ -124,6 +127,14 @@ public sealed partial class SettingsTabView : UserControl
         _baseUrlBox = new TextBox();
         _modelBox = new TextBox();
         _apiKeyBox = new TextBox { PasswordChar = '•' };
+        // 拉到的清单只对当时那个服务地址有效
+        _fetchModelsBtn = MakeButton(() => AppLanguage.T("拉取模型列表", "Fetch model list"), () => _ = FetchLlmModelsAsync());
+        _baseUrlBox.TextChanged += (_, _) => DropFetchedModels();
+        var modelTools = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
+        Grid.SetColumn(_fetchModelsBtn, 1);
+        modelTools.Children.Add(MakeNote(() => AppLanguage.T(
+            "模型：点下面的型号，或先拉取清单。也可以直接手填", "Model: tap one below, or fetch the list first. Typing one also works")));
+        modelTools.Children.Add(_fetchModelsBtn);
         _llmTestSaveBtn = MakeButton(() => AppLanguage.T("测试连接并保存", "Test connection and save"), () => _ = OnSaveLlmAsync(testFirst: true));
         var llmSaveOnlyBtn = MakeButton(() => AppLanguage.T("直接保存配置", "Save without testing"), () => _ = OnSaveLlmAsync(testFirst: false));
         _llmStatusText = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
@@ -139,7 +150,7 @@ public sealed partial class SettingsTabView : UserControl
         _llmCard = WrapCard(new StackPanel
         {
             Spacing = 8,
-            Children = { llmHeader, _presetWrap, _endpointWrap, _modelWrap, _baseUrlBox, _modelBox, _apiKeyBox, llmBtnRow, _llmStatusText }
+            Children = { llmHeader, _presetWrap, _endpointWrap, modelTools, _modelWrap, _baseUrlBox, _modelBox, _apiKeyBox, llmBtnRow, _llmStatusText }
         });
 
         var sttDescription = MakeNote(() => AppLanguage.T(
@@ -235,6 +246,9 @@ public sealed partial class SettingsTabView : UserControl
         // 4. 音源顺序与启停。行与策略芯片在 RefreshMusicSources 里按当前设置重建
         _sourcesList = new StackPanel { Spacing = 6 };
         _sourcesStatusText = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
+        // 诊断的结果是当时取的词，换语言后保留，再点一次才换
+        _diagnoseBtn = MakeButton(DiagnoseButtonText, () => _ = ToggleDiagnoseAsync());
+        _diagnoseText = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
         _sourcePolicyWrap = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 6, LineSpacing = 6 };
         _sourcesCard = WrapCard(new StackPanel
         {
@@ -247,6 +261,11 @@ public sealed partial class SettingsTabView : UserControl
                     "Earlier sources take priority. Disabling a source stops new searches and playback from it. The current song can finish. Keep at least one source on.")),
                 _sourcesList,
                 _sourcesStatusText,
+                MakeNote(() => AppLanguage.T(
+                    "逐个音源搜一次，看哪个连不上。要等几秒到几十秒，会走一点流量。",
+                    "Searches once per source to see which ones are unreachable. Takes a few seconds to a minute and uses a little data.")),
+                _diagnoseBtn,
+                _diagnoseText,
                 MakeNote(() => AppLanguage.T("一个音源放不出歌时，先换哪类音源", "When a source can't play a track, which kind to try first")),
                 _sourcePolicyWrap,
                 BuildCredentialEditor()
@@ -367,6 +386,8 @@ public sealed partial class SettingsTabView : UserControl
         if (_host != null)
             _host.WindowResumed -= OnWindowResumed;
         _host = null;
+        // 诊断还在跑的话收掉，别让它对着已经离开的页面写结果
+        _diagnosisCts?.Cancel();
         ResetCredentialEditor();
     }
 
@@ -381,6 +402,9 @@ public sealed partial class SettingsTabView : UserControl
 
         StylePrimary(_freeVerifyBtn, palette);
         StylePrimary(_llmTestSaveBtn, palette);
+        StyleSecondary(_fetchModelsBtn, palette);
+        StyleSecondary(_diagnoseBtn, palette);
+        _diagnoseText.Foreground = palette.BrushTextPrimary;
         StylePrimary(_sttSaveBtn, palette);
         StylePrimary(_credentialSave, palette);
         StyleSecondary(_credentialClear, palette);
@@ -567,7 +591,12 @@ public sealed partial class SettingsTabView : UserControl
             var activeEndpoint = LlmProviderCatalog.FindEndpoint(activePreset, _selectedEndpointId) ?? activePreset.Endpoints.FirstOrDefault();
             if (activeEndpoint != null)
             {
-                foreach (var model in activeEndpoint.Models.Take(6))
+                // 拉取过清单就用清单（手填的模型不在清单里也放在最前），否则用预设的推荐型号
+                var typed = _modelBox.Text?.Trim();
+                IReadOnlyList<string> models = _fetchedModels is { } fetched && typed is { Length: > 0 } && !fetched.Contains(typed, StringComparer.OrdinalIgnoreCase)
+                    ? [typed, .. fetched]
+                    : _fetchedModels ?? activeEndpoint.Models;
+                foreach (var model in models.Take(_fetchedModels is null ? 6 : MaxFetchedModelChips))
                 {
                     var capturedModel = model;
                     var isFree = activeEndpoint.IsFreeModel(capturedModel);
@@ -636,6 +665,7 @@ public sealed partial class SettingsTabView : UserControl
 
     private void SelectPreset(LlmPresetSpec preset)
     {
+        _fetchedModels = null;
         _selectedPresetId = preset.Id;
         var ep = preset.Endpoints.FirstOrDefault();
         if (ep != null)
@@ -646,6 +676,7 @@ public sealed partial class SettingsTabView : UserControl
 
     private void SelectEndpoint(LlmPresetSpec preset, LlmEndpointSpec endpoint)
     {
+        _fetchedModels = null;
         _selectedEndpointId = endpoint.Id;
         _selectedProtocol = endpoint.Protocol;
         _baseUrlBox.Text = endpoint.BaseUrl;
