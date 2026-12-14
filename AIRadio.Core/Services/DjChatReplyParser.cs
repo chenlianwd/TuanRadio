@@ -60,8 +60,11 @@ public sealed record DjChatReply(
     IReadOnlyList<DjSettingChangeRequest> SettingChanges,
     bool SettingBlockSeen = false)
 {
-    /// <summary>回复里带有认得出的设置变更。</summary>
+    /// <summary>回复里带有认得的设置变更。</summary>
     public bool HasSettingChanges => SettingChanges.Count > 0;
+
+    /// <summary>回复里第一个情绪标签（happy / sad / calm / neutral / angry / surprised）；标签不进气泡，头像的表情跟着它变。</summary>
+    public string Emotion { get; init; } = "neutral";
 }
 
 /// <summary>
@@ -91,6 +94,10 @@ public static partial class DjChatReplyParser
         var mergeable = true;
         var settingChanges = new List<DjSettingChangeRequest>();
         var settingBlockSeen = false;
+
+        // 情绪标签不进气泡，但主播头像的表情要跟着它变：取回复里第一个
+        var emotionTag = EmotionTagRegex().Match(reply);
+        var emotion = emotionTag.Success ? emotionTag.Groups[1].Value.ToLowerInvariant() : "neutral";
 
         var displayText = EmotionTagRegex().Replace(reply, string.Empty);
         displayText = ControlBlockRegex().Replace(displayText, match =>
@@ -122,7 +129,7 @@ public static partial class DjChatReplyParser
                 first = new DjPlaybackCommand(DjPlaybackAction.PlaySet, null, merged, merged.Count);
         }
 
-        return new DjChatReply(displayText.Trim(), first, settingChanges, settingBlockSeen);
+        return new DjChatReply(displayText.Trim(), first, settingChanges, settingBlockSeen) { Emotion = emotion };
     }
 
     /// <summary>

@@ -21,6 +21,7 @@ public sealed class DjChatReplyParserTests
         Assert.Equal(string.Empty, parsed.DisplayText);
         Assert.Null(parsed.Command);
         Assert.False(parsed.HasSettingChanges);
+        Assert.Equal("neutral", parsed.Emotion);
     }
 
     [Fact]
@@ -69,6 +70,20 @@ public sealed class DjChatReplyParserTests
         var parsed = DjChatReplyParser.Parse("[HAPPY]好呀");
 
         Assert.Equal("好呀", parsed.DisplayText);
+    }
+
+    // 情绪标签不进气泡，但要留给主播头像：取回复里第一个，统一成小写
+    [Theory]
+    [InlineData("[HAPPY]好呀", "happy")]
+    [InlineData("好呀[sad]", "sad")]
+    [InlineData("[calm]先别急[angry]", "calm")]
+    [InlineData("副歌从 [Verse] 之后开始", "neutral")]
+    [InlineData("今晚想听点什么？", "neutral")]
+    public void Parse_Emotion_ReportsFirstTagInLowercase(string reply, string expected)
+    {
+        var parsed = DjChatReplyParser.Parse(reply);
+
+        Assert.Equal(expected, parsed.Emotion);
     }
 
     [Fact]
