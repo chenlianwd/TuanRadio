@@ -20,6 +20,14 @@ public sealed class AndroidAppSettings
     public string LanguageMode { get; set; } = LanguageModes.System;
     public string CharacterId { get; set; } = "haru";
     public bool TtsEnabled { get; set; } = true;
+
+    // 内置主播的音色与语速音调覆盖：按主播编号存，只写改过的那一项。
+    // 自定义主播的音色、语速音调和语音引擎存在它自己的配置里，不进这张表
+    public Dictionary<string, AndroidCharacterOverride> CharacterOverrides { get; set; } = new();
+    // 调频音效：选台与 DJ 开口前的扫频
+    public bool RadioSoundFxEnabled { get; set; } = true;
+    // 外部语音引擎连不上时退回内置音色
+    public bool ExternalTtsFallbackToEdge { get; set; } = true;
     public bool ChatLearningEnabled { get; set; }
     // 关闭 = 停止记录收听习惯，DJ 与推荐暂不参考；已有的记录保留，重开即恢复
     public bool ListeningProfileEnabled { get; set; } = true;
@@ -47,6 +55,14 @@ public sealed class AndroidAppSettings
     public List<string> MusicSourceOrder { get; set; } = new();
     public List<string> DisabledMusicSources { get; set; } = new();
     public string MusicSourcePolicy { get; set; } = "coverage";
+}
+
+/// <summary>一位内置主播被改过的项目：没改的是 null，沿用主播默认值。</summary>
+public sealed class AndroidCharacterOverride
+{
+    public string? VoiceId { get; set; }
+    public int? EdgePitchHz { get; set; }
+    public int? EdgeRatePct { get; set; }
 }
 
 /// <summary>深浅色三态：跟随系统 / 深色 / 浅色。</summary>

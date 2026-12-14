@@ -14,7 +14,7 @@ using Orientation = Avalonia.Layout.Orientation;
 namespace AIRadio.Android.UI;
 
 /// <summary>
-/// AI DJ 对话页签：6 位预设主播切换、快捷点歌提示、聊天气泡与原生 AudioRecord 按住说话录音。
+/// AI DJ 对话页签：主播切换（六位内置加自定义）、快捷点歌提示、聊天气泡与原生 AudioRecord 按住说话录音。
 /// </summary>
 public sealed class ChatTabView : UserControl
 {
@@ -206,13 +206,13 @@ public sealed class ChatTabView : UserControl
     {
         _personaRow.Children.Clear();
         var activeId = host.CurrentCharacterId;
-        foreach (var preset in CharacterProfile.Presets)
+        foreach (var character in host.GetCharacters())
         {
-            var isSelected = string.Equals(preset.Id, activeId, StringComparison.OrdinalIgnoreCase);
-            var capturedId = preset.Id;
+            var isSelected = string.Equals(character.Id, activeId, StringComparison.OrdinalIgnoreCase);
+            var capturedId = character.Id;
             var btn = new Button
             {
-                Content = isSelected ? $"● {preset.DisplayName}" : preset.DisplayName,
+                Content = isSelected ? $"● {character.DisplayName}" : character.DisplayName,
                 CornerRadius = new CornerRadius(14),
                 Padding = new Thickness(12, 6),
                 FontSize = 12,

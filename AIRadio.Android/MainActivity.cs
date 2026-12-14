@@ -86,6 +86,7 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
         var host = AndroidRadioHost.GetOrCreate(this);
         _ = host.HandleLocalFolderResultAsync(requestCode, resultCode, data);
         _ = host.ReadPickedTextFileResultAsync(requestCode, resultCode, data);
+        _ = host.ReadPickedFileBytesResultAsync(requestCode, resultCode, data);
     }
 
     private void BindMediaService()

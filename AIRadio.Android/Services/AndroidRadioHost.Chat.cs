@@ -191,6 +191,8 @@ public sealed partial class AndroidRadioHost
             return new DjChatReply(string.Empty, null, Array.Empty<DjSettingChangeRequest>());
 
         var parsed = DjChatReplyParser.Parse(rawReply);
+        // 情绪标签不进气泡，留给主播头像的表情
+        _chatEmotion = parsed.Emotion;
 
         // 旧格式 [PLAY: …] / [QUEUE: …]：提示词没教过，只为兼容保留，按单首点歌处理
         var command = parsed.Command;

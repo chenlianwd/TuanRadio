@@ -65,6 +65,7 @@ public sealed class RadioTabView : UserControl
     private readonly Button _storyButton;
 
     private readonly Border _djCard;
+    private readonly DjAvatarView _djAvatar = new() { Width = 56, Height = 56, CornerRadius = new CornerRadius(10) };
     private readonly TextBlock _djTitleText;
     private readonly TextBlock _djLineText;
 
@@ -261,12 +262,20 @@ public sealed class RadioTabView : UserControl
             FontSize = 13,
             TextWrapping = TextWrapping.Wrap
         };
+        // 左边是主播的像素头像（说话时开口、带情绪表情），右边是名字与最近一句台词
+        var djCardRow = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,*"),
+            ColumnSpacing = 10,
+            Children = { _djAvatar, new StackPanel { Spacing = 4, Children = { _djTitleText, _djLineText } } }
+        };
+        Grid.SetColumn(djCardRow.Children[1], 1);
         _djCard = new Border
         {
             CornerRadius = new CornerRadius(14),
             Padding = new Thickness(14, 10),
             BorderThickness = new Thickness(1),
-            Child = new StackPanel { Spacing = 4, Children = { _djTitleText, _djLineText } }
+            Child = djCardRow
         };
 
         Content = new ScrollViewer
@@ -292,7 +301,11 @@ public sealed class RadioTabView : UserControl
         ShowCover(null);
     }
 
-    public void SetForegroundActive(bool active) => _stage.SetForegroundActive(active);
+    public void SetForegroundActive(bool active)
+    {
+        _stage.SetForegroundActive(active);
+        _djAvatar.SetForegroundActive(active);
+    }
 
     public void ApplyTheme(AndroidThemePalette palette)
     {
@@ -404,6 +417,10 @@ public sealed class RadioTabView : UserControl
             _ => AppLanguage.T("循环：电台模式", "Repeat: DJ radio")
         };
         var djName = host.Dj.DjName;
+        // 头像跟着当前主播、情绪与是否在说话走；口型的开合由头像自己按时钟画
+        _djAvatar.CharacterId = host.CurrentCharacterId;
+        _djAvatar.Emotion = host.DjEmotion;
+        _djAvatar.IsSpeaking = host.IsTtsSpeaking;
         _djTitleText.Text = host.IsTtsSpeaking
             ? AppLanguage.T($"AI DJ · {djName}（播报中）", $"AI DJ · {djName} (on air)")
             : $"AI DJ · {djName}";

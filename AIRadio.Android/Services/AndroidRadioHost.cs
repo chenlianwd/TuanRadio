@@ -197,6 +197,10 @@ public sealed partial class AndroidRadioHost : IDisposable
         PodcastOpml = new PodcastOpmlService();
         PlaylistParser = new PlaylistFileParser();
 
+        // 设置读出来时就把调频音效与外部语音回退两个开关落到这两个服务上，所以它们要先于设置加载建好
+        PlaybackEngine = new AndroidPlaybackEngine(appContext, SourceCredentials.OpenSubsonic.IsAllowedMediaUri);
+        TtsOutput = new AndroidTtsOutput(appContext);
+        Audio = new AudioService(PlaybackEngine, TtsOutput, new AndroidRadioSoundFxService());
         ListeningProfile = new ListeningProfileService(Llm, Paths);
         _profileReady = LoadSettingsAndProfileAsync(settingsLoaded);
         Dj = new DJService(Llm, Tts, MusicBroker, ListeningProfile);
@@ -204,12 +208,11 @@ public sealed partial class AndroidRadioHost : IDisposable
         Dj.SetSettingCatalogProvider(BuildDjSettingCatalog);
         // 被问起这几项设置现在的值时以这里为准：每次对话现取，改了就跟着变
         Dj.SetSettingsContextProvider(BuildDjSettingsSummary);
+        // 自定义主播在后台读；启动时选中的是自定义主播的话，等它读完由存储初始化那一步重新上岗
+        _charactersReady = LoadCustomCharactersAsync();
         ApplyCharacterProfile(SettingsStore.Current.CharacterId, SettingsStore.Current.TtsEnabled);
         Recommendation = new RecommendationService(Llm, MusicBroker, ListeningProfile);
 
-        PlaybackEngine = new AndroidPlaybackEngine(appContext, SourceCredentials.OpenSubsonic.IsAllowedMediaUri);
-        TtsOutput = new AndroidTtsOutput(appContext);
-        Audio = new AudioService(PlaybackEngine, TtsOutput);
         _playbackSessionStore = new PlaybackSessionStore(Paths.GetAppDataPath("playback-session.json"));
         BindPlaybackSession();
         Audio.SetUrlResolver(id => MusicBroker.GetPlayUrlAsync(id));
@@ -233,6 +236,15 @@ public sealed partial class AndroidRadioHost : IDisposable
             LastDjLine = line;
             AppendLog($"DJ: {line}");
             NotifyUpdated();
+        };
+        // 新排出一份能播的节目单时响一声台呼。自动续播每首都会把同一份节目单再报一次，按引用认，只响一次
+        RadioProgram? chimedProgram = null;
+        Orchestrator.ProgramUpdated += program =>
+        {
+            if (program is null || ReferenceEquals(program, chimedProgram) || !program.Tracks.Any(track => track.IsPlayable))
+                return;
+            chimedProgram = program;
+            Audio.PlayRadioSoundFx(RadioFxKind.StationChime);
         };
         Orchestrator.Start();
 
@@ -517,18 +529,6 @@ public sealed partial class AndroidRadioHost : IDisposable
         return tags;
     }
 
-    public async Task SelectCharacterAsync(string characterId)
-    {
-        var profile = CharacterProfile.Presets.FirstOrDefault(p =>
-            string.Equals(p.Id, characterId, StringComparison.OrdinalIgnoreCase)) ?? CharacterProfile.Presets[0];
-        SettingsStore.Current.CharacterId = profile.Id;
-        ApplyCharacterProfile(profile.Id, SettingsStore.Current.TtsEnabled);
-        await SettingsStore.SaveAsync().ConfigureAwait(false);
-        AppendLog($"DJ character: {profile.DisplayName}");
-        SettingsUpdated?.Invoke();
-        NotifyUpdated();
-    }
-
     public async Task SetTtsEnabledAsync(bool enabled)
     {
         SettingsStore.Current.TtsEnabled = enabled;
@@ -583,6 +583,28 @@ public sealed partial class AndroidRadioHost : IDisposable
     public Task ReadPickedTextFileResultAsync(int requestCode, Result resultCode, Intent? data)
         => PlatformBridge.ReadPickedTextFileResultAsync(_appContext, requestCode, resultCode, data);
 
+    // 让用户从文件选择器选一个文件（头像图片、角色卡），按字节读回；取消时为 null
+    public Task<byte[]?> PickFileBytesAsync(int maxBytes, params string[] mimeTypes)
+        => PlatformBridge.PickFileBytesAsync(mimeTypes, maxBytes);
+
+    public Task ReadPickedFileBytesResultAsync(int requestCode, Result resultCode, Intent? data)
+        => PlatformBridge.ReadPickedFileBytesResultAsync(_appContext, requestCode, resultCode, data);
+
+    // 把自定义主播导出成角色卡，经系统分享面板送出去。返回 false 表示没送出去
+    public bool ShareCharacterCard(string characterId)
+    {
+        try
+        {
+            var path = ExportCharacterCardFile(characterId);
+            return PlatformBridge.TryShareFile(_appContext, AppLanguage.T("导出主播角色卡", "Export host card"), path, "application/zip");
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"Export character card failed: {ex.GetType().Name}");
+            return false;
+        }
+    }
+
     public int GetCurrentVoicePeakAmplitude() => _activeRecorder?.PeakAmplitude ?? 0;
 
     public void StopVoiceRecording()
@@ -627,6 +649,8 @@ public sealed partial class AndroidRadioHost : IDisposable
             return false;
         }
         effectiveUrl = decision.EffectiveUri.AbsoluteUri;
+        // 选台时的扫频，与桌面端一致；DJ 开口前的那一声由播放服务自己放
+        Audio.PlayRadioSoundFx(RadioFxKind.TuningSweep);
 
         HasFailure = false;
         var track = new Track
@@ -1386,24 +1410,6 @@ public sealed partial class AndroidRadioHost : IDisposable
         NotifyUpdated();
     }
 
-    private void ApplyCharacterProfile(string characterId, bool ttsEnabled)
-    {
-        var preset = CharacterProfile.Presets.FirstOrDefault(p =>
-            string.Equals(p.Id, characterId, StringComparison.OrdinalIgnoreCase)) ?? CharacterProfile.Presets[0];
-        // 预置主播的双语人设按当前界面语言现取：缓存字段要等显式重排才跟随语言，
-        // 而首次启动时语言在构造函数里就已定下，不会经过「语言变化」那一步
-        Dj.Initialize(new DJProfile
-        {
-            Id = preset.Id,
-            Name = preset.DisplayName,
-            Description = AppLanguage.T(preset.DescriptionZh, preset.DescriptionEn),
-            VoiceId = preset.VoiceId,
-            TtsEnabled = ttsEnabled,
-            SystemPrompt = AppLanguage.T(preset.PersonalityPromptZh, preset.PersonalityPromptEn),
-            Language = AppLanguage.Current
-        });
-    }
-
     private async Task<TrackUrlResolution?> ResolveTrackUrlForAudioAsync(
         Track track,
         bool requireAlternative,
@@ -1472,6 +1478,8 @@ public sealed partial class AndroidRadioHost : IDisposable
             // 兜底：启动时的同步预读失败而这里加载成功时，切到手动指定的语言
             RefreshLanguage();
             await LoadVoiceTranscriptionAsync().ConfigureAwait(false);
+            // 自定义主播读完再让 DJ 上岗：启动时选中的可能正是自定义的那位
+            await _charactersReady.ConfigureAwait(false);
             ApplyCharacterProfile(settings.CharacterId, settings.TtsEnabled);
             // 播客倍速记着上次的档位；只对播客单集生效
             Audio.SetPlaybackRate(settings.PodcastPlaybackRate);

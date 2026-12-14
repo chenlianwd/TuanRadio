@@ -10,13 +10,14 @@ using AndroidX.Core.Content;
 namespace AIRadio.Android.Platform;
 
 /// <summary>
-/// Android Activity 级能力桥接：剪贴板读写、分享文本、选择文本文件与运行时权限申请。
+/// Android Activity 级能力桥接：剪贴板读写、分享文本与文件、选择文本或二进制文件与运行时权限申请。
 /// </summary>
 public sealed class AndroidPlatformBridge
 {
     public const int RequestRecordAudioCode = 4102;
     private const int RequestMusicFolderCode = 4103;
     private const int RequestTextFileCode = 4104;
+    private const int RequestFileBytesCode = 4105;
     // 播放列表与 OPML 都是几 KB 到几十 KB 的小文件；超过这个大小的不当文本文件读
     private const int MaxTextFileChars = 5 * 1024 * 1024;
 
@@ -25,6 +26,8 @@ public sealed class AndroidPlatformBridge
     private TaskCompletionSource<bool>? _pendingMicPermission;
     private TaskCompletionSource<bool>? _pendingMusicFolder;
     private TaskCompletionSource<string?>? _pendingTextFile;
+    private TaskCompletionSource<byte[]?>? _pendingFileBytes;
+    private int _pendingFileBytesMax;
 
     public void AttachActivity(Activity activity)
     {
@@ -199,7 +202,7 @@ public sealed class AndroidPlatformBridge
     }
 
     // 弹出系统文件选择器让用户选一个文本文件（播放列表、OPML），内容在结果回来后读出。
-    // 取消、没有可用的界面或读不了时返回 null；同一时间只挂一次选择
+    // 取消、没有可用的界面时返回 null；读不了（打不开、超过大小上限）时抛异常；同一时间只挂一次选择
     public Task<string?> PickTextFileAsync(string[] mimeTypes)
     {
         Activity? activity;
@@ -276,6 +279,125 @@ public sealed class AndroidPlatformBridge
                 pending.TrySetException(error);
             else
                 pending.TrySetResult(text);
+        }
+    }
+
+    // 弹出系统文件选择器让用户选一个文件（头像图片、角色卡），按字节读回。
+    // 取消、没有可用的界面时返回 null；读不了或超过 maxBytes 时抛异常；同一时间只挂一次选择
+    public Task<byte[]?> PickFileBytesAsync(string[] mimeTypes, int maxBytes)
+    {
+        Activity? activity;
+        TaskCompletionSource<byte[]?> pending;
+        lock (_gate)
+        {
+            if (_pendingFileBytes is not null)
+                return _pendingFileBytes.Task;
+            activity = _activityRef is not null && _activityRef.TryGetTarget(out var target) ? target : null;
+            if (activity is null || activity.IsFinishing || activity.IsDestroyed)
+                return Task.FromResult<byte[]?>(null);
+
+            _pendingFileBytesMax = maxBytes;
+            pending = _pendingFileBytes = new TaskCompletionSource<byte[]?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        try
+        {
+            using var intent = new Intent(Intent.ActionOpenDocument);
+            intent.AddFlags(ActivityFlags.GrantReadUriPermission);
+            intent.SetType("*/*");
+            intent.PutExtra(Intent.ExtraMimeTypes, mimeTypes);
+            activity.StartActivityForResult(intent, RequestFileBytesCode);
+        }
+        catch (Exception ex)
+        {
+            lock (_gate)
+                _pendingFileBytes = null;
+            pending.TrySetException(ex);
+        }
+        return pending.Task;
+    }
+
+    // 二进制文件选择器的结果。选择器可能比发起它的进程活得久，所以这里不依赖任何界面状态
+    public async Task ReadPickedFileBytesResultAsync(Context context, int requestCode, Result resultCode, Intent? data)
+    {
+        if (requestCode != RequestFileBytesCode)
+            return;
+        TaskCompletionSource<byte[]?>? pending;
+        int maxBytes;
+        lock (_gate)
+        {
+            pending = _pendingFileBytes;
+            maxBytes = _pendingFileBytesMax;
+        }
+        if (pending is null)
+            return;
+
+        byte[]? bytes = null;
+        Exception? error = null;
+        try
+        {
+            var uri = data?.Data;
+            if (resultCode == Result.Ok && uri is not null)
+            {
+                var resolver = context.ContentResolver
+                    ?? throw new InvalidOperationException("Android content resolver is unavailable.");
+                using var stream = resolver.OpenInputStream(uri)
+                    ?? throw new IOException("The selected file could not be opened.");
+                // 多读一个字节判断超限，不把整份超大文件读进内存
+                using var buffer = new MemoryStream();
+                var chunk = new byte[64 * 1024];
+                int read;
+                while ((read = await stream.ReadAsync(chunk).ConfigureAwait(false)) > 0)
+                {
+                    if (buffer.Length + read > maxBytes)
+                        throw new InvalidDataException("The selected file is too large.");
+                    buffer.Write(chunk, 0, read);
+                }
+                bytes = buffer.ToArray();
+            }
+        }
+        catch (Exception ex)
+        {
+            error = ex;
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                if (ReferenceEquals(_pendingFileBytes, pending))
+                    _pendingFileBytes = null;
+            }
+            if (error is not null)
+                pending.TrySetException(error);
+            else
+                pending.TrySetResult(bytes);
+        }
+    }
+
+    // 把应用私有目录里的一个文件经系统分享面板送出去（保存到文件、发到别的应用）。
+    // 文件由清单里登记的 FileProvider 对外暴露；没有可用的界面时返回 false
+    public bool TryShareFile(Context appContext, string title, string filePath, string mimeType)
+    {
+        Activity? activity;
+        lock (_gate)
+            activity = _activityRef is not null && _activityRef.TryGetTarget(out var target) ? target : null;
+        if (activity is null || activity.IsFinishing || activity.IsDestroyed || !File.Exists(filePath))
+            return false;
+
+        try
+        {
+            var uri = FileProvider.GetUriForFile(appContext, $"{appContext.PackageName}.fileprovider", new Java.IO.File(filePath));
+            using var send = new Intent(Intent.ActionSend);
+            send.SetType(mimeType);
+            send.PutExtra(Intent.ExtraStream, uri);
+            send.AddFlags(ActivityFlags.GrantReadUriPermission);
+            using var chooser = Intent.CreateChooser(send, title);
+            activity.StartActivity(chooser);
+            return true;
+        }
+        catch
+        {
+            return false;
         }
     }
 

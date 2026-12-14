@@ -228,6 +228,15 @@ public sealed class RadioShellView : UserControl
         ApplySettingsTheme();
         ApplyLanguage();
         RefreshAll();
+        _ = RefreshWhenCharactersReadyAsync(host);
+    }
+
+    // 自定义主播在宿主构造时就开始读，界面挂上来时多半还没读完：读完补一次刷新，主播芯片里才有它们
+    private async Task RefreshWhenCharactersReadyAsync(AndroidRadioHost host)
+    {
+        await host.CharactersReady;
+        if (ReferenceEquals(_host, host))
+            Dispatcher.UIThread.Post(RefreshAll);
     }
 
     internal void Detach()
@@ -254,6 +263,7 @@ public sealed class RadioShellView : UserControl
             _chatTab.CancelVoiceHold();
         _isForeground = active;
         _radioTab.SetForegroundActive(_isForeground && _activeTab == 0);
+        _settingsTab.SetForegroundActive(_isForeground && _activeTab == 3);
     }
 
     private void SwitchTab(int index)
@@ -265,6 +275,7 @@ public sealed class RadioShellView : UserControl
             _tabs[i].IsVisible = i == _activeTab;
 
         _radioTab.SetForegroundActive(_isForeground && _activeTab == 0);
+        _settingsTab.SetForegroundActive(_isForeground && _activeTab == 3);
         UpdateNavStyles();
         UpdateMiniPlayer();
     }
@@ -317,6 +328,8 @@ public sealed class RadioShellView : UserControl
         var s = host.SettingsStore.Current;
         var palette = AndroidThemePalette.Resolve(s.IsDarkTheme, s.AccentPalette);
         (Avalonia.Application.Current as App)?.ApplyThemeVariant(s.IsDarkTheme);
+        // 与桌面共用的像素头像靠它知道现在是不是冬日圣诞（要不要戴圣诞帽）
+        AccentPalettes.Apply(s.AccentPalette);
         ApplyTheme(palette);
     }
 

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- FileProvider 对外暴露的范围：只有缓存目录下的 AIRadio/exports/（导出的角色卡等临时文件，与宿主的缓存目录约定一致） -->
+<paths>
+  <cache-path name="exports" path="AIRadio/exports/" />
+</paths>
