@@ -37,8 +37,8 @@
     <Compile Include="../AIRadio.Android/Platform/AndroidSettingsStore.cs;../AIRadio.Android/Platform/AndroidOnlineFavoritesStore.cs;../AIRadio.Android/Platform/AndroidStationFavoritesStore.cs;../AIRadio.Android/Platform/BackgroundPlaybackRules.cs" Link="Android/%(Filename)%(Extension)" />
     <Compile Include="../AIRadio.Android/Services/AndroidRadioHost.Chat.cs;../AIRadio.Android/Services/AndroidRadioHost.Startup.cs;../AIRadio.Android/Services/AndroidRadioHost.PlaybackSession.cs;../AIRadio.Android/Services/AndroidRadioHost.MusicSources.cs;../AIRadio.Android/Services/AndroidRadioHost.Favorites.cs;../AIRadio.Android/Services/AndroidRadioHost.Appearance.cs;../AIRadio.Android/Services/AndroidRadioHost.Weather.cs;../AIRadio.Android/Services/AndroidRadioHost.Stations.cs;../AIRadio.Android/Services/AndroidRadioHost.Podcasts.cs;../AIRadio.Android/Services/AndroidRadioHost.Characters.cs;../AIRadio.Android/Services/AndroidRadioHost.Power.cs;../AIRadio.Android/Services/AndroidSourceCredentials.cs"
              Link="Android/%(Filename)%(Extension)" />
-    <!-- 主播头像的口型包络是不依赖界面的纯逻辑，一并编进来 -->
-    <Compile Include="../AIRadio.Android/UI/DjMouthAnimator.cs" Link="Android/%(Filename)%(Extension)" />
+    <!-- 主播头像的口型包络、整页歌词的几条规则是不依赖界面的纯逻辑，一并编进来 -->
+    <Compile Include="../AIRadio.Android/UI/DjMouthAnimator.cs;../AIRadio.Android/UI/LyricsSheetLayout.cs" Link="Android/%(Filename)%(Extension)" />
   </ItemGroup>
 
 </Project>

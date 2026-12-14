@@ -14,7 +14,7 @@ using Orientation = Avalonia.Layout.Orientation;
 namespace AIRadio.Android.UI;
 
 /// <summary>
-/// 复古电台双模舞台：时钟/点阵/星空/9种频谱 + 同步歌词视图切换，舞台上左右滑动切歌。
+/// 复古电台双模舞台：时钟/点阵/星空/9种频谱 + 同步歌词视图切换，舞台上左右滑动切歌、下拉展开整页歌词。
 /// 频谱优先用播放器解码出的 PCM 算出来的真实数据，拿不到时用模拟波形。
 /// 支持前后台自动启停渲染器与性能档位降级（60 / 30 / 20 FPS / 静态）。
 /// </summary>
@@ -68,6 +68,12 @@ public sealed class RetroVisualStageView : UserControl
 
     /// <summary>在舞台上左右滑了一下：手指向左是 -1，向右是 1。</summary>
     public event Action<int>? Swiped;
+
+    /// <summary>在舞台上向下拉了一下：把整页歌词展开。</summary>
+    public event Action? PulledDown;
+
+    /// <summary>这一次下拉算不算数（有歌词、页面在最上面）。定方向的那一刻问一次，不算就让页面照常滚动。</summary>
+    public Func<bool>? CanPullDown { get; set; }
 
     public RetroVisualStageView()
     {
@@ -232,7 +238,15 @@ public sealed class RetroVisualStageView : UserControl
         AttachedToVisualTree += (_, _) => { _isAttached = true; SyncTimers(); };
         DetachedFromVisualTree += (_, _) => { _isAttached = false; SyncTimers(); };
 
-        GestureRecognizers.Add(new StageSwipeGestureRecognizer(direction => Swiped?.Invoke(direction)));
+        // 左右滑切歌；向下拉展开整页歌词，能不能拉由电台页当场回答（没有歌词时让页面照常滚动）
+        GestureRecognizers.Add(new StageSwipeGestureRecognizer(
+            direction => Swiped?.Invoke(direction),
+            direction =>
+            {
+                if (direction > 0)
+                    PulledDown?.Invoke();
+            },
+            () => CanPullDown?.Invoke() ?? false));
 
         Content = _stageCard;
         UpdateClockText();

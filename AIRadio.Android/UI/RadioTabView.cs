@@ -17,7 +17,7 @@ using Orientation = Avalonia.Layout.Orientation;
 namespace AIRadio.Android.UI;
 
 /// <summary>
-/// 电台主控页签：复古双模舞台（左右滑动切歌）、进度条、播控、DJ 反馈行、播客倍速、
+/// 电台主控页签：复古双模舞台（左右滑动切歌、下拉展开整页歌词）、进度条、播控、DJ 反馈行、播客倍速、
 /// AI 电台开台、场景与睡眠定时，以及未配置引导、更新与后台播放提醒横幅。
 /// </summary>
 public sealed class RadioTabView : UserControl
@@ -41,6 +41,9 @@ public sealed class RadioTabView : UserControl
     private bool _batteryPageFailed;
 
     private readonly RetroVisualStageView _stage = new();
+    // 盖在页面上面的整页歌词，舞台上下拉展开
+    private readonly LyricsSheetView _lyricsSheet = new();
+    private readonly ScrollViewer _pageScroll = new();
     private readonly Border _nowPlayingCard;
     private readonly TextBlock _titleText;
     private readonly TextBlock _artistText;
@@ -123,6 +126,15 @@ public sealed class RadioTabView : UserControl
                 host.Next();
             else
                 host.Previous();
+        };
+        // 舞台上向下拉展开整页歌词。要有带时间的歌词，而且页面得在最上面：页面滚下去以后，下拉是把页面拉回来
+        _stage.PulledDown += OpenLyrics;
+        _stage.CanPullDown = () => _pageScroll.Offset.Y <= 0.5 && LyricsSheetLayout.CanShow(_host?.CurrentLyrics);
+        _lyricsSheet.CloseRequested += () => Refresh();
+        _lyricsSheet.SeekRequested += position =>
+        {
+            if (_host is { } host)
+                SeekFromLyrics(host, position);
         };
 
         _titleText = new TextBlock
@@ -293,15 +305,13 @@ public sealed class RadioTabView : UserControl
             Child = djCardRow
         };
 
-        Content = new ScrollViewer
+        _pageScroll.Content = new StackPanel
         {
-            Content = new StackPanel
-            {
-                Margin = new Thickness(14, 10, 14, 18),
-                Spacing = 12,
-                Children = { _aiBanner, _updateBanner, _batteryBanner, _stage, _nowPlayingCard, quickActions, _djCard }
-            }
+            Margin = new Thickness(14, 10, 14, 18),
+            Spacing = 12,
+            Children = { _aiBanner, _updateBanner, _batteryBanner, _stage, _nowPlayingCard, quickActions, _djCard }
         };
+        Content = new Grid { Children = { _pageScroll, _lyricsSheet } };
     }
 
     public void Attach(AndroidRadioHost host)
@@ -314,6 +324,7 @@ public sealed class RadioTabView : UserControl
     public void Detach()
     {
         _host = null;
+        _lyricsSheet.Close();
         ShowCover(null);
     }
 
@@ -327,6 +338,7 @@ public sealed class RadioTabView : UserControl
     {
         _palette = palette;
         _stage.ApplyTheme(palette);
+        _lyricsSheet.ApplyTheme(palette);
 
         StyleBanner(_aiBanner, _aiBannerText, palette);
         StylePrimaryButton(_aiBannerAction, palette);
@@ -372,6 +384,7 @@ public sealed class RadioTabView : UserControl
     {
         _labels.Apply();
         _stage.ApplyLanguage();
+        _lyricsSheet.ApplyLanguage();
         Refresh();
     }
 
@@ -408,6 +421,7 @@ public sealed class RadioTabView : UserControl
         var quality = track?.DisplayQuality;
         _stage.UpdatePlaybackState(host.CurrentRadioState, host.SceneMode.CurrentMode, host.Audio.IsPlaying, quality, host.LastLiveMetadata);
         _stage.UpdateLyrics(host.CurrentLyrics, host.Audio.CurrentPosition);
+        SyncLyricsSheet(host);
 
         _titleText.Text = track?.Title ?? "TuanRadio FM";
         ShowCover(track?.CoverArt);
@@ -495,6 +509,7 @@ public sealed class RadioTabView : UserControl
         var hasDuration = !isLive && dur > TimeSpan.Zero;
 
         _stage.UpdatePosition(pos);
+        _lyricsSheet.UpdatePosition(pos);
         if (_isUserSeeking)
             return;
 
@@ -515,8 +530,45 @@ public sealed class RadioTabView : UserControl
 
     public void RefreshLyrics()
     {
-        if (_host is { } host)
-            _stage.UpdateLyrics(host.CurrentLyrics, host.Audio.CurrentPosition);
+        if (_host is not { } host)
+            return;
+        _stage.UpdateLyrics(host.CurrentLyrics, host.Audio.CurrentPosition);
+        // 刚取到歌词时整页正开着的情况也归这里：换了歌词就重建
+        SyncLyricsSheet(host);
+    }
+
+    // 整页歌词开着的时候跟着歌词走：换了歌词就重建，换到没有歌词的曲目就收起（留着也是空的）
+    private void SyncLyricsSheet(AndroidRadioHost host)
+    {
+        if (!_lyricsSheet.IsOpen)
+            return;
+        var lyrics = host.CurrentLyrics;
+        if (!LyricsSheetLayout.CanShow(lyrics))
+        {
+            _lyricsSheet.Close();
+            return;
+        }
+        var track = host.Audio.CurrentTrack;
+        _lyricsSheet.Update(lyrics!, track?.Title ?? string.Empty, track?.DisplayArtist ?? string.Empty);
+    }
+
+    // 舞台上向下拉：有带时间的歌词才展开，展开后先点亮唱到的那一行
+    private void OpenLyrics()
+    {
+        if (_host is not { } host || host.CurrentLyrics is not { } lyrics || !LyricsSheetLayout.CanShow(lyrics))
+            return;
+        var track = host.Audio.CurrentTrack;
+        _lyricsSheet.Open(lyrics, track?.Title ?? string.Empty, track?.DisplayArtist ?? string.Empty);
+        _lyricsSheet.UpdatePosition(host.Audio.CurrentPosition);
+    }
+
+    // 点一行就从那一行接着唱。直播流、没有时长的、等用户点了才续播的都不能拖，与进度条一致
+    private static void SeekFromLyrics(AndroidRadioHost host, TimeSpan position)
+    {
+        var isLive = host.Audio.CurrentTrack?.IsLiveStream == true;
+        if (isLive || host.Audio.Duration <= TimeSpan.Zero || host.CanResumePlaybackSession)
+            return;
+        host.SeekPlayback(position);
     }
 
     private async Task OnPlayPauseAsync()

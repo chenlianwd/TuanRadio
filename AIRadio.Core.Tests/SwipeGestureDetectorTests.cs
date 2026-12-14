@@ -150,4 +150,115 @@ public sealed class SwipeGestureDetectorTests
         Assert.Equal(SwipeMoveResult.Claimed, detector.Move(15, 6));
         Assert.Equal(SwipeMoveResult.Swiped, detector.Move(25, 6));
     }
+
+    // 竖向：整页歌词靠「在舞台上向下拉」展开，所以纵向也可以判成滑动，收不收由调用方当场说
+
+    [Fact]
+    public void AxisIsNoneUntilADirectionIsChosen()
+    {
+        var detector = new SwipeGestureDetector { AllowVertical = _ => true };
+        Assert.Equal(SwipeAxis.None, detector.Axis);
+
+        detector.Begin(100, 100);
+        detector.Move(104, 100);
+        Assert.Equal(SwipeAxis.None, detector.Axis);
+
+        detector.Move(110, 100);
+        Assert.Equal(SwipeAxis.Horizontal, detector.Axis);
+    }
+
+    [Fact]
+    public void PullDownIsClaimedThenSwipedOnce()
+    {
+        var detector = new SwipeGestureDetector { AllowVertical = _ => true };
+        detector.Begin(100, 100);
+
+        Assert.Equal(SwipeMoveResult.None, detector.Move(103, 107));
+        Assert.Equal(SwipeMoveResult.Claimed, detector.Move(101, 110));     // 纵向占多，调用方收了
+        Assert.Equal(SwipeMoveResult.Claimed, detector.Move(1, 140));       // 左右漂得再多，只看竖向走了多远
+        Assert.Equal(SwipeMoveResult.Swiped, detector.Move(1, 156));
+        Assert.Equal(SwipeMoveResult.None, detector.Move(1, 220));         // 同一次按压不再重复判
+
+        Assert.Equal(SwipeAxis.Vertical, detector.Axis);
+        Assert.Equal(1, detector.Direction);
+        Assert.True(detector.Swiped);
+    }
+
+    [Fact]
+    public void SwipeUpPointsUp()
+    {
+        var detector = new SwipeGestureDetector { AllowVertical = _ => true };
+        detector.Begin(100, 200);
+
+        Assert.Equal(SwipeMoveResult.Claimed, detector.Move(100, 190));
+        Assert.Equal(SwipeMoveResult.Swiped, detector.Move(100, 144));
+
+        Assert.Equal(SwipeAxis.Vertical, detector.Axis);
+        Assert.Equal(-1, detector.Direction);
+    }
+
+    [Fact]
+    public void DeclinedVerticalPressIsLeftToScrollingForGood()
+    {
+        // 只收向下的：向上的这一次让给页面，之后竖着、横着走再多也不算
+        var detector = new SwipeGestureDetector { AllowVertical = direction => direction > 0 };
+        detector.Begin(100, 100);
+
+        Assert.Equal(SwipeMoveResult.None, detector.Move(100, 90));
+        Assert.Equal(SwipeMoveResult.None, detector.Move(100, 20));
+        Assert.Equal(SwipeMoveResult.None, detector.Move(180, 100));
+
+        Assert.Equal(SwipeAxis.None, detector.Axis);
+        Assert.Equal(0, detector.Direction);
+        Assert.False(detector.Swiped);
+    }
+
+    [Fact]
+    public void VerticalIsAskedOnlyWhenTheDirectionIsChosen()
+    {
+        var asked = 0;
+        var detector = new SwipeGestureDetector { AllowVertical = _ => { asked++; return true; } };
+        detector.Begin(100, 100);
+
+        detector.Move(104, 103);       // 还没走出起判距离：不问
+        Assert.Equal(0, asked);
+        detector.Move(100, 110);
+        Assert.Equal(1, asked);
+        detector.Move(100, 150);       // 收下以后不再问
+        detector.Move(100, 160);
+        Assert.Equal(1, asked);
+
+        detector.End();                // 横向的按压不问
+        detector.Begin(100, 100);
+        detector.Move(156, 100);
+        Assert.Equal(1, asked);
+    }
+
+    [Fact]
+    public void PullingBackUpAfterTheClaimIsNotAPullDown()
+    {
+        var detector = new SwipeGestureDetector { AllowVertical = _ => true };
+        detector.Begin(100, 100);
+        Assert.Equal(SwipeMoveResult.Claimed, detector.Move(100, 110));
+
+        Assert.Equal(SwipeMoveResult.Claimed, detector.Move(100, 40));     // 拉过了头又回到上面：不算
+
+        Assert.Equal(1, detector.Direction);
+        Assert.False(detector.Swiped);
+    }
+
+    [Fact]
+    public void NextPressAsksAgain()
+    {
+        var allow = false;
+        var detector = new SwipeGestureDetector { AllowVertical = _ => allow };
+        detector.Begin(100, 100);
+        Assert.Equal(SwipeMoveResult.None, detector.Move(100, 120));
+        detector.End();
+
+        allow = true;                  // 比如歌词这时候取到了
+        detector.Begin(100, 100);
+        Assert.Equal(SwipeMoveResult.Claimed, detector.Move(100, 110));
+        Assert.Equal(SwipeMoveResult.Swiped, detector.Move(100, 160));
+    }
 }
