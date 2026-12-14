@@ -30,7 +30,7 @@ public sealed class AndroidTtsOutput : Java.Lang.Object, ITtsOutput, IPlayerList
     public event Action<float>? LevelChanged;
     public event Action<int, Exception?>? PlaybackStopped;
 
-    public AndroidTtsOutput(Context context)
+    public AndroidTtsOutput(Context context, PcmSpectrumInput? spectrumInput = null)
     {
         ArgumentNullException.ThrowIfNull(context);
         var appContext = context.ApplicationContext ?? context;
@@ -40,6 +40,9 @@ public sealed class AndroidTtsOutput : Java.Lang.Object, ITtsOutput, IPlayerList
         using var attrs = attrBuilder.Build();
         using var builder = new ExoPlayerBuilder(appContext);
         builder.SetAudioAttributes(attrs!, false);
+        // DJ 的声音也进频谱：和桌面端回环采集一样，说话时频谱跟着人声走
+        if (spectrumInput is not null)
+            builder.SetRenderersFactory(AndroidSpectrumTap.CreateRenderersFactory(appContext, spectrumInput));
         _voicePlayer = builder.Build() ?? throw new InvalidOperationException("Media3 failed to build TTS ExoPlayer.");
         _voicePlayer.AddListener(this);
     }

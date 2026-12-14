@@ -15,6 +15,7 @@ namespace AIRadio.Android.UI;
 
 /// <summary>
 /// 复古电台双模舞台：时钟/点阵/星空/9种频谱 + 同步歌词视图切换，舞台上左右滑动切歌。
+/// 频谱优先用播放器解码出的 PCM 算出来的真实数据，拿不到时用模拟波形。
 /// 支持前后台自动启停渲染器与性能档位降级（60 / 30 / 20 FPS / 静态）。
 /// </summary>
 public sealed class RetroVisualStageView : UserControl
@@ -61,6 +62,7 @@ public sealed class RetroVisualStageView : UserControl
     private bool _isAttached;
     private long _lastTickTimestamp;
     private double _simTime;
+    private PcmSpectrumSource? _spectrumSource;
 
     public event Action<string>? SpectrumStyleCycled;
 
@@ -335,6 +337,9 @@ public sealed class RetroVisualStageView : UserControl
         SyncTimers();
     }
 
+    /// <summary>接上真实频谱的来源（播放器解码出的 PCM 算出来的），每帧来取。</summary>
+    public void SetSpectrumSource(PcmSpectrumSource? source) => _spectrumSource = source;
+
     private void ToggleLyricsMode()
     {
         _lyricsMode = !_lyricsMode;
@@ -428,7 +433,9 @@ public sealed class RetroVisualStageView : UserControl
 
         if (_isPlaying)
         {
-            FillSimulatedSpectrum(_simTime, _bands);
+            // 有最近算出来的真实频谱就用它；没有（缓冲、不认识的编码、总开关关着）照旧用模拟波形
+            if (_spectrumSource is null || !_spectrumSource.TryCopyBands(_bands))
+                FillSimulatedSpectrum(_simTime, _bands);
         }
         else
         {

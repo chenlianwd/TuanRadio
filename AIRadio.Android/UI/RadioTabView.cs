@@ -292,6 +292,7 @@ public sealed class RadioTabView : UserControl
     public void Attach(AndroidRadioHost host)
     {
         _host = host;
+        _stage.SetSpectrumSource(host.Spectrum);
         Refresh();
     }
 

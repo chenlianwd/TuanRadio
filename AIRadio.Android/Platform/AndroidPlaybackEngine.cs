@@ -58,7 +58,10 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
 
     internal IExoPlayer UnderlyingPlayer => _player;
 
-    public AndroidPlaybackEngine(Context context, Func<Uri, bool> allowedPrivateStream)
+    public AndroidPlaybackEngine(
+        Context context,
+        Func<Uri, bool> allowedPrivateStream,
+        PcmSpectrumInput? spectrumInput = null)
     {
         ArgumentNullException.ThrowIfNull(context);
         _allowedPrivateStream = allowedPrivateStream;
@@ -73,6 +76,9 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
         using var builder = new ExoPlayerBuilder(_context);
         builder.SetMediaSourceFactory(mediaSources);
         builder.SetAudioAttributes(Media3AudioAttributes.Default, false);
+        // 频谱要的是解码出来的 PCM：只把音频输出换成带旁路的那个，解码与输出照默认
+        if (spectrumInput is not null)
+            builder.SetRenderersFactory(AndroidSpectrumTap.CreateRenderersFactory(_context, spectrumInput));
         _player = builder.Build() ?? throw new InvalidOperationException("Media3 failed to build ExoPlayer.");
         _player.AddListener(this);
 

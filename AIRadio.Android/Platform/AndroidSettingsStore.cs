@@ -17,6 +17,8 @@ public sealed class AndroidAppSettings
     public string SpectrumStyle { get; set; } = "bars";
     public bool StarfieldEnabled { get; set; } = true;
     public int VisualPerformanceTier { get; set; } = 1; // 1 = Balanced30
+    // 舞台的频谱用播放器解码出的 PCM 来算；关掉后回到模拟波形
+    public bool RealSpectrumEnabled { get; set; } = true;
     public string LanguageMode { get; set; } = LanguageModes.System;
     public string CharacterId { get; set; } = "haru";
     public bool TtsEnabled { get; set; } = true;

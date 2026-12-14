@@ -64,6 +64,8 @@ public sealed partial class AndroidRadioHost : IDisposable
     public AndroidSettingsStore SettingsStore { get; }
     public AndroidPlatformBridge PlatformBridge { get; } = new();
     public AndroidVoiceRecorder VoiceRecorder { get; } = new();
+    /// <summary>由播放器解码出的 PCM 算出来的频谱，电台页的舞台每帧来取。</summary>
+    public PcmSpectrumSource Spectrum { get; }
     public AndroidPlaybackEngine PlaybackEngine { get; }
     public AndroidTtsOutput TtsOutput { get; }
     public AudioService Audio { get; }
@@ -198,8 +200,13 @@ public sealed partial class AndroidRadioHost : IDisposable
         PlaylistParser = new PlaylistFileParser();
 
         // 设置读出来时就把调频音效与外部语音回退两个开关落到这两个服务上，所以它们要先于设置加载建好
-        PlaybackEngine = new AndroidPlaybackEngine(appContext, SourceCredentials.OpenSubsonic.IsAllowedMediaUri);
-        TtsOutput = new AndroidTtsOutput(appContext);
+        // 频谱的两个入口分别接音乐与人声两个播放器
+        Spectrum = new PcmSpectrumSource();
+        PlaybackEngine = new AndroidPlaybackEngine(
+            appContext,
+            SourceCredentials.OpenSubsonic.IsAllowedMediaUri,
+            Spectrum.CreateInput());
+        TtsOutput = new AndroidTtsOutput(appContext, Spectrum.CreateInput());
         Audio = new AudioService(PlaybackEngine, TtsOutput, new AndroidRadioSoundFxService());
         ListeningProfile = new ListeningProfileService(Llm, Paths);
         _profileReady = LoadSettingsAndProfileAsync(settingsLoaded);

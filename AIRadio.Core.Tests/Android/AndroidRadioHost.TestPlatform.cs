@@ -59,6 +59,7 @@ public sealed partial class AndroidRadioHost : IDisposable
     internal IDJService Dj => DjMock.Object;
     internal readonly Mock<ITtsService> TtsMock = new();
     private ITtsService Tts => TtsMock.Object;
+    internal readonly PcmSpectrumSource Spectrum = new();
     internal bool IsAiConfigured { get; set; }
     private RadioOrchestrator Orchestrator => throw new NotSupportedException();
     private int _disposed;

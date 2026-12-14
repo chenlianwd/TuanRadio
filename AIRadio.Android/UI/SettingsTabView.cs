@@ -64,6 +64,7 @@ public sealed partial class SettingsTabView : UserControl
     private readonly Button _starfieldBtn;
     private readonly Button _tierBtn;
     private readonly Button _ttsToggleBtn;
+    private readonly Button _realSpectrumBtn;
     private readonly TextBlock _languageCaption;
     private readonly WrapPanel _languageWrap;
 
@@ -285,7 +286,8 @@ public sealed partial class SettingsTabView : UserControl
         _starfieldBtn = MakeButton(() => AppLanguage.T("星空粒子：开", "Starfield: on"), ToggleStarfield);
         _tierBtn = MakeButton(() => AppLanguage.T("视觉帧率：均衡 30FPS", "Frame rate: balanced 30 FPS"), CycleVisualTier);
         _ttsToggleBtn = MakeButton(() => AppLanguage.T("Edge TTS 播报：开", "Edge TTS announcements: on"), ToggleTts);
-        var perfRow = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 8, Children = { _starfieldBtn, _tierBtn, _ttsToggleBtn } };
+        _realSpectrumBtn = MakeButton(() => AppLanguage.T("真实频谱：开", "Live spectrum: on"), ToggleRealSpectrum);
+        var perfRow = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 8, Children = { _starfieldBtn, _tierBtn, _realSpectrumBtn, _ttsToggleBtn } };
         _themeCard = WrapCard(new StackPanel
         {
             Spacing = 8,
@@ -425,6 +427,7 @@ public sealed partial class SettingsTabView : UserControl
         StyleSecondary(_starfieldBtn, palette);
         StyleSecondary(_tierBtn, palette);
         StyleSecondary(_ttsToggleBtn, palette);
+        StyleSecondary(_realSpectrumBtn, palette);
         StyleSecondary(_shareLogBtn, palette);
         StyleSecondary(_weatherAutoBtn, palette);
         StyleSecondary(_regenerateProfileBtn, palette);
@@ -491,6 +494,7 @@ public sealed partial class SettingsTabView : UserControl
             _ => AppLanguage.T("视觉帧率：静态省电", "Frame rate: static (lowest power)")
         };
         _ttsToggleBtn.Content = s.TtsEnabled ? AppLanguage.T("Edge TTS 播报：开", "Edge TTS announcements: on") : AppLanguage.T("Edge TTS 播报：关", "Edge TTS announcements: off");
+        _realSpectrumBtn.Content = s.RealSpectrumEnabled ? AppLanguage.T("真实频谱：开", "Live spectrum: on") : AppLanguage.T("真实频谱：关", "Live spectrum: off");
         var sttSettings = host.VoiceTranscriptionSettings;
         _sttDisableBtn.IsVisible = sttSettings is not null;
         // 水印每次重设：切换界面语言后它不会随设置变化而重新赋值
@@ -1062,6 +1066,12 @@ public sealed partial class SettingsTabView : UserControl
     {
         if (_host is { } host)
             _ = host.SetTtsEnabledAsync(!host.SettingsStore.Current.TtsEnabled);
+    }
+
+    private void ToggleRealSpectrum()
+    {
+        if (_host is { } host)
+            _ = host.SetRealSpectrumEnabledAsync(!host.SettingsStore.Current.RealSpectrumEnabled);
     }
 
     private void SetKugouQrBitmap(Bitmap? next)
