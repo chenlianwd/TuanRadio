@@ -43,7 +43,6 @@ public sealed partial class AndroidRadioHost
         string? accentPalette = null,
         string? spectrumStyle = null,
         bool? starfieldEnabled = null,
-        int? visualTier = null,
         bool? dismissAiBanner = null)
     {
         var s = SettingsStore.Current;
@@ -90,7 +89,6 @@ public sealed partial class AndroidRadioHost
         }
 
         if (starfieldEnabled.HasValue) s.StarfieldEnabled = starfieldEnabled.Value;
-        if (visualTier.HasValue) s.VisualPerformanceTier = Math.Clamp(visualTier.Value, 0, 3);
         if (dismissAiBanner.HasValue) s.AiSetupPromptDismissed = dismissAiBanner.Value;
 
         await SettingsStore.SaveAsync().ConfigureAwait(false);

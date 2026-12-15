@@ -444,7 +444,7 @@ public sealed class RadioTabView : UserControl
             }
         };
 
-        // Zone 3：AI DJ 陪伴卡（内置开启 AI 电台 & DJ 串场双动作）
+        // Zone 3：AI DJ 陪伴卡
         _djTitleText = new TextBlock { Text = "AI DJ · Lumen", FontSize = 12, FontWeight = FontWeight.SemiBold };
         _djLineText = new TextBlock
         {
@@ -606,7 +606,7 @@ public sealed class RadioTabView : UserControl
                 "系统省电设置可能打断后台播放，锁屏一段时间后声音会停。",
                 "Battery settings may cut off background playback. Sound can stop after a while with the screen off.");
 
-        _stage.ApplyVisualConfig(s.SpectrumStyle, s.StarfieldEnabled, s.VisualPerformanceTier);
+        _stage.ApplyVisualConfig(s.SpectrumStyle, s.StarfieldEnabled);
 
         var track = host.Audio.CurrentTrack;
         var trackTitle = track?.Title ?? "TuanRadio FM";
@@ -717,11 +717,10 @@ public sealed class RadioTabView : UserControl
     {
         var isWinter = AndroidSpectrumStyles.IsWinterPalette(_palette.Key);
         var s = _host?.SettingsStore.Current;
-        var isStatic = (s?.VisualPerformanceTier ?? 0) == 3;
-        var motionEnabled = (s?.StarfieldEnabled ?? true) && !isStatic;
+        var motionEnabled = s?.StarfieldEnabled ?? true;
         _winterSleighOverlay.IsVisible = isWinter;
         _winterSleighOverlay.IsMotionEnabled = motionEnabled;
-        _winterSleighOverlay.IsAnimationSuspended = !_isForeground || isStatic;
+        _winterSleighOverlay.IsAnimationSuspended = !_isForeground;
         _winterSleighOverlay.IsPlaying = _host?.Audio.IsPlaying == true;
     }
 

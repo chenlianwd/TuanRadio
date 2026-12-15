@@ -87,7 +87,7 @@ public sealed class AndroidRadioHostTests : IDisposable
     }
 
     [Fact]
-    public async Task SettingsMigration_UpgradesLegacyDefaultsOnceAndPreservesV2Choices()
+    public async Task SettingsMigration_PreservesLegacyPaletteAndIgnoresRemovedRefreshTierField()
     {
         var path = Paths.GetAppDataPath("android-settings.json");
         await File.WriteAllTextAsync(path, """{"version":1,"visualPerformanceTier":1,"accentPalette":"amber"}""");
@@ -96,19 +96,23 @@ public sealed class AndroidRadioHostTests : IDisposable
         {
             await host.Ready;
             Assert.Equal(AndroidAppSettings.CurrentVersion, host.SettingsStore.Current.Version);
-            Assert.Equal(0, host.SettingsStore.Current.VisualPerformanceTier);
-            Assert.Equal("blue", host.SettingsStore.Current.AccentPalette);
+            Assert.Equal("amber", host.SettingsStore.Current.AccentPalette);
 
-            host.SettingsStore.Current.AccentPalette = "amber";
-            host.SettingsStore.Current.VisualPerformanceTier = 1;
-            await host.SettingsStore.SaveAsync();
+            await host.UpdateAppearanceAsync(accentPalette: "blue");
         }
 
         using var reloaded = Create();
         await reloaded.Ready;
         Assert.Equal(AndroidAppSettings.CurrentVersion, reloaded.SettingsStore.Current.Version);
-        Assert.Equal(1, reloaded.SettingsStore.Current.VisualPerformanceTier);
-        Assert.Equal("amber", reloaded.SettingsStore.Current.AccentPalette);
+        Assert.Equal("blue", reloaded.SettingsStore.Current.AccentPalette);
+    }
+
+    [Fact]
+    public async Task FreshSettings_DefaultsToAuroraBluePalette()
+    {
+        using var host = Create();
+        await host.Ready;
+        Assert.Equal("blue", host.SettingsStore.Current.AccentPalette);
     }
 
     private async Task SaveSessionAsync(string sourceId = "netease:123", long positionMs = 35000)

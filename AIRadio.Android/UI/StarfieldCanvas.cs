@@ -10,7 +10,6 @@ namespace AIRadio.Android.UI;
 public sealed class StarfieldCanvas : Control
 {
     public const int StandardStarCount = 50;
-    public const int LowPowerStarCount = 22;
     private const int OpacityBucketCount = 16;
 
     private readonly StarParticle[] _stars = new StarParticle[StandardStarCount];

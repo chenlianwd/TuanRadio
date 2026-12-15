@@ -98,8 +98,6 @@ public sealed partial class SettingsTabView : UserControl
     private readonly Grid _accentGrid;
     private readonly TextBlock _spectrumStyleCaption;
     private readonly WrapPanel _spectrumStyleWrap;
-    private readonly TextBlock _tierCaption;
-    private readonly Border _tierBar;
     private readonly ToggleSwitch _starfieldSwitch;
     private readonly ToggleSwitch _realSpectrumSwitch;
     private readonly ToggleSwitch _ttsSwitch;
@@ -432,10 +430,6 @@ public sealed partial class SettingsTabView : UserControl
         _labels.Register(() => _spectrumStyleCaption.Text = AppLanguage.T("舞台频谱样式", "Stage spectrum style"));
         _spectrumStyleWrap = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 6, LineSpacing = 6 };
 
-        _tierCaption = new TextBlock { FontSize = 12, FontWeight = FontWeight.Medium, Margin = new Thickness(0, 4, 0, 0) };
-        _labels.Register(() => _tierCaption.Text = AppLanguage.T("舞台刷新率", "Stage refresh rate"));
-        _tierBar = new Border { CornerRadius = new CornerRadius(12), Padding = new Thickness(3) };
-
         _languageCaption = new TextBlock { FontSize = 12, FontWeight = FontWeight.Medium, Margin = new Thickness(0, 4, 0, 0) };
         _labels.Register(() => _languageCaption.Text = AppLanguage.T("界面与 DJ 语言", "UI & DJ language"));
         _languageBar = new Border { CornerRadius = new CornerRadius(12), Padding = new Thickness(3) };
@@ -464,7 +458,6 @@ public sealed partial class SettingsTabView : UserControl
                 _themeModeCaption, _themeModeBar,
                 _accentCaption, _accentGrid,
                 _spectrumStyleCaption, _spectrumStyleWrap,
-                _tierCaption, _tierBar,
                 _languageCaption, _languageBar,
                 MakeDivider(),
                 starfieldRow,
@@ -867,7 +860,6 @@ public sealed partial class SettingsTabView : UserControl
         _themeModeCaption.Foreground = palette.BrushTextSecondary;
         _accentCaption.Foreground = palette.BrushTextSecondary;
         _spectrumStyleCaption.Foreground = palette.BrushTextSecondary;
-        _tierCaption.Foreground = palette.BrushTextSecondary;
         _weatherPlaceText.Foreground = palette.BrushTextPrimary;
         _weatherStatusText.Foreground = palette.BrushTextMuted;
         _logText.Foreground = palette.BrushTextMuted;
@@ -1122,10 +1114,9 @@ public sealed partial class SettingsTabView : UserControl
             AndroidSpectrumStyles.IsWinterPalette(activeAccent)
                 ? AndroidSpectrumStyles.DefaultWinter
                 : AndroidSpectrumStyles.DefaultRegular);
-        var activeTier = _host?.SettingsStore.Current.VisualPerformanceTier ?? 0;
         var activeLanguageMode = LanguageModes.Normalize(_host?.SettingsStore.Current.LanguageMode);
         var appearanceSig = string.Join('\u0001',
-            activeAccent, activeThemeMode, activeSpectrumStyle, activeTier.ToString(), activeLanguageMode,
+            activeAccent, activeThemeMode, activeSpectrumStyle, activeLanguageMode,
             AppLanguage.Current, _palette.Key, _palette.IsDark.ToString());
         if (appearanceSig == _appearanceControlsSignature)
             return;
@@ -1211,15 +1202,6 @@ public sealed partial class SettingsTabView : UserControl
             (AppLanguage.T("跟随系统", "System"), activeThemeMode == AndroidThemeModes.System, () => { if (_host is { } h) _ = h.SetThemeModeAsync(AndroidThemeModes.System); }),
             (AppLanguage.T("浅色", "Light"), activeThemeMode == AndroidThemeModes.Light, () => { if (_host is { } h) _ = h.SetThemeModeAsync(AndroidThemeModes.Light); }),
             (AppLanguage.T("深色", "Dark"), activeThemeMode == AndroidThemeModes.Dark, () => { if (_host is { } h) _ = h.SetThemeModeAsync(AndroidThemeModes.Dark); })
-        ]);
-
-        // 视觉帧率分段控件（高刷 VSync / 60Hz / 30Hz / 静态）
-        PopulateSegmentedBar(_tierBar,
-        [
-            (AppLanguage.T("高刷", "120Hz"), activeTier == 0, () => { if (_host is { } h) _ = h.UpdateAppearanceAsync(visualTier: 0); }),
-            ("60Hz", activeTier == 1, () => { if (_host is { } h) _ = h.UpdateAppearanceAsync(visualTier: 1); }),
-            ("30Hz", activeTier == 2, () => { if (_host is { } h) _ = h.UpdateAppearanceAsync(visualTier: 2); }),
-            (AppLanguage.T("静态", "Static"), activeTier == 3, () => { if (_host is { } h) _ = h.UpdateAppearanceAsync(visualTier: 3); })
         ]);
 
         // 语言分段控件

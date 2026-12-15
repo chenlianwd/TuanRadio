@@ -34,7 +34,6 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
     protected override void OnCreate(Bundle? savedInstanceState)
     {
         base.OnCreate(savedInstanceState);
-        RequestHighestRefreshRate();
 
         // Android 15/16（API 35/36）默认启用预测性返回，旧的 OnBackPressed 不再触发；
         // 用 AndroidX OnBackPressedCallback 按「是否存在二级页/整页歌词」动态启停拦截。
@@ -196,44 +195,6 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
             if (Avalonia.Application.Current is App app && app.TryHandleBack())
                 return;
             Enabled = false;
-        }
-    }
-
-    private void RequestHighestRefreshRate()
-    {
-        if (!OperatingSystem.IsAndroidVersionAtLeast(23) || Window is not { Attributes: { } attrs })
-            return;
-
-        try
-        {
-#pragma warning disable CA1422
-            var display = OperatingSystem.IsAndroidVersionAtLeast(30) ? Display : WindowManager?.DefaultDisplay;
-#pragma warning restore CA1422
-            var current = display?.GetMode();
-            var modes = display?.GetSupportedModes();
-            if (current is null || modes is null || modes.Length == 0)
-                return;
-
-            var best = current;
-            foreach (var mode in modes)
-            {
-                if (mode.PhysicalWidth == current.PhysicalWidth &&
-                    mode.PhysicalHeight == current.PhysicalHeight &&
-                    mode.RefreshRate > best.RefreshRate)
-                {
-                    best = mode;
-                }
-            }
-
-            if (best.ModeId != current.ModeId && best.RefreshRate > current.RefreshRate + 1f)
-            {
-                attrs.PreferredDisplayModeId = best.ModeId;
-                Window.Attributes = attrs;
-            }
-        }
-        catch (Exception ex)
-        {
-            global::Android.Util.Log.Warn("TuanRadioAndroid", $"RequestHighestRefreshRate skipped: {ex.GetType().Name}");
         }
     }
 

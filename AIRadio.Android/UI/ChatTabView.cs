@@ -257,7 +257,7 @@ public sealed class ChatTabView : UserControl
     {
         var isWinter = AndroidSpectrumStyles.IsWinterPalette(_palette.Key);
         var s = _host?.SettingsStore.Current;
-        var motionEnabled = _isForeground && (s?.StarfieldEnabled ?? true) && (s?.VisualPerformanceTier ?? 0) != 3;
+        var motionEnabled = _isForeground && (s?.StarfieldEnabled ?? true);
         _inputSnowLine.IsVisible = isWinter;
         _inputSnowLine.IsMotionEnabled = motionEnabled;
     }

@@ -15,10 +15,10 @@ namespace AIRadio.Android.UI;
 
 /// <summary>
 /// 安卓复古歌词舞台：全舞台半透明主题色频谱背景 + 星空粒子/冬日圣诞全套雪景特效 + 居中同步歌词（无歌词时显示歌名与歌手）。
-/// 轻点舞台循环切换 7 种频谱样式并短暂提示样式名；左右滑动切歌；下拉展开整页歌词。
+/// 轻点舞台循环切换 6 种频谱样式（含关闭）并短暂提示样式名；左右滑动切歌；下拉展开整页歌词。
 /// 冬日圣诞主题复用桌面端三层飘雪与积雪坡、顶沿暖光小灯串、左下可摇晃小圣诞树与雪地可交互像素雪橇犬。
 /// 频谱优先用播放器解码出的 PCM 算出来的真实数据，拿不到时用模拟波形。
-/// 支持前后台自动启停渲染器与性能档位降级（高刷 VSync / 60 / 30 FPS / 静态）。
+/// 支持前后台自动启停渲染器并跟随系统原生 VSync 刷新节奏。
 /// </summary>
 public sealed class RetroVisualStageView : UserControl
 {
@@ -70,7 +70,7 @@ public sealed class RetroVisualStageView : UserControl
     private readonly TextBlock _spectrumToastText;
     private readonly DispatcherTimer _toastTimer = new() { Interval = TimeSpan.FromMilliseconds(1200) };
 
-    private readonly DispatcherTimer _renderTimer = new();
+    private readonly DispatcherTimer _renderTimer = new() { Interval = TimeSpan.FromMilliseconds(16) };
     private readonly float[] _bands = new float[32];
 
     private LyricResult? _lyrics;
@@ -81,7 +81,6 @@ public sealed class RetroVisualStageView : UserControl
     private bool _isPlaying;
     private bool _isWinterTheme;
     private bool _starfieldEnabled = true;
-    private int _visualTier; // 0 = 跟随屏幕高刷 VSync（最高 120Hz+）
     private string _spectrumStyle = "bars";
     private bool _isForeground = true;
     private bool _isAttached;
@@ -317,7 +316,7 @@ public sealed class RetroVisualStageView : UserControl
 
         Content = _stageCard;
         RenderLyricLines();
-        ApplyVisualConfig("bars", true, 0);
+        ApplyVisualConfig("bars", true);
     }
 
     private static readonly SolidColorBrush ErrorStateBrush = new(Color.Parse("#F87171"));
@@ -370,38 +369,20 @@ public sealed class RetroVisualStageView : UserControl
         RenderLyricLines();
     }
 
-    public void ApplyVisualConfig(string spectrumStyle, bool starfieldEnabled, int visualTier)
+    public void ApplyVisualConfig(string spectrumStyle, bool starfieldEnabled)
     {
         var fallback = _isWinterTheme ? AndroidSpectrumStyles.DefaultWinter : AndroidSpectrumStyles.DefaultRegular;
         _spectrumStyle = AndroidSpectrumStyles.Normalize(spectrumStyle, fallback);
         _starfieldEnabled = starfieldEnabled;
-        _visualTier = Math.Clamp(visualTier, 0, 3);
 
-        var isStatic = _visualTier == 3;
-        var starCount = _visualTier switch
-        {
-            0 => StarfieldCanvas.StandardStarCount,
-            1 => StarfieldCanvas.StandardStarCount,
-            2 => StarfieldCanvas.LowPowerStarCount,
-            _ => 0
-        };
-        var effectiveStars = !_isWinterTheme && !isStatic && _starfieldEnabled ? starCount : 0;
+        var effectiveStars = !_isWinterTheme && _starfieldEnabled ? StarfieldCanvas.StandardStarCount : 0;
         _starfield.ActiveStarCount = effectiveStars;
         _starfield.IsVisible = effectiveStars > 0;
 
-        var activeStyle = isStatic ? "off" : _spectrumStyle;
-        _spectrum.StyleName = activeStyle;
-        var showSpectrum = !string.Equals(activeStyle, "off", StringComparison.Ordinal);
+        _spectrum.StyleName = _spectrumStyle;
+        var showSpectrum = !string.Equals(_spectrumStyle, "off", StringComparison.Ordinal);
         _spectrum.IsVisible = showSpectrum;
         _spectrumBackdrop.IsVisible = showSpectrum;
-
-        _renderTimer.Interval = _visualTier switch
-        {
-            0 => TimeSpan.FromMilliseconds(8),
-            1 => TimeSpan.FromMilliseconds(16),
-            2 => TimeSpan.FromMilliseconds(33),
-            _ => TimeSpan.FromMilliseconds(1000),
-        };
 
         SyncWinterVisuals();
         SyncTimers();
@@ -471,9 +452,8 @@ public sealed class RetroVisualStageView : UserControl
 
     private void SyncWinterVisuals()
     {
-        var isStatic = _visualTier == 3;
-        var motionEnabled = _starfieldEnabled && !isStatic;
-        var suspended = !_isAttached || !_isForeground || isStatic;
+        var motionEnabled = _starfieldEnabled;
+        var suspended = !_isAttached || !_isForeground;
 
         if (!_isWinterTheme)
         {
@@ -552,15 +532,9 @@ public sealed class RetroVisualStageView : UserControl
 
     private void OnStageTapped()
     {
-        if (_visualTier == 3)
-        {
-            ShowSpectrumToast(AppLanguage.T("当前为静态省电模式", "Static visual tier active"));
-            return;
-        }
-
         var idx = Array.FindIndex(SpectrumStyles, s => string.Equals(s, _spectrumStyle, StringComparison.OrdinalIgnoreCase));
         var next = SpectrumStyles[(idx + 1 + SpectrumStyles.Length) % SpectrumStyles.Length];
-        ApplyVisualConfig(next, _starfieldEnabled, _visualTier);
+        ApplyVisualConfig(next, _starfieldEnabled);
         var label = GetSpectrumStyleLabel(next);
         ShowSpectrumToast(string.Equals(next, "off", StringComparison.Ordinal)
             ? AppLanguage.T("频谱已关闭", "Spectrum off")
@@ -636,7 +610,6 @@ public sealed class RetroVisualStageView : UserControl
 
     private bool ShouldAnimate()
         => _isAttached && _isForeground &&
-           _visualTier != 3 &&
            (_starfield.ActiveStarCount > 0 ||
             (_isWinterTheme && _winterSnowfield.IsVisible) ||
             !string.Equals(_spectrum.StyleName, "off", StringComparison.Ordinal));
@@ -645,9 +618,9 @@ public sealed class RetroVisualStageView : UserControl
     {
         var animate = ShouldAnimate();
 
-        if (animate && _visualTier == 0)
+        if (animate)
         {
-            // 高刷档位优先使用 TopLevel VSync（原生支持 90Hz/120Hz/144Hz），未挂入视觉树时回退定时器
+            // 优先使用系统原生 TopLevel VSync（自动匹配当前屏幕刷新率），未挂入视觉树时回退定时器
             var topLevel = TopLevel.GetTopLevel(this);
             if (topLevel is not null)
             {
@@ -671,15 +644,6 @@ public sealed class RetroVisualStageView : UserControl
                 }
             }
         }
-        else if (animate)
-        {
-            StopVsync();
-            if (!_renderTimer.IsEnabled)
-            {
-                _lastTickTimestamp = 0;
-                _renderTimer.Start();
-            }
-        }
         else
         {
             StopVsync();
@@ -700,7 +664,7 @@ public sealed class RetroVisualStageView : UserControl
     {
         if (generation != _vsyncGeneration || !_vsyncActive)
             return;
-        if (!ShouldAnimate() || _visualTier != 0)
+        if (!ShouldAnimate())
         {
             StopVsync();
             return;
@@ -708,7 +672,7 @@ public sealed class RetroVisualStageView : UserControl
 
         StepFrame();
 
-        if (generation == _vsyncGeneration && _vsyncActive && ShouldAnimate() && _visualTier == 0 &&
+        if (generation == _vsyncGeneration && _vsyncActive && ShouldAnimate() &&
             TopLevel.GetTopLevel(this) is { } topLevel)
         {
             topLevel.RequestAnimationFrame(_ => OnVsyncFrame(generation));
@@ -723,7 +687,7 @@ public sealed class RetroVisualStageView : UserControl
     {
         var now = Stopwatch.GetTimestamp();
         var dt = _lastTickTimestamp == 0
-            ? (_visualTier == 0 ? 1.0 / 120.0 : _renderTimer.Interval.TotalSeconds)
+            ? 1.0 / 60.0
             : Math.Clamp((now - _lastTickTimestamp) / (double)Stopwatch.Frequency, 0.002, 0.12);
         _lastTickTimestamp = now;
         _simTime += dt;
