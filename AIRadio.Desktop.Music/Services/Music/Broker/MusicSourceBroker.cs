@@ -24,6 +24,8 @@ public class MusicSourceBroker : IMusicSourceBroker
     private static readonly TimeSpan SourceTimeout = TimeSpan.FromSeconds(5);
     // yt-dlp 子进程只用于显式搜索/播放，使用独立的有界预算。
     private static readonly TimeSpan SlowSourceTimeout = TimeSpan.FromSeconds(30);
+    // 单源筛选显式选中慢源时的前台等待预算：避免前台长时间卡住（可被测试收紧以加速验证）。
+    internal TimeSpan SingleSlowSourceTimeout { get; set; } = TimeSpan.FromSeconds(10);
     // 快速源共享 8s 前台预算；慢源在显式搜索阶段使用自己的预算。
     private static readonly TimeSpan SearchOverallDeadline = TimeSpan.FromSeconds(8);
     // 播放地址解析/跨源回退的整体预算，与 AudioService.UrlRefreshTimeout 对齐：
@@ -458,7 +460,7 @@ public class MusicSourceBroker : IMusicSourceBroker
             if (selected is null)
                 return new List<OnlineTrack>();
 
-            var singleTimeout = selected.Descriptor.IsSlowSource ? SlowSourceTimeout : PrimarySourceTimeout;
+            var singleTimeout = selected.Descriptor.IsSlowSource ? SingleSlowSourceTimeout : PrimarySourceTimeout;
             var hits = await SearchWithFallback(
                 selected,
                 keyword,

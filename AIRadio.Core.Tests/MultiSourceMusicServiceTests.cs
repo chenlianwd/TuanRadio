@@ -878,4 +878,29 @@ public class MultiSourceMusicServiceTests
             service.ResolvePlayInfoAsync(new OnlineTrack { Id = "netease:5" }, CancellationToken.None));
         Assert.Equal(MusicSourceFailureKind.PreviewOnly, ex.Kind);
     }
+
+    [Fact]
+    public async Task SearchAcrossProviders_SingleSlowSource_UsesTighterForegroundTimeout()
+    {
+        var slowProvider = new Mock<IMusicProvider>();
+        slowProvider.SetupGet(p => p.Descriptor).Returns(
+            new MusicProviderDescriptor("youtube", "YouTube", ProviderNetworkScope.PublicInternet, IsSlowSource: true));
+        slowProvider.Setup(p => p.SearchAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .Returns<string, int, CancellationToken>(async (_, _, ct) =>
+            {
+                await Task.Delay(TimeSpan.FromSeconds(15), ct);
+                return new List<OnlineTrack>();
+            });
+
+        var broker = new MusicSourceBroker(slowProvider.Object);
+        Assert.Equal(TimeSpan.FromSeconds(10), broker.SingleSlowSourceTimeout);
+        broker.SingleSlowSourceTimeout = TimeSpan.FromMilliseconds(150);
+
+        var outcome = await broker.SearchAcrossProvidersWithReportAsync("test", 10, "youtube", CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(3));
+
+        Assert.Empty(outcome.Tracks);
+        var status = Assert.Single(outcome.Report);
+        Assert.Equal("timeout", status.Status);
+    }
 }
