@@ -441,7 +441,7 @@ public sealed partial class SettingsTabView : UserControl
         _languageBar = new Border { CornerRadius = new CornerRadius(12), Padding = new Thickness(3) };
 
         var starfieldRow = MakeSwitchRow(
-            () => AppLanguage.T("星空粒子背景", "Starfield backdrop"),
+            () => AppLanguage.T("背景动效（星空 / 飘雪）", "Backdrop effects (Stars / Snow)"),
             () => AppLanguage.T("随节拍流动的微光粒子", "Beat-reactive star particles"),
             enabled => { if (_host is { } h) _ = h.UpdateAppearanceAsync(starfieldEnabled: enabled); },
             out _starfieldSwitch);
@@ -1117,7 +1117,11 @@ public sealed partial class SettingsTabView : UserControl
 
         var activeAccent = _host?.SettingsStore.Current.AccentPalette ?? "blue";
         var activeThemeMode = _host?.ThemeMode ?? AndroidThemeModes.Dark;
-        var activeSpectrumStyle = _host?.SettingsStore.Current.SpectrumStyle ?? "bars";
+        var activeSpectrumStyle = AndroidSpectrumStyles.Normalize(
+            _host?.SettingsStore.Current.SpectrumStyle,
+            AndroidSpectrumStyles.IsWinterPalette(activeAccent)
+                ? AndroidSpectrumStyles.DefaultWinter
+                : AndroidSpectrumStyles.DefaultRegular);
         var activeTier = _host?.SettingsStore.Current.VisualPerformanceTier ?? 0;
         var activeLanguageMode = LanguageModes.Normalize(_host?.SettingsStore.Current.LanguageMode);
         var appearanceSig = string.Join('\u0001',

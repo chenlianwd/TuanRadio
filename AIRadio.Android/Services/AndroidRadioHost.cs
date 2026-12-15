@@ -557,32 +557,6 @@ public sealed partial class AndroidRadioHost : IDisposable
         NotifyUpdated();
     }
 
-    public async Task UpdateAppearanceAsync(
-        bool? isDark = null,
-        string? accentPalette = null,
-        string? spectrumStyle = null,
-        bool? starfieldEnabled = null,
-        int? visualTier = null,
-        bool? dismissAiBanner = null)
-    {
-        var s = SettingsStore.Current;
-        // 手动切深浅色就是选定固定的一档，不再跟随系统
-        if (isDark.HasValue)
-        {
-            s.IsDarkTheme = isDark.Value;
-            s.ThemeMode = isDark.Value ? AndroidThemeModes.Dark : AndroidThemeModes.Light;
-        }
-        if (!string.IsNullOrWhiteSpace(accentPalette)) s.AccentPalette = accentPalette;
-        if (!string.IsNullOrWhiteSpace(spectrumStyle)) s.SpectrumStyle = spectrumStyle;
-        if (starfieldEnabled.HasValue) s.StarfieldEnabled = starfieldEnabled.Value;
-        if (visualTier.HasValue) s.VisualPerformanceTier = Math.Clamp(visualTier.Value, 0, 3);
-        if (dismissAiBanner.HasValue) s.AiSetupPromptDismissed = dismissAiBanner.Value;
-
-        await SettingsStore.SaveAsync().ConfigureAwait(false);
-        SettingsUpdated?.Invoke();
-        NotifyUpdated();
-    }
-
     // 按系统现在的深浅色对一次：跟随系统时实际显示的深浅以系统为准。
     // 启动加载设置后、回到前台时、系统切换深浅色时各调用一次
     public void ApplySystemDarkMode()

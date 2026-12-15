@@ -420,17 +420,26 @@ public class DjConversationalSettingsTests : IDisposable
         {
             MakeReq("theme_mode", "\"light\""),
             MakeReq("accent_palette", "\"christmas\""),
-            MakeReq("spectrum_style", "\"oscilloscope\"")
+            MakeReq("spectrum_style", "\"vfd\"")
         });
         Assert.NotNull(o1.AppliedGroup);
         Assert.Equal(ThemeModes.Light, rig.Main.SettingsVM.SelectedThemeMode);
         Assert.Equal(AccentPalettes.WinterId, rig.Main.SettingsVM.SelectedAccentPalette);
-        Assert.Equal("crt", rig.Main.SettingsVM.SelectedSpectrumStyle);
-        Assert.Equal("crt", rig.Main.SpectrumVM.SelectedStyle);
+        Assert.Equal("vfd", rig.Main.SettingsVM.SelectedSpectrumStyle);
+        Assert.Equal("vfd", rig.Main.SpectrumVM.SelectedStyle);
 
         await rig.Main.SettingController.RevertGroupAsync(o1.AppliedGroup!);
         Assert.Equal(ThemeModes.Dark, rig.Main.SettingsVM.SelectedThemeMode);
         Assert.Equal(AccentPalettes.MintId, rig.Main.SettingsVM.SelectedAccentPalette);
+        Assert.Equal("bars", rig.Main.SettingsVM.SelectedSpectrumStyle);
+
+        // 已移除的模拟 VU 表与 CRT 示波器不再被对话设置接受
+        var oRemoved = await rig.Main.SettingController.ProcessRequestsAsync(new[]
+        {
+            MakeReq("spectrum_style", "\"vu\""),
+            MakeReq("spectrum_style", "\"oscilloscope\"")
+        });
+        Assert.Null(oRemoved.AppliedGroup);
         Assert.Equal("bars", rig.Main.SettingsVM.SelectedSpectrumStyle);
 
         // 支持对话切换新增的极光微澜与关闭频谱并撤销

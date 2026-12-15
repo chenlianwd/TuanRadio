@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using AIRadio.Android.Platform;
 using AIRadio.Desktop.Models;
 using AIRadio.Desktop.Services;
 using AIRadio.Desktop.Views;
@@ -6,24 +7,48 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Styling;
 using Avalonia.Threading;
 using Orientation = Avalonia.Layout.Orientation;
 
 namespace AIRadio.Android.UI;
 
 /// <summary>
-/// 安卓复古歌词舞台：全舞台半透明主题色频谱背景 + 星空粒子 + 居中同步歌词（无歌词时显示歌名与歌手）。
-/// 轻点舞台循环切换 9 种频谱样式并短暂提示样式名；左右滑动切歌；下拉展开整页歌词。
+/// 安卓复古歌词舞台：全舞台半透明主题色频谱背景 + 星空粒子/冬日圣诞全套雪景特效 + 居中同步歌词（无歌词时显示歌名与歌手）。
+/// 轻点舞台循环切换 7 种频谱样式并短暂提示样式名；左右滑动切歌；下拉展开整页歌词。
+/// 冬日圣诞主题复用桌面端三层飘雪与积雪坡、顶沿暖光小灯串、左下可摇晃小圣诞树与雪地可交互像素雪橇犬。
 /// 频谱优先用播放器解码出的 PCM 算出来的真实数据，拿不到时用模拟波形。
 /// 支持前后台自动启停渲染器与性能档位降级（高刷 VSync / 60 / 30 FPS / 静态）。
 /// </summary>
 public sealed class RetroVisualStageView : UserControl
 {
-    public static readonly string[] SpectrumStyles =
-        ["bars", "mirror", "wave", "particles", "vfd", "vu", "crt", "aurora", "off"];
+    public static readonly string[] SpectrumStyles = AndroidSpectrumStyles.All;
 
     private readonly Border _stageCard;
     private readonly StarfieldCanvas _starfield = new();
+    private readonly StarfieldView _winterSnowfield = new()
+    {
+        IsSnowMode = false,
+        IsVisible = false,
+        IsHitTestVisible = false,
+        RightSafeZoneWidth = 0,
+    };
+    private readonly FairyLightsOverlay _winterFairyLights = new()
+    {
+        VerticalAlignment = VerticalAlignment.Top,
+        Height = 22,
+        IsVisible = false,
+    };
+    private readonly ChristmasTreeBadge _winterTreeBadge = new()
+    {
+        HorizontalAlignment = HorizontalAlignment.Left,
+        VerticalAlignment = VerticalAlignment.Bottom,
+        Margin = new Thickness(14, 0, 0, 6),
+        IsVisible = false,
+    };
+    private readonly SnowDogBadge _winterSnowDog = new();
+    private readonly Canvas _snowDogLayer;
+    private readonly StackPanel _topBar;
     private readonly SpectrumRenderer _spectrum = new()
     {
         StyleName = "bars",
@@ -54,6 +79,7 @@ public sealed class RetroVisualStageView : UserControl
     private string _trackArtist = string.Empty;
     private string _liveMeta = string.Empty;
     private bool _isPlaying;
+    private bool _isWinterTheme;
     private bool _starfieldEnabled = true;
     private int _visualTier; // 0 = 跟随屏幕高刷 VSync（最高 120Hz+）
     private string _spectrumStyle = "bars";
@@ -135,7 +161,7 @@ public sealed class RetroVisualStageView : UserControl
             Margin = new Thickness(8, 0, 0, 0)
         };
 
-        var topBar = new StackPanel
+        _topBar = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             Margin = new Thickness(14, 10, 14, 0),
@@ -207,6 +233,23 @@ public sealed class RetroVisualStageView : UserControl
             Child = _spectrumToastText
         };
 
+        Canvas.SetLeft(_winterSnowDog, 120);
+        Canvas.SetTop(_winterSnowDog, 190);
+        _snowDogLayer = new Canvas
+        {
+            Background = null,
+            IsVisible = false,
+            Children = { _winterSnowDog }
+        };
+
+        _winterTreeBadge.TreeClicked += OnWinterTreeClicked;
+        _winterSnowfield.DogPoseUpdated += OnDogPoseUpdated;
+        _winterSnowDog.BreedSwitched += _ => _winterSnowfield.TriggerDogHappyHop();
+        _winterSnowDog.DragStarted += (x, y) => _winterSnowfield.BeginDogDrag(x, y);
+        _winterSnowDog.DragMoved += (x, y) => _winterSnowfield.UpdateDogDrag(x, y);
+        _winterSnowDog.DragEnded += (x, y) => _winterSnowfield.EndDogDrag(x, y);
+        _winterSnowDog.DragCancelled += () => _winterSnowfield.CancelDogDrag();
+
         var grid = new Grid
         {
             Height = 220,
@@ -217,10 +260,21 @@ public sealed class RetroVisualStageView : UserControl
                 _starfield,
                 _spectrumBackdrop,
                 readabilityScrim,
+                _winterSnowfield,
+                _winterFairyLights,
                 _lyricsPanel,
-                topBar,
+                _topBar,
+                _winterTreeBadge,
+                _snowDogLayer,
                 _spectrumToast
             }
+        };
+
+        // 舞台底色在深浅两种全局模式下都是深色夜空/冷杉玻璃，锁定 Dark 变体让飘雪、灯串、圣诞树与雪橇犬始终呈暖光/雪白高对比
+        var stageThemeScope = new ThemeVariantScope
+        {
+            RequestedThemeVariant = ThemeVariant.Dark,
+            Child = grid
         };
 
         _stageCard = new Border
@@ -230,17 +284,23 @@ public sealed class RetroVisualStageView : UserControl
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(22),
             ClipToBounds = true,
-            Child = grid
+            Child = stageThemeScope
         };
 
         _renderTimer.Tick += (_, _) => StepFrame();
         _toastTimer.Tick += (_, _) => HideSpectrumToast();
 
-        AttachedToVisualTree += (_, _) => { _isAttached = true; SyncTimers(); };
+        AttachedToVisualTree += (_, _) =>
+        {
+            _isAttached = true;
+            SyncWinterVisuals();
+            SyncTimers();
+        };
         DetachedFromVisualTree += (_, _) =>
         {
             _isAttached = false;
             HideSpectrumToast();
+            SyncWinterVisuals();
             SyncTimers();
         };
 
@@ -271,8 +331,6 @@ public sealed class RetroVisualStageView : UserControl
         "wave" => AppLanguage.T("霓虹波形", "Wave"),
         "particles" => AppLanguage.T("星点粒子", "Particles"),
         "vfd" => AppLanguage.T("复古荧光", "VFD"),
-        "vu" => AppLanguage.T("模拟 VU 表", "Analog VU"),
-        "crt" => AppLanguage.T("CRT 示波器", "CRT"),
         "aurora" => AppLanguage.T("极光微澜", "Aurora"),
         "off" => AppLanguage.T("关闭", "Off"),
         _ => AppLanguage.T("经典柱状", "Bars"),
@@ -280,11 +338,13 @@ public sealed class RetroVisualStageView : UserControl
 
     public void ApplyTheme(AndroidThemePalette palette)
     {
+        _isWinterTheme = AndroidSpectrumStyles.IsWinterPalette(palette.Key);
         _stageCard.Background = palette.BrushStage;
         _stageCard.BorderBrush = palette.BrushGlassBorder;
         _stageCard.BoxShadow = palette.GlassShadow;
         _starfield.SetBaseColor(palette.StarTint);
-        _starfield.SnowfallMode = palette.Key == "winter";
+        _starfield.SnowfallMode = false;
+        _topBar.Margin = _isWinterTheme ? new Thickness(14, 22, 14, 0) : new Thickness(14, 10, 14, 0);
         _spectrum.PrimaryBrush = palette.BrushAccent;
         _spectrum.SecondaryBrush = palette.BrushAccentSecondary;
         _spectrum.PeakBrush = palette.BrushPeak;
@@ -292,6 +352,8 @@ public sealed class RetroVisualStageView : UserControl
         _liveStateBrush = palette.BrushLive;
         ApplyStatePillBrush(_lastRadioState);
         _lyricCurrent.Foreground = new SolidColorBrush(Color.Parse("#F8FAFC"));
+        SyncWinterVisuals();
+        SyncTimers();
     }
 
     private void ApplyStatePillBrush(RadioState radioState)
@@ -311,9 +373,8 @@ public sealed class RetroVisualStageView : UserControl
 
     public void ApplyVisualConfig(string spectrumStyle, bool starfieldEnabled, int visualTier)
     {
-        _spectrumStyle = SpectrumStyles.Contains(spectrumStyle, StringComparer.OrdinalIgnoreCase)
-            ? spectrumStyle.ToLowerInvariant()
-            : "bars";
+        var fallback = _isWinterTheme ? AndroidSpectrumStyles.DefaultWinter : AndroidSpectrumStyles.DefaultRegular;
+        _spectrumStyle = AndroidSpectrumStyles.Normalize(spectrumStyle, fallback);
         _starfieldEnabled = starfieldEnabled;
         _visualTier = Math.Clamp(visualTier, 0, 3);
 
@@ -325,7 +386,7 @@ public sealed class RetroVisualStageView : UserControl
             2 => StarfieldCanvas.LowPowerStarCount,
             _ => 0
         };
-        var effectiveStars = !isStatic && _starfieldEnabled ? starCount : 0;
+        var effectiveStars = !_isWinterTheme && !isStatic && _starfieldEnabled ? starCount : 0;
         _starfield.ActiveStarCount = effectiveStars;
         _starfield.IsVisible = effectiveStars > 0;
 
@@ -343,6 +404,7 @@ public sealed class RetroVisualStageView : UserControl
             _ => TimeSpan.FromMilliseconds(1000),
         };
 
+        SyncWinterVisuals();
         SyncTimers();
     }
 
@@ -369,8 +431,16 @@ public sealed class RetroVisualStageView : UserControl
         };
         _statePill.Text = $"{radioState.ToString().ToUpperInvariant()} · {sceneLabel}";
         _qualityBadge.Text = string.IsNullOrWhiteSpace(qualityText) ? string.Empty : qualityText;
+        _winterSnowfield.IsTrackPlaying = isPlaying;
         RenderLyricLines();
         SyncTimers();
+    }
+
+    /// <summary>切歌时平滑重置雪坡厚度、脚印与雪橇犬位置，与桌面「一首歌一轮雪景」一致。</summary>
+    public void OnTrackChanged()
+    {
+        if (_isWinterTheme && _winterSnowfield.IsSnowMode)
+            _winterSnowfield.ResetSnowScene(smooth: true);
     }
 
     public void UpdateLyrics(LyricResult? lyrics, TimeSpan position)
@@ -396,7 +466,86 @@ public sealed class RetroVisualStageView : UserControl
             _lastTickTimestamp = 0;
         else
             HideSpectrumToast();
+        SyncWinterVisuals();
         SyncTimers();
+    }
+
+    private void SyncWinterVisuals()
+    {
+        var isStatic = _visualTier == 3;
+        var motionEnabled = _starfieldEnabled && !isStatic;
+        var suspended = !_isAttached || !_isForeground || isStatic;
+
+        if (!_isWinterTheme)
+        {
+            _winterSnowDog.ResetPointerTracking(notifyDragCancel: false);
+            _winterSnowfield.CancelDogDrag();
+            _winterSnowfield.IsSnowMode = false;
+            _winterSnowfield.IsVisible = false;
+            _winterSnowfield.IsAnimationSuspended = true;
+            _snowDogLayer.IsVisible = false;
+            _winterFairyLights.IsVisible = false;
+            _winterFairyLights.IsAnimationSuspended = true;
+            _winterTreeBadge.IsVisible = false;
+            _winterTreeBadge.IsAnimationSuspended = true;
+            return;
+        }
+
+        // 冬日圣诞由 StarfieldView 承接雪景，关闭轻量星点画布避免重复绘制
+        _starfield.ActiveStarCount = 0;
+        _starfield.IsVisible = false;
+
+        var showSnowAndDog = _starfieldEnabled;
+        if (suspended || !showSnowAndDog)
+        {
+            _winterSnowDog.ResetPointerTracking(notifyDragCancel: false);
+            _winterSnowfield.CancelDogDrag();
+        }
+
+        _winterSnowfield.IsSnowMode = true;
+        _winterSnowfield.IsTrackPlaying = _isPlaying;
+        _winterSnowfield.IsVisible = showSnowAndDog;
+        _winterSnowfield.IsAnimationSuspended = suspended;
+        _snowDogLayer.IsVisible = showSnowAndDog;
+
+        _winterFairyLights.IsVisible = true;
+        _winterFairyLights.IsMotionEnabled = motionEnabled;
+        _winterFairyLights.IsAnimationSuspended = suspended;
+
+        _winterTreeBadge.IsVisible = true;
+        _winterTreeBadge.IsMotionEnabled = motionEnabled;
+        _winterTreeBadge.IsAnimationSuspended = suspended;
+    }
+
+    private void OnDogPoseUpdated(SnowDogPose pose)
+    {
+        Canvas.SetLeft(_winterSnowDog, pose.X - _winterSnowDog.Width * 0.5);
+        Canvas.SetTop(_winterSnowDog, pose.GroundY - pose.HopOffsetY - _winterSnowDog.Height + 2.0);
+        _winterSnowDog.UpdatePose(
+            pose.FacingRight,
+            pose.Action,
+            pose.AnimFrame,
+            0.0,
+            pose.BuriedDepthPx,
+            pose.ShakeOffsetX,
+            pose.HasSnowDust);
+    }
+
+    private void OnWinterTreeClicked()
+    {
+        _winterFairyLights.TriggerFestiveFlash();
+        if (!_winterSnowfield.IsVisible)
+            return;
+        if (_winterTreeBadge.TranslatePoint(
+                new Point(_winterTreeBadge.Bounds.Width * 0.5, _winterTreeBadge.Bounds.Height * 0.5),
+                _winterSnowfield) is { } origin)
+        {
+            _winterSnowfield.TriggerTreeSnowBurst(origin.X, origin.Y);
+        }
+        else
+        {
+            _winterSnowfield.TriggerSnowGust();
+        }
     }
 
     /// <summary>接上真实频谱的来源（播放器解码出的 PCM 算出来的），每帧来取。</summary>
@@ -489,7 +638,9 @@ public sealed class RetroVisualStageView : UserControl
     private bool ShouldAnimate()
         => _isAttached && _isForeground &&
            _visualTier != 3 &&
-           (_starfield.ActiveStarCount > 0 || !string.Equals(_spectrum.StyleName, "off", StringComparison.Ordinal));
+           (_starfield.ActiveStarCount > 0 ||
+            (_isWinterTheme && _winterSnowfield.IsVisible) ||
+            !string.Equals(_spectrum.StyleName, "off", StringComparison.Ordinal));
 
     private void SyncTimers()
     {
@@ -592,7 +743,9 @@ public sealed class RetroVisualStageView : UserControl
                 _bands[i] = Math.Max(0.02f, _bands[i] * decay);
         }
 
-        if (_starfield.ActiveStarCount > 0)
+        if (_isWinterTheme && _winterSnowfield.IsVisible)
+            _winterSnowfield.PushSpectrum(_bands);
+        else if (_starfield.ActiveStarCount > 0)
             _starfield.StepAndInvalidate(dt, _bands);
 
         if (!string.Equals(_spectrum.StyleName, "off", StringComparison.Ordinal))

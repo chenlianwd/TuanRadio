@@ -1760,10 +1760,6 @@ public sealed class DjSettingController : IDjSettingController
                 style = "particles"; return true;
             case "vfd" or "retro" or "复古荧光":
                 style = "vfd"; return true;
-            case "vu" or "analog" or "analog_vu" or "模拟 vu" or "vu表" or "模拟vu表":
-                style = "vu"; return true;
-            case "crt" or "scope" or "oscilloscope" or "示波器" or "crt示波器":
-                style = "crt"; return true;
             case "aurora" or "glow" or "ribbon" or "winter" or "极光" or "极光微澜" or "微光" or "冬日微光":
                 style = "aurora"; return true;
             case "off" or "none" or "close" or "hide" or "disable" or "关闭" or "关" or "隐藏":
@@ -1919,7 +1915,7 @@ public sealed class DjSettingController : IDjSettingController
 
     private static string NormalizeSpectrumStyle(string? style) => style?.ToLowerInvariant() switch
     {
-        "mirror" or "wave" or "particles" or "vfd" or "vu" or "crt" or "aurora" or "off" => style.ToLowerInvariant(),
+        "mirror" or "wave" or "particles" or "vfd" or "aurora" or "off" => style.ToLowerInvariant(),
         _ => "bars"
     };
 
@@ -1992,8 +1988,6 @@ public sealed class DjSettingController : IDjSettingController
         "wave" => AppLanguage.T("霓虹波形", "Neon wave"),
         "particles" => AppLanguage.T("星点粒子", "Star particles"),
         "vfd" => AppLanguage.T("复古荧光", "Retro VFD"),
-        "vu" => AppLanguage.T("模拟 VU 表", "Analog VU"),
-        "crt" => AppLanguage.T("CRT 示波器", "CRT scope"),
         "aurora" => AppLanguage.T("极光微澜", "Aurora glow"),
         "off" => AppLanguage.T("关闭", "Off"),
         _ => AppLanguage.T("经典柱状", "Classic bars")

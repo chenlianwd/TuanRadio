@@ -53,13 +53,13 @@ public sealed record AndroidThemePalette(
             "emerald" => ("翡翠黑胶", "#10B981", "#06B6D4", "#34D399", "#059669", "#0891B2", "#A7F3D0", "#065F46"),
             "violet" => ("星云霓虹", "#8B5CF6", "#D946EF", "#F472B6", "#7C3AED", "#C026D3", "#E9D5FF", "#581C87"),
             "amber" => ("暖金黑胶", "#EAB308", "#F59E0B", "#FEF08A", "#B45309", "#D97706", "#FDE68A", "#92400E"),
-            "winter" => ("冬日圣诞", "#EF4444", "#16A34A", "#FACC15", "#DC2626", "#15803D", "#F8FAFC", "#991B1B"),
+            "winter" => ("冬日圣诞", "#EF4444", "#16A34A", "#FACC15", "#DC2626", "#15803D", "#F2F8FF", "#991B1B"),
             _ => ("极光午夜", "#3B82F6", "#6366F1", "#38BDF8", "#2563EB", "#4F46E5", "#BAE6FD", "#1E40AF"),
         };
 
         if (isDark)
         {
-            var stageBg = key == "winter" ? "#0B1624" : "#0A1020";
+            var stageBg = key == "winter" ? "#081512" : "#0A1020";
             return new AndroidThemePalette(
                 key,
                 name,
@@ -87,7 +87,7 @@ public sealed record AndroidThemePalette(
             PageBackground: Color.Parse("#EEF3FA"),
             SurfaceBackground: Color.FromArgb(0xCC, 0xFF, 0xFF, 0xFF),
             SurfaceElevated: Color.FromArgb(0xA6, 0xFF, 0xFF, 0xFF),
-            StageBackground: Color.Parse(key == "winter" ? "#132238" : "#111A2E"),
+            StageBackground: Color.Parse(key == "winter" ? "#0F211C" : "#111A2E"),
             BorderColor: Color.FromArgb(0xCC, 0xFF, 0xFF, 0xFF),
             TextPrimary: Color.Parse("#0F172A"),
             TextSecondary: Color.Parse("#334155"),

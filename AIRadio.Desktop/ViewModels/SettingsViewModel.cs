@@ -1354,8 +1354,6 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                 new() { Id = "wave", DisplayName = AppLanguage.T("霓虹波形", "Neon wave") },
                 new() { Id = "particles", DisplayName = AppLanguage.T("星点粒子", "Star particles") },
                 new() { Id = "vfd", DisplayName = AppLanguage.T("复古荧光", "Retro VFD") },
-                new() { Id = "vu", DisplayName = AppLanguage.T("模拟 VU 表", "Analog VU") },
-                new() { Id = "crt", DisplayName = AppLanguage.T("CRT 示波器", "CRT scope") },
                 new() { Id = "aurora", DisplayName = AppLanguage.T("极光微澜", "Aurora glow") },
                 new() { Id = "off", DisplayName = AppLanguage.T("关闭", "Off") },
             };
@@ -5301,8 +5299,6 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         "wave" => "wave",
         "particles" => "particles",
         "vfd" => "vfd",
-        "vu" => "vu",
-        "crt" => "crt",
         "aurora" => "aurora",
         "off" => "off",
         _ => "bars"

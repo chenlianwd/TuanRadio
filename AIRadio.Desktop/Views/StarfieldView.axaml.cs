@@ -221,6 +221,9 @@ public partial class StarfieldView : UserControl
         set => SetValue(IsTrackPlayingProperty, value);
     }
 
+    /// <summary>右侧安全区宽度（桌面用于避让右下角天气指示器，默认 176px；移动端无右下天气时可设为 0 让雪坡与小狗铺满全宽）。</summary>
+    public double RightSafeZoneWidth { get; set; } = WeatherSafeRightWidth;
+
     internal bool IsTimerRunning => _timer?.IsEnabled == true;
     internal double GustRemainingSeconds => _gustRemainingSeconds;
     internal bool IsMeltingReset => _isMeltingReset;
@@ -829,9 +832,10 @@ public partial class StarfieldView : UserControl
         _snowInitialized = true;
     }
 
-    private static (double MinX, double MaxX) GetDogBounds(double width)
+    private (double MinX, double MaxX) GetDogBounds(double width)
     {
-        var maxX = Math.Max(DogMinX + 24.0, width - WeatherSafeRightWidth - 18.0);
+        var safeRight = Math.Max(0.0, RightSafeZoneWidth);
+        var maxX = Math.Max(DogMinX + 24.0, width - safeRight - 18.0);
         return (DogMinX, maxX);
     }
 
@@ -879,7 +883,7 @@ public partial class StarfieldView : UserControl
         for (var i = 0; i < SnowGroundSamples; i++)
         {
             var x = width * i / (SnowGroundSamples - 1);
-            _snowDepth[i] = ComputeBottomRidgeHeight(x, width);
+            _snowDepth[i] = ComputeBottomRidgeHeight(x, width, RightSafeZoneWidth);
         }
     }
 
@@ -889,7 +893,7 @@ public partial class StarfieldView : UserControl
         for (var i = 0; i < SnowGroundSamples; i++)
         {
             var x = width * i / (SnowGroundSamples - 1);
-            var cap = ComputeSnowDepthCap(x, width);
+            var cap = ComputeSnowDepthCap(x, width, RightSafeZoneWidth);
             if (_snowDepth[i] > cap)
                 _snowDepth[i] = cap;
         }
@@ -1105,7 +1109,7 @@ public partial class StarfieldView : UserControl
             for (var i = 0; i < SnowGroundSamples; i++)
             {
                 var x = width * i / (SnowGroundSamples - 1);
-                var baseline = ComputeBottomRidgeHeight(x, width);
+                var baseline = ComputeBottomRidgeHeight(x, width, RightSafeZoneWidth);
                 var delta = _snowDepth[i] - baseline;
                 if (Math.Abs(delta) > 0.05)
                 {
@@ -1130,7 +1134,7 @@ public partial class StarfieldView : UserControl
         {
             var x = width * i / (SnowGroundSamples - 1);
             depthSum += _snowDepth[i];
-            capSum += ComputeSnowDepthCap(x, width);
+            capSum += ComputeSnowDepthCap(x, width, RightSafeZoneWidth);
         }
 
         if (capSum > 0 && depthSum / capSum >= 0.92)
@@ -1896,7 +1900,7 @@ public partial class StarfieldView : UserControl
             {
                 // 洞口两侧堆起被砸飞挤开的隆起雪沿
                 var sampleX = width * idx / (SnowGroundSamples - 1);
-                var cap = ComputeSnowDepthCap(sampleX, width);
+                var cap = ComputeSnowDepthCap(sampleX, width, RightSafeZoneWidth);
                 var rim = absD == 3 ? 2.4 : absD == 4 ? 1.5 : 0.7;
                 _snowDepth[idx] = Math.Min(cap, _snowDepth[idx] + rim);
             }
@@ -2050,8 +2054,8 @@ public partial class StarfieldView : UserControl
                 _ => 0.14,
             };
             var sampleX = width * idx / (SnowGroundSamples - 1);
-            var baseline = ComputeBottomRidgeHeight(sampleX, width);
-            var cap = ComputeSnowDepthCap(sampleX, width);
+            var baseline = ComputeBottomRidgeHeight(sampleX, width, RightSafeZoneWidth);
+            var cap = ComputeSnowDepthCap(sampleX, width, RightSafeZoneWidth);
             // 按可生长区间归一化余量：新雪阶段保持鲜明生长，接近封顶时柔和趋平
             var headroom = Math.Clamp((cap - _snowDepth[idx]) / Math.Max(1.0, cap - baseline), 0.0, 1.0);
             _snowDepth[idx] = Math.Min(cap, _snowDepth[idx] + amount * weight * (0.25 + 0.75 * headroom));
@@ -2067,7 +2071,7 @@ public partial class StarfieldView : UserControl
         {
             var avg = 0.25 * _snowDepth[i - 1] + 0.50 * _snowDepth[i] + 0.25 * _snowDepth[i + 1];
             var sampleX = width * i / (SnowGroundSamples - 1);
-            var cap = ComputeSnowDepthCap(sampleX, width);
+            var cap = ComputeSnowDepthCap(sampleX, width, RightSafeZoneWidth);
             _snowDepthScratch[i] = Math.Min(cap, _snowDepth[i] + (avg - _snowDepth[i]) * 0.06);
         }
         Array.Copy(_snowDepthScratch, _snowDepth, SnowGroundSamples);
@@ -2366,11 +2370,11 @@ public partial class StarfieldView : UserControl
             + 2.4 * Math.Sin(u * Math.PI * 2.5 + 1.4)
             + 1.4 * Math.Sin(u * Math.PI * 5.2 + 0.3);
         var target = currentFront + Math.Max(1.0, wave);
-        var cap = ComputeSnowDepthCap(x, width) + 3.5;
+        var cap = ComputeSnowDepthCap(x, width, RightSafeZoneWidth) + 3.5;
         return Math.Clamp(target, 2.2, cap);
     }
 
-    internal static double ComputeSnowDepthCap(double x, double width)
+    internal static double ComputeSnowDepthCap(double x, double width, double rightSafeWidth = WeatherSafeRightWidth)
     {
         if (width <= 1)
             return MaxMainSnowDepth;
@@ -2382,9 +2386,9 @@ public partial class StarfieldView : UserControl
 
         // 右侧天气指示器下方平滑压低，绝不遮挡天气文本
         var distFromRight = width - x;
-        if (distFromRight < WeatherSafeRightWidth)
+        if (rightSafeWidth > 0 && distFromRight < rightSafeWidth)
         {
-            var t = Math.Clamp(distFromRight / WeatherSafeRightWidth, 0.0, 1.0);
+            var t = Math.Clamp(distFromRight / rightSafeWidth, 0.0, 1.0);
             var smooth = t * t * (3.0 - 2.0 * t);
             return MaxWeatherSnowDepth + (mainCap - MaxWeatherSnowDepth) * smooth;
         }
@@ -2392,7 +2396,7 @@ public partial class StarfieldView : UserControl
     }
 
     /// <summary>初始初雪坡高度：开场即具可上下漫步的 2D 雪地纵深，随后随飘雪继续堆高。</summary>
-    internal static double ComputeBottomRidgeHeight(double x, double width)
+    internal static double ComputeBottomRidgeHeight(double x, double width, double rightSafeWidth = WeatherSafeRightWidth)
     {
         if (width <= 1)
             return 12.0;
@@ -2402,9 +2406,9 @@ public partial class StarfieldView : UserControl
             + 1.1 * Math.Sin(u * Math.PI * 6.4 + 1.9);
 
         var distFromRight = width - x;
-        if (distFromRight < WeatherSafeRightWidth)
+        if (rightSafeWidth > 0 && distFromRight < rightSafeWidth)
         {
-            var t = Math.Clamp(distFromRight / WeatherSafeRightWidth, 0.0, 1.0);
+            var t = Math.Clamp(distFromRight / rightSafeWidth, 0.0, 1.0);
             var smooth = t * t * (3.0 - 2.0 * t);
             baseHeight = 3.5 + (baseHeight - 3.5) * smooth;
         }

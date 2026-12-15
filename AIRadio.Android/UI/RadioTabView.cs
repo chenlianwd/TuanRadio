@@ -2,6 +2,7 @@ using AIRadio.Android.Platform;
 using AIRadio.Android.Services;
 using AIRadio.Desktop.Models;
 using AIRadio.Desktop.Services;
+using AIRadio.Desktop.Views;
 using System.Globalization;
 using Avalonia;
 using Avalonia.Automation;
@@ -62,6 +63,13 @@ public sealed class RadioTabView : UserControl
     private readonly TextBlock _sessionError = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap, IsVisible = false };
     private byte[]? _coverBytes;
     private readonly Slider _progressSlider;
+    private readonly SleighProgressOverlay _winterSleighOverlay = new()
+    {
+        VerticalAlignment = VerticalAlignment.Top,
+        Height = 22,
+        Margin = new Thickness(8, 2, 8, 0),
+        IsVisible = false,
+    };
     private readonly TextBlock _elapsedText;
     private readonly TextBlock _totalText;
 
@@ -109,7 +117,9 @@ public sealed class RadioTabView : UserControl
     private bool _isUserSeeking;
     private bool _suppressSliderCallback;
     private bool _drawerExpanded;
+    private bool _isForeground = true;
     private string? _likedTrackKey;
+    private string? _lastTrackKey;
 
     public event Action? OpenFreeAiSetupRequested;
     internal event Action? BackStateChanged;
@@ -251,14 +261,34 @@ public sealed class RadioTabView : UserControl
         _progressSlider.PropertyChanged += (_, e) =>
         {
             if (e.Property == RangeBase.ValueProperty && !_suppressSliderCallback && _isUserSeeking)
+            {
                 _elapsedText.Text = FormatTime(TimeSpan.FromSeconds(_progressSlider.Value));
+                if (_progressSlider.Maximum > 0)
+                    _winterSleighOverlay.Progress = Math.Clamp(_progressSlider.Value / _progressSlider.Maximum, 0.0, 1.0);
+            }
         };
-        _progressSlider.PointerPressed += (_, _) => _isUserSeeking = true;
+        _progressSlider.PointerPressed += (_, _) =>
+        {
+            _isUserSeeking = true;
+            _winterSleighOverlay.IsScrubberActive = true;
+        };
         _progressSlider.PointerReleased += (_, _) =>
         {
             if (_isUserSeeking && _host is { } host && host.Audio.Duration > TimeSpan.Zero)
                 host.SeekPlayback(TimeSpan.FromSeconds(_progressSlider.Value));
             _isUserSeeking = false;
+            _winterSleighOverlay.IsScrubberActive = false;
+        };
+        _progressSlider.PointerCaptureLost += (_, _) =>
+        {
+            _isUserSeeking = false;
+            _winterSleighOverlay.IsScrubberActive = false;
+        };
+
+        var progressHost = new Grid
+        {
+            ClipToBounds = false,
+            Children = { _progressSlider, _winterSleighOverlay }
         };
 
         var timeRow = new Grid
@@ -410,7 +440,7 @@ public sealed class RadioTabView : UserControl
             Child = new StackPanel
             {
                 Spacing = 4,
-                Children = { trackInfo, _progressSlider, timeRow, transportGrid, _podcastRow, _controlsDrawer, _sessionError }
+                Children = { trackInfo, progressHost, timeRow, transportGrid, _podcastRow, _controlsDrawer, _sessionError }
             }
         };
 
@@ -467,14 +497,17 @@ public sealed class RadioTabView : UserControl
     public void Detach()
     {
         _host = null;
+        _lastTrackKey = null;
         _lyricsSheet.Close();
         ShowCover(null);
     }
 
     public void SetForegroundActive(bool active)
     {
+        _isForeground = active;
         _stage.SetForegroundActive(active);
         _djAvatar.SetForegroundActive(active);
+        SyncWinterSleigh();
     }
 
     internal bool TryHandleBack()
@@ -492,6 +525,9 @@ public sealed class RadioTabView : UserControl
         _palette = palette;
         _stage.ApplyTheme(palette);
         _lyricsSheet.ApplyTheme(palette);
+        var isWinter = AndroidSpectrumStyles.IsWinterPalette(palette.Key);
+        _progressSlider.Margin = isWinter ? new Thickness(0, 10, 0, 0) : new Thickness(0, 6, 0, 0);
+        SyncWinterSleigh();
 
         StyleBanner(_aiBanner, _aiBannerText, palette);
         StylePrimaryButton(_aiBannerAction, palette);
@@ -575,6 +611,12 @@ public sealed class RadioTabView : UserControl
         var track = host.Audio.CurrentTrack;
         var trackTitle = track?.Title ?? "TuanRadio FM";
         var currentTrackKey = track?.SourceId ?? track?.Title;
+        if (!string.Equals(_lastTrackKey, currentTrackKey, StringComparison.Ordinal))
+        {
+            if (_lastTrackKey is not null)
+                _stage.OnTrackChanged();
+            _lastTrackKey = currentTrackKey;
+        }
         if (!string.Equals(_likedTrackKey, currentTrackKey, StringComparison.Ordinal))
             _likedTrackKey = null;
 
@@ -668,6 +710,19 @@ public sealed class RadioTabView : UserControl
             : host.LastDjLine;
 
         RefreshPosition();
+        SyncWinterSleigh();
+    }
+
+    private void SyncWinterSleigh()
+    {
+        var isWinter = AndroidSpectrumStyles.IsWinterPalette(_palette.Key);
+        var s = _host?.SettingsStore.Current;
+        var isStatic = (s?.VisualPerformanceTier ?? 0) == 3;
+        var motionEnabled = (s?.StarfieldEnabled ?? true) && !isStatic;
+        _winterSleighOverlay.IsVisible = isWinter;
+        _winterSleighOverlay.IsMotionEnabled = motionEnabled;
+        _winterSleighOverlay.IsAnimationSuspended = !_isForeground || isStatic;
+        _winterSleighOverlay.IsPlaying = _host?.Audio.IsPlaying == true;
     }
 
     private void UpdateHeaderIconStyles()
@@ -746,6 +801,8 @@ public sealed class RadioTabView : UserControl
             _progressSlider.IsEnabled = hasDuration && !host.CanResumePlaybackSession;
             _progressSlider.Maximum = hasDuration ? Math.Max(1, dur.TotalSeconds) : 1;
             _progressSlider.Value = hasDuration ? Math.Clamp(pos.TotalSeconds, 0, _progressSlider.Maximum) : 0;
+            _winterSleighOverlay.IsTrackSeekable = hasDuration;
+            _winterSleighOverlay.Progress = hasDuration ? Math.Clamp(pos.TotalSeconds / dur.TotalSeconds, 0.0, 1.0) : 0.0;
             _elapsedText.Text = FormatTime(pos);
             _totalText.Text = isLive ? "LIVE" : hasDuration ? FormatTime(dur) : "--:--";
         }

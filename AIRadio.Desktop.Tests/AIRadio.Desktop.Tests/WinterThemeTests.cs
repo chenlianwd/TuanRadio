@@ -312,10 +312,12 @@ public class WinterThemeTests
             view.StepFrame(0.033, 1400, 168);
             Assert.True(view.MaxSnowX > 1100, $"期望雪花铺满 1400 宽舞台，实际最大 X={view.MaxSnowX:F1}");
 
-            // 右侧天气安全区雪脊应低于左侧主区
+            // 右侧天气安全区雪脊应低于左侧主区；移动端关闭右侧安全区（RightSafeZoneWidth=0）时右缘保持完整雪坡高度
             var leftRidge = StarfieldView.ComputeBottomRidgeHeight(180, 600);
             var rightWeatherRidge = StarfieldView.ComputeBottomRidgeHeight(585, 600);
+            var rightFullWidthRidge = StarfieldView.ComputeBottomRidgeHeight(585, 600, rightSafeWidth: 0);
             Assert.True(rightWeatherRidge < leftRidge);
+            Assert.True(rightFullWidthRidge > rightWeatherRidge + 5.0);
 
             // 切出冬日主题时清掉进行中的阵雪
             view.TriggerSnowGust();

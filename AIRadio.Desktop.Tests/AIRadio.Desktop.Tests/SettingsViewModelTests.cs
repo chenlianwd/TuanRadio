@@ -1510,20 +1510,28 @@ public class SettingsViewModelTests
             await reloaded.LoadAsync();
 
             Assert.Equal("wave", reloaded.SelectedSpectrumStyle);
-            Assert.Equal(9, reloaded.SpectrumStyles.Count);
+            Assert.Equal(7, reloaded.SpectrumStyles.Count);
             Assert.Contains(reloaded.SpectrumStyles, s => s.Id == "vfd");
-            Assert.Contains(reloaded.SpectrumStyles, s => s.Id == "vu");
-            Assert.Contains(reloaded.SpectrumStyles, s => s.Id == "crt");
+            Assert.DoesNotContain(reloaded.SpectrumStyles, s => s.Id is "vu" or "crt");
             Assert.Contains(reloaded.SpectrumStyles, s => s.Id == "aurora");
             Assert.Contains(reloaded.SpectrumStyles, s => s.Id == "off");
 
-            foreach (var styleId in new[] { "vfd", "vu", "crt", "aurora", "off" })
+            foreach (var styleId in new[] { "vfd", "aurora", "off" })
             {
                 reloaded.SelectedSpectrumStyle = styleId;
                 await reloaded.SaveCommand.Execute();
                 var reloadedStyle = new SettingsViewModel(_mockLlm.Object, _mockStorage.Object, settingsFile);
                 await reloadedStyle.LoadAsync();
                 Assert.Equal(styleId, reloadedStyle.SelectedSpectrumStyle);
+            }
+
+            // 旧配置文件中的 vu / crt 回落为经典柱状
+            foreach (var removedStyle in new[] { "vu", "crt" })
+            {
+                await File.WriteAllTextAsync(settingsFile, $"{{\"spectrum_style\":\"{removedStyle}\"}}");
+                var migrated = new SettingsViewModel(_mockLlm.Object, _mockStorage.Object, settingsFile);
+                await migrated.LoadAsync();
+                Assert.Equal("bars", migrated.SelectedSpectrumStyle);
             }
         }
         finally

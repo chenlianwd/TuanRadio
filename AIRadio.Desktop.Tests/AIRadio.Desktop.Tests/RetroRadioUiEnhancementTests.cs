@@ -77,76 +77,12 @@ public class RetroRadioUiEnhancementTests
         Assert.InRange(renderer.Peaks[0], 0.80f, 0.89f);
     }
 
-    [AvaloniaFact]
-    public void SpectrumRenderer_VuBallistics_AttacksDecaysAndHoldsPeak()
-    {
-        var renderer = new SpectrumRenderer { StyleName = "vu" };
-        var loud = Enumerable.Repeat(0.9f, 32).ToArray();
-        var silent = new float[32];
-
-        renderer.SetBands(loud);
-        var afterFirstAttack = renderer.VuLevel;
-        Assert.InRange(afterFirstAttack, 0.35f, 0.65f);
-
-        for (var i = 0; i < 6; i++)
-            renderer.SetBands(loud);
-        var peakReached = renderer.VuLevel;
-        Assert.True(peakReached > 0.90f, $"VU needle should climb smoothly near full scale, got {peakReached}");
-        Assert.Equal(peakReached, renderer.VuPeakLevel, 3);
-
-        // 静音后主针迅速阻尼回落，但峰值保持针先停滞再缓慢下降
-        renderer.SetBands(silent);
-        Assert.True(renderer.VuLevel < peakReached);
-        Assert.Equal(peakReached, renderer.VuPeakLevel, 3);
-
-        for (var i = 0; i < 15; i++)
-            renderer.SetBands(silent);
-        Assert.True(renderer.VuPeakLevel < peakReached);
-        Assert.True(renderer.VuPeakLevel >= renderer.VuLevel);
-    }
-
-    [AvaloniaFact]
-    public void SpectrumRenderer_CrtTrailBuffer_CapsAtFiveFramesAndResetsOnLengthChange()
-    {
-        var renderer = new SpectrumRenderer { StyleName = "crt" };
-        Assert.Equal(0, renderer.CrtTrailCount);
-
-        for (var i = 1; i <= 8; i++)
-        {
-            renderer.SetBands([0.2f * (i % 5), 0.7f, 0.4f, 0.9f]);
-            Assert.Equal(Math.Min(i, 5), renderer.CrtTrailCount);
-        }
-
-        // 频段数变化（如 32 -> 8）应重建余晖缓冲并从 1 帧重新积累
-        renderer.SetBands([0.5f, 0.5f]);
-        Assert.Equal(1, renderer.CrtTrailCount);
-    }
-
-    [AvaloniaFact]
-    public void SpectrumRenderer_CrtTrailPhase_DoesNotJumpBackwardOnSilence()
-    {
-        var renderer = new SpectrumRenderer { StyleName = "crt" };
-        renderer.SetBands([0.8f, 0.6f, 0.9f, 0.7f]);
-        var phaseFrame1 = renderer.GetCrtTrailPhase(0);
-        renderer.SetBands([0.7f, 0.5f, 0.8f, 0.6f]);
-        var phaseFrame2 = renderer.GetCrtTrailPhase(0);
-        Assert.True(phaseFrame2 > phaseFrame1);
-
-        // 推入静音帧后，旧高能帧（age=1, age=2）记录的相位应保持原值，不因冻结向后跳动
-        renderer.SetBands([0f, 0f, 0f, 0f]);
-        Assert.Equal(phaseFrame2, renderer.GetCrtTrailPhase(1), 6);
-        Assert.Equal(phaseFrame1, renderer.GetCrtTrailPhase(2), 6);
-        Assert.Equal(phaseFrame2, renderer.GetCrtTrailPhase(0), 6);
-    }
-
     [AvaloniaTheory]
     [InlineData("bars")]
     [InlineData("mirror")]
     [InlineData("wave")]
     [InlineData("particles")]
     [InlineData("vfd")]
-    [InlineData("vu")]
-    [InlineData("crt")]
     [InlineData("aurora")]
     [InlineData("off")]
     public void SpectrumRenderer_AllStyles_RenderCleanlyInFullAndCompactSizes(string styleName)

@@ -16,7 +16,10 @@ public sealed class AndroidAppSettings
     // 深浅色三态（AndroidThemeModes）。旧设置里没有这一项（null）：沿用 IsDarkTheme，升级不改观感
     public string? ThemeMode { get; set; }
     public string AccentPalette { get; set; } = "blue";
-    public string SpectrumStyle { get; set; } = "bars";
+    public string SpectrumStyle { get; set; } = AndroidSpectrumStyles.DefaultRegular;
+    // 切入/切出冬日圣诞时各自记忆的频谱样式（冬日默认极光微澜，不抢飘雪与彩灯视线）
+    public string? RegularSpectrumStyle { get; set; }
+    public string? WinterSpectrumStyle { get; set; }
     public bool StarfieldEnabled { get; set; } = true;
     public int VisualPerformanceTier { get; set; } = 0; // 0 = 跟随屏幕高刷（最高 120Hz VSync）
     // 舞台的频谱用播放器解码出的 PCM 来算；关掉后回到模拟波形
@@ -69,6 +72,32 @@ public sealed class AndroidCharacterOverride
     public string? VoiceId { get; set; }
     public int? EdgePitchHz { get; set; }
     public int? EdgeRatePct { get; set; }
+}
+
+/// <summary>移动端可用的频谱样式清单与旧值归一化（移除 VU 表与示波器后旧配置平滑回落）。</summary>
+public static class AndroidSpectrumStyles
+{
+    public const string DefaultRegular = "bars";
+    public const string DefaultWinter = "aurora";
+    public const string WinterPaletteKey = "winter";
+
+    public static readonly string[] All =
+        ["bars", "mirror", "wave", "particles", "vfd", "aurora", "off"];
+
+    public static bool IsWinterPalette(string? accentPalette)
+        => string.Equals(accentPalette?.Trim(), WinterPaletteKey, StringComparison.OrdinalIgnoreCase);
+
+    public static string Normalize(string? style, string fallback = DefaultRegular) => style?.Trim().ToLowerInvariant() switch
+    {
+        "bars" => "bars",
+        "mirror" => "mirror",
+        "wave" => "wave",
+        "particles" => "particles",
+        "vfd" => "vfd",
+        "aurora" => "aurora",
+        "off" => "off",
+        _ => fallback
+    };
 }
 
 /// <summary>深浅色三态：跟随系统 / 深色 / 浅色。</summary>
@@ -177,20 +206,55 @@ public sealed class AndroidSettingsStore
 
     private static bool ApplyMigrations(AndroidAppSettings settings)
     {
-        if (settings.Version >= AndroidAppSettings.CurrentVersion)
-            return false;
+        var changed = false;
 
-        if (settings.Version < 2)
+        if (settings.Version < AndroidAppSettings.CurrentVersion)
         {
-            // v1 默认 30FPS 档位（1）升级为高刷流畅（0）；默认琥珀黄升级为极光午夜（blue）
-            if (settings.VisualPerformanceTier == 1)
-                settings.VisualPerformanceTier = 0;
-            if (string.Equals(settings.AccentPalette, "amber", StringComparison.OrdinalIgnoreCase))
-                settings.AccentPalette = "blue";
+            if (settings.Version < 2)
+            {
+                // v1 默认 30FPS 档位（1）升级为高刷流畅（0）；默认琥珀黄升级为极光午夜（blue）
+                if (settings.VisualPerformanceTier == 1)
+                    settings.VisualPerformanceTier = 0;
+                if (string.Equals(settings.AccentPalette, "amber", StringComparison.OrdinalIgnoreCase))
+                    settings.AccentPalette = "blue";
+            }
+
+            settings.Version = AndroidAppSettings.CurrentVersion;
+            changed = true;
         }
 
-        settings.Version = AndroidAppSettings.CurrentVersion;
-        return true;
+        // 旧配置若保存了已移除的样式（如 vu / crt），读取时即刻归一，避免设置页无选中项
+        var defaultFallback = AndroidSpectrumStyles.IsWinterPalette(settings.AccentPalette)
+            ? AndroidSpectrumStyles.DefaultWinter
+            : AndroidSpectrumStyles.DefaultRegular;
+        var normalizedActive = AndroidSpectrumStyles.Normalize(settings.SpectrumStyle, defaultFallback);
+        if (!string.Equals(settings.SpectrumStyle, normalizedActive, StringComparison.Ordinal))
+        {
+            settings.SpectrumStyle = normalizedActive;
+            changed = true;
+        }
+
+        if (settings.RegularSpectrumStyle is not null)
+        {
+            var normalizedRegular = AndroidSpectrumStyles.Normalize(settings.RegularSpectrumStyle, AndroidSpectrumStyles.DefaultRegular);
+            if (!string.Equals(settings.RegularSpectrumStyle, normalizedRegular, StringComparison.Ordinal))
+            {
+                settings.RegularSpectrumStyle = normalizedRegular;
+                changed = true;
+            }
+        }
+
+        if (settings.WinterSpectrumStyle is not null)
+        {
+            var normalizedWinter = AndroidSpectrumStyles.Normalize(settings.WinterSpectrumStyle, AndroidSpectrumStyles.DefaultWinter);
+            if (!string.Equals(settings.WinterSpectrumStyle, normalizedWinter, StringComparison.Ordinal))
+            {
+                settings.WinterSpectrumStyle = normalizedWinter;
+                changed = true;
+            }
+        }
+
+        return changed;
     }
 
     public async Task SaveAsync(CancellationToken cancellationToken = default)

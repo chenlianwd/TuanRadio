@@ -1,6 +1,8 @@
+using AIRadio.Android.Platform;
 using AIRadio.Android.Services;
 using AIRadio.Desktop.Models;
 using AIRadio.Desktop.Services;
+using AIRadio.Desktop.Views;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -32,6 +34,13 @@ public sealed class ChatTabView : UserControl
     private readonly ScrollViewer _messagesScroll;
     private readonly TextBlock _voiceStatusText;
     private readonly Border _inputDock;
+    private readonly SnowLineOverlay _inputSnowLine = new()
+    {
+        VerticalAlignment = VerticalAlignment.Top,
+        Height = 32,
+        Margin = new Thickness(14, -28, 14, 0),
+        IsVisible = false,
+    };
     private readonly TextBox _inputBox;
     private readonly Button _holdToTalkButton;
     private readonly Button _sendButton;
@@ -42,6 +51,8 @@ public sealed class ChatTabView : UserControl
     private IPointer? _voicePointer;
     private CancellationTokenSource? _voiceHold;
     private bool _voiceStarting;
+    private bool _isForeground = true;
+    private bool _suppressSnowTextSplash;
     private AndroidThemePalette _palette = AndroidThemePalette.Resolve(true, "blue");
 
     public ChatTabView()
@@ -79,6 +90,13 @@ public sealed class ChatTabView : UserControl
                 e.Handled = true;
                 _ = SendCurrentInputAsync();
             }
+        };
+        // 同时监听物理键盘击键与移动端软键盘/IME 文本变更，确保手机打字也能实时溅雪（内部带 35ms 节流防重）
+        _inputBox.AddHandler(InputElement.KeyDownEvent, OnInputSnowKeyDown, RoutingStrategies.Bubble, handledEventsToo: true);
+        _inputBox.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == TextBox.TextProperty && !_suppressSnowTextSplash && _inputBox.IsFocused)
+                TriggerInputSnowSplash();
         };
         _holdToTalkButton = new Button
         {
@@ -124,6 +142,12 @@ public sealed class ChatTabView : UserControl
             Child = inputGrid
         };
 
+        var inputDockHost = new Panel
+        {
+            ClipToBounds = false,
+            Children = { _inputDock, _inputSnowLine }
+        };
+
         _peakTimer.Tick += (_, _) =>
         {
             if (_host is { IsRecordingVoice: true } host)
@@ -144,13 +168,13 @@ public sealed class ChatTabView : UserControl
             RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto,Auto"),
             RowSpacing = 8,
             Margin = new Thickness(14, 10, 14, 12),
-            Children = { personaScroller, _promptsWrap, _messagesScroll, _voiceStatusText, _inputDock }
+            Children = { personaScroller, _promptsWrap, _messagesScroll, _voiceStatusText, inputDockHost }
         };
         Grid.SetRow(personaScroller, 0);
         Grid.SetRow(_promptsWrap, 1);
         Grid.SetRow(_messagesScroll, 2);
         Grid.SetRow(_voiceStatusText, 3);
-        Grid.SetRow(_inputDock, 4);
+        Grid.SetRow(inputDockHost, 4);
 
         Content = root;
     }
@@ -195,7 +219,16 @@ public sealed class ChatTabView : UserControl
     {
         CancelVoiceHold();
         _peakTimer.Stop();
+        _inputSnowLine.ResetMotion();
         _host = null;
+    }
+
+    public void SetForegroundActive(bool active)
+    {
+        _isForeground = active;
+        if (!active)
+            _inputSnowLine.ResetMotion();
+        SyncWinterSnowLine();
     }
 
     public void ApplyTheme(AndroidThemePalette palette)
@@ -214,9 +247,37 @@ public sealed class ChatTabView : UserControl
         _holdToTalkButton.BorderBrush = palette.BrushGlassBorder;
         _holdToTalkButton.BorderThickness = new Thickness(1);
         _voiceStatusText.Foreground = palette.BrushAccent;
+        SyncWinterSnowLine();
 
         RebuildPromptChips();
         Refresh();
+    }
+
+    private void SyncWinterSnowLine()
+    {
+        var isWinter = AndroidSpectrumStyles.IsWinterPalette(_palette.Key);
+        var s = _host?.SettingsStore.Current;
+        var motionEnabled = _isForeground && (s?.StarfieldEnabled ?? true) && (s?.VisualPerformanceTier ?? 0) != 3;
+        _inputSnowLine.IsVisible = isWinter;
+        _inputSnowLine.IsMotionEnabled = motionEnabled;
+    }
+
+    private void OnInputSnowKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (!_inputSnowLine.IsVisible || !_inputSnowLine.IsMotionEnabled)
+            return;
+        if (!SnowLineOverlay.ShouldTriggerTypingSplash(e.Key, e.KeyModifiers))
+            return;
+        TriggerInputSnowSplash();
+    }
+
+    private void TriggerInputSnowSplash()
+    {
+        if (!_inputSnowLine.IsVisible || !_inputSnowLine.IsMotionEnabled)
+            return;
+        var width = _inputSnowLine.Bounds.Width > 24 ? _inputSnowLine.Bounds.Width : _inputBox.Bounds.Width;
+        var caretX = SnowLineOverlay.EstimateCaretX(_inputBox.Text, _inputBox.CaretIndex, width);
+        _inputSnowLine.TriggerTypingSplash(caretX);
     }
 
     public void Refresh()
@@ -226,6 +287,7 @@ public sealed class ChatTabView : UserControl
 
         RebuildPersonaChips(host);
         RebuildMessages(host);
+        SyncWinterSnowLine();
         _sendButton.IsEnabled = !host.IsChatBusy;
         _promptsWrap.IsEnabled = !host.IsChatBusy;
         _sendButton.Content = host.IsChatBusy ? "..." : AppLanguage.T("发送", "Send");
@@ -324,7 +386,17 @@ public sealed class ChatTabView : UserControl
         var text = _inputBox.Text;
         if (string.IsNullOrWhiteSpace(text))
             return;
-        _inputBox.Text = string.Empty;
+        if (_inputSnowLine.IsVisible && _inputSnowLine.IsMotionEnabled)
+            _inputSnowLine.TriggerSendBurst();
+        _suppressSnowTextSplash = true;
+        try
+        {
+            _inputBox.Text = string.Empty;
+        }
+        finally
+        {
+            _suppressSnowTextSplash = false;
+        }
         await SendTextAsync(text);
     }
 

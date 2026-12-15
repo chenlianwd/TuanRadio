@@ -68,6 +68,64 @@ public sealed class AndroidRadioHostVisualsTests : IDisposable
         Assert.False(host.Spectrum.TryCopyBands(bands));
     }
 
+    [Fact]
+    public void SpectrumStyles_ExcludesVuAndCrt_AndNormalizesLegacyValues()
+    {
+        Assert.Equal(7, AndroidSpectrumStyles.All.Length);
+        Assert.DoesNotContain("vu", AndroidSpectrumStyles.All);
+        Assert.DoesNotContain("crt", AndroidSpectrumStyles.All);
+        Assert.Equal("bars", AndroidSpectrumStyles.Normalize("vu"));
+        Assert.Equal("bars", AndroidSpectrumStyles.Normalize("crt"));
+        Assert.Equal("aurora", AndroidSpectrumStyles.Normalize("vu", AndroidSpectrumStyles.DefaultWinter));
+        Assert.Equal("vfd", AndroidSpectrumStyles.Normalize("VFD"));
+    }
+
+    [Theory]
+    [InlineData("vu", "blue", "bars")]
+    [InlineData("crt", "blue", "bars")]
+    [InlineData("vu", "winter", "aurora")]
+    [InlineData("crt", "winter", "aurora")]
+    public async Task LegacyRemovedSpectrumStyle_MigratesOnStartup(string savedStyle, string palette, string expected)
+    {
+        await File.WriteAllTextAsync(
+            SettingsFile(_dir.FullName),
+            $$"""{"version": 2, "accentPalette": "{{palette}}", "spectrumStyle": "{{savedStyle}}"}""");
+
+        using var host = Create();
+        await host.Ready;
+
+        Assert.Equal(expected, host.SettingsStore.Current.SpectrumStyle);
+    }
+
+    [Fact]
+    public async Task WinterTheme_SwitchesToAuroraByDefault_AndRestoresRegularSpectrumOnSwitchBack()
+    {
+        using (var host = Create())
+        {
+            await host.Ready;
+            await host.UpdateAppearanceAsync(spectrumStyle: "wave");
+            Assert.Equal("wave", host.SettingsStore.Current.SpectrumStyle);
+
+            // 切入冬日圣诞：自动切到低干扰极光微澜，保留常规主题的 wave
+            await host.UpdateAppearanceAsync(accentPalette: "winter");
+            Assert.Equal("winter", host.SettingsStore.Current.AccentPalette);
+            Assert.Equal("aurora", host.SettingsStore.Current.SpectrumStyle);
+            Assert.Equal("wave", host.SettingsStore.Current.RegularSpectrumStyle);
+
+            // 在冬日圣诞内改成星点粒子，切回其他主题后恢复原 wave
+            await host.UpdateAppearanceAsync(spectrumStyle: "particles");
+            await host.UpdateAppearanceAsync(accentPalette: "blue");
+            Assert.Equal("wave", host.SettingsStore.Current.SpectrumStyle);
+            Assert.Equal("particles", host.SettingsStore.Current.WinterSpectrumStyle);
+        }
+
+        // 重启后再切回冬日圣诞：记忆上次冬日偏好 particles
+        using var again = Create();
+        await again.Ready;
+        await again.UpdateAppearanceAsync(accentPalette: "winter");
+        Assert.Equal("particles", again.SettingsStore.Current.SpectrumStyle);
+    }
+
     private sealed class NotFoundHandler : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)

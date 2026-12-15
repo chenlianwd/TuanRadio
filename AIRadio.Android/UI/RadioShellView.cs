@@ -1,13 +1,16 @@
+using AIRadio.Android.Platform;
 using AIRadio.Android.Services;
 using AIRadio.Desktop.Services;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Shapes;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
 using Button = Avalonia.Controls.Button;
 using Orientation = Avalonia.Layout.Orientation;
+using Path = Avalonia.Controls.Shapes.Path;
 
 namespace AIRadio.Android.UI;
 
@@ -18,6 +21,8 @@ namespace AIRadio.Android.UI;
 public sealed class RadioShellView : UserControl
 {
     private readonly Border _topBar;
+    private readonly Path _winterSnowflakeIcon;
+    private readonly Canvas _winterHollyEmblem;
     private readonly TextBlock _brandTitle;
     private readonly Border _aiStatusPill;
     private readonly TextBlock _aiStatusBadge;
@@ -62,7 +67,41 @@ public sealed class RadioShellView : UserControl
         _radioTab.BackStateChanged += NotifyCanHandleBack;
         _settingsTab.BackStateChanged += NotifyCanHandleBack;
 
-        // 顶部通透液态玻璃栏
+        // 顶部通透液态玻璃栏（冬日圣诞显示桌面同款雪花与双叶冬青浆果徽标）
+        _winterSnowflakeIcon = new Path
+        {
+            Width = 14,
+            Height = 14,
+            Stretch = Stretch.Uniform,
+            StrokeThickness = 1.7,
+            StrokeLineCap = PenLineCap.Round,
+            StrokeJoin = PenLineJoin.Round,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 7, 0),
+            IsVisible = false,
+            Data = Geometry.Parse("M12,2 L12,22 M9.5,4.5 L12,7 L14.5,4.5 M9.5,19.5 L12,17 L14.5,19.5 M3.3,7 L20.7,17 M4.5,10.2 L7.6,9.5 L6.7,6.3 M19.5,13.8 L16.4,14.5 L17.3,17.7 M20.7,7 L3.3,17 M17.3,6.3 L16.4,9.5 L19.5,10.2 M6.7,17.7 L7.6,14.5 L4.5,13.8")
+        };
+        var hollyBerry1 = new Ellipse { Width = 2.8, Height = 2.8, Fill = new SolidColorBrush(Color.Parse("#FFEF4444")) };
+        Canvas.SetLeft(hollyBerry1, 4.0);
+        Canvas.SetTop(hollyBerry1, 4.8);
+        var hollyBerry2 = new Ellipse { Width = 2.6, Height = 2.6, Fill = new SolidColorBrush(Color.Parse("#FFEF4444")) };
+        Canvas.SetLeft(hollyBerry2, 6.2);
+        Canvas.SetTop(hollyBerry2, 5.4);
+        _winterHollyEmblem = new Canvas
+        {
+            Width = 12,
+            Height = 12,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(6, 0, 0, 0),
+            IsVisible = false,
+            Children =
+            {
+                new Path { Fill = new SolidColorBrush(Color.Parse("#FF2E8B57")), Data = Geometry.Parse("M6,6 C3.6,3.6 1.2,4.2 0.8,6.6 C2.6,8.2 4.6,8.0 6,6 Z") },
+                new Path { Fill = new SolidColorBrush(Color.Parse("#FF3DA36B")), Data = Geometry.Parse("M6,6 C8.4,3.6 10.8,4.2 11.2,6.6 C9.4,8.2 7.4,8.0 6,6 Z") },
+                hollyBerry1,
+                hollyBerry2
+            }
+        };
         _brandTitle = new TextBlock
         {
             Text = "TuanRadio FM",
@@ -90,7 +129,7 @@ public sealed class RadioShellView : UserControl
             ColumnDefinitions = new ColumnDefinitions("*"),
             Children =
             {
-                new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Children = { _brandTitle, _aiStatusPill } }
+                new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Children = { _winterSnowflakeIcon, _brandTitle, _winterHollyEmblem, _aiStatusPill } }
             }
         };
         Grid.SetColumn((Control)topGrid.Children[0], 0);
@@ -327,6 +366,7 @@ public sealed class RadioShellView : UserControl
             _chatTab.CancelVoiceHold();
         _isForeground = active;
         _radioTab.SetForegroundActive(_isForeground && _activeTab == 0);
+        _chatTab.SetForegroundActive(_isForeground && _activeTab == 1);
         _settingsTab.SetForegroundActive(_isForeground && _activeTab == 3);
     }
 
@@ -363,6 +403,7 @@ public sealed class RadioShellView : UserControl
             _tabs[i].IsVisible = i == _activeTab;
 
         _radioTab.SetForegroundActive(_isForeground && _activeTab == 0);
+        _chatTab.SetForegroundActive(_isForeground && _activeTab == 1);
         _settingsTab.SetForegroundActive(_isForeground && _activeTab == 3);
         UpdateNavStyles();
         UpdateMiniPlayer();
@@ -427,7 +468,11 @@ public sealed class RadioShellView : UserControl
         _palette = palette;
         Background = palette.BrushBackdrop;
 
+        var isWinter = AndroidSpectrumStyles.IsWinterPalette(palette.Key);
         _topBar.Background = Brushes.Transparent;
+        _winterSnowflakeIcon.IsVisible = isWinter;
+        _winterSnowflakeIcon.Stroke = palette.IsDark ? palette.BrushPeak : palette.BrushAccentSecondary;
+        _winterHollyEmblem.IsVisible = isWinter;
         _brandTitle.Foreground = palette.BrushTextPrimary;
         _aiStatusPill.Background = palette.BrushGlassChip;
         _aiStatusPill.BorderBrush = palette.BrushGlassBorder;

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using AIRadio.Desktop.Services;
+using AIRadio.Desktop.Views;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -48,8 +49,8 @@ internal sealed class StageSwipeGestureRecognizer : GestureRecognizer
 
     protected override void PointerPressed(PointerPressedEventArgs e)
     {
-        // 一次只跟一根手指；从按钮上起手的不算，按钮照常响应点按
-        if (_tracking is not null || StartsInsideButton(e.Source))
+        // 一次只跟一根手指；从按钮或可交互冬日挂件（小圣诞树/雪橇犬）上起手的不算，让它们各自响应点按或拖拽
+        if (_tracking is not null || StartsInsideInteractiveChild(e.Source))
             return;
 
         if (_detector is null)
@@ -125,8 +126,12 @@ internal sealed class StageSwipeGestureRecognizer : GestureRecognizer
         _detector?.End();
     }
 
-    private static bool StartsInsideButton(object? source)
-        => source is Visual visual && (visual is Button || visual.FindAncestorOfType<Button>() is not null);
+    private static bool StartsInsideInteractiveChild(object? source)
+        => source is Visual visual && (
+            visual is Button or ChristmasTreeBadge or SnowDogBadge ||
+            visual.FindAncestorOfType<Button>() is not null ||
+            visual.FindAncestorOfType<ChristmasTreeBadge>() is not null ||
+            visual.FindAncestorOfType<SnowDogBadge>() is not null);
 
     // 与页面滚动取同一个起判距离（系统触摸容差）：两边在同一段位移上比方向，这个控件在内层先判。
     // 按下时从所在窗口的平台设置里取，取不到按通用的 8
