@@ -131,7 +131,9 @@ public class WeatherServiceTests
                           "{\"name\":\"臺北市\",\"admin1\":\"臺灣\",\"country\":\"中國\",\"latitude\":25.04,\"longitude\":121.56}," +
                           "{\"name\":\"廣州市\",\"admin1\":\"廣東省\",\"country\":\"中國\",\"latitude\":23.13,\"longitude\":113.26}," +
                           "{\"name\":\"無錫市\",\"admin1\":\"江蘇省\",\"country\":\"中國\",\"latitude\":31.49,\"longitude\":120.31}," +
-                          "{\"name\":\"大連市\",\"admin1\":\"遼寧省\",\"country\":\"中國\",\"latitude\":38.91,\"longitude\":121.61}]}",
+                          "{\"name\":\"大連市\",\"admin1\":\"遼寧省\",\"country\":\"中國\",\"latitude\":38.91,\"longitude\":121.61}," +
+                          "{\"name\":\"華盛頓\",\"admin1\":\"哥倫比亞特區\",\"country\":\"美國\",\"latitude\":38.90,\"longitude\":-77.04}," +
+                          "{\"name\":\"孟買\",\"admin1\":\"馬哈拉施特拉邦\",\"country\":\"印度\",\"latitude\":19.08,\"longitude\":72.88}]}",
                 ["ipwho.is/"] =
                     () => "{\"success\":true,\"latitude\":22.32,\"longitude\":114.17,\"city\":\"香港特別行政區\",\"region\":\"香港特別行政區\",\"country\":\"中國\"}",
             });
@@ -140,7 +142,7 @@ public class WeatherServiceTests
 
             var places = await service.SearchPlacesAsync("广州", CancellationToken.None);
             Assert.NotNull(places);
-            Assert.Equal(4, places!.Count);
+            Assert.Equal(6, places!.Count);
             Assert.Equal("台北市", places[0].Name);
             Assert.Equal("台湾, 中国", places[0].AdminLine);
             Assert.Equal("广州市", places[1].Name);
@@ -149,6 +151,10 @@ public class WeatherServiceTests
             Assert.Equal("江苏省, 中国", places[2].AdminLine);
             Assert.Equal("大连市", places[3].Name);
             Assert.Equal("辽宁省, 中国", places[3].AdminLine);
+            Assert.Equal("华盛顿", places[4].Name);
+            Assert.Equal("哥伦比亚特区, 美国", places[4].AdminLine);
+            Assert.Equal("孟买", places[5].Name);
+            Assert.Equal("马哈拉施特拉邦, 印度", places[5].AdminLine);
 
             var located = await service.LocateByIpAsync(CancellationToken.None);
             Assert.NotNull(located);
