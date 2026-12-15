@@ -46,7 +46,7 @@ npm 依赖的逐包 SBOM（名称/版本/许可证/integrity）由构建时生�
 - `AIRadio.Desktop/Services/EdgeTtsService.cs` 中的 Sec-MS-GEC v2 令牌算法移植自
   [edge-tts](https://github.com/rany2/edge-tts)（GPL-3.0）的 `src/edge_tts/drm.py`，出处已在源码注释标明。
 - `AIRadio.Android/UI/QrMatrixEncoder.cs` 中的二维码编码算法移植自
-  [QR-Code-generator](https://github.com/nayuki/QR-Code-generator)（MIT，Copyright (c) Project Nayuki）的 `java/src/main/java/io/nayuki/qrcodegen/QrCode.java`，出处已在源码注释标明。
+  [QR-Code-generator](https://github.com/nayuki/QR-Code-generator)（MIT，Copyright (c) Project Nayuki）的 `java/src/main/java/io/nayuki/qrcodegen/QrCode.java`，出处已在源码注释标明；MIT 许可全文见 [licenses/mit-nayuki-qrcode.txt](licenses/mit-nayuki-qrcode.txt)。
 
 ## 运行时按需下载（不随包分发）
 
