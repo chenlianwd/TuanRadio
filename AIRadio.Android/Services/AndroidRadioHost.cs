@@ -834,7 +834,9 @@ public sealed partial class AndroidRadioHost : IDisposable
             {
                 if (track is null)
                 {
-                    HasFailure = true;
+                    // 若当前仍有其他曲目/播客在正常播放，发现页横幅已提示本次点播失败，不把电台舞台误置为 ERROR。
+                    if (!Audio.IsPlaying)
+                        HasFailure = true;
                     AppendLog(error is null
                         ? $"Resolve URL failed: {onlineTrack.Title}"
                         : $"Play online error: {error.GetType().Name}");

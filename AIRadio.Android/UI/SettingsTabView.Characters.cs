@@ -383,8 +383,8 @@ public sealed partial class SettingsTabView
             ? AppLanguage.T("调频音效：开", "Radio sound effects: on")
             : AppLanguage.T("调频音效：关", "Radio sound effects: off");
         _ttsFallbackBtn.Content = host.SettingsStore.Current.ExternalTtsFallbackToEdge
-            ? AppLanguage.T("外部语音连不上时改用内置音色：开", "Fall back to the built-in voice when external speech fails: on")
-            : AppLanguage.T("外部语音连不上时改用内置音色：关", "Fall back to the built-in voice when external speech fails: off");
+            ? AppLanguage.T("外部语音连不上时改用内置音色：开", "External voice fallback: on")
+            : AppLanguage.T("外部语音连不上时改用内置音色：关", "External voice fallback: off");
 
         // 正在上岗的这位开口、或在编辑器里试听时，预览头像跟着开口
         if (!host.IsTtsSpeaking)

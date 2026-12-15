@@ -32,10 +32,12 @@ public sealed class LyricsSheetView : UserControl
     private readonly Border _topSpacer = new();
     private readonly Border _bottomSpacer = new();
     private readonly StackPanel _lines = new() { Spacing = 16 };
+    private readonly StackPanel _content;
     private readonly List<Border> _lineBlocks = [];
     private LyricResult? _lyrics;
     private int _activeIndex = -1;
     private bool _open;
+    private bool _pendingCenter;
     private AndroidThemePalette _palette = AndroidThemePalette.Resolve(true, "amber");
 
     /// <summary>用户要收起这一页。</summary>
@@ -81,16 +83,24 @@ public sealed class LyricsSheetView : UserControl
             },
             () => true));
 
-        var content = new StackPanel
+        _content = new StackPanel
         {
             Margin = new Thickness(24, 0, 24, 0),
             Children = { _topSpacer, _lines, _bottomSpacer }
         };
-        _scroll.Content = content;
+        _scroll.Content = _content;
         _scroll.PropertyChanged += (_, e) =>
         {
             if (e.Property == ScrollViewer.ViewportProperty && e.NewValue is Size viewport)
+            {
                 _topSpacer.Height = _bottomSpacer.Height = Math.Max(0, viewport.Height / 2);
+                if (_pendingCenter && viewport.Height > 0)
+                    Dispatcher.UIThread.Post(CenterActive, DispatcherPriority.Background);
+            }
+            else if (e.Property == ScrollViewer.ExtentProperty && _pendingCenter && _scroll.Viewport.Height > 0)
+            {
+                Dispatcher.UIThread.Post(CenterActive, DispatcherPriority.Background);
+            }
         };
 
         Content = new Grid
@@ -200,6 +210,7 @@ public sealed class LyricsSheetView : UserControl
             return;
 
         StyleLine(_lineBlocks[index], active: true);
+        _pendingCenter = true;
         // 行的位置要等排好版才量得到：等这一帧排完再滚
         Dispatcher.UIThread.Post(() => CenterActive(), DispatcherPriority.Background);
     }
@@ -208,12 +219,16 @@ public sealed class LyricsSheetView : UserControl
     {
         if (!_open || _activeIndex < 0 || _activeIndex >= _lineBlocks.Count)
             return;
+        if (_scroll.Viewport.Height <= 0 || _scroll.Extent.Height <= 0)
+            return;
 
         var block = _lineBlocks[_activeIndex];
-        var top = block.TranslatePoint(new Point(0, 0), _lines)?.Y;
+        // 相对整个滚动内容（含 _topSpacer）取纵坐标，避免少算半屏垫高导致高亮行落到底部边缘
+        var top = block.TranslatePoint(new Point(0, 0), _content)?.Y;
         if (top is null)
             return;
 
+        _pendingCenter = false;
         var offset = LyricsSheetLayout.CenterOffset(
             top.Value, block.Bounds.Height, _scroll.Viewport.Height, _scroll.Extent.Height);
         _scroll.Offset = new Vector(0, offset);
