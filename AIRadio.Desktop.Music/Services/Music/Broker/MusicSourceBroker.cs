@@ -1153,6 +1153,7 @@ public class MusicSourceBroker : IMusicSourceBroker
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
+            try { timeoutCts.Cancel(); } catch { }
             throw;
         }
         catch (Exception ex)
@@ -1253,6 +1254,7 @@ public class MusicSourceBroker : IMusicSourceBroker
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
+            try { timeoutCts.Cancel(); } catch { }
             throw;
         }
         catch (Exception ex)
@@ -1425,6 +1427,7 @@ public class MusicSourceBroker : IMusicSourceBroker
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
+            try { timeoutCts.Cancel(); } catch { }
             throw;
         }
         catch (Exception ex)

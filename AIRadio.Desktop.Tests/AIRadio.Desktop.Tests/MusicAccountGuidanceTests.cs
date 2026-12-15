@@ -65,7 +65,7 @@ public class MusicAccountGuidanceTests : IDisposable
             .Callback(() => broker.Raise(b => b.ProviderConfigurationChanged += null, EventArgs.Empty));
         broker.Setup(b => b.SearchWithReportAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new SearchOutcome(new List<OnlineTrack>(), Array.Empty<SourceSearchStatus>()));
-        broker.Setup(b => b.SearchFastWithReportAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+        broker.Setup(b => b.SearchAcrossProvidersWithReportAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new SearchOutcome(new List<OnlineTrack>(), Array.Empty<SourceSearchStatus>()));
         broker.Setup(b => b.SearchSlowWithReportAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new SearchOutcome(new List<OnlineTrack>(), Array.Empty<SourceSearchStatus>()));
@@ -386,7 +386,7 @@ public class MusicAccountGuidanceTests : IDisposable
             var slowStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var releaseSlow = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            broker.Setup(b => b.SearchFastWithReportAsync("alpha", 20, It.IsAny<CancellationToken>()))
+            broker.Setup(b => b.SearchAcrossProvidersWithReportAsync("alpha", 20, null, It.IsAny<CancellationToken>()))
                 .ReturnsAsync(new SearchOutcome(
                     new List<OnlineTrack>(),
                     new[]
@@ -423,7 +423,7 @@ public class MusicAccountGuidanceTests : IDisposable
 
             // Non-report status updates (such as playing an online result) clear the Kugou hint
             var hit = new OnlineTrack { Id = "netease:88", Title = "Gamma", Artist = "A", Source = "网易" };
-            broker.Setup(b => b.SearchFastWithReportAsync("gamma", 20, It.IsAny<CancellationToken>()))
+            broker.Setup(b => b.SearchAcrossProvidersWithReportAsync("gamma", 20, null, It.IsAny<CancellationToken>()))
                 .ReturnsAsync(new SearchOutcome(
                     new List<OnlineTrack> { hit },
                     new[]
@@ -438,7 +438,7 @@ public class MusicAccountGuidanceTests : IDisposable
             Assert.False(vm.PlaylistVM.HasKugouNotSignedInSearchHint);
 
             // Signing in to Kugou clears the search hint
-            broker.Setup(b => b.SearchFastWithReportAsync("delta", 20, It.IsAny<CancellationToken>()))
+            broker.Setup(b => b.SearchAcrossProvidersWithReportAsync("delta", 20, null, It.IsAny<CancellationToken>()))
                 .ReturnsAsync(new SearchOutcome(
                     new List<OnlineTrack>(),
                     new[]
@@ -453,7 +453,7 @@ public class MusicAccountGuidanceTests : IDisposable
             Assert.False(vm.PlaylistVM.HasKugouNotSignedInSearchHint);
 
             // OpenSubsonic NotSignedIn uses server credentials (not QR login) so must not show the Kugou QR shortcut
-            broker.Setup(b => b.SearchFastWithReportAsync("beta", 20, It.IsAny<CancellationToken>()))
+            broker.Setup(b => b.SearchAcrossProvidersWithReportAsync("beta", 20, null, It.IsAny<CancellationToken>()))
                 .ReturnsAsync(new SearchOutcome(
                     new List<OnlineTrack> { new() { Id = "netease:9", Title = "Beta", Artist = "A", Source = "网易" } },
                     new[]
@@ -488,7 +488,7 @@ public class MusicAccountGuidanceTests : IDisposable
             Dispatcher.UIThread.RunJobs();
 
             // SearchDrawer shortcut button appears on Kugou NotSignedIn and jumps to Settings page 1
-            broker.Setup(b => b.SearchFastWithReportAsync("kugou-test", 20, It.IsAny<CancellationToken>()))
+            broker.Setup(b => b.SearchAcrossProvidersWithReportAsync("kugou-test", 20, null, It.IsAny<CancellationToken>()))
                 .ReturnsAsync(new SearchOutcome(
                     new List<OnlineTrack> { new() { Id = "netease:11", Title = "Test", Artist = "Artist", Source = "网易" } },
                     new[]

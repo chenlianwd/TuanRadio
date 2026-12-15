@@ -57,6 +57,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
     private int _disposed;
     private bool _isLoading;
     private bool _isSearching;
+    private CancellationTokenSource? _activeSearchCts;
     private CancellationTokenSource? _slowSearchCts;
     private long _searchGeneration;
     private Func<string>? _searchStatusFactory;
@@ -359,9 +360,10 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
             RefreshSearchSourceFilters();
             if (changed)
             {
-                CancelSlowSearch();
-                if (!string.IsNullOrWhiteSpace(SearchText) && !_isSearching)
+                if (!string.IsNullOrWhiteSpace(SearchText))
                     await SearchAsync();
+                else
+                    CancelActiveSearch();
             }
         });
 
@@ -420,7 +422,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
 
         AddOnlineCommand = ReactiveCommand.CreateFromTask<OnlineTrack>(async track =>
         {
-            CancelSlowSearch();
+            CancelActiveSearch();
             try
             {
                 SetSearchStatus(() => AppLanguage.T($"正在添加《{track.Title}》...", $"Adding \"{track.Title}\"..."));
@@ -704,7 +706,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
             .Subscribe(_ =>
             {
                 if (!_isSearching && Volatile.Read(ref _slowSearchCts) == null) return;
-                CancelSlowSearch();
+                CancelActiveSearch();
                 SetSearchStatus(() => AppLanguage.T(
                     "搜索词已更改，请重新搜索。", "Query changed; search again."));
             });
@@ -1113,7 +1115,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
 
     private void PlayOnline(OnlineTrack track)
     {
-        CancelSlowSearch();
+        CancelActiveSearch();
 
         // 搜索结果点播 = 会话级播放上下文（同酷狗歌单语义）：从点击项起连播整个结果列表，
         // 曲终按模式回落（列表循环在列表内循环、电台模式播完回归 DJ）。曲目以瞬态身份播放，
@@ -1154,21 +1156,17 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
 
     private async Task<(List<OnlineTrack> Tracks, IReadOnlyList<Services.SourceSearchStatus> Report)> SearchMusicAsync(
         string keyword,
-        int limit)
+        int limit,
+        CancellationToken cancellationToken)
     {
         if (_musicSearchService is Services.Music.IMusicSourceBroker multi)
         {
             // 用作用域报告：并发搜索（电台推荐/DJ 点歌）不会覆盖本次搜索的逐源状态。
-            // 优先走显式跨源/单源搜索，兼容未配置该新方法的旧单测 Mock（返回 null 时退回 SearchFastWithReportAsync）
-            var outcome = await multi.SearchAcrossProvidersWithReportAsync(keyword, limit, SelectedSearchProviderId, _lifetimeCts.Token);
-            if (outcome is null && SelectedSearchProviderId is null)
-                outcome = await multi.SearchFastWithReportAsync(keyword, limit, _lifetimeCts.Token);
-            return outcome is null
-                ? (new List<OnlineTrack>(), Array.Empty<Services.SourceSearchStatus>())
-                : (outcome.Tracks, outcome.Report);
+            var outcome = await multi.SearchAcrossProvidersWithReportAsync(keyword, limit, SelectedSearchProviderId, cancellationToken);
+            return (outcome.Tracks, outcome.Report);
         }
 
-        var tracks = await _musicSearchService.SearchAsync(keyword, limit, _lifetimeCts.Token);
+        var tracks = await _musicSearchService.SearchAsync(keyword, limit, cancellationToken);
         return (tracks, Array.Empty<Services.SourceSearchStatus>());
     }
 
@@ -1720,12 +1718,17 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
     private async Task SearchAsync()
     {
         if (string.IsNullOrWhiteSpace(SearchText)) return;
-        // 防重入：双击并发搜索时后完成者会互相覆盖结果与状态
-        if (_isSearching) return;
 
-        CancelSlowSearch();
+        CancelActiveSearch(resetUiState: false);
         var generation = Interlocked.Read(ref _searchGeneration);
         var query = SearchText.Trim();
+        var searchCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token);
+        var searchToken = searchCts.Token;
+        var replacedCts = Interlocked.Exchange(ref _activeSearchCts, searchCts);
+        if (replacedCts != null)
+        {
+            try { replacedCts.Cancel(); } catch (ObjectDisposedException) { }
+        }
 
         _isSearching = true;
         IsSearching = true;
@@ -1734,7 +1737,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
         SetSearchStatus(() => AppLanguage.T($"正在搜索“{query}”...", $"Searching \"{query}\"..."));
         try
         {
-            var (results, report) = await SearchMusicAsync(query, 20);
+            var (results, report) = await SearchMusicAsync(query, 20, searchToken);
             if (generation != Interlocked.Read(ref _searchGeneration) || Volatile.Read(ref _disposed) != 0)
                 return;
             SearchResults.Clear();
@@ -1757,9 +1760,9 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
                 SetSearchStatus(() => BuildSearchStatusMessage(SearchResults.Count, report), preserveKugouHint: true);
             Log.Information("Search '{Query}' returned {Count} fast result(s)", query, results.Count);
         }
-        catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested)
+        catch (OperationCanceledException) when (searchToken.IsCancellationRequested)
         {
-            // 应用关闭/生命周期取消不是业务失败，不弹误导性失败文案
+            // 生命周期关闭、切换音源筛选或新搜索取代上一次请求，均不属于业务失败
         }
         catch (Exception ex)
         {
@@ -1769,9 +1772,14 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
         }
         finally
         {
-            _isSearching = false;
-            IsSearching = false;
-            SearchButtonText = AppLanguage.T("搜索", "Search");
+            Interlocked.CompareExchange(ref _activeSearchCts, null, searchCts);
+            searchCts.Dispose();
+            if (generation == Interlocked.Read(ref _searchGeneration) && Volatile.Read(ref _disposed) == 0)
+            {
+                _isSearching = false;
+                IsSearching = false;
+                SearchButtonText = AppLanguage.T("搜索", "Search");
+            }
         }
     }
 
@@ -1809,13 +1817,26 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
         }
     }
 
-    private void CancelSlowSearch()
+    private void CancelActiveSearch(bool resetUiState = true)
     {
         Interlocked.Increment(ref _searchGeneration);
+        var active = Interlocked.Exchange(ref _activeSearchCts, null);
+        if (active != null)
+        {
+            try { active.Cancel(); } catch (ObjectDisposedException) { }
+        }
         var previous = Interlocked.Exchange(ref _slowSearchCts, null);
-        if (previous == null) return;
-        previous.Cancel();
-        previous.Dispose();
+        if (previous != null)
+        {
+            try { previous.Cancel(); } catch (ObjectDisposedException) { }
+            previous.Dispose();
+        }
+        if (resetUiState && _isSearching && Volatile.Read(ref _disposed) == 0)
+        {
+            _isSearching = false;
+            IsSearching = false;
+            SearchButtonText = AppLanguage.T("搜索", "Search");
+        }
     }
 
     /// <summary>构造搜索状态消息：透传各音源成功/超时/失败（子项目 5）。</summary>
@@ -2015,7 +2036,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
             return;
 
         _lifetimeCts.Cancel();
-        CancelSlowSearch();
+        CancelActiveSearch();
         _libraryFilterSub.Dispose();
         _nowPlayingSub.Dispose();
         _selectedKugouPlaylistSub.Dispose();

@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Reactive.Linq;
 using System.Reactive.Subjects;
+using System.Reactive.Threading.Tasks;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -13,6 +14,7 @@ using AIRadio.Desktop.Models;
 using AIRadio.Desktop.Services;
 using AIRadio.Desktop.Services.Music;
 using Moq;
+using ReactiveUI;
 using Xunit;
 using PlaylistViewModel = AIRadio.Desktop.ViewModels.PlaylistViewModel;
 
@@ -30,11 +32,11 @@ public class PlaylistViewModelTests
         audio.Setup(x => x.Playlist).Returns(new List<Track>().AsReadOnly());
         var broker = new Mock<IMusicSourceBroker>();
         var late = new TaskCompletionSource<SearchOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
-        broker.Setup(x => x.SearchFastWithReportAsync("first", 20, It.IsAny<CancellationToken>()))
+        broker.Setup(x => x.SearchAcrossProvidersWithReportAsync("first", 20, null, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new SearchOutcome(new List<OnlineTrack>(), Array.Empty<SourceSearchStatus>()));
         broker.Setup(x => x.SearchSlowWithReportAsync("first", 20, It.IsAny<CancellationToken>()))
             .Returns(late.Task);
-        broker.Setup(x => x.SearchFastWithReportAsync("second", 20, It.IsAny<CancellationToken>()))
+        broker.Setup(x => x.SearchAcrossProvidersWithReportAsync("second", 20, null, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new SearchOutcome(new List<OnlineTrack>
             {
                 new() { Id = "fast:second", Title = "Second song" }
@@ -65,7 +67,7 @@ public class PlaylistViewModelTests
         audio.Setup(x => x.Playlist).Returns(new List<Track>().AsReadOnly());
         var broker = new Mock<IMusicSourceBroker>();
         var late = new TaskCompletionSource<SearchOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
-        broker.Setup(x => x.SearchFastWithReportAsync("first", 20, It.IsAny<CancellationToken>()))
+        broker.Setup(x => x.SearchAcrossProvidersWithReportAsync("first", 20, null, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new SearchOutcome(new List<OnlineTrack>(), Array.Empty<SourceSearchStatus>()));
         broker.Setup(x => x.SearchSlowWithReportAsync("first", 20, It.IsAny<CancellationToken>()))
             .Returns(late.Task);
@@ -94,7 +96,7 @@ public class PlaylistViewModelTests
         audio.Setup(x => x.StateChanged).Returns(new Subject<PlaybackState>());
         audio.Setup(x => x.Playlist).Returns(new List<Track>().AsReadOnly());
         var broker = new Mock<IMusicSourceBroker>();
-        broker.Setup(x => x.SearchFastWithReportAsync("song", 20, It.IsAny<CancellationToken>()))
+        broker.Setup(x => x.SearchAcrossProvidersWithReportAsync("song", 20, null, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new SearchOutcome(new List<OnlineTrack>(),
                 new[] { new SourceSearchStatus("Fast", "failed", 0, "offline") }));
         broker.Setup(x => x.SearchSlowWithReportAsync("song", 20, It.IsAny<CancellationToken>()))
@@ -1592,6 +1594,199 @@ public class PlaylistViewModelTests
 
         Assert.Empty(vm.SearchResults);
         Assert.Equal(0, youtube.SearchCalls);
+    }
+
+    [Fact]
+    public async Task Search_SwitchingFilterChipWhileSearching_CancelsInFlightAndResearchesSelectedProvider()
+    {
+        var audio = new Mock<IAudioService>();
+        audio.Setup(x => x.TrackEnded).Returns(new Subject<Track?>());
+        audio.Setup(x => x.TrackChanged).Returns(new Subject<Track?>());
+        audio.Setup(x => x.StateChanged).Returns(new Subject<PlaybackState>());
+        audio.Setup(x => x.Playlist).Returns(new List<Track>().AsReadOnly());
+
+        var kugouFirstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var kugouFirstCanceled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource<List<OnlineTrack>>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var kugou = new ControllableDesktopMusicProvider("kugou", "酷狗音乐", isSlow: false, async (keyword, limit, ct) =>
+        {
+            kugouFirstStarted.TrySetResult();
+            try
+            {
+                return await releaseFirst.Task.WaitAsync(ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                kugouFirstCanceled.TrySetResult();
+                throw;
+            }
+        });
+
+        var neteaseCallCount = 0;
+        var netease = new ControllableDesktopMusicProvider("netease", "网易云音乐", isSlow: false, (keyword, limit, ct) =>
+        {
+            var call = Interlocked.Increment(ref neteaseCallCount);
+            return Task.FromResult(new List<OnlineTrack>
+            {
+                new() { Id = $"netease:{call}", Source = "netease", Title = $"{keyword} #{call}", Artist = "Artist" }
+            });
+        });
+
+        var broker = new MusicSourceBroker(kugou, netease);
+        using var vm = new PlaylistViewModel(audio.Object, broker, CreateTempPlaylistFile());
+
+        vm.SearchText = "测试歌曲";
+        var firstSearchTask = vm.SearchCommand.Execute().ToTask();
+        await kugouFirstStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.True(vm.IsSearching);
+
+        // 搜索尚未完成时切换至网易云筛选芯片：应取消前次搜索并立刻以网易云重搜，且期间不闪烁 IsSearching
+        var isSearchingHistory = new List<bool>();
+        using var sub = vm.WhenAnyValue(x => x.IsSearching).Skip(1).Subscribe(isSearchingHistory.Add);
+        var neteaseChip = vm.SearchSourceFilters.Single(f => f.ProviderId == "netease");
+        await vm.SelectSearchSourceFilterCommand.Execute(neteaseChip).ToTask();
+        await kugouFirstCanceled.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        await firstSearchTask.WaitAsync(TimeSpan.FromSeconds(3));
+
+        Assert.Equal("netease", vm.SelectedSearchProviderId);
+        Assert.Equal(2, neteaseCallCount);
+        Assert.Equal(new[] { "netease:2" }, vm.SearchResults.Select(t => t.Id).ToArray());
+        Assert.False(vm.IsSearching);
+        Assert.Equal(new[] { false }, isSearchingHistory);
+        Assert.DoesNotContain("正在搜索", vm.SearchStatusMessage);
+        Assert.DoesNotContain("Searching", vm.SearchStatusMessage);
+    }
+
+    [Fact]
+    public async Task Search_SwitchingFilterChip_LateUnresponsiveFirstSearchCannotOverwriteResultsOrState()
+    {
+        var audio = new Mock<IAudioService>();
+        audio.Setup(x => x.TrackEnded).Returns(new Subject<Track?>());
+        audio.Setup(x => x.TrackChanged).Returns(new Subject<Track?>());
+        audio.Setup(x => x.StateChanged).Returns(new Subject<PlaybackState>());
+        audio.Setup(x => x.Playlist).Returns(new List<Track>().AsReadOnly());
+
+        var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource<SearchOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseSecond = new TaskCompletionSource<SearchOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var broker = new Mock<IMusicSourceBroker>();
+        broker.Setup(b => b.GetProviderDescriptors()).Returns(new[]
+        {
+            new MusicProviderDescriptor("kugou", "酷狗音乐", ProviderNetworkScope.PublicInternet),
+            new MusicProviderDescriptor("netease", "网易云音乐", ProviderNetworkScope.PublicInternet)
+        });
+        broker.Setup(b => b.IsProviderEnabled(It.IsAny<string>())).Returns(true);
+        // 模拟不响应 CancellationToken 的旧搜索
+        broker.Setup(b => b.SearchAcrossProvidersWithReportAsync("测试", 20, null, It.IsAny<CancellationToken>()))
+            .Returns(() =>
+            {
+                firstStarted.TrySetResult();
+                return releaseFirst.Task;
+            });
+        broker.Setup(b => b.SearchAcrossProvidersWithReportAsync("测试", 20, "netease", It.IsAny<CancellationToken>()))
+            .Returns(() =>
+            {
+                secondStarted.TrySetResult();
+                return releaseSecond.Task;
+            });
+
+        using var vm = new PlaylistViewModel(audio.Object, broker.Object, CreateTempPlaylistFile());
+        vm.SearchText = "测试";
+
+        var firstTask = vm.SearchCommand.Execute().ToTask();
+        await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.True(vm.IsSearching);
+
+        var neteaseChip = vm.SearchSourceFilters.Single(f => f.ProviderId == "netease");
+        var secondTask = vm.SelectSearchSourceFilterCommand.Execute(neteaseChip).ToTask();
+        await secondStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.True(vm.IsSearching);
+
+        // 旧搜索先于新搜索晚到返回：既不能改结果，也不能把正在跑的新搜索的 IsSearching 清掉
+        releaseFirst.SetResult(new SearchOutcome(
+            new List<OnlineTrack> { new() { Id = "kugou:stale", Source = "kugou", Title = "Stale" } },
+            new[] { new SourceSearchStatus("酷狗音乐", "ok", 1, null) }));
+        await firstTask.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Empty(vm.SearchResults);
+        Assert.True(vm.IsSearching);
+
+        // 新搜索完成：正常写入结果并复位状态
+        releaseSecond.SetResult(new SearchOutcome(
+            new List<OnlineTrack> { new() { Id = "netease:fresh", Source = "netease", Title = "Fresh" } },
+            new[] { new SourceSearchStatus("网易云音乐", "ok", 1, null) }));
+        await secondTask.WaitAsync(TimeSpan.FromSeconds(3));
+
+        Assert.Equal(new[] { "netease:fresh" }, vm.SearchResults.Select(t => t.Id).ToArray());
+        Assert.False(vm.IsSearching);
+        Assert.DoesNotContain("Stale", vm.SearchStatusMessage);
+    }
+
+    [Fact]
+    public async Task Search_EditingQueryWhileSearching_CancelsInFlightAndResetsSearchingState()
+    {
+        var audio = new Mock<IAudioService>();
+        audio.Setup(x => x.TrackEnded).Returns(new Subject<Track?>());
+        audio.Setup(x => x.TrackChanged).Returns(new Subject<Track?>());
+        audio.Setup(x => x.StateChanged).Returns(new Subject<PlaybackState>());
+        audio.Setup(x => x.Playlist).Returns(new List<Track>().AsReadOnly());
+
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var canceled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var blocker = new TaskCompletionSource<List<OnlineTrack>>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var kugou = new ControllableDesktopMusicProvider("kugou", "酷狗音乐", isSlow: false, async (keyword, limit, ct) =>
+        {
+            started.TrySetResult();
+            try
+            {
+                return await blocker.Task.WaitAsync(ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                canceled.TrySetResult();
+                throw;
+            }
+        });
+
+        var broker = new MusicSourceBroker(kugou);
+        using var vm = new PlaylistViewModel(audio.Object, broker, CreateTempPlaylistFile());
+
+        vm.SearchText = "旧词";
+        var searchTask = vm.SearchCommand.Execute().ToTask();
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.True(vm.IsSearching);
+
+        // 搜索进行中修改搜索词：立即取消在途搜索并恢复可搜索状态
+        vm.SearchText = "新词";
+        Assert.False(vm.IsSearching);
+        Assert.Contains("搜索词已更改", vm.SearchStatusMessage);
+
+        await canceled.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        await searchTask.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.False(vm.IsSearching);
+        Assert.Contains("搜索词已更改", vm.SearchStatusMessage);
+        Assert.Empty(vm.SearchResults);
+    }
+
+    private sealed class ControllableDesktopMusicProvider(
+        string id,
+        string name,
+        bool isSlow,
+        Func<string, int, CancellationToken, Task<List<OnlineTrack>>> searchHandler) : IMusicProvider
+    {
+        public MusicProviderDescriptor Descriptor { get; } = new(id, name, ProviderNetworkScope.PublicInternet, IsSlowSource: isSlow);
+
+        public Task<List<OnlineTrack>> SearchAsync(string keyword, int limit, CancellationToken cancellationToken)
+            => searchHandler(keyword, limit, cancellationToken);
+
+        public Task<MediaResolutionResult> ResolveAsync(
+            ProviderTrackRef track,
+            IReadOnlyDictionary<string, string>? providerMetadata,
+            CancellationToken cancellationToken)
+            => Task.FromResult(MediaResolutionResult.Playable(new ResolvedMedia(track, new Uri("https://example.com/stream.mp3"))));
     }
 
     private sealed class FakeDesktopMusicProvider(string id, string name, bool isSlow, List<OnlineTrack> hits) : IMusicProvider
