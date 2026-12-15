@@ -7,6 +7,8 @@ namespace AIRadio.Android.UI;
 /// <summary>
 /// 零依赖纯托管 ISO/IEC 18004 二维码矩阵编码器（Byte 模式、纠错等级 L、支持 Version 1–10，最多 271 UTF-8 字节）。
 /// 专用于将网易云扫码登录 URL 本地绘制为标准可扫二维码，不引入额外 NuGet 包、无反射、兼容 Release 严格裁剪。
+/// 算法移植自 Project Nayuki QR-Code-generator (https://github.com/nayuki/QR-Code-generator) 的
+/// java/src/main/java/io/nayuki/qrcodegen/QrCode.java — Copyright (c) Project Nayuki. (MIT License)。
 /// </summary>
 internal static class QrMatrixEncoder
 {
