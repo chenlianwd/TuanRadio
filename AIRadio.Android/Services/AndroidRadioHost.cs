@@ -50,8 +50,6 @@ public sealed partial class AndroidRadioHost : IDisposable
     private readonly HttpClient _httpClient;
     private readonly HttpClient _llmHttpClient;
     private IVoiceRecorderSession? _activeRecorder;
-    private int _djInterludeBusy;
-    public bool IsDjInterludeBusy => Volatile.Read(ref _djInterludeBusy) != 0;
 
     private CancellationTokenSource? _lyricCts;
     private readonly SemaphoreSlim _updateGate = new(1, 1);
@@ -869,29 +867,6 @@ public sealed partial class AndroidRadioHost : IDisposable
         catch
         {
             return false;
-        }
-    }
-
-    public async Task SpeakTestNarrationAsync(CancellationToken cancellationToken = default)
-    {
-        // 防重入：正在合成或正在播报时不再排队堆叠重复请求
-        if (IsTtsSpeaking || Interlocked.CompareExchange(ref _djInterludeBusy, 1, 0) != 0)
-            return;
-
-        try
-        {
-            var line = AppLanguage.T(
-                $"这里是 TuanRadio FM，我是 {Dj.DjName}，接下来继续为你播放好音乐。",
-                $"This is TuanRadio FM. I'm {Dj.DjName}, and there's more great music coming your way.");
-            LastDjLine = line;
-            AppendLog("Requesting Edge TTS narration...");
-            NotifyUpdated();
-            await Orchestrator.SpeakDjTextAsync(line, cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            Interlocked.Exchange(ref _djInterludeBusy, 0);
-            NotifyUpdated();
         }
     }
 
