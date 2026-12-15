@@ -54,7 +54,7 @@ public sealed partial class SettingsTabView
     private TextBlock _customHostNote = null!;
     private TextBlock _hostPitchValue = null!, _hostRateValue = null!;
     private Button _hostResetBtn = null!, _hostPreviewBtn = null!, _newHostBtn = null!, _importCardBtn = null!;
-    private Button _soundFxBtn = null!, _ttsFallbackBtn = null!;
+    private ToggleSwitch _soundFxSwitch = null!, _ttsFallbackSwitch = null!;
 
     // —— 自定义主播编辑器 ——
     private readonly Border _characterEditorCard;
@@ -120,16 +120,16 @@ public sealed partial class SettingsTabView
         _customHostNote = MakeNote(() => AppLanguage.T(
             "当前是自定义主播，它的音色与语音引擎在下面的编辑器里改。",
             "The current host is a custom one. Change its voice and speech engine in the editor below."));
-        _soundFxBtn = MakeButton(() => string.Empty, () =>
-        {
-            if (_host is { } host)
-                _ = host.SetRadioSoundFxEnabledAsync(!host.SettingsStore.Current.RadioSoundFxEnabled);
-        });
-        _ttsFallbackBtn = MakeButton(() => string.Empty, () =>
-        {
-            if (_host is { } host)
-                _ = host.SetExternalTtsFallbackAsync(!host.SettingsStore.Current.ExternalTtsFallbackToEdge);
-        });
+        var soundFxRow = MakeSwitchRow(
+            () => AppLanguage.T("调频音效", "Radio sound effects"),
+            () => AppLanguage.T("选台与 DJ 开口前的复古扫频声", "Retro tuning static before intros"),
+            enabled => { if (_host is { } h) _ = h.SetRadioSoundFxEnabledAsync(enabled); },
+            out _soundFxSwitch);
+        var ttsFallbackRow = MakeSwitchRow(
+            () => AppLanguage.T("外部语音回退内置音色", "External voice fallback"),
+            () => AppLanguage.T("外部语音引擎连不上时改用内置音色", "Fall back to built-in voice on failure"),
+            enabled => { if (_host is { } h) _ = h.SetExternalTtsFallbackAsync(enabled); },
+            out _ttsFallbackSwitch);
         _newHostBtn = MakeButton(() => AppLanguage.T("＋ 新建自定义主播", "＋ New custom host"), () => _ = CreateCustomHostAsync());
         _importCardBtn = MakeButton(() => AppLanguage.T("导入角色卡", "Import character card"), () => _ = ImportCharacterCardAsync());
 
@@ -142,10 +142,11 @@ public sealed partial class SettingsTabView
                 _hostChipWrap,
                 _customHostNote,
                 _builtInVoicePanel,
-                new WrapPanel
-                {
-                    Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 6, Children = { _soundFxBtn, _ttsFallbackBtn }
-                },
+                MakeDivider(),
+                soundFxRow,
+                MakeDivider(),
+                ttsFallbackRow,
+                MakeDivider(),
                 new WrapPanel
                 {
                     Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 6, Children = { _newHostBtn, _importCardBtn }
@@ -294,8 +295,6 @@ public sealed partial class SettingsTabView
     {
         StyleSecondary(_hostResetBtn, palette);
         StylePrimary(_hostPreviewBtn, palette);
-        StyleSecondary(_soundFxBtn, palette);
-        StyleSecondary(_ttsFallbackBtn, palette);
         StyleSecondary(_newHostBtn, palette);
         StyleSecondary(_importCardBtn, palette);
         _hostStatusText.Foreground = palette.BrushAccent;
@@ -379,12 +378,16 @@ public sealed partial class SettingsTabView
             _hostRateValue.Text = FormatRate(rate);
         }
 
-        _soundFxBtn.Content = host.SettingsStore.Current.RadioSoundFxEnabled
-            ? AppLanguage.T("调频音效：开", "Radio sound effects: on")
-            : AppLanguage.T("调频音效：关", "Radio sound effects: off");
-        _ttsFallbackBtn.Content = host.SettingsStore.Current.ExternalTtsFallbackToEdge
-            ? AppLanguage.T("外部语音连不上时改用内置音色：开", "External voice fallback: on")
-            : AppLanguage.T("外部语音连不上时改用内置音色：关", "External voice fallback: off");
+        _syncingSwitches = true;
+        try
+        {
+            _soundFxSwitch.IsChecked = host.SettingsStore.Current.RadioSoundFxEnabled;
+            _ttsFallbackSwitch.IsChecked = host.SettingsStore.Current.ExternalTtsFallbackToEdge;
+        }
+        finally
+        {
+            _syncingSwitches = false;
+        }
 
         // 正在上岗的这位开口、或在编辑器里试听时，预览头像跟着开口
         if (!host.IsTtsSpeaking)

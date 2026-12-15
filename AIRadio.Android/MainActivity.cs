@@ -32,6 +32,7 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
     protected override void OnCreate(Bundle? savedInstanceState)
     {
         base.OnCreate(savedInstanceState);
+        RequestHighestRefreshRate();
 
         // Android 15/16（API 35/36）强制 Edge-to-Edge，单靠 AdjustResize 不会顶起底部输入框。
         // 挂在 android.R.id.content 上监听 IME insets（不干扰 DecorView 默认系统栏处理），
@@ -142,6 +143,44 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
         _ = host.HandleLocalFolderResultAsync(requestCode, resultCode, data);
         _ = host.ReadPickedTextFileResultAsync(requestCode, resultCode, data);
         _ = host.ReadPickedFileBytesResultAsync(requestCode, resultCode, data);
+    }
+
+    private void RequestHighestRefreshRate()
+    {
+        if (!OperatingSystem.IsAndroidVersionAtLeast(23) || Window is not { Attributes: { } attrs })
+            return;
+
+        try
+        {
+#pragma warning disable CA1422
+            var display = OperatingSystem.IsAndroidVersionAtLeast(30) ? Display : WindowManager?.DefaultDisplay;
+#pragma warning restore CA1422
+            var current = display?.GetMode();
+            var modes = display?.GetSupportedModes();
+            if (current is null || modes is null || modes.Length == 0)
+                return;
+
+            var best = current;
+            foreach (var mode in modes)
+            {
+                if (mode.PhysicalWidth == current.PhysicalWidth &&
+                    mode.PhysicalHeight == current.PhysicalHeight &&
+                    mode.RefreshRate > best.RefreshRate)
+                {
+                    best = mode;
+                }
+            }
+
+            if (best.ModeId != current.ModeId && best.RefreshRate > current.RefreshRate + 1f)
+            {
+                attrs.PreferredDisplayModeId = best.ModeId;
+                Window.Attributes = attrs;
+            }
+        }
+        catch (Exception ex)
+        {
+            global::Android.Util.Log.Warn("TuanRadioAndroid", $"RequestHighestRefreshRate skipped: {ex.GetType().Name}");
+        }
     }
 
     private void BindMediaService()

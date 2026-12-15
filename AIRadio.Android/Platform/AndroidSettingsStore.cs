@@ -9,14 +9,16 @@ namespace AIRadio.Android.Platform;
 /// </summary>
 public sealed class AndroidAppSettings
 {
-    public int Version { get; set; } = 1;
+    public const int CurrentVersion = 2;
+
+    public int Version { get; set; } = CurrentVersion;
     public bool IsDarkTheme { get; set; } = true;
     // 深浅色三态（AndroidThemeModes）。旧设置里没有这一项（null）：沿用 IsDarkTheme，升级不改观感
     public string? ThemeMode { get; set; }
-    public string AccentPalette { get; set; } = "amber";
+    public string AccentPalette { get; set; } = "blue";
     public string SpectrumStyle { get; set; } = "bars";
     public bool StarfieldEnabled { get; set; } = true;
-    public int VisualPerformanceTier { get; set; } = 1; // 1 = Balanced30
+    public int VisualPerformanceTier { get; set; } = 0; // 0 = 跟随屏幕高刷（最高 120Hz VSync）
     // 舞台的频谱用播放器解码出的 PCM 来算；关掉后回到模拟波形
     public bool RealSpectrumEnabled { get; set; } = true;
     // 关掉了「后台播放可能被省电打断」的提醒后，电台页不再为它亮横幅
@@ -125,7 +127,10 @@ public sealed class AndroidSettingsStore
                 ? null
                 : JsonSerializer.Deserialize(json, AndroidSettingsJsonContext.Default.AndroidAppSettings);
             if (loaded is not null)
+            {
+                ApplyMigrations(loaded);
                 Current = loaded;
+            }
             return true;
         }
         catch (Exception ex)
@@ -137,6 +142,7 @@ public sealed class AndroidSettingsStore
 
     public async Task<AndroidAppSettings> LoadAsync(CancellationToken cancellationToken = default)
     {
+        var migrated = false;
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -148,7 +154,10 @@ public sealed class AndroidSettingsStore
             {
                 var loaded = JsonSerializer.Deserialize(json, AndroidSettingsJsonContext.Default.AndroidAppSettings);
                 if (loaded != null)
+                {
+                    migrated = ApplyMigrations(loaded);
                     Current = loaded;
+                }
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -160,7 +169,28 @@ public sealed class AndroidSettingsStore
             _gate.Release();
         }
 
+        if (migrated)
+            await SaveAsync(cancellationToken).ConfigureAwait(false);
+
         return Current;
+    }
+
+    private static bool ApplyMigrations(AndroidAppSettings settings)
+    {
+        if (settings.Version >= AndroidAppSettings.CurrentVersion)
+            return false;
+
+        if (settings.Version < 2)
+        {
+            // v1 默认 30FPS 档位（1）升级为高刷流畅（0）；默认琥珀黄升级为极光午夜（blue）
+            if (settings.VisualPerformanceTier == 1)
+                settings.VisualPerformanceTier = 0;
+            if (string.Equals(settings.AccentPalette, "amber", StringComparison.OrdinalIgnoreCase))
+                settings.AccentPalette = "blue";
+        }
+
+        settings.Version = AndroidAppSettings.CurrentVersion;
+        return true;
     }
 
     public async Task SaveAsync(CancellationToken cancellationToken = default)

@@ -58,15 +58,24 @@ public sealed partial class SettingsTabView
                 VerticalAlignment = VerticalAlignment.Center,
                 TextWrapping = TextWrapping.Wrap
             };
-            var toggle = MakeRowButton(
-                AppLanguage.T(captured.Enabled ? "已开启" : "已关闭", captured.Enabled ? "On" : "Off"),
-                () => _ = ToggleMusicSourceAsync(captured.Descriptor.Id, !captured.Enabled));
-            if (captured.Enabled)
+            var toggle = new ToggleSwitch
             {
-                toggle.Background = _palette.BrushAccentGlass;
-                toggle.Foreground = _palette.BrushAccentFg;
-                toggle.BorderThickness = new Thickness(0);
-            }
+                OnContent = null,
+                OffContent = null,
+                MinWidth = 0,
+                Padding = new Thickness(0),
+                IsChecked = captured.Enabled,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            toggle.IsCheckedChanged += (_, _) =>
+            {
+                if (_syncingSwitches)
+                    return;
+                var wantEnabled = toggle.IsChecked == true;
+                if (wantEnabled != captured.Enabled)
+                    _ = ToggleMusicSourceAsync(captured.Descriptor.Id, wantEnabled);
+            };
 
             var rowGrid = new Grid
             {
@@ -160,21 +169,12 @@ public sealed partial class SettingsTabView
             _sourcesList.Children.Add(rowBorder);
         }
 
-        _sourcePolicyWrap.Children.Clear();
-        foreach (var (value, label) in new[]
-                 {
-                     (MusicSourcePolicy.Coverage, AppLanguage.T("覆盖优先", "Coverage first")),
-                     (MusicSourcePolicy.Stability, AppLanguage.T("稳定优先", "Stability first")),
-                     (MusicSourcePolicy.Quality, AppLanguage.T("音质优先", "Quality first"))
-                 })
-        {
-            var captured = value;
-            _sourcePolicyWrap.Children.Add(MakeChip(label, captured == policy, () =>
-            {
-                if (_host is { } h)
-                    _ = h.SetMusicSourcePolicyAsync(captured);
-            }));
-        }
+        PopulateSegmentedBar(_sourcePolicyBar,
+        [
+            (AppLanguage.T("覆盖优先", "Coverage"), policy == MusicSourcePolicy.Coverage, () => { if (_host is { } h) _ = h.SetMusicSourcePolicyAsync(MusicSourcePolicy.Coverage); }),
+            (AppLanguage.T("稳定优先", "Stability"), policy == MusicSourcePolicy.Stability, () => { if (_host is { } h) _ = h.SetMusicSourcePolicyAsync(MusicSourcePolicy.Stability); }),
+            (AppLanguage.T("音质优先", "Quality"), policy == MusicSourcePolicy.Quality, () => { if (_host is { } h) _ = h.SetMusicSourcePolicyAsync(MusicSourcePolicy.Quality); })
+        ]);
     }
 
     private async Task ToggleMusicSourceAsync(string id, bool enabled)
@@ -182,9 +182,17 @@ public sealed partial class SettingsTabView
         if (_host is not { } host)
             return;
 
-        // 最后一个启用的音源关不掉：宿主回一句说明，留在这里
+        // 最后一个启用的音源关不掉：宿主回一句说明，留在这里并把开关弹回开启状态
         var error = await host.SetMusicSourceEnabledAsync(id, enabled);
-        Dispatcher.UIThread.Post(() => _sourcesStatusText.Text = error ?? string.Empty);
+        Dispatcher.UIThread.Post(() =>
+        {
+            _sourcesStatusText.Text = error ?? string.Empty;
+            if (!string.IsNullOrEmpty(error) && _host is { } currentHost)
+            {
+                _sourcesSignature = null;
+                RefreshMusicSources(currentHost);
+            }
+        });
     }
 
     // 这两张卡片里的行每次刷新都会重建，所以不走登记取词，文字在建的时候取

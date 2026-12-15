@@ -38,7 +38,7 @@ public sealed class LyricsSheetView : UserControl
     private int _activeIndex = -1;
     private bool _open;
     private bool _pendingCenter;
-    private AndroidThemePalette _palette = AndroidThemePalette.Resolve(true, "amber");
+    private AndroidThemePalette _palette = AndroidThemePalette.Resolve(true, "blue");
 
     /// <summary>用户要收起这一页。</summary>
     public event Action? CloseRequested;

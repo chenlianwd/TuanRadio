@@ -42,7 +42,7 @@ public sealed class ChatTabView : UserControl
     private IPointer? _voicePointer;
     private CancellationTokenSource? _voiceHold;
     private bool _voiceStarting;
-    private AndroidThemePalette _palette = AndroidThemePalette.Resolve(true, "amber");
+    private AndroidThemePalette _palette = AndroidThemePalette.Resolve(true, "blue");
 
     public ChatTabView()
     {

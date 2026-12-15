@@ -38,7 +38,7 @@ public sealed class RadioShellView : UserControl
     private readonly Button[] _navButtons = new Button[4];
 
     private AndroidRadioHost? _host;
-    private AndroidThemePalette _palette = AndroidThemePalette.Resolve(true, "amber");
+    private AndroidThemePalette _palette = AndroidThemePalette.Resolve(true, "blue");
     private int _activeTab;
     private bool _isForeground = true;
     private bool _keyboardVisible;
@@ -48,7 +48,11 @@ public sealed class RadioShellView : UserControl
     public RadioShellView()
     {
         _tabs = [_radioTab, _chatTab, _discoverTab, _settingsTab];
-        _radioTab.OpenFreeAiSetupRequested += () => SwitchTab(3);
+        _radioTab.OpenFreeAiSetupRequested += () =>
+        {
+            SwitchTab(3);
+            _settingsTab.ExpandFreeAiSetup();
+        };
 
         // 顶部通透液态玻璃栏
         _brandTitle = new TextBlock

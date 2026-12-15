@@ -55,7 +55,7 @@ public sealed partial class DiscoverTabView : UserControl
     // 等着第二次点按确认退订的那一台
     private string? _pendingUnsubscribeUrl;
     private AndroidRadioHost? _host;
-    private AndroidThemePalette _palette = AndroidThemePalette.Resolve(true, "amber");
+    private AndroidThemePalette _palette = AndroidThemePalette.Resolve(true, "blue");
     private readonly UiLabels _labels = new();
     private readonly List<Button> _staticSecondaryButtons = [];
     private readonly Button _searchPrimaryButton;

@@ -16,7 +16,7 @@ namespace AIRadio.Android.UI;
 /// <summary>
 /// 复古电台双模舞台：时钟/点阵/星空/9种频谱 + 同步歌词视图切换，舞台上左右滑动切歌、下拉展开整页歌词。
 /// 频谱优先用播放器解码出的 PCM 算出来的真实数据，拿不到时用模拟波形。
-/// 支持前后台自动启停渲染器与性能档位降级（60 / 30 / 20 FPS / 静态）。
+/// 支持前后台自动启停渲染器与性能档位降级（高刷 VSync / 60 / 30 FPS / 静态）。
 /// </summary>
 public sealed class RetroVisualStageView : UserControl
 {
@@ -56,10 +56,12 @@ public sealed class RetroVisualStageView : UserControl
     private bool _isPlaying;
     private bool _lyricsMode;
     private bool _starfieldEnabled = true;
-    private int _visualTier = 1; // 1 = Balanced30
+    private int _visualTier; // 0 = 跟随屏幕高刷 VSync（最高 120Hz+）
     private string _spectrumStyle = "bars";
     private bool _isForeground = true;
     private bool _isAttached;
+    private int _vsyncGeneration;
+    private bool _vsyncActive;
     private long _lastTickTimestamp;
     private double _simTime;
     private PcmSpectrumSource? _spectrumSource;
@@ -316,9 +318,9 @@ public sealed class RetroVisualStageView : UserControl
 
         _renderTimer.Interval = _visualTier switch
         {
-            0 => TimeSpan.FromMilliseconds(16),
-            1 => TimeSpan.FromMilliseconds(33),
-            2 => TimeSpan.FromMilliseconds(50),
+            0 => TimeSpan.FromMilliseconds(8),
+            1 => TimeSpan.FromMilliseconds(16),
+            2 => TimeSpan.FromMilliseconds(33),
             _ => TimeSpan.FromMilliseconds(1000),
         };
 
@@ -423,24 +425,56 @@ public sealed class RetroVisualStageView : UserControl
         _lyricNext.Text = active + 1 < lines.Count ? lines[active + 1].Text : string.Empty;
     }
 
+    private bool ShouldAnimate()
+        => _isAttached && _isForeground &&
+           _visualTier != 3 &&
+           (_starfield.ActiveStarCount > 0 || !string.Equals(_spectrum.StyleName, "off", StringComparison.Ordinal));
+
     private void SyncTimers()
     {
         var running = _isAttached && _isForeground;
-        var animate = running &&
-            _visualTier != 3 &&
-            (_starfield.ActiveStarCount > 0 || !string.Equals(_spectrum.StyleName, "off", StringComparison.Ordinal));
+        var animate = ShouldAnimate();
 
-        if (animate)
+        if (animate && _visualTier == 0)
         {
+            // 高刷档位优先使用 TopLevel VSync（原生支持 90Hz/120Hz/144Hz），未挂入视觉树时回退定时器
+            var topLevel = TopLevel.GetTopLevel(this);
+            if (topLevel is not null)
+            {
+                if (_renderTimer.IsEnabled)
+                    _renderTimer.Stop();
+                if (!_vsyncActive)
+                {
+                    _lastTickTimestamp = 0;
+                    _vsyncActive = true;
+                    var gen = ++_vsyncGeneration;
+                    topLevel.RequestAnimationFrame(_ => OnVsyncFrame(gen));
+                }
+            }
+            else
+            {
+                StopVsync();
+                if (!_renderTimer.IsEnabled)
+                {
+                    _lastTickTimestamp = 0;
+                    _renderTimer.Start();
+                }
+            }
+        }
+        else if (animate)
+        {
+            StopVsync();
             if (!_renderTimer.IsEnabled)
             {
                 _lastTickTimestamp = 0;
                 _renderTimer.Start();
             }
         }
-        else if (_renderTimer.IsEnabled)
+        else
         {
-            _renderTimer.Stop();
+            StopVsync();
+            if (_renderTimer.IsEnabled)
+                _renderTimer.Stop();
         }
 
         if (running)
@@ -454,12 +488,43 @@ public sealed class RetroVisualStageView : UserControl
         }
     }
 
+    private void StopVsync()
+    {
+        if (!_vsyncActive)
+            return;
+        _vsyncActive = false;
+        _vsyncGeneration++;
+    }
+
+    private void OnVsyncFrame(int generation)
+    {
+        if (generation != _vsyncGeneration || !_vsyncActive)
+            return;
+        if (!ShouldAnimate() || _visualTier != 0)
+        {
+            StopVsync();
+            return;
+        }
+
+        StepFrame();
+
+        if (generation == _vsyncGeneration && _vsyncActive && ShouldAnimate() && _visualTier == 0 &&
+            TopLevel.GetTopLevel(this) is { } topLevel)
+        {
+            topLevel.RequestAnimationFrame(_ => OnVsyncFrame(generation));
+        }
+        else
+        {
+            StopVsync();
+        }
+    }
+
     private void StepFrame()
     {
         var now = Stopwatch.GetTimestamp();
         var dt = _lastTickTimestamp == 0
-            ? _renderTimer.Interval.TotalSeconds
-            : Math.Clamp((now - _lastTickTimestamp) / (double)Stopwatch.Frequency, 0.004, 0.12);
+            ? (_visualTier == 0 ? 1.0 / 120.0 : _renderTimer.Interval.TotalSeconds)
+            : Math.Clamp((now - _lastTickTimestamp) / (double)Stopwatch.Frequency, 0.002, 0.12);
         _lastTickTimestamp = now;
         _simTime += dt;
 
@@ -471,8 +536,10 @@ public sealed class RetroVisualStageView : UserControl
         }
         else
         {
+            // 帧率无关阻尼，保证 120Hz 与 30Hz 下的频谱回落手感一致
+            var decay = MathF.Exp((float)(-4.5 * dt));
             for (var i = 0; i < _bands.Length; i++)
-                _bands[i] = Math.Max(0.02f, _bands[i] * 0.86f);
+                _bands[i] = Math.Max(0.02f, _bands[i] * decay);
         }
 
         if (_starfield.ActiveStarCount > 0)

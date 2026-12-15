@@ -29,43 +29,52 @@ public sealed record AndroidThemePalette(
 {
     public static readonly IReadOnlyList<(string Key, string NameZh, string NameEn)> AccentPresets =
     [
-        ("amber", "复古琥珀", "Retro Amber"),
-        ("emerald", "翡翠黑胶", "Emerald Vinyl"),
-        ("blue", "午夜电波", "Midnight Radio"),
+        ("blue", "极光午夜", "Midnight Aurora"),
         ("violet", "星云霓虹", "Nebula Neon"),
-        ("winter", "冬日圣诞", "Winter Christmas"),
+        ("emerald", "翡翠黑胶", "Emerald Vinyl"),
+        ("amber", "暖金黑胶", "Warm Champagne"),
+        ("winter", "冬日圣诞", "Winter Frost"),
     ];
+
+    public static (Color Primary, Color Secondary) SwatchColors(string key) => key.Trim().ToLowerInvariant() switch
+    {
+        "violet" => (Color.Parse("#8B5CF6"), Color.Parse("#EC4899")),
+        "emerald" => (Color.Parse("#10B981"), Color.Parse("#06B6D4")),
+        "amber" => (Color.Parse("#EAB308"), Color.Parse("#F59E0B")),
+        "winter" => (Color.Parse("#EF4444"), Color.Parse("#16A34A")),
+        _ => (Color.Parse("#38BDF8"), Color.Parse("#6366F1")),
+    };
 
     public static AndroidThemePalette Resolve(bool isDark, string? accentKey)
     {
-        var key = (accentKey ?? "amber").Trim().ToLowerInvariant();
+        var key = (accentKey ?? "blue").Trim().ToLowerInvariant();
         var (name, accentDark, secondaryDark, peakDark, accentLight, secondaryLight, starDark, starLight) = key switch
         {
-            "emerald" => ("翡翠黑胶", "#10B981", "#34D399", "#FBBF24", "#047857", "#059669", "#A7F3D0", "#065F46"),
-            "blue" => ("午夜电波", "#3B82F6", "#60A5FA", "#F59E0B", "#1D4ED8", "#2563EB", "#BFDBFE", "#1E40AF"),
-            "violet" => ("星云霓虹", "#A855F7", "#C084FC", "#F472B6", "#7E22CE", "#9333EA", "#E9D5FF", "#581C87"),
-            "winter" => ("冬日圣诞", "#DC2626", "#16A34A", "#FACC15", "#B91C1C", "#15803D", "#F8FAFC", "#991B1B"),
-            _ => ("复古琥珀", "#F59E0B", "#FB923C", "#FDE047", "#B45309", "#D97706", "#FDE68A", "#92400E"),
+            "emerald" => ("翡翠黑胶", "#10B981", "#06B6D4", "#34D399", "#059669", "#0891B2", "#A7F3D0", "#065F46"),
+            "violet" => ("星云霓虹", "#8B5CF6", "#D946EF", "#F472B6", "#7C3AED", "#C026D3", "#E9D5FF", "#581C87"),
+            "amber" => ("暖金黑胶", "#EAB308", "#F59E0B", "#FEF08A", "#B45309", "#D97706", "#FDE68A", "#92400E"),
+            "winter" => ("冬日圣诞", "#EF4444", "#16A34A", "#FACC15", "#DC2626", "#15803D", "#F8FAFC", "#991B1B"),
+            _ => ("极光午夜", "#3B82F6", "#6366F1", "#38BDF8", "#2563EB", "#4F46E5", "#BAE6FD", "#1E40AF"),
         };
 
         if (isDark)
         {
-            var stageBg = key == "winter" ? "#0B1624" : "#0B1020";
+            var stageBg = key == "winter" ? "#0B1624" : "#0A1020";
             return new AndroidThemePalette(
                 key,
                 name,
                 IsDark: true,
-                PageBackground: Color.Parse("#080C16"),
+                PageBackground: Color.Parse("#070B14"),
                 SurfaceBackground: Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF),
                 SurfaceElevated: Color.FromArgb(0x1C, 0xFF, 0xFF, 0xFF),
                 StageBackground: Color.Parse(stageBg),
-                BorderColor: Color.FromArgb(0x36, 0xFF, 0xFF, 0xFF),
-                TextPrimary: Color.Parse("#F5F8FF"),
-                TextSecondary: Color.Parse("#D0DAF0"),
-                TextMuted: Color.Parse("#94A6C4"),
+                BorderColor: Color.FromArgb(0x32, 0xFF, 0xFF, 0xFF),
+                TextPrimary: Color.Parse("#F8FAFC"),
+                TextSecondary: Color.Parse("#CBD5E1"),
+                TextMuted: Color.Parse("#94A3B8"),
                 Accent: Color.Parse(accentDark),
                 AccentSecondary: Color.Parse(secondaryDark),
-                AccentForeground: key is "amber" or "emerald" ? Color.Parse("#0B0F14") : Colors.White,
+                AccentForeground: key is "amber" or "emerald" ? Color.Parse("#080D14") : Colors.White,
                 Peak: Color.Parse(peakDark),
                 StarTint: Color.Parse(starDark),
                 LiveBadge: Color.Parse("#4ADE80"));
@@ -75,18 +84,18 @@ public sealed record AndroidThemePalette(
             key,
             name,
             IsDark: false,
-            PageBackground: Color.Parse("#ECF2FB"),
+            PageBackground: Color.Parse("#EEF3FA"),
             SurfaceBackground: Color.FromArgb(0xCC, 0xFF, 0xFF, 0xFF),
             SurfaceElevated: Color.FromArgb(0xA6, 0xFF, 0xFF, 0xFF),
-            StageBackground: Color.Parse(key == "winter" ? "#132238" : "#141D30"),
+            StageBackground: Color.Parse(key == "winter" ? "#132238" : "#111A2E"),
             BorderColor: Color.FromArgb(0xCC, 0xFF, 0xFF, 0xFF),
             TextPrimary: Color.Parse("#0F172A"),
             TextSecondary: Color.Parse("#334155"),
-            TextMuted: Color.Parse("#5B6B82"),
+            TextMuted: Color.Parse("#64748B"),
             Accent: Color.Parse(accentLight),
             AccentSecondary: Color.Parse(secondaryLight),
             AccentForeground: Colors.White,
-            Peak: Color.Parse("#F59E0B"),
+            Peak: Color.Parse("#38BDF8"),
             StarTint: Color.Parse(starDark),
             LiveBadge: Color.Parse("#16A34A"));
     }
@@ -245,18 +254,53 @@ public sealed record AndroidThemePalette(
         }
     };
 
-    /// <summary>告警/提示条用的主题色柔光玻璃底面。</summary>
-    public IBrush BrushWarningTint => new SolidColorBrush(Color.FromArgb(IsDark ? (byte)0x38 : (byte)0x26, Accent.R, Accent.G, Accent.B));
+    /// <summary>告警/提示条与高亮横幅用的克制毛玻璃底面，避免大面积浑浊色块。</summary>
+    public IBrush BrushWarningTint => IsDark
+        ? new LinearGradientBrush
+        {
+            StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
+            EndPoint = new RelativePoint(1, 1, RelativeUnit.Relative),
+            GradientStops =
+            {
+                new GradientStop(Color.FromArgb(0x2A, Accent.R, Accent.G, Accent.B), 0.0),
+                new GradientStop(Color.FromArgb(0x16, 0xFF, 0xFF, 0xFF), 0.55),
+                new GradientStop(Color.FromArgb(0x1C, AccentSecondary.R, AccentSecondary.G, AccentSecondary.B), 1.0)
+            }
+        }
+        : new LinearGradientBrush
+        {
+            StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
+            EndPoint = new RelativePoint(1, 1, RelativeUnit.Relative),
+            GradientStops =
+            {
+                new GradientStop(Color.FromArgb(0x22, Accent.R, Accent.G, Accent.B), 0.0),
+                new GradientStop(Color.FromArgb(0xE8, 0xFF, 0xFF, 0xFF), 0.6),
+                new GradientStop(Color.FromArgb(0x18, AccentSecondary.R, AccentSecondary.G, AccentSecondary.B), 1.0)
+            }
+        };
 
-    /// <summary>玻璃卡片的柔和悬浮投影。</summary>
+    /// <summary>带主题色轻描边的高亮卡边沿。</summary>
+    public IBrush BrushAccentBorder => new SolidColorBrush(Color.FromArgb(IsDark ? (byte)0x5C : (byte)0x48, Accent.R, Accent.G, Accent.B));
+
+    /// <summary>分组设置列表内的 1px 细分割线。</summary>
+    public IBrush BrushDivider => new SolidColorBrush(IsDark
+        ? Color.FromArgb(0x1C, 0xFF, 0xFF, 0xFF)
+        : Color.FromArgb(0x1A, 0x0F, 0x17, 0x2A));
+
+    /// <summary>分段选择器（Segmented Control）凹槽底色。</summary>
+    public IBrush BrushSegmentedTrack => new SolidColorBrush(IsDark
+        ? Color.FromArgb(0x38, 0x05, 0x08, 0x12)
+        : Color.FromArgb(0x16, 0x0F, 0x17, 0x2A));
+
+    /// <summary>玻璃卡片的轻量化投影（小半径低开销，保证 120Hz 列表滚动不掉帧）。</summary>
     public BoxShadows GlassShadow => IsDark
-        ? new BoxShadows(new BoxShadow { OffsetX = 0, OffsetY = 8, Blur = 22, Spread = -4, Color = Color.FromArgb(0x55, 0x00, 0x00, 0x00) })
-        : new BoxShadows(new BoxShadow { OffsetX = 0, OffsetY = 8, Blur = 20, Spread = -4, Color = Color.FromArgb(0x1E, 0x0F, 0x17, 0x2A) });
+        ? new BoxShadows(new BoxShadow { OffsetX = 0, OffsetY = 3, Blur = 8, Spread = -2, Color = Color.FromArgb(0x38, 0x00, 0x00, 0x00) })
+        : new BoxShadows(new BoxShadow { OffsetX = 0, OffsetY = 4, Blur = 10, Spread = -2, Color = Color.FromArgb(0x16, 0x0F, 0x17, 0x2A) });
 
     /// <summary>悬浮底部 Dock 的立体投影。</summary>
     public BoxShadows DockShadow => IsDark
-        ? new BoxShadows(new BoxShadow { OffsetX = 0, OffsetY = 12, Blur = 28, Spread = -4, Color = Color.FromArgb(0x78, 0x00, 0x00, 0x00) })
-        : new BoxShadows(new BoxShadow { OffsetX = 0, OffsetY = 10, Blur = 26, Spread = -4, Color = Color.FromArgb(0x28, 0x0F, 0x17, 0x2A) });
+        ? new BoxShadows(new BoxShadow { OffsetX = 0, OffsetY = 8, Blur = 18, Spread = -3, Color = Color.FromArgb(0x66, 0x00, 0x00, 0x00) })
+        : new BoxShadows(new BoxShadow { OffsetX = 0, OffsetY = 8, Blur = 18, Spread = -3, Color = Color.FromArgb(0x22, 0x0F, 0x17, 0x2A) });
 
     private static Color Blend(Color baseColor, Color tint, double amount)
     {
