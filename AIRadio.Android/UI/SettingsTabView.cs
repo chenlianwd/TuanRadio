@@ -53,7 +53,11 @@ public sealed partial class SettingsTabView : UserControl
     private readonly Image _neteaseQrImage;
     private readonly StackPanel _neteaseQrActions;
     private readonly Button _neteaseLoginBtn;
+    private readonly Button _neteaseCookieToggleBtn;
     private readonly Button _neteaseLogoutBtn;
+    private readonly StackPanel _neteaseCookiePanel;
+    private readonly TextBox _neteaseCookieBox;
+    private readonly Button _neteaseCookieSubmitBtn;
     private readonly TextBlock _kugouStatusText;
     private readonly Image _kugouQrImage;
     private readonly Button _kugouLoginBtn;
@@ -214,6 +218,27 @@ public sealed partial class SettingsTabView : UserControl
         };
         _neteaseLoginBtn = MakeButton(() => AppLanguage.T("网易云扫码登录", "Sign in to NetEase with QR code"), () => _ = StartNeteaseQrLoginAsync());
         _neteaseLogoutBtn = MakeButton(() => AppLanguage.T("退出网易云", "Sign out of NetEase"), () => _ = LogoutNeteaseAsync());
+        _neteaseCookieBox = new TextBox { PasswordChar = '•' };
+        _neteaseCookieSubmitBtn = MakeButton(() => AppLanguage.T("验证并保存 Cookie", "Verify and save cookie"), () => _ = SaveNeteaseCookieAsync());
+        _extraSecondaryButtons.Add(_neteaseCookieSubmitBtn);
+        _neteaseCookiePanel = new StackPanel
+        {
+            Spacing = 6,
+            IsVisible = false,
+            Children =
+            {
+                MakeNote(() => AppLanguage.T(
+                    "若扫码提示「设备环境异常」（常见于代理或海外网络），可在浏览器登录 music.163.com 后复制 MUSIC_U 值或完整 Cookie 粘贴到此处验证登录。",
+                    "If QR sign-in is blocked by NetEase risk checks (common on VPN/overseas networks), sign in at music.163.com in a browser and paste the MUSIC_U value or full cookie here.")),
+                _neteaseCookieBox,
+                _neteaseCookieSubmitBtn
+            }
+        };
+        _neteaseCookieToggleBtn = MakeButton(() => AppLanguage.T("Cookie 登录", "Sign in with cookie"), () =>
+        {
+            _neteaseCookiePanel.IsVisible = !_neteaseCookiePanel.IsVisible;
+        });
+        _extraSecondaryButtons.Add(_neteaseCookieToggleBtn);
         _neteaseQrHintText = new TextBlock { FontSize = 11, TextWrapping = TextWrapping.Wrap, IsVisible = false };
         _neteaseQrImage = new Image { Width = 176, Height = 176 };
         _neteaseQrFrame = new Border
@@ -249,7 +274,7 @@ public sealed partial class SettingsTabView : UserControl
             IsVisible = false,
             Children = { copyNeteaseUrlBtn, openNeteaseUrlBtn }
         };
-        var neteaseRow = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 6, Children = { _neteaseLoginBtn, _neteaseLogoutBtn } };
+        var neteaseRow = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 6, Children = { _neteaseLoginBtn, _neteaseCookieToggleBtn, _neteaseLogoutBtn } };
 
         _kugouStatusText = new TextBlock
         {
@@ -271,6 +296,7 @@ public sealed partial class SettingsTabView : UserControl
                 accountsHeader,
                 _neteaseStatusText,
                 neteaseRow,
+                _neteaseCookiePanel,
                 _neteaseQrFrame,
                 _neteaseQrHintText,
                 _neteaseQrActions,
@@ -557,6 +583,7 @@ public sealed partial class SettingsTabView : UserControl
         _sttUrlBox.Watermark = AppLanguage.T("OpenAI 兼容 HTTPS 转写地址", "OpenAI-compatible HTTPS transcription endpoint");
         _sttModelBox.Watermark = AppLanguage.T("转写模型", "Transcription model");
         _weatherSearchBox.Watermark = AppLanguage.T("输入城市名", "Enter a city name");
+        _neteaseCookieBox.Watermark = AppLanguage.T("粘贴 MUSIC_U 值或完整 Cookie", "Paste MUSIC_U value or full cookie");
         // 音源行、画像各段与版本行里的字是建的时候取的词，换语言后重建
         _sourcesSignature = _profileSignature = null;
         Refresh();
@@ -1013,8 +1040,8 @@ public sealed partial class SettingsTabView : UserControl
                 SetNeteaseQrBitmap(qrBitmap);
                 _neteaseQrFrame.IsVisible = qrBitmap is not null;
                 _neteaseQrHintText.Text = AppLanguage.T(
-                    "请用另一台设备的网易云 App 扫上方二维码，或点击下方按钮在浏览器确认（等待扫码中…）",
-                    "Scan the QR code above with the NetEase app on another device, or use the buttons below (waiting…)");
+                    "请用另一台设备的网易云 App 扫上方二维码（等待扫码中…）。若网易云提示设备环境异常，请先关闭代理重试或改用上方「Cookie 登录」。",
+                    "Scan the QR code above with the NetEase app on another device (waiting…). If NetEase blocks it due to network/device risk checks, disable VPN or use “Sign in with cookie” above.");
                 _neteaseQrActions.IsVisible = true;
             });
 
@@ -1077,6 +1104,54 @@ public sealed partial class SettingsTabView : UserControl
         {
             if (ReferenceEquals(_neteaseQrCts, cts))
                 _neteaseQrCts = null;
+        }
+    }
+
+    private async Task SaveNeteaseCookieAsync()
+    {
+        if (_host is not { } host)
+            return;
+
+        var normalized = NeteaseAccountService.NormalizeCookieInput(_neteaseCookieBox.Text);
+        _neteaseQrHintText.IsVisible = true;
+        if (normalized is null)
+        {
+            _neteaseQrHintText.Text = AppLanguage.T(
+                "未识别到有效的 MUSIC_U，请粘贴浏览器中的 MUSIC_U 值或包含 MUSIC_U= 的完整 Cookie。",
+                "No valid MUSIC_U found. Paste the MUSIC_U value or a full cookie containing MUSIC_U=.");
+            return;
+        }
+
+        _neteaseCookieSubmitBtn.IsEnabled = false;
+        _neteaseQrHintText.Text = AppLanguage.T("正在验证网易云 Cookie...", "Verifying NetEase cookie...");
+        try
+        {
+            var snap = await host.NeteaseAccount.GetAccountSnapshotAsync(normalized);
+            if (!snap.IsValid)
+            {
+                Dispatcher.UIThread.Post(() => _neteaseQrHintText.Text = AppLanguage.T(
+                    "Cookie 无效或已过期，请确认已复制最新登录后的 MUSIC_U。",
+                    "The cookie is invalid or expired. Make sure you copied a fresh MUSIC_U after signing in."));
+                return;
+            }
+
+            CancelNeteaseQrPolling();
+            await host.Accounts.SetNeteaseCookieAsync(normalized);
+            Dispatcher.UIThread.Post(() =>
+            {
+                _neteaseCookieBox.Text = string.Empty;
+                _neteaseCookiePanel.IsVisible = false;
+                _neteaseQrActions.IsVisible = false;
+                _neteaseQrFrame.IsVisible = false;
+                SetNeteaseQrBitmap(null);
+                _neteaseQrHintText.Text = AppLanguage.T("网易云 Cookie 登录成功，凭据已加密保存！", "Signed in to NetEase with cookie. Credentials are stored encrypted.");
+                Refresh();
+            });
+            await RefreshAccountStatusAsync();
+        }
+        finally
+        {
+            Dispatcher.UIThread.Post(() => _neteaseCookieSubmitBtn.IsEnabled = true);
         }
     }
 

@@ -29,6 +29,7 @@ public sealed partial class NativeNeteaseApiClient : INeteaseApiClient
     private readonly HttpClient _httpClient;
     private readonly NeteaseRequestBuilder _requestBuilder;
     private readonly object _sessionGate = new();
+    private readonly SemaphoreSlim _anonymousGate = new(1, 1);
     private NeteaseSessionContext _session;
 
     public NativeNeteaseApiClient(
@@ -88,10 +89,41 @@ public sealed partial class NativeNeteaseApiClient : INeteaseApiClient
 
     public async Task<NeteaseApiResponse> CreateQrKeyAsync(CancellationToken cancellationToken = default)
     {
+        // 对齐桌面端 NeteaseCloudMusicApi 启动时预注册匿名会话的流程：
+        // 扫码前先完成一次 /register/anonimous 获取与当前 deviceId 绑定的 MUSIC_A，
+        // 避免无匿名凭证的裸 deviceId 直接申请二维码触发网易云“设备环境异常”风控。
+        await EnsureAnonymousSessionAsync(cancellationToken).ConfigureAwait(false);
         var spec = _requestBuilder.BuildCreateQrKeyRequest();
         var raw = await SendAsync(spec, cancellationToken).ConfigureAwait(false);
         var wrapped = WrapQrKeyResponse(raw.BodyJson);
         return new NeteaseApiResponse(HttpStatusCode.OK, wrapped, raw.SetCookies);
+    }
+
+    private async Task EnsureAnonymousSessionAsync(CancellationToken cancellationToken)
+    {
+        if (!string.IsNullOrEmpty(GetSessionSnapshot().AnonymousToken))
+            return;
+
+        await _anonymousGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (!string.IsNullOrEmpty(GetSessionSnapshot().AnonymousToken))
+                return;
+
+            await RegisterAnonymousAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            // 匿名注册失败时不阻断后续扫码请求，交由主请求返回真实网络/上游状态。
+        }
+        finally
+        {
+            _anonymousGate.Release();
+        }
     }
 
     public string BuildQrLoginUrl(string unikey)

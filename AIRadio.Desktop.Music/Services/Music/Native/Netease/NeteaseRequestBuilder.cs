@@ -272,7 +272,7 @@ public sealed class NeteaseRequestBuilder
 
         foreach (var part in cookie.Split(';'))
         {
-            var segments = part.Split('=');
+            var segments = part.Split('=', 2);
             if (segments.Length == 2)
             {
                 var key = segments[0].Trim();

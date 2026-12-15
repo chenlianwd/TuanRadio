@@ -223,4 +223,53 @@ public sealed class NeteaseRequestDifferentialTests
         Assert.Equal(HttpStatusCode.BadGateway, statusRes.StatusCode);
         Assert.Equal("<html>502 Bad Gateway</html>", statusRes.BodyJson);
     }
+
+    [Fact]
+    public async Task NativeClient_CreateQrKey_AutoRegistersAnonymousTokenBeforeRequest()
+    {
+        var paths = new List<string>();
+        string? qrCookieHeader = null;
+        var handler = new RecordingHttpMessageHandler((req, _) =>
+        {
+            var path = req.RequestUri!.AbsolutePath;
+            paths.Add(path);
+            if (path == "/weapi/register/anonimous")
+            {
+                return RecordingHttpMessageHandler.JsonResponse(
+                    """{"code":200,"userId":12345}""",
+                    HttpStatusCode.OK,
+                    ("Set-Cookie", "MUSIC_A=AUTO_ANON_TOKEN; Path=/; Domain=.music.163.com"));
+            }
+            if (path == "/eapi/login/qrcode/unikey")
+            {
+                qrCookieHeader = req.Headers.TryGetValues("Cookie", out var vals) ? string.Join("; ", vals) : null;
+                return RecordingHttpMessageHandler.JsonResponse("""{"code":200,"unikey":"auto-key-99"}""");
+            }
+            throw new InvalidOperationException($"Unexpected path: {path}");
+        });
+
+        using var http = new HttpClient(handler);
+        var client = new NativeNeteaseApiClient(http);
+
+        var res = await client.CreateQrKeyAsync();
+        Assert.Equal(["/weapi/register/anonimous", "/eapi/login/qrcode/unikey"], paths);
+        Assert.Equal("AUTO_ANON_TOKEN", client.CurrentSession.AnonymousToken);
+        Assert.Contains("MUSIC_A=AUTO_ANON_TOKEN", qrCookieHeader ?? string.Empty);
+        using var doc = JsonDocument.Parse(res.BodyJson);
+        Assert.Equal("auto-key-99", doc.RootElement.GetProperty("data").GetProperty("unikey").GetString());
+    }
+
+    [Theory]
+    [InlineData("0123456789abcdef0123456789abcdef", "MUSIC_U=0123456789abcdef0123456789abcdef")]
+    [InlineData("\"0123456789abcdef0123456789abcdef\"", "MUSIC_U=0123456789abcdef0123456789abcdef")]
+    [InlineData("Cookie: MUSIC_U=abc123; __csrf=xyz", "MUSIC_U=abc123; __csrf=xyz")]
+    [InlineData("music_u=abc123; NMTID=456", "MUSIC_U=abc123; NMTID=456")]
+    [InlineData("   ", null)]
+    [InlineData("short", null)]
+    [InlineData("__csrf=only_csrf", null)]
+    [InlineData("MUSIC_U=abc\r\nX-Injected: 1", null)]
+    public void NeteaseAccountService_NormalizeCookieInput_ValidatesAndNormalizes(string input, string? expected)
+    {
+        Assert.Equal(expected, AIRadio.Desktop.Services.NeteaseAccountService.NormalizeCookieInput(input));
+    }
 }

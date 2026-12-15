@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Text.Json;
@@ -264,6 +266,66 @@ public sealed class NeteaseAccountService
             Log.Debug(ex, "Netease login status check failed");
             return new NeteaseAccountSnapshot(null, 0, false);
         }
+    }
+
+    /// <summary>
+    /// 规范化用户粘贴的网易云 Cookie 或裸 MUSIC_U 值，供扫码触发设备环境风控时的备选登录使用。
+    /// 拒绝空串、控制字符与不含有效 MUSIC_U 的输入。
+    /// </summary>
+    public static string? NormalizeCookieInput(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return null;
+
+        var text = raw.Trim();
+        if (text.StartsWith("Cookie:", StringComparison.OrdinalIgnoreCase))
+            text = text["Cookie:".Length..].Trim();
+
+        if (text.Length >= 2 &&
+            ((text[0] == '"' && text[^1] == '"') || (text[0] == '\'' && text[^1] == '\'')))
+        {
+            text = text[1..^1].Trim();
+        }
+
+        if (string.IsNullOrWhiteSpace(text))
+            return null;
+
+        foreach (var ch in text)
+        {
+            if (char.IsControl(ch))
+                return null;
+        }
+
+        if (!text.Contains('='))
+        {
+            if (text.Contains(';') || text.Any(char.IsWhiteSpace) || text.Length < 16)
+                return null;
+            return $"MUSIC_U={text}";
+        }
+
+        var hasMusicU = false;
+        var pairs = new List<string>();
+        foreach (var segment in text.Split(';', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var kv = segment.Split('=', 2);
+            if (kv.Length != 2)
+                continue;
+            var key = kv[0].Trim();
+            var value = kv[1].Trim();
+            if (key.Length == 0 || value.Length == 0)
+                continue;
+            if (string.Equals(key, "MUSIC_U", StringComparison.OrdinalIgnoreCase))
+            {
+                hasMusicU = true;
+                pairs.Add($"MUSIC_U={value}");
+            }
+            else
+            {
+                pairs.Add($"{key}={value}");
+            }
+        }
+
+        return hasMusicU ? string.Join("; ", pairs) : null;
     }
 
     private static void EnsureSuccessStatusCode(HttpStatusCode statusCode)
