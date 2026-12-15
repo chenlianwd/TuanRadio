@@ -3,7 +3,7 @@ using System.Runtime.CompilerServices;
 namespace AIRadio.Desktop.Services;
 
 /// <summary>
-/// 注册 Windows 桌面端默认音频后端工厂，使旧有无参构造（含桌面端测试）无缝获得真实 LibVLC/NAudio 管线。
+/// 为桌面端无参构造注册真实的 LibVLC/NAudio 后端。桌面测试在初始化时覆盖该工厂。
 /// 生产 DI 容器仍显式注入各接口实现。
 /// </summary>
 internal static class DesktopAudioBackendRegistration

@@ -86,7 +86,7 @@ public class AudioServiceTests
     [Fact]
     public void Dispose_AfterTtsPlaybackAttempt_IsSafe()
     {
-        var svc = new AudioService();
+        var svc = DesktopTestBootstrap.CreateTtsDecoder();
         try
         {
             svc.PlayTtsAudio(Array.Empty<byte>());

@@ -211,7 +211,7 @@ public class DurabilityTests
             .Select(i => Track.FromFile(WriteSilenceWav(Path.Combine(dir, $"silence-{i}.wav"), 500)))
             .ToList();
 
-        var audio = new AudioService();
+        var audio = DesktopTestBootstrap.CreateMediaPlayer();
         try
         {
             var endCount = 0;

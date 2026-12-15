@@ -482,7 +482,6 @@ public class ChatViewModelTests
     }
 
     [Fact]
-    // Note: uses real AudioService (requires LibVLC native libs). Consider mocking for CI reliability (M44).
     public async Task AudioService_Volume_SetAndGet()
     {
         var service = new AudioService();
@@ -501,7 +500,7 @@ public class ChatViewModelTests
     [Fact]
     public void AudioService_TtsStateChanged_PublishesEvents()
     {
-        var service = new AudioService();
+        var service = DesktopTestBootstrap.CreateTtsDecoder();
         bool ttsEnded = false;
         using var sub = service.TtsStateChanged.Subscribe(playing => {
             if (!playing) ttsEnded = true;

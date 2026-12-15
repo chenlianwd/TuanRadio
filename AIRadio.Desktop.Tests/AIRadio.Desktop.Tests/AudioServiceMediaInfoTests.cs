@@ -20,7 +20,7 @@ public class AudioServiceMediaInfoTests
     {
         var dir = Path.Combine(Path.GetTempPath(), "AIRadio.Tests", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
-        var audio = new AudioService();
+        var audio = DesktopTestBootstrap.CreateMediaPlayer();
         try
         {
             var wav = WriteSilenceWav(Path.Combine(dir, "silence.wav"), 2000);

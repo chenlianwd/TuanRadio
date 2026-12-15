@@ -32,7 +32,11 @@ public sealed class LibVlcPlaybackEngine : IPlaybackEngine
     public event Action<int, string>? LiveMetadataChanged;
     public event Action<int, TrackMediaInfo>? MediaInfoParsed;
 
-    public LibVlcPlaybackEngine()
+    public LibVlcPlaybackEngine() : this(Array.Empty<string>())
+    {
+    }
+
+    internal LibVlcPlaybackEngine(params string[] options)
     {
         // LibVLC 的全局 native 初始化/销毁不是并发安全的；测试、重启窗口或
         // 多个宿主同时创建 AudioService 时必须串行化，否则会在 LibVLCNew 处直接
@@ -40,7 +44,7 @@ public sealed class LibVlcPlaybackEngine : IPlaybackEngine
         lock (LibVlcLifecycleGate)
         {
             Core.Initialize();
-            _libVLC = new LibVLC();
+            _libVLC = new LibVLC(options);
             _player = new MediaPlayer(_libVLC);
         }
 
