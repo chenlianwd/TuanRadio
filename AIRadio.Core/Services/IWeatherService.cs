@@ -218,7 +218,7 @@ public sealed class WeatherService : IWeatherService
             var places = new List<(int? Id, GeoPlace Place)>();
             foreach (var item in results.EnumerateArray())
             {
-                if (ParseGeoPlace(item, query) is not { } parsed)
+                if (ParseGeoPlace(item, query, normalizeSimplified: apiLang == "zh") is not { } parsed)
                     continue;
                 places.Add(parsed);
             }
@@ -243,7 +243,7 @@ public sealed class WeatherService : IWeatherService
             using var response = await _http.GetAsync(url, cancellationToken);
             response.EnsureSuccessStatusCode();
             using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellationToken));
-            return ParseGeoPlace(doc.RootElement, fallbackQuery)?.Place;
+            return ParseGeoPlace(doc.RootElement, fallbackQuery, normalizeSimplified: apiLang == "zh")?.Place;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -256,7 +256,7 @@ public sealed class WeatherService : IWeatherService
         }
     }
 
-    private static (int? Id, GeoPlace Place)? ParseGeoPlace(JsonElement item, string fallbackName)
+    private static (int? Id, GeoPlace Place)? ParseGeoPlace(JsonElement item, string fallbackName, bool normalizeSimplified = false)
     {
         if (!item.TryGetProperty("latitude", out var lat) || lat.ValueKind != JsonValueKind.Number ||
             !item.TryGetProperty("longitude", out var lon) || lon.ValueKind != JsonValueKind.Number)
@@ -274,6 +274,12 @@ public sealed class WeatherService : IWeatherService
         var country = item.TryGetProperty("country", out var countryEl) && countryEl.ValueKind == JsonValueKind.String
             ? countryEl.GetString() ?? string.Empty
             : string.Empty;
+        if (normalizeSimplified)
+        {
+            name = NormalizeSimplifiedChinesePlace(name);
+            admin = NormalizeSimplifiedChinesePlace(admin);
+            country = NormalizeSimplifiedChinesePlace(country);
+        }
         return (id, new GeoPlace(name, admin, country, lat.GetDouble(), lon.GetDouble()));
     }
 
@@ -316,10 +322,18 @@ public sealed class WeatherService : IWeatherService
             ? el.GetString() ?? string.Empty
             : string.Empty;
         var city = GetString("city");
+        var region = GetString("regionName");
+        var country = GetString("country");
+        if (AppLanguage.Current != "en")
+        {
+            city = NormalizeSimplifiedChinesePlace(city);
+            region = NormalizeSimplifiedChinesePlace(region);
+            country = NormalizeSimplifiedChinesePlace(country);
+        }
         return new GeoPlace(
             string.IsNullOrWhiteSpace(city) ? AppLanguage.T("当前位置", "Current location") : city,
-            GetString("regionName"),
-            GetString("country"),
+            region,
+            country,
             lat.GetDouble(),
             lon.GetDouble());
     }
@@ -341,13 +355,118 @@ public sealed class WeatherService : IWeatherService
             ? el.GetString() ?? string.Empty
             : string.Empty;
         var city = GetString("city");
+        var region = GetString("region");
+        var country = GetString("country");
+        if (AppLanguage.Current != "en")
+        {
+            city = NormalizeSimplifiedChinesePlace(city);
+            region = NormalizeSimplifiedChinesePlace(region);
+            country = NormalizeSimplifiedChinesePlace(country);
+        }
         return new GeoPlace(
             string.IsNullOrWhiteSpace(city) ? AppLanguage.T("当前位置", "Current location") : city,
-            GetString("region"),
-            GetString("country"),
+            region,
+            country,
             lat.GetDouble(),
             lon.GetDouble());
     }
+
+    /// <summary>
+    /// 上游地理编码（Open-Meteo GeoNames）与 IP 定位服务在中文模式下偶发返回繁体地名（如「臺北市」「廣東」「中國」）。
+    /// 此处将常见地名中的繁体字规范为简体中文；无繁体字时零分配原样返回。
+    /// </summary>
+    internal static string NormalizeSimplifiedChinesePlace(string text)
+    {
+        if (string.IsNullOrEmpty(text))
+            return text;
+
+        var firstChanged = -1;
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (ToSimplifiedPlaceChar(text[i]) != text[i])
+            {
+                firstChanged = i;
+                break;
+            }
+        }
+        if (firstChanged < 0)
+            return text;
+
+        var buffer = text.ToCharArray();
+        for (var i = firstChanged; i < buffer.Length; i++)
+            buffer[i] = ToSimplifiedPlaceChar(buffer[i]);
+        return new string(buffer);
+    }
+
+    private static char ToSimplifiedPlaceChar(char ch) => ch switch
+    {
+        '亞' => '亚', '產' => '产', '親' => '亲', '億' => '亿', '從' => '从', '倫' => '伦', '偉' => '伟',
+        '傳' => '传', '傷' => '伤', '優' => '优', '儲' => '储', '內' => '内', '兩' => '两', '冊' => '册',
+        '軍' => '军', '農' => '农', '凱' => '凯', '別' => '别', '創' => '创', '劃' => '划', '劇' => '剧',
+        '劉' => '刘', '劍' => '剑', '劑' => '剂', '動' => '动', '務' => '务', '勝' => '胜', '勞' => '劳',
+        '勢' => '势', '匯' => '汇', '區' => '区', '協' => '协', '華' => '华', '衛' => '卫', '廠' => '厂',
+        '歷' => '历', '縣' => '县', '參' => '参', '雙' => '双', '發' => '发', '變' => '变', '敘' => '叙',
+        '臺' => '台', '葉' => '叶', '號' => '号', '吳' => '吴', '員' => '员', '響' => '响', '啟' => '启',
+        '單' => '单', '團' => '团', '園' => '园', '圍' => '围', '國' => '国', '圖' => '图', '愛' => '爱',
+        '圓' => '圆', '聖' => '圣', '場' => '场', '塊' => '块', '堅' => '坚', '報' => '报', '塗' => '涂',
+        '壽' => '寿', '夢' => '梦', '夾' => '夹', '奧' => '奥', '孫' => '孙', '學' => '学', '實' => '实',
+        '寧' => '宁', '寬' => '宽', '寶' => '宝', '對' => '对', '導' => '导', '層' => '层', '岡' => '冈',
+        '崗' => '岗', '島' => '岛', '峽' => '峡', '嵐' => '岚', '嶺' => '岭', '嶽' => '岳', '嶼' => '屿',
+        '巖' => '岩', '師' => '师', '帶' => '带', '廣' => '广', '莊' => '庄', '慶' => '庆', '庫' => '库',
+        '應' => '应', '廟' => '庙', '開' => '开', '異' => '异', '張' => '张', '強' => '强', '歸' => '归',
+        '復' => '复', '懷' => '怀', '恆' => '恒', '憲' => '宪', '戰' => '战', '戶' => '户', '揚' => '扬',
+        '撫' => '抚', '據' => '据', '數' => '数', '斷' => '断', '晉' => '晋', '曉' => '晓', '暉' => '晖',
+        '暢' => '畅', '會' => '会', '東' => '东', '條' => '条', '楊' => '杨', '楓' => '枫', '業' => '业',
+        '極' => '极', '樂' => '乐', '樓' => '楼', '標' => '标', '樞' => '枢', '樹' => '树', '橋' => '桥',
+        '機' => '机', '橫' => '横', '櫻' => '樱', '歐' => '欧', '歡' => '欢', '歲' => '岁', '氣' => '气',
+        '漢' => '汉', '澤' => '泽', '濟' => '济', '濱' => '滨', '濰' => '潍', '瀋' => '沈', '瀘' => '泸',
+        '滄' => '沧', '涇' => '泾', '滬' => '沪', '溫' => '温', '湯' => '汤', '溝' => '沟', '準' => '准',
+        '滿' => '满', '漁' => '渔', '漲' => '涨', '潛' => '潜', '潤' => '润', '潯' => '浔', '瀾' => '澜',
+        '灣' => '湾', '烏' => '乌', '煙' => '烟', '煥' => '焕', '營' => '营', '爐' => '炉', '爲' => '为',
+        '爾' => '尔', '牆' => '墙', '獨' => '独', '瑪' => '玛', '環' => '环', '瑤' => '瑶', '瓊' => '琼',
+        '畢' => '毕', '畫' => '画', '當' => '当', '疊' => '叠', '盧' => '卢', '盤' => '盘', '眾' => '众',
+        '碩' => '硕', '礦' => '矿', '碼' => '码', '磚' => '砖', '磯' => '矶', '礎' => '础', '禮' => '礼',
+        '祿' => '禄', '禪' => '禅', '離' => '离', '穀' => '谷', '積' => '积', '穩' => '稳', '競' => '竞',
+        '筆' => '笔', '築' => '筑', '簡' => '简', '粵' => '粤', '紅' => '红', '約' => '约', '級' => '级',
+        '紀' => '纪', '納' => '纳', '純' => '纯', '細' => '细', '紹' => '绍', '終' => '终', '組' => '组',
+        '經' => '经', '結' => '结', '統' => '统', '絲' => '丝', '綏' => '绥', '維' => '维', '綿' => '绵',
+        '網' => '网', '綸' => '纶', '綠' => '绿', '緯' => '纬', '緬' => '缅', '編' => '编', '緣' => '缘',
+        '總' => '总', '績' => '绩', '織' => '织', '繪' => '绘', '繼' => '继', '續' => '续', '羅' => '罗',
+        '義' => '义', '習' => '习', '聯' => '联', '聲' => '声', '聽' => '听', '肅' => '肃', '騰' => '腾',
+        '臨' => '临', '與' => '与', '興' => '兴', '舉' => '举', '舊' => '旧', '艦' => '舰', '節' => '节',
+        '範' => '范', '萊' => '莱', '萬' => '万', '蒼' => '苍', '蓋' => '盖', '蓮' => '莲', '蔣' => '蒋',
+        '蔭' => '荫', '蕩' => '荡', '蕪' => '芜', '蕭' => '萧', '薩' => '萨', '藍' => '蓝', '蘇' => '苏',
+        '蘭' => '兰', '蘆' => '芦', '處' => '处', '閩' => '闽', '蠻' => '蛮', '衝' => '冲', '裝' => '装',
+        '裡' => '里', '補' => '补', '見' => '见', '觀' => '观', '覺' => '觉', '覽' => '览', '譽' => '誉',
+        '設' => '设', '許' => '许', '訪' => '访', '評' => '评', '詞' => '词', '試' => '试', '詩' => '诗',
+        '誠' => '诚', '話' => '话', '詳' => '详', '語' => '语', '說' => '说', '調' => '调', '談' => '谈',
+        '諾' => '诺', '讀' => '读', '讓' => '让', '豐' => '丰', '貝' => '贝', '貞' => '贞', '財' => '财',
+        '貢' => '贡', '貨' => '货', '貫' => '贯', '貴' => '贵', '貿' => '贸', '賀' => '贺', '資' => '资',
+        '賓' => '宾', '賞' => '赏', '賢' => '贤', '質' => '质', '賴' => '赖', '賽' => '赛', '贊' => '赞',
+        '贛' => '赣', '趙' => '赵', '躍' => '跃', '車' => '车', '軒' => '轩', '載' => '载', '輔' => '辅',
+        '輕' => '轻', '輝' => '辉', '輪' => '轮', '輸' => '输', '轉' => '转', '轄' => '辖', '辦' => '办',
+        '邊' => '边', '遼' => '辽', '達' => '达', '遷' => '迁', '選' => '选', '遺' => '遗', '鄧' => '邓',
+        '鄭' => '郑', '鄰' => '邻', '鄴' => '邺', '鄆' => '郓', '鄉' => '乡', '鄒' => '邹', '鄔' => '邬',
+        '醫' => '医', '釋' => '释', '鐘' => '钟', '鋼' => '钢', '欽' => '钦', '鈞' => '钧', '鈴' => '铃',
+        '鐵' => '铁', '銀' => '银', '銅' => '铜', '銘' => '铭', '鋁' => '铝', '鋒' => '锋', '錦' => '锦',
+        '錫' => '锡', '錄' => '录', '鍾' => '钟', '鎮' => '镇', '鏡' => '镜', '鏈' => '链', '鑽' => '钻',
+        '長' => '长', '門' => '门', '閃' => '闪', '閉' => '闭', '問' => '问', '閒' => '闲', '間' => '间',
+        '閔' => '闵', '閘' => '闸', '閣' => '阁', '閱' => '阅', '閻' => '阎', '關' => '关', '陸' => '陆',
+        '陽' => '阳', '陰' => '阴', '陳' => '陈', '陝' => '陕', '際' => '际', '隴' => '陇', '雜' => '杂',
+        '難' => '难', '雲' => '云', '電' => '电', '霧' => '雾', '靈' => '灵', '靜' => '静', '韓' => '韩',
+        '韻' => '韵', '頂' => '顶', '項' => '项', '順' => '顺', '須' => '须', '頌' => '颂', '領' => '领',
+        '頭' => '头', '頻' => '频', '題' => '题', '額' => '额', '顏' => '颜', '願' => '愿', '類' => '类',
+        '顧' => '顾', '顯' => '显', '風' => '风', '飄' => '飘', '飛' => '飞', '館' => '馆', '餘' => '余',
+        '饒' => '饶', '馬' => '马', '馳' => '驰', '驅' => '驱', '駐' => '驻', '駝' => '驼', '駕' => '驾',
+        '駿' => '骏', '騎' => '骑', '騷' => '骚', '驗' => '验', '驛' => '驿', '體' => '体', '髮' => '发',
+        '鬱' => '郁', '魚' => '鱼', '魯' => '鲁', '鮮' => '鲜', '鮑' => '鲍', '鯉' => '鲤', '鯨' => '鲸',
+        '鳥' => '鸟', '鳳' => '凤', '鳴' => '鸣', '鴉' => '鸦', '鴨' => '鸭', '鴻' => '鸿', '鵝' => '鹅',
+        '鶴' => '鹤', '鷹' => '鹰', '鹽' => '盐', '麗' => '丽', '麥' => '麦', '黃' => '黄', '點' => '点',
+        '黨' => '党', '齊' => '齐', '齡' => '龄', '龍' => '龙', '龔' => '龚', '龜' => '龟', '廈' => '厦',
+        '紐' => '纽', '無' => '无', '連' => '连', '雞' => '鸡', '運' => '运', '棗' => '枣', '婁' => '娄',
+        '隨' => '随', '鄖' => '郧',
+        _ => ch
+    };
 
     /// <summary>WMO weather code → 图标类别。</summary>
     internal static WeatherKind MapKind(int code) => code switch

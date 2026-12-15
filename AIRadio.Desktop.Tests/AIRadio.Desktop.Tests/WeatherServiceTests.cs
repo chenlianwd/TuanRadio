@@ -119,6 +119,50 @@ public class WeatherServiceTests
     }
 
     [Fact]
+    public async Task SearchPlacesAndIpLocate_NormalizesTraditionalChinesePlaceNamesToSimplified()
+    {
+        AppLanguage.Apply("zh");
+        try
+        {
+            var handler = new RoutingHandler(new Dictionary<string, Func<string>>
+            {
+                ["geocoding-api.open-meteo.com/v1/search"] =
+                    () => "{\"results\":[" +
+                          "{\"name\":\"臺北市\",\"admin1\":\"臺灣\",\"country\":\"中國\",\"latitude\":25.04,\"longitude\":121.56}," +
+                          "{\"name\":\"廣州市\",\"admin1\":\"廣東省\",\"country\":\"中國\",\"latitude\":23.13,\"longitude\":113.26}," +
+                          "{\"name\":\"無錫市\",\"admin1\":\"江蘇省\",\"country\":\"中國\",\"latitude\":31.49,\"longitude\":120.31}," +
+                          "{\"name\":\"大連市\",\"admin1\":\"遼寧省\",\"country\":\"中國\",\"latitude\":38.91,\"longitude\":121.61}]}",
+                ["ipwho.is/"] =
+                    () => "{\"success\":true,\"latitude\":22.32,\"longitude\":114.17,\"city\":\"香港特別行政區\",\"region\":\"香港特別行政區\",\"country\":\"中國\"}",
+            });
+            using var client = new HttpClient(handler);
+            var service = new WeatherService(client);
+
+            var places = await service.SearchPlacesAsync("广州", CancellationToken.None);
+            Assert.NotNull(places);
+            Assert.Equal(4, places!.Count);
+            Assert.Equal("台北市", places[0].Name);
+            Assert.Equal("台湾, 中国", places[0].AdminLine);
+            Assert.Equal("广州市", places[1].Name);
+            Assert.Equal("广东省, 中国", places[1].AdminLine);
+            Assert.Equal("无锡市", places[2].Name);
+            Assert.Equal("江苏省, 中国", places[2].AdminLine);
+            Assert.Equal("大连市", places[3].Name);
+            Assert.Equal("辽宁省, 中国", places[3].AdminLine);
+
+            var located = await service.LocateByIpAsync(CancellationToken.None);
+            Assert.NotNull(located);
+            Assert.Equal("香港特别行政区", located!.Name);
+            Assert.Equal("香港特别行政区", located.Admin);
+            Assert.Equal("中国", located.Country);
+        }
+        finally
+        {
+            AppLanguage.Apply("zh");
+        }
+    }
+
+    [Fact]
     public async Task SearchPlacesAsync_NoMatch_ReturnsEmptyList_FailureReturnsNull()
     {
         var noMatch = new RoutingHandler(new Dictionary<string, Func<string>>
