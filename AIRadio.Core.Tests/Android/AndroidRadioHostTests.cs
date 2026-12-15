@@ -685,6 +685,37 @@ public sealed class AndroidRadioHostTests : IDisposable
         Assert.True(host.SourceCredentials.SoundCloud.IsConfigured);
     }
 
+    [Fact]
+    public async Task PlaybackRecovery_ClearsHasFailureWhenSubsequentTrackPlays()
+    {
+        using var host = Create();
+        await host.Ready;
+        host.HasFailure = true;
+
+        var opened = new TaskCompletionSource<PlaybackMediaRequest>(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.Engine.Setup(e => e.OpenAndPlay(It.IsAny<PlaybackMediaRequest>()))
+            .Callback<PlaybackMediaRequest>(req =>
+            {
+                opened.TrySetResult(req);
+                host.Engine.Raise(e => e.Playing += null, req.Generation);
+            });
+
+        host.Audio.PlayTrack(new Track
+        {
+            Id = "audius:ok-1",
+            SourceId = "audius:ok-1",
+            Title = "Recovered Song",
+            Artist = "Tester",
+            FilePath = "https://cdn.example/recovered.mp3"
+        });
+
+        await opened.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(host.HasFailure);
+        Assert.True(host.Audio.IsPlaying);
+        Assert.Equal(RadioState.Playing, RadioOrchestrator.DeriveRadioState(
+            host.HasFailure, false, false, false, host.Audio.IsPlaying));
+    }
+
     private sealed class Handler : HttpMessageHandler
     {
         internal int Calls;

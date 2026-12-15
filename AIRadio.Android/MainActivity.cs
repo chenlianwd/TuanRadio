@@ -27,6 +27,7 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
     private IListenableFuture? _controllerFuture;
     private Media3Controller? _controller;
     private global::Android.Views.View? _contentRoot;
+    private ImeInsetsListener? _imeInsetsListener;
 
     protected override void OnCreate(Bundle? savedInstanceState)
     {
@@ -38,7 +39,8 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
         _contentRoot = FindViewById(global::Android.Resource.Id.Content);
         if (_contentRoot is not null)
         {
-            ViewCompat.SetOnApplyWindowInsetsListener(_contentRoot, new ImeInsetsListener(this, _contentRoot));
+            _imeInsetsListener = new ImeInsetsListener(this, _contentRoot);
+            ViewCompat.SetOnApplyWindowInsetsListener(_contentRoot, _imeInsetsListener);
             ViewCompat.RequestApplyInsets(_contentRoot);
         }
     }
@@ -50,6 +52,7 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
             ViewCompat.SetOnApplyWindowInsetsListener(_contentRoot, null);
             _contentRoot = null;
         }
+        _imeInsetsListener = null;
         base.OnDestroy();
     }
 

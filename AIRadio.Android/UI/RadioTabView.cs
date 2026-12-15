@@ -433,7 +433,7 @@ public sealed class RadioTabView : UserControl
             ? AppLanguage.T("点击「开启 AI 电台」或前往「发现」选台", "Tap “Start AI Radio” or pick a station in Discover")
             : string.IsNullOrWhiteSpace(track.Album) ? track.DisplayArtist : $"{track.DisplayArtist} · {track.Album}";
 
-        _playPauseButton.Content = host.Audio.IsPlaying ? AppLanguage.T("⏸ 暂停", "⏸ Pause")
+        _playPauseButton.Content = host.Audio.IsPlaying ? AppLanguage.T("❚❚ 暂停", "❚❚ Pause")
             : host.CanResumePlaybackSession ? AppLanguage.T("▶ 续播", "▶ Resume") : AppLanguage.T("▶ 播放", "▶ Play");
         _sessionError.Text = host.PlaybackSessionError;
         _sessionError.IsVisible = !string.IsNullOrEmpty(_sessionError.Text);

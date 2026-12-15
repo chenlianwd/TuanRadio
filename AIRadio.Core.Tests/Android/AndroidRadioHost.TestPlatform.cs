@@ -63,7 +63,7 @@ public sealed partial class AndroidRadioHost : IDisposable
     internal bool IsAiConfigured { get; set; }
     private RadioOrchestrator Orchestrator => throw new NotSupportedException();
     private int _disposed;
-    private bool HasFailure { get; set; }
+    internal bool HasFailure { get; set; }
     private void AppendLog(string message) => Logs.Add(message);
     internal readonly List<string> Logs = [];
     private void NotifyUpdated() { }

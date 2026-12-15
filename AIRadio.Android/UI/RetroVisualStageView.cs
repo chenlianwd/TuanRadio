@@ -253,6 +253,11 @@ public sealed class RetroVisualStageView : UserControl
         ApplyVisualConfig("bars", true, 1);
     }
 
+    private static readonly SolidColorBrush ErrorStateBrush = new(Color.Parse("#F87171"));
+    private static readonly SolidColorBrush IdleStateBrush = new(Color.Parse("#94A3B8"));
+    private IBrush _liveStateBrush = new SolidColorBrush(Color.Parse("#4ADE80"));
+    private RadioState _lastRadioState = RadioState.Idle;
+
     public void ApplyTheme(AndroidThemePalette palette)
     {
         _stageCard.Background = palette.BrushStage;
@@ -262,8 +267,19 @@ public sealed class RetroVisualStageView : UserControl
         _spectrum.PrimaryBrush = palette.BrushAccent;
         _spectrum.SecondaryBrush = palette.BrushAccentSecondary;
         _spectrum.PeakBrush = palette.BrushPeak;
-        _statePill.Foreground = palette.BrushLive;
+        _liveStateBrush = palette.BrushLive;
+        ApplyStatePillBrush(_lastRadioState);
         _lyricCurrent.Foreground = new SolidColorBrush(Color.Parse("#F8FAFC"));
+    }
+
+    private void ApplyStatePillBrush(RadioState radioState)
+    {
+        _statePill.Foreground = radioState switch
+        {
+            RadioState.Error => ErrorStateBrush,
+            RadioState.Idle => IdleStateBrush,
+            _ => _liveStateBrush
+        };
     }
 
     // 模式按钮的文字只在切换时赋值；其余文案与时钟日期都随 RadioTabView.Refresh 重取
@@ -312,6 +328,8 @@ public sealed class RetroVisualStageView : UserControl
     public void UpdatePlaybackState(RadioState radioState, RadioSceneMode sceneMode, bool isPlaying, string? qualityText, string? liveMeta)
     {
         _isPlaying = isPlaying;
+        _lastRadioState = radioState;
+        ApplyStatePillBrush(radioState);
         var sceneLabel = sceneMode switch
         {
             RadioSceneMode.Focus => AppLanguage.T("专注", "Focus"),

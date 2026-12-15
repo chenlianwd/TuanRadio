@@ -49,7 +49,7 @@ public sealed class ChatTabView : UserControl
         _personaRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         var personaScroller = new ScrollViewer
         {
-            HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Hidden,
             VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
             Content = _personaRow
         };

@@ -19,6 +19,13 @@ namespace AIRadio.Android.Services;
 [IntentFilter(new[] { "androidx.media3.session.MediaSessionService" })]
 public sealed class TuanRadioMediaService : MediaSessionService
 {
+    // ForwardingSimpleBasePlayer 构造时会往进程单例 ExoPlayer 注册内部 PlayerListener，
+    // MediaSession.Release() 不会摘除该监听；若随 Service 销毁就 Dispose 掉托管包装，
+    // 下次 ExoPlayer 触发状态事件会经 JNI 回调到已释放 peer 导致 NotSupportedException 闪退。
+    // 因此与 AndroidRadioHost / UnderlyingPlayer 共享同一个常驻包装实例，仅按会话启停同步监听。
+    private static readonly object SharedPlayerGate = new();
+    private static RadioSessionPlayer? _sharedSessionPlayer;
+
     private RadioSessionPlayer? _sessionPlayer;
     private MediaSession? _session;
     private ServiceLifecycle? _lifecycle;
@@ -34,8 +41,11 @@ public sealed class TuanRadioMediaService : MediaSessionService
         try
         {
             var lifecycle = Lifecycle ?? throw new InvalidOperationException("MediaSessionService lifecycle unavailable.");
-            _lifecycle ??= new ServiceLifecycle(this);
-            lifecycle.AddObserver(_lifecycle);
+            if (_lifecycle is null)
+            {
+                _lifecycle = new ServiceLifecycle(this);
+                lifecycle.AddObserver(_lifecycle);
+            }
             return _session = CreateSession();
         }
         catch (Exception ex) when (ex is Java.Lang.RuntimeException or InvalidOperationException)
@@ -48,7 +58,9 @@ public sealed class TuanRadioMediaService : MediaSessionService
 
     private MediaSession CreateSession()
     {
-        _sessionPlayer = new RadioSessionPlayer(AndroidRadioHost.GetOrCreate(this));
+        var host = AndroidRadioHost.GetOrCreate(this);
+        _sessionPlayer = GetOrCreateSessionPlayer(host);
+        _sessionPlayer.AttachSession(this);
 
         using var openApp = new Intent(this, typeof(MainActivity));
         openApp.AddFlags(ActivityFlags.ClearTop | ActivityFlags.SingleTop);
@@ -61,8 +73,27 @@ public sealed class TuanRadioMediaService : MediaSessionService
         return builder.Build() ?? throw new InvalidOperationException("Failed to build MediaSession.");
     }
 
+    private static RadioSessionPlayer GetOrCreateSessionPlayer(AndroidRadioHost host)
+    {
+        lock (SharedPlayerGate)
+        {
+            if (_sharedSessionPlayer is not null && ReferenceEquals(_sharedSessionPlayer.Host, host))
+                return _sharedSessionPlayer;
+
+            _sharedSessionPlayer?.DetachSession(owner: null);
+            _sharedSessionPlayer = new RadioSessionPlayer(host);
+            return _sharedSessionPlayer;
+        }
+    }
+
     private void ReleaseSession()
     {
+        if (_lifecycle is { } lifecycle)
+        {
+            _lifecycle = null;
+            try { Lifecycle?.RemoveObserver(lifecycle); } catch { }
+        }
+
         if (_session is { } session)
         {
             _session = null;
@@ -73,10 +104,9 @@ public sealed class TuanRadioMediaService : MediaSessionService
         if (_sessionPlayer is { } sessionPlayer)
         {
             _sessionPlayer = null;
-            sessionPlayer.Detach();
-            sessionPlayer.Dispose();
+            sessionPlayer.DetachSession(this);
         }
-        // 电台宿主属于应用进程，Activity 解绑后仍保留队列和对话。
+        // 电台宿主与共享 RadioSessionPlayer 随应用进程常驻，Activity 解绑或 Service 重建后不中断播放也不破坏 JNI peer。
     }
 
     private sealed class ServiceLifecycle(TuanRadioMediaService service) : Java.Lang.Object, IDefaultLifecycleObserver
@@ -86,28 +116,62 @@ public sealed class TuanRadioMediaService : MediaSessionService
 
     private sealed class RadioSessionPlayer : ForwardingSimpleBasePlayer
     {
+        private readonly object _sessionGate = new();
         private readonly AndroidRadioHost _host;
-        private bool _detached;
+        private TuanRadioMediaService? _activeOwner;
+        private int _sessionActive;
+        private bool _subscribed;
+
+        internal AndroidRadioHost Host => _host;
 
         internal RadioSessionPlayer(AndroidRadioHost host)
             : base(host.PlaybackEngine.UnderlyingPlayer)
         {
             _host = host;
-            _host.StateUpdated += OnHostStateUpdated;
         }
 
-        internal void Detach()
+        internal void AttachSession(TuanRadioMediaService owner)
         {
-            _detached = true;
-            _host.StateUpdated -= OnHostStateUpdated;
+            lock (_sessionGate)
+            {
+                _activeOwner = owner;
+                Volatile.Write(ref _sessionActive, 1);
+                if (!_subscribed)
+                {
+                    _host.StateUpdated += OnHostStateUpdated;
+                    _subscribed = true;
+                }
+            }
+            OnHostStateUpdated();
+        }
+
+        internal void DetachSession(TuanRadioMediaService? owner)
+        {
+            lock (_sessionGate)
+            {
+                // 若新 Service 实例已接管共享会话包装，旧 Service 的销毁回调不得反过来解绑新会话。
+                if (owner is not null && !ReferenceEquals(_activeOwner, owner))
+                    return;
+
+                _activeOwner = null;
+                Volatile.Write(ref _sessionActive, 0);
+                if (_subscribed)
+                {
+                    _host.StateUpdated -= OnHostStateUpdated;
+                    _subscribed = false;
+                }
+            }
             _host.CheckpointPlaybackSession();
         }
 
         private void OnHostStateUpdated()
         {
+            if (Volatile.Read(ref _sessionActive) == 0)
+                return;
+
             Android.Platform.AndroidUiDispatcher.Instance.Post(() =>
             {
-                if (!_detached)
+                if (Volatile.Read(ref _sessionActive) != 0)
                     InvalidateState();
             });
         }

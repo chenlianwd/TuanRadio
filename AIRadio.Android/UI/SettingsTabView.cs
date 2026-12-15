@@ -135,7 +135,7 @@ public sealed partial class SettingsTabView : UserControl
         _freeGetKeyBtn = MakeButton(() => AppLanguage.T("1. 前往智谱领取免费 Key", "1. Get a free key from Zhipu"), OnOpenFreeKeyPage);
         _freeKeyBox = new TextBox { PasswordChar = '•' };
         _freeVerifyBtn = MakeButton(() => AppLanguage.T("3. 验证并免费开启", "3. Verify and enable for free"), () => _ = OnVerifyFreeKeyAsync());
-        _freeStatusText = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
+        _freeStatusText = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap, IsVisible = false };
         _freeCard = WrapCard(new StackPanel
         {
             Spacing = 8,
@@ -842,6 +842,7 @@ public sealed partial class SettingsTabView : UserControl
         _freeStatusText.Text = AppLanguage.T(
             "已打开智谱 API Keys 页面。创建并复制「模型标准 API」Key 后切回本应用将自动填入。",
             "The Zhipu API keys page is open. Create and copy a Model Standard API key, then switch back here and it will be filled in automatically.");
+        _freeStatusText.IsVisible = true;
     }
 
     private void OnWindowResumed()
@@ -859,6 +860,7 @@ public sealed partial class SettingsTabView : UserControl
                 _freeStatusText.Text = AppLanguage.T(
                     "已从剪贴板识别到 API Key，点击「验证并免费开启」即可完成配置。",
                     "API key detected from the clipboard. Tap “Verify and enable for free” to finish.");
+                _freeStatusText.IsVisible = true;
             });
         }
     }
@@ -870,18 +872,25 @@ public sealed partial class SettingsTabView : UserControl
 
         _freeVerifyBtn.IsEnabled = false;
         _freeStatusText.Text = AppLanguage.T("正在验证智谱免费模型连接...", "Verifying the free Zhipu model connection...");
+        _freeStatusText.IsVisible = true;
         try
         {
             var result = await host.VerifyAndSaveFreeCloudKeyAsync(_freeKeyBox.Text ?? string.Empty);
             Dispatcher.UIThread.Post(() =>
             {
-                _freeStatusText.Text = result.Message;
                 if (result.Success)
                 {
                     _awaitingFreeKeyClipboard = false;
                     _freeKeyBox.Text = string.Empty;
+                    _freeStatusText.Text = string.Empty;
+                    _freeStatusText.IsVisible = false;
                     SyncFormFromSettings(host);
                     Refresh();
+                }
+                else
+                {
+                    _freeStatusText.Text = result.Message;
+                    _freeStatusText.IsVisible = !string.IsNullOrWhiteSpace(result.Message);
                 }
             });
         }

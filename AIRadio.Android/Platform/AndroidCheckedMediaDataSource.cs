@@ -13,8 +13,10 @@ internal sealed class AndroidCheckedMediaDataSource(HttpClient client, Func<Syst
 {
     private const int MaxRedirects = 5;
     private static readonly TimeSpan IoTimeout = TimeSpan.FromSeconds(15);
+    private static readonly IDictionary<string, IList<string>> EmptyHeaders = new Dictionary<string, IList<string>>();
     private readonly List<ITransferListener> _listeners = [];
     private HttpResponseMessage? _response;
+    private IDictionary<string, IList<string>> _responseHeaders = EmptyHeaders;
     private Stream? _stream;
     private AndroidUri? _uri;
     private long _remaining;
@@ -22,18 +24,28 @@ internal sealed class AndroidCheckedMediaDataSource(HttpClient client, Func<Syst
 
     public AndroidUri? Uri => _uri;
 
-    public IDictionary<string, IList<string>> ResponseHeaders
+    public IDictionary<string, IList<string>> ResponseHeaders => Volatile.Read(ref _responseHeaders);
+
+    // Media3 IcyHeaders.parse 等上游代码要求 Map<String, List<String>> 且按小写键查询：
+    // .NET 的 string[] 跨 JNI 会被编组为 java.lang.String[] 导致 ClassCastException，
+    // 在 Open() 时一次性快照为 JavaList<string> 映射到真正的 java.util.List，既避免重复 JNI 分配，也杜绝 Close() 后访问已释放响应。
+    private static Dictionary<string, IList<string>> SnapshotResponseHeaders(HttpResponseMessage response)
     {
-        get
+        var headers = new Dictionary<string, IList<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, values) in response.Headers.Concat(response.Content.Headers))
         {
-            var headers = new Dictionary<string, IList<string>>(StringComparer.OrdinalIgnoreCase);
-            if (_response is { } response)
+            var key = name.ToLowerInvariant();
+            if (headers.TryGetValue(key, out var existing))
             {
-                foreach (var (name, values) in response.Headers.Concat(response.Content.Headers))
-                    headers[name] = values.ToArray();
+                foreach (var value in values)
+                    existing.Add(value);
             }
-            return headers;
+            else
+            {
+                headers[key] = new global::Android.Runtime.JavaList<string>(values);
+            }
         }
+        return headers;
     }
 
     public void AddTransferListener(ITransferListener? listener)
@@ -81,6 +93,7 @@ internal sealed class AndroidCheckedMediaDataSource(HttpClient client, Func<Syst
             }
 
             _uri = AndroidUri.Parse(current.AbsoluteUri);
+            Volatile.Write(ref _responseHeaders, SnapshotResponseHeaders(_response));
             var contentRange = _response.Content.Headers.ContentRange;
             if (_response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable && contentRange?.Length == position)
             {
@@ -151,6 +164,7 @@ internal sealed class AndroidCheckedMediaDataSource(HttpClient client, Func<Syst
 
     public void Close()
     {
+        Volatile.Write(ref _responseHeaders, EmptyHeaders);
         _response?.Dispose();
         _response = null;
         _stream = null;

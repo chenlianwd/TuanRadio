@@ -448,6 +448,6 @@ public sealed class RadioShellView : UserControl
         var track = host.Audio.CurrentTrack;
         _miniPlayer.IsVisible = true;
         _miniTitle.Text = $"♪ {track.Title} — {track.DisplayArtist}";
-        _miniPlayPauseBtn.Content = host.Audio.IsPlaying ? "⏸" : "▶";
+        _miniPlayPauseBtn.Content = host.Audio.IsPlaying ? "❚❚" : "▶";
     }
 }

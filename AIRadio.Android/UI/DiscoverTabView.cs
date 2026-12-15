@@ -668,7 +668,16 @@ public sealed partial class DiscoverTabView : UserControl
             var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center, Children = { queueBtn, playNextBtn, playBtn } };
 
             // 本地歌曲的收藏记在本地曲库，在线歌曲的收藏另存一份
-            var favorite = new Button { Padding = new Thickness(7, 6), FontSize = 14 };
+            var favorite = new Button
+            {
+                Padding = new Thickness(9, 6),
+                FontSize = 14,
+                CornerRadius = new CornerRadius(999),
+                Background = _palette.BrushGlassChip,
+                Foreground = _palette.BrushTextPrimary,
+                BorderBrush = _palette.BrushGlassBorder,
+                BorderThickness = new Thickness(1)
+            };
             void RefreshFavorite()
             {
                 var saved = local ? host.IsLocalFavorite(captured.Id) : host.IsOnlineFavorite(captured.Id);

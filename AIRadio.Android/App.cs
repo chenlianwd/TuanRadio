@@ -1,5 +1,7 @@
 using Avalonia;
+using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Controls.Primitives;
 using Avalonia.Styling;
 using Avalonia.Themes.Fluent;
 using AIRadio.Android.Services;
@@ -15,6 +17,11 @@ public sealed class App : Avalonia.Application
     public override void Initialize()
     {
         Styles.Add(new FluentTheme());
+        // 统一所有输入框圆角，与液态玻璃胶囊风格保持一致（个别页面如聊天栏可局部覆写）
+        Styles.Add(new Style(x => x.OfType<TextBox>())
+        {
+            Setters = { new Setter(TemplatedControl.CornerRadiusProperty, new CornerRadius(14)) }
+        });
         RequestedThemeVariant = ThemeVariant.Dark;
     }
 
