@@ -14,6 +14,11 @@ public sealed class App : Avalonia.Application
     private RadioShellView? _view;
     private AndroidRadioHost? _pendingHost;
 
+    internal event Action<bool>? CanHandleBackChanged;
+    internal bool CanHandleBack => _view?.CanHandleBack ?? false;
+
+    internal bool TryHandleBack() => _view?.TryHandleBack() ?? false;
+
     public override void Initialize()
     {
         Styles.Add(new FluentTheme());
@@ -30,9 +35,11 @@ public sealed class App : Avalonia.Application
         if (ApplicationLifetime is ISingleViewApplicationLifetime singleView)
         {
             _view = new RadioShellView();
+            _view.CanHandleBackChanged += canHandle => CanHandleBackChanged?.Invoke(canHandle);
             singleView.MainView = _view;
             if (_pendingHost is not null)
                 _view.Attach(_pendingHost);
+            CanHandleBackChanged?.Invoke(_view.CanHandleBack);
         }
 
         base.OnFrameworkInitializationCompleted();
@@ -62,5 +69,23 @@ public sealed class App : Avalonia.Application
     internal void ApplyThemeVariant(bool isDark)
     {
         RequestedThemeVariant = isDark ? ThemeVariant.Dark : ThemeVariant.Light;
+    }
+
+    internal void ApplyPalette(AndroidThemePalette palette)
+    {
+        RequestedThemeVariant = palette.IsDark ? ThemeVariant.Dark : ThemeVariant.Light;
+        Resources["SystemAccentColor"] = palette.Accent;
+        Resources["ToggleSwitchFillOn"] = palette.BrushAccent;
+        Resources["ToggleSwitchFillOnPointerOver"] = palette.BrushAccent;
+        Resources["ToggleSwitchFillOnPressed"] = palette.BrushAccentSecondary;
+        Resources["ToggleSwitchKnobFillOn"] = palette.BrushAccentFg;
+        Resources["ToggleSwitchKnobFillOnPointerOver"] = palette.BrushAccentFg;
+        Resources["ToggleSwitchKnobFillOnPressed"] = palette.BrushAccentFg;
+        Resources["SliderTrackValueFill"] = palette.BrushAccent;
+        Resources["SliderTrackValueFillPointerOver"] = palette.BrushAccent;
+        Resources["SliderTrackValueFillPressed"] = palette.BrushAccentSecondary;
+        Resources["SliderThumbBackground"] = palette.BrushAccent;
+        Resources["SliderThumbBackgroundPointerOver"] = palette.BrushAccent;
+        Resources["SliderThumbBackgroundPressed"] = palette.BrushAccentSecondary;
     }
 }

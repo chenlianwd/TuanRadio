@@ -137,10 +137,21 @@ public sealed partial class AndroidRadioHost
         Interlocked.Increment(ref _musicSourcesVersion);
     }
 
+    private static readonly string[] DefaultMusicSourceOrder = ["kugou", "netease"];
+
     private int RankOf(string id)
     {
         var order = SettingsStore.Current.MusicSourceOrder;
-        var index = order.FindIndex(saved => string.Equals(saved, id, StringComparison.OrdinalIgnoreCase));
-        return index < 0 ? int.MaxValue : index;
+        if (order.Count > 0)
+        {
+            var savedIndex = order.FindIndex(saved => string.Equals(saved, id, StringComparison.OrdinalIgnoreCase));
+            return savedIndex < 0 ? int.MaxValue : savedIndex;
+        }
+
+        // 未手动排过序时默认把酷狗与网易云排在第一、第二，其余音源保持原顺序跟在后面
+        var defaultIndex = Array.FindIndex(
+            DefaultMusicSourceOrder,
+            item => string.Equals(item, id, StringComparison.OrdinalIgnoreCase));
+        return defaultIndex < 0 ? int.MaxValue : defaultIndex;
     }
 }

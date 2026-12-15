@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Globalization;
 using AIRadio.Desktop.Models;
 using AIRadio.Desktop.Services;
 using AIRadio.Desktop.Views;
@@ -8,13 +7,13 @@ using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
-using Button = Avalonia.Controls.Button;
 using Orientation = Avalonia.Layout.Orientation;
 
 namespace AIRadio.Android.UI;
 
 /// <summary>
-/// 复古电台双模舞台：时钟/点阵/星空/9种频谱 + 同步歌词视图切换，舞台上左右滑动切歌、下拉展开整页歌词。
+/// 安卓复古歌词舞台：全舞台半透明主题色频谱背景 + 星空粒子 + 居中同步歌词（无歌词时显示歌名与歌手）。
+/// 轻点舞台循环切换 9 种频谱样式并短暂提示样式名；左右滑动切歌；下拉展开整页歌词。
 /// 频谱优先用播放器解码出的 PCM 算出来的真实数据，拿不到时用模拟波形。
 /// 支持前后台自动启停渲染器与性能档位降级（高刷 VSync / 60 / 30 FPS / 静态）。
 /// </summary>
@@ -28,33 +27,33 @@ public sealed class RetroVisualStageView : UserControl
     private readonly SpectrumRenderer _spectrum = new()
     {
         StyleName = "bars",
-        Height = 56,
+        HorizontalAlignment = HorizontalAlignment.Stretch,
+        VerticalAlignment = VerticalAlignment.Stretch,
     };
+    private readonly Border _spectrumBackdrop;
     private readonly TextBlock _statePill;
     private readonly TextBlock _qualityBadge;
-    private readonly Button _modeToggleButton;
-    private readonly Button _spectrumCycleButton;
 
-    // 时钟模式层
-    private readonly StackPanel _clockPanel;
-    private readonly TextBlock _clockTime;
-    private readonly TextBlock _clockDate;
-    private readonly TextBlock _liveTicker;
-
-    // 歌词模式层
+    // 居中歌词 / 曲目展示层
     private readonly StackPanel _lyricsPanel;
     private readonly TextBlock _lyricPrev;
     private readonly TextBlock _lyricCurrent;
     private readonly TextBlock _lyricNext;
 
+    // 轻点切换频谱时的短暂胶囊提示
+    private readonly Border _spectrumToast;
+    private readonly TextBlock _spectrumToastText;
+    private readonly DispatcherTimer _toastTimer = new() { Interval = TimeSpan.FromMilliseconds(1200) };
+
     private readonly DispatcherTimer _renderTimer = new();
-    private readonly DispatcherTimer _clockTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
     private readonly float[] _bands = new float[32];
 
     private LyricResult? _lyrics;
     private TimeSpan _position;
+    private string _trackTitle = string.Empty;
+    private string _trackArtist = string.Empty;
+    private string _liveMeta = string.Empty;
     private bool _isPlaying;
-    private bool _lyricsMode;
     private bool _starfieldEnabled = true;
     private int _visualTier; // 0 = 跟随屏幕高刷 VSync（最高 120Hz+）
     private string _spectrumStyle = "bars";
@@ -79,15 +78,43 @@ public sealed class RetroVisualStageView : UserControl
 
     public RetroVisualStageView()
     {
-        var clockDots = new TextBlock
+        var stageDots = new TextBlock
         {
             Text = BuildDotsText(),
             FontSize = 10,
             FontFamily = FontFamily.Parse("monospace"),
-            Foreground = new SolidColorBrush(Color.FromArgb(24, 210, 225, 255)),
+            Foreground = new SolidColorBrush(Color.FromArgb(20, 210, 225, 255)),
             IsHitTestVisible = false,
             ClipToBounds = true,
             Margin = new Thickness(8),
+        };
+
+        _spectrumBackdrop = new Border
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Stretch,
+            Margin = new Thickness(4, 22, 4, 2),
+            Opacity = 0.48,
+            IsHitTestVisible = false,
+            Child = _spectrum
+        };
+
+        // 柔和护眼暗幕：保留底部频谱通透感，同时确保叠在上面的三行歌词清晰可读
+        var readabilityScrim = new Border
+        {
+            IsHitTestVisible = false,
+            Background = new LinearGradientBrush
+            {
+                StartPoint = new RelativePoint(0.5, 0, RelativeUnit.Relative),
+                EndPoint = new RelativePoint(0.5, 1, RelativeUnit.Relative),
+                GradientStops =
+                {
+                    new GradientStop(Color.FromArgb(0x52, 0x06, 0x0B, 0x16), 0.0),
+                    new GradientStop(Color.FromArgb(0x78, 0x06, 0x0B, 0x16), 0.45),
+                    new GradientStop(Color.FromArgb(0x58, 0x06, 0x0B, 0x16), 0.72),
+                    new GradientStop(Color.FromArgb(0x18, 0x06, 0x0B, 0x16), 1.0),
+                }
+            }
         };
 
         _statePill = new TextBlock
@@ -108,119 +135,91 @@ public sealed class RetroVisualStageView : UserControl
             Margin = new Thickness(8, 0, 0, 0)
         };
 
-        _modeToggleButton = MakeMiniChip(AppLanguage.T("歌词", "Lyrics"), ToggleLyricsMode);
-        _spectrumCycleButton = MakeMiniChip(AppLanguage.T("频谱: bars", "Spectrum: bars"), CycleSpectrumStyle);
-
-        var topBar = new Grid
-        {
-            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
-            Margin = new Thickness(12, 10, 12, 0),
-            VerticalAlignment = VerticalAlignment.Top,
-        };
-        var leftMeta = new StackPanel { Orientation = Orientation.Horizontal, Children = { _statePill, _qualityBadge } };
-        var rightActions = new StackPanel
+        var topBar = new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Spacing = 6,
-            Children = { _spectrumCycleButton, _modeToggleButton }
-        };
-        Grid.SetColumn(leftMeta, 0);
-        Grid.SetColumn(rightActions, 1);
-        topBar.Children.Add(leftMeta);
-        topBar.Children.Add(rightActions);
-
-        _clockTime = new TextBlock
-        {
-            FontSize = 42,
-            FontWeight = FontWeight.SemiBold,
-            FontFamily = FontFamily.Parse("monospace"),
-            Foreground = new SolidColorBrush(Color.Parse("#F8FAFC")),
-            HorizontalAlignment = HorizontalAlignment.Center,
-        };
-        _clockDate = new TextBlock
-        {
-            FontSize = 12,
-            Foreground = new SolidColorBrush(Color.Parse("#94A3B8")),
-            HorizontalAlignment = HorizontalAlignment.Center,
-        };
-        _liveTicker = new TextBlock
-        {
-            FontSize = 12,
-            Foreground = new SolidColorBrush(Color.Parse("#FDE68A")),
-            HorizontalAlignment = HorizontalAlignment.Center,
-            TextAlignment = TextAlignment.Center,
-            TextWrapping = TextWrapping.NoWrap,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            MaxWidth = 320,
-            Margin = new Thickness(0, 4, 0, 0),
-        };
-        _clockPanel = new StackPanel
-        {
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center,
-            Spacing = 2,
-            Margin = new Thickness(12, 16, 12, 52),
-            Children = { _clockTime, _clockDate, _liveTicker }
+            Margin = new Thickness(14, 10, 14, 0),
+            VerticalAlignment = VerticalAlignment.Top,
+            IsHitTestVisible = false,
+            Children = { _statePill, _qualityBadge }
         };
 
         _lyricPrev = new TextBlock
         {
-            FontSize = 12,
-            Foreground = new SolidColorBrush(Color.Parse("#7C8DA8")),
+            FontSize = 13,
+            Foreground = new SolidColorBrush(Color.FromArgb(0xB8, 0xCB, 0xD5, 0xE1)),
             HorizontalAlignment = HorizontalAlignment.Center,
             TextAlignment = TextAlignment.Center,
-            TextWrapping = TextWrapping.Wrap,
+            TextWrapping = TextWrapping.NoWrap,
+            TextTrimming = TextTrimming.CharacterEllipsis,
             MaxLines = 1
         };
         _lyricCurrent = new TextBlock
         {
-            FontSize = 16,
-            FontWeight = FontWeight.SemiBold,
+            FontSize = 18,
+            FontWeight = FontWeight.Bold,
             Foreground = new SolidColorBrush(Color.Parse("#F8FAFC")),
             HorizontalAlignment = HorizontalAlignment.Center,
             TextAlignment = TextAlignment.Center,
             TextWrapping = TextWrapping.Wrap,
+            TextTrimming = TextTrimming.CharacterEllipsis,
             MaxLines = 2
         };
         _lyricNext = new TextBlock
         {
-            FontSize = 12,
-            Foreground = new SolidColorBrush(Color.Parse("#7C8DA8")),
+            FontSize = 13,
+            Foreground = new SolidColorBrush(Color.FromArgb(0xB8, 0xCB, 0xD5, 0xE1)),
             HorizontalAlignment = HorizontalAlignment.Center,
             TextAlignment = TextAlignment.Center,
-            TextWrapping = TextWrapping.Wrap,
+            TextWrapping = TextWrapping.NoWrap,
+            TextTrimming = TextTrimming.CharacterEllipsis,
             MaxLines = 1
         };
         _lyricsPanel = new StackPanel
         {
-            IsVisible = false,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
-            Spacing = 6,
-            Margin = new Thickness(16, 22, 16, 56),
+            Spacing = 7,
+            Margin = new Thickness(18, 34, 18, 26),
+            IsHitTestVisible = false,
             Children = { _lyricPrev, _lyricCurrent, _lyricNext }
         };
 
-        var spectrumWrap = new Border
+        _spectrumToastText = new TextBlock
         {
+            FontSize = 11,
+            FontWeight = FontWeight.SemiBold,
+            Foreground = new SolidColorBrush(Color.Parse("#F8FAFC")),
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        _spectrumToast = new Border
+        {
+            HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Bottom,
-            Margin = new Thickness(12, 0, 12, 8),
+            Margin = new Thickness(0, 0, 0, 12),
+            Padding = new Thickness(12, 4),
+            CornerRadius = new CornerRadius(999),
+            Background = new SolidColorBrush(Color.FromArgb(0xC8, 0x0F, 0x17, 0x2A)),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(0x55, 0x94, 0xA3, 0xB8)),
+            BorderThickness = new Thickness(1),
             IsHitTestVisible = false,
-            Child = _spectrum
+            IsVisible = false,
+            Child = _spectrumToastText
         };
 
         var grid = new Grid
         {
-            Height = 212,
+            Height = 220,
             ClipToBounds = true,
             Children =
             {
-                clockDots,
+                stageDots,
                 _starfield,
-                _clockPanel,
+                _spectrumBackdrop,
+                readabilityScrim,
                 _lyricsPanel,
-                spectrumWrap,
-                topBar
+                topBar,
+                _spectrumToast
             }
         };
 
@@ -229,18 +228,23 @@ public sealed class RetroVisualStageView : UserControl
             Background = new SolidColorBrush(Color.Parse("#0B1020")),
             BorderBrush = new SolidColorBrush(Color.Parse("#2B3548")),
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(16),
+            CornerRadius = new CornerRadius(22),
             ClipToBounds = true,
             Child = grid
         };
 
         _renderTimer.Tick += (_, _) => StepFrame();
-        _clockTimer.Tick += (_, _) => UpdateClockText();
+        _toastTimer.Tick += (_, _) => HideSpectrumToast();
 
         AttachedToVisualTree += (_, _) => { _isAttached = true; SyncTimers(); };
-        DetachedFromVisualTree += (_, _) => { _isAttached = false; SyncTimers(); };
+        DetachedFromVisualTree += (_, _) =>
+        {
+            _isAttached = false;
+            HideSpectrumToast();
+            SyncTimers();
+        };
 
-        // 左右滑切歌；向下拉展开整页歌词，能不能拉由电台页当场回答（没有歌词时让页面照常滚动）
+        // 左右滑切歌；向下拉展开整页歌词；轻点舞台循环切换频谱样式
         GestureRecognizers.Add(new StageSwipeGestureRecognizer(
             direction => Swiped?.Invoke(direction),
             direction =>
@@ -248,11 +252,12 @@ public sealed class RetroVisualStageView : UserControl
                 if (direction > 0)
                     PulledDown?.Invoke();
             },
-            () => CanPullDown?.Invoke() ?? false));
+            () => CanPullDown?.Invoke() ?? false,
+            onTapped: OnStageTapped));
 
         Content = _stageCard;
-        UpdateClockText();
-        ApplyVisualConfig("bars", true, 1);
+        RenderLyricLines();
+        ApplyVisualConfig("bars", true, 0);
     }
 
     private static readonly SolidColorBrush ErrorStateBrush = new(Color.Parse("#F87171"));
@@ -260,15 +265,30 @@ public sealed class RetroVisualStageView : UserControl
     private IBrush _liveStateBrush = new SolidColorBrush(Color.Parse("#4ADE80"));
     private RadioState _lastRadioState = RadioState.Idle;
 
+    public static string GetSpectrumStyleLabel(string style) => style.Trim().ToLowerInvariant() switch
+    {
+        "mirror" => AppLanguage.T("镜像脉冲", "Mirror"),
+        "wave" => AppLanguage.T("霓虹波形", "Wave"),
+        "particles" => AppLanguage.T("星点粒子", "Particles"),
+        "vfd" => AppLanguage.T("复古荧光", "VFD"),
+        "vu" => AppLanguage.T("模拟 VU 表", "Analog VU"),
+        "crt" => AppLanguage.T("CRT 示波器", "CRT"),
+        "aurora" => AppLanguage.T("极光微澜", "Aurora"),
+        "off" => AppLanguage.T("关闭", "Off"),
+        _ => AppLanguage.T("经典柱状", "Bars"),
+    };
+
     public void ApplyTheme(AndroidThemePalette palette)
     {
         _stageCard.Background = palette.BrushStage;
-        _stageCard.BorderBrush = palette.BrushBorder;
+        _stageCard.BorderBrush = palette.BrushGlassBorder;
+        _stageCard.BoxShadow = palette.GlassShadow;
         _starfield.SetBaseColor(palette.StarTint);
         _starfield.SnowfallMode = palette.Key == "winter";
         _spectrum.PrimaryBrush = palette.BrushAccent;
         _spectrum.SecondaryBrush = palette.BrushAccentSecondary;
         _spectrum.PeakBrush = palette.BrushPeak;
+        _spectrumToast.BorderBrush = palette.BrushAccentBorder;
         _liveStateBrush = palette.BrushLive;
         ApplyStatePillBrush(_lastRadioState);
         _lyricCurrent.Foreground = new SolidColorBrush(Color.Parse("#F8FAFC"));
@@ -284,11 +304,9 @@ public sealed class RetroVisualStageView : UserControl
         };
     }
 
-    // 模式按钮的文字只在切换时赋值；其余文案与时钟日期都随 RadioTabView.Refresh 重取
     internal void ApplyLanguage()
     {
-        _modeToggleButton.Content = _lyricsMode ? AppLanguage.T("时钟", "Clock") : AppLanguage.T("歌词", "Lyrics");
-        UpdateClockText();
+        RenderLyricLines();
     }
 
     public void ApplyVisualConfig(string spectrumStyle, bool starfieldEnabled, int visualTier)
@@ -313,8 +331,9 @@ public sealed class RetroVisualStageView : UserControl
 
         var activeStyle = isStatic ? "off" : _spectrumStyle;
         _spectrum.StyleName = activeStyle;
-        _spectrum.IsVisible = !string.Equals(activeStyle, "off", StringComparison.Ordinal);
-        _spectrumCycleButton.Content = AppLanguage.T($"频谱: {activeStyle}", $"Spectrum: {activeStyle}");
+        var showSpectrum = !string.Equals(activeStyle, "off", StringComparison.Ordinal);
+        _spectrum.IsVisible = showSpectrum;
+        _spectrumBackdrop.IsVisible = showSpectrum;
 
         _renderTimer.Interval = _visualTier switch
         {
@@ -327,10 +346,20 @@ public sealed class RetroVisualStageView : UserControl
         SyncTimers();
     }
 
-    public void UpdatePlaybackState(RadioState radioState, RadioSceneMode sceneMode, bool isPlaying, string? qualityText, string? liveMeta)
+    public void UpdatePlaybackState(
+        RadioState radioState,
+        RadioSceneMode sceneMode,
+        bool isPlaying,
+        string? qualityText,
+        string? liveMeta,
+        string? trackTitle = null,
+        string? trackArtist = null)
     {
         _isPlaying = isPlaying;
         _lastRadioState = radioState;
+        _trackTitle = trackTitle?.Trim() ?? string.Empty;
+        _trackArtist = trackArtist?.Trim() ?? string.Empty;
+        _liveMeta = liveMeta?.Trim() ?? string.Empty;
         ApplyStatePillBrush(radioState);
         var sceneLabel = sceneMode switch
         {
@@ -340,7 +369,7 @@ public sealed class RetroVisualStageView : UserControl
         };
         _statePill.Text = $"{radioState.ToString().ToUpperInvariant()} · {sceneLabel}";
         _qualityBadge.Text = string.IsNullOrWhiteSpace(qualityText) ? string.Empty : qualityText;
-        _liveTicker.Text = string.IsNullOrWhiteSpace(liveMeta) ? string.Empty : $"♪ {liveMeta}";
+        RenderLyricLines();
         SyncTimers();
     }
 
@@ -354,7 +383,7 @@ public sealed class RetroVisualStageView : UserControl
     public void UpdatePosition(TimeSpan position)
     {
         _position = position;
-        if (_lyricsMode)
+        if (_lyrics is { IsInstrumental: false, Lines.Count: > 0 })
             RenderLyricLines();
     }
 
@@ -364,65 +393,97 @@ public sealed class RetroVisualStageView : UserControl
             return;
         _isForeground = active;
         if (active)
-        {
             _lastTickTimestamp = 0;
-            UpdateClockText();
-        }
+        else
+            HideSpectrumToast();
         SyncTimers();
     }
 
     /// <summary>接上真实频谱的来源（播放器解码出的 PCM 算出来的），每帧来取。</summary>
     public void SetSpectrumSource(PcmSpectrumSource? source) => _spectrumSource = source;
 
-    private void ToggleLyricsMode()
+    private void OnStageTapped()
     {
-        _lyricsMode = !_lyricsMode;
-        _clockPanel.IsVisible = !_lyricsMode;
-        _lyricsPanel.IsVisible = _lyricsMode;
-        _modeToggleButton.Content = _lyricsMode ? AppLanguage.T("时钟", "Clock") : AppLanguage.T("歌词", "Lyrics");
-        if (_lyricsMode)
-            RenderLyricLines();
-    }
+        if (_visualTier == 3)
+        {
+            ShowSpectrumToast(AppLanguage.T("当前为静态省电模式", "Static visual tier active"));
+            return;
+        }
 
-    private void CycleSpectrumStyle()
-    {
         var idx = Array.FindIndex(SpectrumStyles, s => string.Equals(s, _spectrumStyle, StringComparison.OrdinalIgnoreCase));
         var next = SpectrumStyles[(idx + 1 + SpectrumStyles.Length) % SpectrumStyles.Length];
         ApplyVisualConfig(next, _starfieldEnabled, _visualTier);
+        var label = GetSpectrumStyleLabel(next);
+        ShowSpectrumToast(string.Equals(next, "off", StringComparison.Ordinal)
+            ? AppLanguage.T("频谱已关闭", "Spectrum off")
+            : AppLanguage.T($"频谱 · {label}", $"Spectrum · {label}"));
         SpectrumStyleCycled?.Invoke(next);
+    }
+
+    private void ShowSpectrumToast(string text)
+    {
+        _spectrumToastText.Text = text;
+        _spectrumToast.IsVisible = true;
+        _toastTimer.Stop();
+        _toastTimer.Start();
+    }
+
+    private void HideSpectrumToast()
+    {
+        _toastTimer.Stop();
+        _spectrumToast.IsVisible = false;
     }
 
     private void RenderLyricLines()
     {
-        if (_lyrics == null)
+        if (_lyrics is { IsInstrumental: false, Lines.Count: > 0 })
         {
-            _lyricPrev.Text = string.Empty;
-            _lyricCurrent.Text = AppLanguage.T("暂无同步歌词", "No synced lyrics yet");
-            _lyricNext.Text = AppLanguage.T("播放歌曲时自动匹配同步歌词", "Synced lyrics load automatically when available");
+            var lines = _lyrics.Lines;
+            var active = 0;
+            for (var i = 0; i < lines.Count; i++)
+            {
+                if (lines[i].Time <= _position)
+                    active = i;
+                else
+                    break;
+            }
+
+            _lyricPrev.Text = active > 0 ? lines[active - 1].Text : string.Empty;
+            _lyricCurrent.Text = lines[active].Text;
+            _lyricNext.Text = active + 1 < lines.Count ? lines[active + 1].Text : string.Empty;
             return;
         }
 
-        if (_lyrics.IsInstrumental || _lyrics.Lines.Count == 0)
+        // 无同步歌词时显示当前歌名与歌手，不显示多余时钟
+        if (!string.IsNullOrWhiteSpace(_trackTitle))
         {
-            _lyricPrev.Text = string.Empty;
-            _lyricCurrent.Text = AppLanguage.T("纯音乐，请静静欣赏", "Instrumental, just enjoy the music");
-            _lyricNext.Text = string.Empty;
-            return;
-        }
+            var hasDistinctLiveMeta = !string.IsNullOrWhiteSpace(_liveMeta) &&
+                !string.Equals(_liveMeta, _trackTitle, StringComparison.OrdinalIgnoreCase);
 
-        var lines = _lyrics.Lines;
-        var active = 0;
-        for (var i = 0; i < lines.Count; i++)
-        {
-            if (lines[i].Time <= _position)
-                active = i;
+            if (_lyrics?.IsInstrumental == true)
+            {
+                _lyricPrev.Text = _trackArtist;
+                _lyricCurrent.Text = _trackTitle;
+                _lyricNext.Text = AppLanguage.T("纯音乐，请静静欣赏", "Instrumental, just enjoy the music");
+            }
+            else if (hasDistinctLiveMeta)
+            {
+                _lyricPrev.Text = _trackArtist;
+                _lyricCurrent.Text = _trackTitle;
+                _lyricNext.Text = $"♪ {_liveMeta}";
+            }
             else
-                break;
+            {
+                _lyricPrev.Text = string.Empty;
+                _lyricCurrent.Text = _trackTitle;
+                _lyricNext.Text = _trackArtist;
+            }
+            return;
         }
 
-        _lyricPrev.Text = active > 0 ? lines[active - 1].Text : string.Empty;
-        _lyricCurrent.Text = lines[active].Text;
-        _lyricNext.Text = active + 1 < lines.Count ? lines[active + 1].Text : string.Empty;
+        _lyricPrev.Text = string.Empty;
+        _lyricCurrent.Text = "TuanRadio FM";
+        _lyricNext.Text = AppLanguage.T("轻点播放开启电台 · 轻点舞台切换频谱", "Tap play to tune in · Tap stage to switch spectrum");
     }
 
     private bool ShouldAnimate()
@@ -432,7 +493,6 @@ public sealed class RetroVisualStageView : UserControl
 
     private void SyncTimers()
     {
-        var running = _isAttached && _isForeground;
         var animate = ShouldAnimate();
 
         if (animate && _visualTier == 0)
@@ -475,16 +535,6 @@ public sealed class RetroVisualStageView : UserControl
             StopVsync();
             if (_renderTimer.IsEnabled)
                 _renderTimer.Stop();
-        }
-
-        if (running)
-        {
-            if (!_clockTimer.IsEnabled)
-                _clockTimer.Start();
-        }
-        else if (_clockTimer.IsEnabled)
-        {
-            _clockTimer.Stop();
         }
     }
 
@@ -549,17 +599,6 @@ public sealed class RetroVisualStageView : UserControl
             _spectrum.SetBands(_bands);
     }
 
-    private void UpdateClockText()
-    {
-        var now = DateTime.Now;
-        _clockTime.Text = now.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
-        // 星期几跟随界面语言；系统文化与界面语言同语种时沿用系统文化（保留地区写法）
-        var culture = CultureInfo.CurrentCulture;
-        if (!string.Equals(culture.TwoLetterISOLanguageName, AppLanguage.Current, StringComparison.OrdinalIgnoreCase))
-            culture = CultureInfo.GetCultureInfo(AppLanguage.Current == "en" ? "en-US" : "zh-CN");
-        _clockDate.Text = now.ToString("yyyy-MM-dd · ddd", culture);
-    }
-
     private static void FillSimulatedSpectrum(double time, float[] target)
     {
         var beat = 0.5 + 0.5 * Math.Sin(time * 3.2);
@@ -584,21 +623,5 @@ public sealed class RetroVisualStageView : UserControl
     {
         var line = string.Join("  ", Enumerable.Repeat(".", 34));
         return string.Join(Environment.NewLine, Enumerable.Repeat(line, 11));
-    }
-
-    private static Button MakeMiniChip(string text, Action onClick)
-    {
-        var btn = new Button
-        {
-            Content = text,
-            FontSize = 11,
-            Padding = new Thickness(8, 3),
-            CornerRadius = new CornerRadius(10),
-            Background = new SolidColorBrush(Color.FromArgb(140, 30, 41, 59)),
-            Foreground = new SolidColorBrush(Color.Parse("#E2E8F0")),
-            BorderThickness = new Thickness(0)
-        };
-        btn.Click += (_, _) => onClick();
-        return btn;
     }
 }

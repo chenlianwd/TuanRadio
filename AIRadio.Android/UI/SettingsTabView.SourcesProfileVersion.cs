@@ -3,10 +3,13 @@ using AIRadio.Desktop.Services;
 using AIRadio.Desktop.Services.Music;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Presenters;
 using Avalonia.Input;
+using Avalonia.Input.GestureRecognizers;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using Button = Avalonia.Controls.Button;
 using Orientation = Avalonia.Layout.Orientation;
 
@@ -18,6 +21,33 @@ namespace AIRadio.Android.UI;
 /// </summary>
 public sealed partial class SettingsTabView
 {
+    private readonly List<ScrollGestureRecognizer> _lockedScrollRecognizers = [];
+
+    private void LockPageScroll(Control from)
+    {
+        UnlockPageScroll();
+        var presenter = from.GetVisualAncestors().OfType<ScrollContentPresenter>().FirstOrDefault();
+        if (presenter is null)
+            return;
+        foreach (var recognizer in presenter.GestureRecognizers.OfType<ScrollGestureRecognizer>())
+        {
+            if (recognizer.CanVerticallyScroll)
+            {
+                recognizer.CanVerticallyScroll = false;
+                _lockedScrollRecognizers.Add(recognizer);
+            }
+        }
+    }
+
+    private void UnlockPageScroll()
+    {
+        if (_lockedScrollRecognizers.Count == 0)
+            return;
+        foreach (var recognizer in _lockedScrollRecognizers)
+            recognizer.CanVerticallyScroll = true;
+        _lockedScrollRecognizers.Clear();
+    }
+
     private string? _sourcesSignature;
     private string? _profileSignature;
 
@@ -30,6 +60,7 @@ public sealed partial class SettingsTabView
             return;
         _sourcesSignature = signature;
 
+        UnlockPageScroll();
         _sourcesList.Children.Clear();
         var rowBorders = new List<Border>(sources.Count);
         for (var i = 0; i < sources.Count; i++)
@@ -39,12 +70,12 @@ public sealed partial class SettingsTabView
             var handle = new Border
             {
                 Background = Brushes.Transparent,
-                Padding = new Thickness(8, 8, 10, 8),
+                Padding = new Thickness(12, 10, 14, 10),
                 VerticalAlignment = VerticalAlignment.Center,
                 Child = new TextBlock
                 {
                     Text = "☰",
-                    FontSize = 15,
+                    FontSize = 16,
                     Foreground = _palette.BrushTextMuted,
                     VerticalAlignment = VerticalAlignment.Center
                 }
@@ -119,6 +150,8 @@ public sealed partial class SettingsTabView
                 dragPointer = e.Pointer;
                 startY = e.GetPosition(_sourcesList).Y;
                 currentTarget = startIndex;
+                // 拖动期间锁住整页竖向滑动：直接记录被锁识别器，防止重建或离树后漏解锁
+                LockPageScroll(handle);
                 e.Pointer.Capture(handle);
                 rowBorder.Opacity = 0.88;
                 rowBorder.ZIndex = 10;
@@ -151,6 +184,7 @@ public sealed partial class SettingsTabView
                     return;
                 dragPointer = null;
                 e.Pointer.Capture(null);
+                UnlockPageScroll();
                 var commitTarget = currentTarget;
                 ResetDragVisuals();
                 e.Handled = true;
@@ -163,6 +197,7 @@ public sealed partial class SettingsTabView
                 if (dragPointer is null)
                     return;
                 dragPointer = null;
+                UnlockPageScroll();
                 ResetDragVisuals();
             };
 

@@ -92,7 +92,7 @@ public sealed partial class SettingsTabView
     // 编辑器里点了试听：这一段语音播出时预览头像跟着开口，不论这位主播是否正在上岗
     private bool _editorPreviewPlaying;
 
-    private (Border Card, Border EditorCard) BuildCharacterCards()
+    private (Border Card, Border EditorCard) BuildCharacterCards(Control ttsRow)
     {
         // —— 主播卡片 ——
         var hostPitchRow = MakeStepRow("音调", "Pitch",
@@ -138,7 +138,9 @@ public sealed partial class SettingsTabView
             Spacing = 8,
             Children =
             {
-                MakeSectionTitle(() => AppLanguage.T("主播与音色", "Host and voice")),
+                MakeSectionTitle(() => AppLanguage.T("主播与语音", "Host and voice")),
+                ttsRow,
+                MakeDivider(),
                 _hostChipWrap,
                 _customHostNote,
                 _builtInVoicePanel,
@@ -328,7 +330,7 @@ public sealed partial class SettingsTabView
     }
 
     // 应用退到后台、或这一页不在前台时，编辑器里的预览头像不再动
-    internal void SetForegroundActive(bool active) => _charPreviewAvatar.SetForegroundActive(active);
+    private void SetCharacterPreviewForegroundActive(bool active) => _charPreviewAvatar.SetForegroundActive(active);
 
     // 芯片与数值只在它们依赖的东西变了时才重建：宿主的状态更新很勤，
     // 每次都重建会把手指底下正按着的那个按钮换掉。编辑器里的输入框永远不在这里动，免得冲掉没保存的改动

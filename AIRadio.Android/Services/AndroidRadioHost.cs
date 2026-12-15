@@ -194,6 +194,7 @@ public sealed partial class AndroidRadioHost : IDisposable
         KugouVerification = new KugouVerificationService(_httpClient, ExternalLauncher);
 
         MusicBroker = CreateMusicBroker(Accounts, NeteaseApiClient, KugouApiClient, KugouVerification, StreamPolicy);
+        ApplyMusicSources();
 
         CustomRadio = new CustomRadioStorage(Paths);
         RadioBrowser = new RadioBrowserClient();
@@ -906,7 +907,7 @@ public sealed partial class AndroidRadioHost : IDisposable
         try
         {
             var line = AppLanguage.T(
-                $"这里是团子电台，我是 {Dj.DjName}，接下来继续为你播放好音乐。",
+                $"这里是 TuanRadio FM，我是 {Dj.DjName}，接下来继续为你播放好音乐。",
                 $"This is TuanRadio FM. I'm {Dj.DjName}, and there's more great music coming your way.");
             LastDjLine = line;
             AppendLog("Requesting Edge TTS narration...");

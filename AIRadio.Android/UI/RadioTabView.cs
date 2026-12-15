@@ -102,8 +102,6 @@ public sealed class RadioTabView : UserControl
     private readonly DjAvatarView _djAvatar = new() { Width = 50, Height = 50, CornerRadius = new CornerRadius(12) };
     private readonly TextBlock _djTitleText;
     private readonly TextBlock _djLineText;
-    private readonly Button _startStationButton;
-    private readonly Button _ttsButton;
 
     private AndroidRadioHost? _host;
     private AndroidThemePalette _palette = AndroidThemePalette.Resolve(true, "blue");
@@ -114,6 +112,8 @@ public sealed class RadioTabView : UserControl
     private string? _likedTrackKey;
 
     public event Action? OpenFreeAiSetupRequested;
+    internal event Action? BackStateChanged;
+    internal bool CanHandleBack => _lyricsSheet.IsOpen;
 
     public RadioTabView()
     {
@@ -153,7 +153,11 @@ public sealed class RadioTabView : UserControl
         };
         _stage.PulledDown += OpenLyrics;
         _stage.CanPullDown = () => _pageScroll.Offset.Y <= 0.5 && LyricsSheetLayout.CanShow(_host?.CurrentLyrics);
-        _lyricsSheet.CloseRequested += () => Refresh();
+        _lyricsSheet.CloseRequested += () =>
+        {
+            BackStateChanged?.Invoke();
+            Refresh();
+        };
         _lyricsSheet.SeekRequested += position =>
         {
             if (_host is { } host)
@@ -434,30 +438,14 @@ public sealed class RadioTabView : UserControl
         Grid.SetColumn(_djAvatar, 0);
         Grid.SetColumn(djMetaStack, 1);
 
-        _startStationButton = MakePillButton(() => AppLanguage.T("✦ 开启 AI 电台", "✦ Start AI Radio"), () =>
-        {
-            if (_host is { } h) _ = h.StartAiRadioStationAsync();
-        });
-        _ttsButton = MakePillButton(() => AppLanguage.T("🎙 DJ 串场", "🎙 DJ interlude"), () =>
-        {
-            if (_host is { } h) _ = h.SpeakTestNarrationAsync();
-        });
-        var djActionRow = new Grid
-        {
-            ColumnDefinitions = new ColumnDefinitions("1.25*,*"),
-            ColumnSpacing = 8,
-            Margin = new Thickness(0, 10, 0, 0),
-            Children = { _startStationButton, _ttsButton }
-        };
-        Grid.SetColumn(_startStationButton, 0);
-        Grid.SetColumn(_ttsButton, 1);
+        var djCardRow = djTopRow;
 
         _djCard = new Border
         {
             CornerRadius = new CornerRadius(22),
             Padding = new Thickness(14, 12),
             BorderThickness = new Thickness(1),
-            Child = new StackPanel { Children = { djTopRow, djActionRow } }
+            Child = djCardRow
         };
 
         _pageScroll.Content = new StackPanel
@@ -489,6 +477,16 @@ public sealed class RadioTabView : UserControl
         _djAvatar.SetForegroundActive(active);
     }
 
+    internal bool TryHandleBack()
+    {
+        if (!_lyricsSheet.IsOpen)
+            return false;
+        _lyricsSheet.Close();
+        BackStateChanged?.Invoke();
+        Refresh();
+        return true;
+    }
+
     public void ApplyTheme(AndroidThemePalette palette)
     {
         _palette = palette;
@@ -517,8 +515,6 @@ public sealed class RadioTabView : UserControl
         StyleSecondaryButton(_prevButton, palette);
         StylePrimaryButton(_playPauseButton, palette);
         StyleSecondaryButton(_nextButton, palette);
-        StylePrimaryButton(_startStationButton, palette);
-        StyleSecondaryButton(_ttsButton, palette);
         StyleSecondaryButton(_sceneButton, palette);
         StyleSecondaryButton(_sleepButton, palette);
         StyleSecondaryButton(_shuffleButton, palette);
@@ -591,33 +587,33 @@ public sealed class RadioTabView : UserControl
         _feedbackRow.IsVisible = isSong;
 
         var quality = track?.DisplayQuality;
-        _stage.UpdatePlaybackState(host.CurrentRadioState, host.SceneMode.CurrentMode, host.Audio.IsPlaying, quality, host.LastLiveMetadata);
+        _stage.UpdatePlaybackState(
+            host.CurrentRadioState,
+            host.SceneMode.CurrentMode,
+            host.Audio.IsPlaying,
+            quality,
+            host.LastLiveMetadata,
+            track?.Title,
+            track?.DisplayArtist);
         _stage.UpdateLyrics(host.CurrentLyrics, host.Audio.CurrentPosition);
         SyncLyricsSheet(host);
 
         _titleText.Text = trackTitle;
         ShowCover(track?.CoverArt);
         _artistText.Text = track is null
-            ? AppLanguage.T("点击「开启 AI 电台」或前往「发现」选台", "Tap “Start AI Radio” or pick a station in Discover")
+            ? host.IsProcessing
+                ? AppLanguage.T("正在为你开启 AI 电台…", "Tuning into AI radio…")
+                : AppLanguage.T("点击播放键开启 AI 电台，或前往「发现」选台", "Tap play to start AI radio, or pick a station in Discover")
             : string.IsNullOrWhiteSpace(track.Album) ? track.DisplayArtist : $"{track.DisplayArtist} · {track.Album}";
 
         _playPauseIcon.Data = host.Audio.IsPlaying ? PauseGeometry : PlayGeometry;
+        _playPauseButton.Opacity = track is null && host.IsProcessing ? 0.65 : 1.0;
         AutomationProperties.SetName(_playPauseButton, host.Audio.IsPlaying
             ? AppLanguage.T("暂停", "Pause")
             : host.CanResumePlaybackSession ? AppLanguage.T("续播", "Resume") : AppLanguage.T("播放", "Play"));
 
         _sessionError.Text = host.PlaybackSessionError;
         _sessionError.IsVisible = !string.IsNullOrEmpty(_sessionError.Text);
-        _startStationButton.IsEnabled = !host.IsProcessing;
-        _startStationButton.Content = host.IsProcessing
-            ? AppLanguage.T("调台中...", "Tuning...")
-            : AppLanguage.T("✦ 开启 AI 电台", "✦ Start AI Radio");
-        _ttsButton.IsEnabled = !host.IsDjInterludeBusy && !host.IsTtsSpeaking;
-        _ttsButton.Content = host.IsDjInterludeBusy
-            ? AppLanguage.T("合成中…", "Synthesizing…")
-            : host.IsTtsSpeaking
-                ? AppLanguage.T("播报中…", "Speaking…")
-                : AppLanguage.T("🎙 DJ 串场", "🎙 DJ interlude");
 
         _sceneButton.Content = host.SceneMode.CurrentMode switch
         {
@@ -682,6 +678,7 @@ public sealed class RadioTabView : UserControl
             _likeQuickButton.Background = _palette.BrushAccentGlass;
             _likeQuickButton.Foreground = _palette.BrushAccentFg;
             _likeQuickButton.BorderThickness = new Thickness(0);
+            SyncIconForeground(_likeQuickButton, _palette.BrushAccentFg);
         }
         else
         {
@@ -774,6 +771,7 @@ public sealed class RadioTabView : UserControl
         if (!LyricsSheetLayout.CanShow(lyrics))
         {
             _lyricsSheet.Close();
+            BackStateChanged?.Invoke();
             return;
         }
         var track = host.Audio.CurrentTrack;
@@ -787,6 +785,7 @@ public sealed class RadioTabView : UserControl
         var track = host.Audio.CurrentTrack;
         _lyricsSheet.Open(lyrics, track?.Title ?? string.Empty, track?.DisplayArtist ?? string.Empty);
         _lyricsSheet.UpdatePosition(host.Audio.CurrentPosition);
+        BackStateChanged?.Invoke();
     }
 
     private static void SeekFromLyrics(AndroidRadioHost host, TimeSpan position)
@@ -803,6 +802,12 @@ public sealed class RadioTabView : UserControl
             return;
         if (host.Audio.IsPlaying)
             host.Pause();
+        else if (host.Audio.CurrentTrack is null && !host.CanResumePlaybackSession)
+        {
+            // 还没有任何曲目时，点播放即开台：AI 按时段、场景与口味选歌并开播
+            if (!host.IsProcessing)
+                await host.StartAiRadioStationAsync();
+        }
         else
             await host.PlayAsync();
     }
@@ -996,6 +1001,7 @@ public sealed class RadioTabView : UserControl
         btn.Background = p.BrushAccentGlass;
         btn.Foreground = p.BrushAccentFg;
         btn.BorderThickness = new Thickness(0);
+        SyncIconForeground(btn, p.BrushAccentFg);
     }
 
     private static void StyleSecondaryButton(Button btn, AndroidThemePalette p)
@@ -1004,14 +1010,35 @@ public sealed class RadioTabView : UserControl
         btn.Foreground = p.BrushTextPrimary;
         btn.BorderBrush = p.BrushGlassBorder;
         btn.BorderThickness = new Thickness(1);
+        SyncIconForeground(btn, p.BrushTextPrimary);
     }
 
     private static void StyleSubtleIconButton(Button btn, AndroidThemePalette p, bool active)
     {
+        var fg = active ? p.BrushAccent : p.BrushTextSecondary;
         btn.Background = active ? p.BrushGlassChip : Brushes.Transparent;
-        btn.Foreground = active ? p.BrushAccent : p.BrushTextSecondary;
+        btn.Foreground = fg;
         btn.BorderBrush = active ? p.BrushAccentBorder : Brushes.Transparent;
         btn.BorderThickness = new Thickness(1);
+        SyncIconForeground(btn, fg);
+    }
+
+    // FluentTheme 会为 PathIcon 注入默认前景色，需显式同步以保证浅色模式下主按钮图标清晰反白
+    private static void SyncIconForeground(Button btn, IBrush foreground)
+    {
+        if (btn.Content is PathIcon icon)
+        {
+            icon.Foreground = foreground;
+            return;
+        }
+        if (btn.Content is Panel panel)
+        {
+            foreach (var child in panel.Children)
+            {
+                if (child is PathIcon nested)
+                    nested.Foreground = foreground;
+            }
+        }
     }
 
     private static string FormatTime(TimeSpan value)

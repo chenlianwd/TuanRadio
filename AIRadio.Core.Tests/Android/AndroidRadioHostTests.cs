@@ -43,9 +43,9 @@ public sealed class AndroidRadioHostTests : IDisposable
         using (var initial = Create())
         {
             await initial.Ready;
-            Assert.Equal(new[] { "local", "opensubsonic", "netease", "kugou", "audius", "jamendo", "soundcloud" },
+            Assert.Equal(new[] { "kugou", "netease", "local", "opensubsonic", "audius", "jamendo", "soundcloud" },
                 initial.GetMusicSources().Select(s => s.Descriptor.Id), StringComparer.OrdinalIgnoreCase);
-            await initial.MoveMusicSourceAsync("opensubsonic", -1);
+            await initial.MoveMusicSourceToIndexAsync("opensubsonic", 0);
             await initial.SetMusicSourcePolicyAsync(MusicSourcePolicy.Quality);
             Assert.Null(await initial.SetMusicSourceEnabledAsync("local", false));
         }
@@ -61,6 +61,19 @@ public sealed class AndroidRadioHostTests : IDisposable
             Assert.Null(await host.SetMusicSourceEnabledAsync(source, false));
         Assert.NotNull(await host.SetMusicSourceEnabledAsync("opensubsonic", false));
         Assert.True(host.MusicBroker.IsProviderEnabled("opensubsonic"));
+    }
+
+    [Fact]
+    public async Task Startup_PreservesExistingSavedCustomOrderOverNewDefault()
+    {
+        await File.WriteAllTextAsync(
+            Paths.GetAppDataPath("android-settings.json"),
+            """{"version":2,"musicSourceOrder":["local","netease","kugou"]}""");
+
+        using var host = Create();
+        await host.Ready;
+        var ids = host.GetMusicSources().Select(s => s.Descriptor.Id).Take(3).ToArray();
+        Assert.Equal(new[] { "local", "netease", "kugou" }, ids, StringComparer.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -509,8 +522,12 @@ public sealed class AndroidRadioHostTests : IDisposable
             .ReturnsAsync(new NeteaseApiResponse(HttpStatusCode.OK, """{"code":200}""", []));
         provider.Setup(p => p.SearchAsync("晚安", It.IsAny<int>(), 0, 1, It.IsAny<string?>(), It.IsAny<CancellationToken>()))
             .Returns(() => { searching.TrySetResult(); return pending.Task; });
+        provider.Setup(p => p.GetSongUrlV1Async("1", It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new NeteaseApiResponse(HttpStatusCode.OK,
+                """{"code":200,"data":[{"id":1,"url":"https://music.example.test/1.mp3","type":"mp3","br":320000,"freeTrialInfo":null}]}""", []));
         using var host = Create(provider.Object);
         await host.Ready;
+        host.MusicBroker.MediaUriValidator = (_, _, _) => Task.FromResult(true);
         await host.SetMusicSourceEnabledAsync("kugou", false);
         await host.SetMusicSourceEnabledAsync("audius", false);
         var turn = host.SendChatAsync("《晚安》");

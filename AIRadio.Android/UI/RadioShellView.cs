@@ -2,6 +2,7 @@ using AIRadio.Android.Services;
 using AIRadio.Desktop.Services;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
@@ -20,7 +21,6 @@ public sealed class RadioShellView : UserControl
     private readonly TextBlock _brandTitle;
     private readonly Border _aiStatusPill;
     private readonly TextBlock _aiStatusBadge;
-    private readonly Button _quickThemeButton;
 
     private readonly RadioTabView _radioTab = new();
     private readonly ChatTabView _chatTab = new();
@@ -44,6 +44,12 @@ public sealed class RadioShellView : UserControl
     private bool _keyboardVisible;
     private double _keyboardBottomDip;
     private string _appliedLanguage = string.Empty;
+    private TopLevel? _attachedTopLevel;
+
+    internal event Action<bool>? CanHandleBackChanged;
+    internal bool CanHandleBack =>
+        (_activeTab == 0 && _radioTab.CanHandleBack) ||
+        (_activeTab == 3 && _settingsTab.CanHandleBack);
 
     public RadioShellView()
     {
@@ -53,6 +59,8 @@ public sealed class RadioShellView : UserControl
             SwitchTab(3);
             _settingsTab.ExpandFreeAiSetup();
         };
+        _radioTab.BackStateChanged += NotifyCanHandleBack;
+        _settingsTab.BackStateChanged += NotifyCanHandleBack;
 
         // 顶部通透液态玻璃栏
         _brandTitle = new TextBlock
@@ -77,30 +85,15 @@ public sealed class RadioShellView : UserControl
             VerticalAlignment = VerticalAlignment.Center,
             Child = _aiStatusBadge
         };
-        _quickThemeButton = new Button
-        {
-            Content = "☀/🌙",
-            FontSize = 12,
-            CornerRadius = new CornerRadius(999),
-            Padding = new Thickness(12, 6)
-        };
-        _quickThemeButton.Click += (_, _) =>
-        {
-            if (_host is { } h)
-                _ = h.UpdateAppearanceAsync(isDark: !h.SettingsStore.Current.IsDarkTheme);
-        };
-
         var topGrid = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            ColumnDefinitions = new ColumnDefinitions("*"),
             Children =
             {
-                new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Children = { _brandTitle, _aiStatusPill } },
-                _quickThemeButton
+                new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Children = { _brandTitle, _aiStatusPill } }
             }
         };
         Grid.SetColumn((Control)topGrid.Children[0], 0);
-        Grid.SetColumn(_quickThemeButton, 1);
 
         _topBar = new Border
         {
@@ -224,9 +217,54 @@ public sealed class RadioShellView : UserControl
         Grid.SetRow(_keyboardSpacer, 4);
 
         Content = shell;
+        AttachedToVisualTree += OnAttachedToVisualTree;
+        DetachedFromVisualTree += OnDetachedFromVisualTree;
         ApplyLanguage();
         ApplyTheme(_palette);
         SwitchTab(0);
+    }
+
+    private void OnAttachedToVisualTree(object? sender, VisualTreeAttachmentEventArgs e)
+    {
+        if (_attachedTopLevel is not null)
+            _attachedTopLevel.BackRequested -= OnBackRequested;
+        _attachedTopLevel = TopLevel.GetTopLevel(this);
+        if (_attachedTopLevel is not null)
+            _attachedTopLevel.BackRequested += OnBackRequested;
+    }
+
+    private void OnDetachedFromVisualTree(object? sender, VisualTreeAttachmentEventArgs e)
+    {
+        if (_attachedTopLevel is not null)
+        {
+            _attachedTopLevel.BackRequested -= OnBackRequested;
+            _attachedTopLevel = null;
+        }
+    }
+
+    internal bool TryHandleBack()
+    {
+        if (_activeTab == 0 && _radioTab.TryHandleBack())
+        {
+            NotifyCanHandleBack();
+            return true;
+        }
+
+        if (_activeTab == 3 && _settingsTab.TryHandleBack())
+        {
+            NotifyCanHandleBack();
+            return true;
+        }
+
+        return false;
+    }
+
+    private void NotifyCanHandleBack() => CanHandleBackChanged?.Invoke(CanHandleBack);
+
+    private void OnBackRequested(object? sender, RoutedEventArgs e)
+    {
+        if (TryHandleBack())
+            e.Handled = true;
     }
 
     internal void Attach(AndroidRadioHost host)
@@ -311,7 +349,14 @@ public sealed class RadioShellView : UserControl
 
     private void SwitchTab(int index)
     {
-        _activeTab = Math.Clamp(index, 0, _tabs.Length - 1);
+        var target = Math.Clamp(index, 0, _tabs.Length - 1);
+        if (target == 3 && _activeTab == 3)
+        {
+            _settingsTab.TryHandleBack();
+            return;
+        }
+
+        _activeTab = target;
         if (_activeTab != 1)
             _chatTab.CancelVoiceHold();
         for (var i = 0; i < _tabs.Length; i++)
@@ -321,6 +366,7 @@ public sealed class RadioShellView : UserControl
         _settingsTab.SetForegroundActive(_isForeground && _activeTab == 3);
         UpdateNavStyles();
         UpdateMiniPlayer();
+        NotifyCanHandleBack();
     }
 
     private void OnHostStateUpdated() => Dispatcher.UIThread.Post(RefreshAll);
@@ -370,7 +416,7 @@ public sealed class RadioShellView : UserControl
             return;
         var s = host.SettingsStore.Current;
         var palette = AndroidThemePalette.Resolve(s.IsDarkTheme, s.AccentPalette);
-        (Avalonia.Application.Current as App)?.ApplyThemeVariant(s.IsDarkTheme);
+        (Avalonia.Application.Current as App)?.ApplyPalette(palette);
         // 与桌面共用的像素头像靠它知道现在是不是冬日圣诞（要不要戴圣诞帽）
         AccentPalettes.Apply(s.AccentPalette);
         ApplyTheme(palette);
@@ -386,10 +432,6 @@ public sealed class RadioShellView : UserControl
         _aiStatusPill.Background = palette.BrushGlassChip;
         _aiStatusPill.BorderBrush = palette.BrushGlassBorder;
         _aiStatusBadge.Foreground = palette.BrushAccent;
-        _quickThemeButton.Background = palette.BrushGlassChip;
-        _quickThemeButton.Foreground = palette.BrushTextPrimary;
-        _quickThemeButton.BorderBrush = palette.BrushGlassBorder;
-        _quickThemeButton.BorderThickness = new Thickness(1);
 
         _miniPlayer.Background = palette.BrushGlassDock;
         _miniPlayer.BorderBrush = palette.BrushGlassBorder;
@@ -431,9 +473,6 @@ public sealed class RadioShellView : UserControl
             return;
 
         _aiStatusBadge.Text = host.IsAiConfigured ? $"AI · {host.Dj.DjName}" : AppLanguage.T("AI 待开启", "AI DJ off");
-        _quickThemeButton.Content = host.SettingsStore.Current.IsDarkTheme
-            ? AppLanguage.T("🌙 深色", "🌙 Dark")
-            : AppLanguage.T("☀ 浅色", "☀ Light");
         _radioTab.Refresh();
         _chatTab.Refresh();
         _discoverTab.Refresh();

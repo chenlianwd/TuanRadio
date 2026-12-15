@@ -28,11 +28,18 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
     private Media3Controller? _controller;
     private global::Android.Views.View? _contentRoot;
     private ImeInsetsListener? _imeInsetsListener;
+    private AppBackPressedCallback? _backCallback;
+    private App? _subscribedApp;
 
     protected override void OnCreate(Bundle? savedInstanceState)
     {
         base.OnCreate(savedInstanceState);
         RequestHighestRefreshRate();
+
+        // Android 15/16（API 35/36）默认启用预测性返回，旧的 OnBackPressed 不再触发；
+        // 用 AndroidX OnBackPressedCallback 按「是否存在二级页/整页歌词」动态启停拦截。
+        _backCallback = new AppBackPressedCallback();
+        OnBackPressedDispatcher.AddCallback(this, _backCallback);
 
         // Android 15/16（API 35/36）强制 Edge-to-Edge，单靠 AdjustResize 不会顶起底部输入框。
         // 挂在 android.R.id.content 上监听 IME insets（不干扰 DecorView 默认系统栏处理），
@@ -48,6 +55,13 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
 
     protected override void OnDestroy()
     {
+        if (_subscribedApp is not null)
+        {
+            _subscribedApp.CanHandleBackChanged -= OnAppCanHandleBackChanged;
+            _subscribedApp = null;
+        }
+        _backCallback?.Remove();
+        _backCallback = null;
         if (_contentRoot is not null)
         {
             ViewCompat.SetOnApplyWindowInsetsListener(_contentRoot, null);
@@ -92,6 +106,7 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
         host.PlatformBridge.AttachActivity(this);
         (Avalonia.Application.Current as App)?.AttachHost(host);
         (Avalonia.Application.Current as App)?.SetForegroundActive(true);
+        SyncBackCallbackSubscription();
         BindMediaService();
     }
 
@@ -136,6 +151,15 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
         AndroidRadioHost.GetOrCreate(this).ApplySystemDarkMode();
     }
 
+#pragma warning disable CA1422
+    public override void OnBackPressed()
+    {
+        if (Avalonia.Application.Current is App app && app.TryHandleBack())
+            return;
+        base.OnBackPressed();
+    }
+#pragma warning restore CA1422
+
     protected override void OnActivityResult(int requestCode, Result resultCode, Intent? data)
     {
         base.OnActivityResult(requestCode, resultCode, data);
@@ -143,6 +167,36 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
         _ = host.HandleLocalFolderResultAsync(requestCode, resultCode, data);
         _ = host.ReadPickedTextFileResultAsync(requestCode, resultCode, data);
         _ = host.ReadPickedFileBytesResultAsync(requestCode, resultCode, data);
+    }
+
+    private void SyncBackCallbackSubscription()
+    {
+        if (Avalonia.Application.Current is not App app)
+            return;
+        if (!ReferenceEquals(_subscribedApp, app))
+        {
+            if (_subscribedApp is not null)
+                _subscribedApp.CanHandleBackChanged -= OnAppCanHandleBackChanged;
+            _subscribedApp = app;
+            app.CanHandleBackChanged += OnAppCanHandleBackChanged;
+        }
+        OnAppCanHandleBackChanged(app.CanHandleBack);
+    }
+
+    private void OnAppCanHandleBackChanged(bool canHandle)
+    {
+        if (_backCallback is not null)
+            _backCallback.Enabled = canHandle;
+    }
+
+    private sealed class AppBackPressedCallback() : AndroidX.Activity.OnBackPressedCallback(false)
+    {
+        public override void HandleOnBackPressed()
+        {
+            if (Avalonia.Application.Current is App app && app.TryHandleBack())
+                return;
+            Enabled = false;
+        }
     }
 
     private void RequestHighestRefreshRate()
