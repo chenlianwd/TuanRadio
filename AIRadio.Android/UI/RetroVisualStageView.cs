@@ -343,7 +343,6 @@ public sealed class RetroVisualStageView : UserControl
         _stageCard.BorderBrush = palette.BrushGlassBorder;
         _stageCard.BoxShadow = palette.GlassShadow;
         _starfield.SetBaseColor(palette.StarTint);
-        _starfield.SnowfallMode = false;
         _topBar.Margin = _isWinterTheme ? new Thickness(14, 22, 14, 0) : new Thickness(14, 10, 14, 0);
         _spectrum.PrimaryBrush = palette.BrushAccent;
         _spectrum.SecondaryBrush = palette.BrushAccentSecondary;

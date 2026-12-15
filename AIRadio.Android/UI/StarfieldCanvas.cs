@@ -5,7 +5,7 @@ using Avalonia.Media;
 namespace AIRadio.Android.UI;
 
 /// <summary>
-/// 移动端轻量星空/雪花粒子背景渲染器（预分配透明度画刷桶，零每帧对象分配）。
+/// 移动端轻量星空粒子背景渲染器（预分配透明度画刷桶，零每帧对象分配）。
 /// </summary>
 public sealed class StarfieldCanvas : Control
 {
@@ -18,7 +18,6 @@ public sealed class StarfieldCanvas : Control
     private readonly Random _rng = new(20261225);
     private float[] _spectrum = new float[32];
     private int _activeStarCount = StandardStarCount;
-    private bool _snowfallMode;
     private double _canvasW = 360;
     private double _canvasH = 200;
     private double _elapsedSeconds;
@@ -42,12 +41,6 @@ public sealed class StarfieldCanvas : Control
             _activeStarCount = clamped;
             InvalidateVisual();
         }
-    }
-
-    public bool SnowfallMode
-    {
-        get => _snowfallMode;
-        set => _snowfallMode = value;
     }
 
     public void SetBaseColor(Color color)
@@ -122,7 +115,6 @@ public sealed class StarfieldCanvas : Control
     private void StepStars(double frameScale, double w, double h)
     {
         var time = _elapsedSeconds;
-        var yDirection = _snowfallMode ? -1.4 : 1.0;
 
         for (var i = 0; i < _activeStarCount; i++)
         {
@@ -130,13 +122,13 @@ public sealed class StarfieldCanvas : Control
             var bandVal = star.BandIndex < _spectrum.Length ? _spectrum[star.BandIndex] : 0f;
             var pulse = 0.5 + 0.5 * Math.Sin(time * 1.5 + star.Phase);
             var targetOpacity = star.BaseOpacity + bandVal * 0.55 + pulse * 0.06;
-            var targetSize = star.BaseSize + bandVal * 2.6 + (_snowfallMode ? 0.5 : 0.0);
+            var targetSize = star.BaseSize + bandVal * 2.6;
 
             star.CurrentOpacity += (targetOpacity - star.CurrentOpacity) * 0.12;
             star.CurrentSize += (targetSize - star.CurrentSize) * 0.10;
 
             star.X += (star.SpeedX + bandVal * 0.28 * Math.Sin(time + star.Phase)) * frameScale;
-            star.Y += star.SpeedY * yDirection * frameScale;
+            star.Y += star.SpeedY * frameScale;
 
             if (star.Y < -5)
             {
