@@ -328,7 +328,7 @@ public sealed partial class DiscoverTabView : UserControl
     private void RebuildSourceFilterChips(AndroidRadioHost host)
     {
         var enabled = host.GetMusicSources()
-            .Where(item => item.Enabled)
+            .Where(item => item.Enabled && host.IsMusicSourceAvailable(item.Descriptor.Id))
             .Select(item => item.Descriptor.Id)
             .ToList();
         if (_selectedSearchProviderId is not null &&
@@ -417,16 +417,19 @@ public sealed partial class DiscoverTabView : UserControl
         _pickLibraryButton.IsEnabled = _rescanLibraryButton.IsEnabled = _clearLibraryButton.IsEnabled = !_libraryBusy;
         _rescanLibraryButton.IsVisible = _clearLibraryButton.IsVisible = selected;
         var enabled = host.LocalMusicEnabled;
+        _localSearchButton.IsVisible = enabled && selected;
         _localSearchButton.IsEnabled = enabled;
         _lastLocalTrackButton.IsVisible = enabled && host.LastLocalTrack is not null;
         if (_libraryBusy)
             return;
-        _libraryStatus.Text = _libraryError ?? host.LocalFolderRecoveryError ?? (enabled switch
+        var status = _libraryError ?? host.LocalFolderRecoveryError ?? (enabled switch
         {
             false => AppLanguage.T("本地曲库已停用，可在设置中开启。", "Local library is off. Enable it in Settings."),
             true when selected => AppLanguage.T($"本地曲库 · {host.LocalLibrary.TrackCount} 首", $"Local library · {host.LocalLibrary.TrackCount} tracks"),
-            _ => AppLanguage.T("可以选择手机上的音乐目录。", "You can choose a music folder on this phone.")
+            _ => string.Empty
         });
+        _libraryStatus.Text = status;
+        _libraryStatus.IsVisible = !string.IsNullOrEmpty(status);
     }
 
     private enum LibraryAction { Pick, Rescan, Remove }

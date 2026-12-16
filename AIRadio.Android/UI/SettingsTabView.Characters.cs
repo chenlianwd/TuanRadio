@@ -38,7 +38,6 @@ public sealed partial class SettingsTabView
     [
         (TtsEngineKinds.Edge, "内置音色", "Built-in voice"),
         (TtsEngineKinds.OpenAiCompatible, "OpenAI 兼容", "OpenAI-compatible"),
-        (TtsEngineKinds.GptSovits, "GPT-SoVITS", "GPT-SoVITS"),
         (TtsEngineKinds.FishAudio, "Fish Audio", "Fish Audio")
     ];
 
@@ -71,8 +70,6 @@ public sealed partial class SettingsTabView
     private readonly TextBox _charBaseUrlBox = new();
     private readonly TextBox _charModelBox = new();
     private readonly TextBox _charVoiceBox = new();
-    private readonly TextBox _charRefAudioBox = new();
-    private readonly TextBox _charRefTextBox = new();
     private readonly WrapPanel _charSpeedWrap = new() { Orientation = Orientation.Horizontal, ItemSpacing = 6, LineSpacing = 6 };
     private readonly TextBox _charKeyBox = new() { PasswordChar = '•' };
     private readonly TextBlock _charKeyStatusText = new() { FontSize = 11, TextWrapping = TextWrapping.Wrap };
@@ -80,7 +77,7 @@ public sealed partial class SettingsTabView
     private string? _editorSignature;
     private TextBlock _charSpeedCaption = null!;
     private TextBlock _charPitchValue = null!, _charRateValue = null!;
-    private Button _charPixelateBtn = null!, _charIdleBtn = null!, _charSpeakingBtn = null!, _charBlinkBtn = null!,
+    private Button _charPixelateBtn = null!, _charAvatarBtn = null!,
         _charClearAvatarBtn = null!, _charSaveBtn = null!, _charPreviewBtn = null!, _charCollapseBtn = null!,
         _charExportBtn = null!, _charDeleteBtn = null!;
 
@@ -176,14 +173,13 @@ public sealed partial class SettingsTabView
         ]);
         _charExternalFields.Children.AddRange(
         [
-            _engineNote, _charBaseUrlBox, _charModelBox, _charVoiceBox, _charRefAudioBox, _charRefTextBox,
+            _engineNote, _charBaseUrlBox, _charModelBox, _charVoiceBox,
             _charSpeedCaption, _charSpeedWrap, _charKeyBox, _charKeyStatusText
         ]);
 
+        // 手机端精简为单个换头像按钮（导入的桌面端三帧角色卡仍完整兼容显示与清除）
         _charPixelateBtn = MakeButton(() => string.Empty, ToggleDraftPixelate);
-        _charIdleBtn = MakeButton(() => AppLanguage.T("选待机头像", "Pick idle avatar"), () => _ = PickAvatarFrameAsync("idle"));
-        _charSpeakingBtn = MakeButton(() => AppLanguage.T("选说话帧", "Pick speaking frame"), () => _ = PickAvatarFrameAsync("speaking"));
-        _charBlinkBtn = MakeButton(() => AppLanguage.T("选眨眼帧", "Pick blink frame"), () => _ = PickAvatarFrameAsync("blink"));
+        _charAvatarBtn = MakeButton(() => AppLanguage.T("更换头像", "Choose avatar"), () => _ = PickAvatarFrameAsync("idle"));
         _charClearAvatarBtn = MakeButton(() => AppLanguage.T("清除头像", "Remove avatar"), ClearDraftAvatar);
         _charSaveBtn = MakeButton(() => AppLanguage.T("保存", "Save"), () => _ = SaveDraftAsync());
         _charPreviewBtn = MakeButton(() => AppLanguage.T("▶ 试听", "▶ Preview"), () => _ = PreviewDraftAsync());
@@ -219,7 +215,7 @@ public sealed partial class SettingsTabView
                 new WrapPanel
                 {
                     Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 6,
-                    Children = { _charPixelateBtn, _charIdleBtn, _charSpeakingBtn, _charBlinkBtn, _charClearAvatarBtn }
+                    Children = { _charAvatarBtn, _charPixelateBtn, _charClearAvatarBtn }
                 },
                 new WrapPanel
                 {
@@ -303,9 +299,7 @@ public sealed partial class SettingsTabView
         _customHostNote.Foreground = palette.BrushTextSecondary;
 
         StyleSecondary(_charPixelateBtn, palette);
-        StyleSecondary(_charIdleBtn, palette);
-        StyleSecondary(_charSpeakingBtn, palette);
-        StyleSecondary(_charBlinkBtn, palette);
+        StyleSecondary(_charAvatarBtn, palette);
         StyleSecondary(_charClearAvatarBtn, palette);
         StylePrimary(_charSaveBtn, palette);
         StyleSecondary(_charPreviewBtn, palette);
@@ -503,12 +497,16 @@ public sealed partial class SettingsTabView
                 return;
             }
 
-            // 角色卡里从来不放密钥与本机的参考音频：用到了的话要在这里补
+            // 角色卡里从来不放密钥；若导入的是桌面端 GPT-SoVITS 角色卡，宿主已在落盘前切回内置音色
             var parts = new List<string>();
-            if (result.NeedsApiKey)
-                parts.Add(AppLanguage.T("请补填语音服务的 API Key", "Enter the speech service API key"));
             if (result.NeedsLocalRefAudio)
-                parts.Add(AppLanguage.T("请填参考音频在服务端的路径", "Enter the reference audio path on the server"));
+            {
+                parts.Add(AppLanguage.T("该角色卡使用桌面端 GPT-SoVITS，手机端已切回内置音色", "This card used desktop GPT-SoVITS and has been switched to the built-in voice on Android"));
+            }
+            else if (result.NeedsApiKey)
+            {
+                parts.Add(AppLanguage.T("请补填语音服务的 API Key", "Enter the speech service API key"));
+            }
             _hostStatusText.Text = AppLanguage.T($"已导入「{result.Profile!.DisplayName}」。", $"Imported “{result.Profile!.DisplayName}”.")
                 + (parts.Count == 0 ? string.Empty : " " + string.Join(AppLanguage.T("，", ", "), parts) + AppLanguage.T("。", "."));
             OpenEditor(CloneProfile(result.Profile));
@@ -539,11 +537,11 @@ public sealed partial class SettingsTabView
 
     private void LoadEngineFields(CharacterTtsConfig? tts)
     {
+        if (tts is not null && string.Equals(TtsEngineKinds.Normalize(tts.Engine), TtsEngineKinds.GptSovits, StringComparison.OrdinalIgnoreCase))
+            tts.Engine = TtsEngineKinds.Edge;
         _charBaseUrlBox.Text = tts?.BaseUrl;
         _charModelBox.Text = tts?.Model;
         _charVoiceBox.Text = tts?.Voice;
-        _charRefAudioBox.Text = tts?.RefAudioPath;
-        _charRefTextBox.Text = tts?.PromptText;
     }
 
     // 输入框里的字记到草稿上。保存与试听之前先做这一步
@@ -556,8 +554,6 @@ public sealed partial class SettingsTabView
         tts.BaseUrl = _charBaseUrlBox.Text ?? string.Empty;
         tts.Model = _charModelBox.Text ?? string.Empty;
         tts.Voice = _charVoiceBox.Text ?? string.Empty;
-        tts.RefAudioPath = _charRefAudioBox.Text ?? string.Empty;
-        tts.PromptText = _charRefTextBox.Text ?? string.Empty;
     }
 
     private async Task RefreshKeyStatusAsync(string characterId)
@@ -670,12 +666,11 @@ public sealed partial class SettingsTabView
             avatar?.Pixelate ?? false);
     }
 
-    // 各引擎要填的东西不一样：用不上的输入框收起来，留下的按引擎换水印与说明
+    // 各引擎要填的东西不一样：按引擎换水印与说明（手机端仅提供内置与云端 HTTPS 引擎）
     private void UpdateEngineTexts(string engine)
     {
-        _charModelBox.IsVisible = _charVoiceBox.IsVisible = engine is TtsEngineKinds.OpenAiCompatible or TtsEngineKinds.FishAudio;
-        _charRefAudioBox.IsVisible = _charRefTextBox.IsVisible = engine == TtsEngineKinds.GptSovits;
-        // 语速只对前两种引擎有意义
+        _charModelBox.IsVisible = _charVoiceBox.IsVisible = true;
+        // Fish Audio 由模型档位控制语速，OpenAI 兼容引擎支持语速芯片
         _charSpeedCaption.IsVisible = _charSpeedWrap.IsVisible = engine != TtsEngineKinds.FishAudio;
         switch (engine)
         {
@@ -687,16 +682,6 @@ public sealed partial class SettingsTabView
                 _engineNote.Text = AppLanguage.T(
                     "支持 OpenAI、硅基流动等兼容 /audio/speech 的服务。地址必须以 https:// 开头。",
                     "Works with OpenAI, SiliconFlow and other services that expose /audio/speech. The address must start with https://.");
-                break;
-            case TtsEngineKinds.GptSovits:
-                _charBaseUrlBox.Watermark = AppLanguage.T(
-                    "服务地址（如 https://192.168.1.10:9880）", "Service address (e.g. https://192.168.1.10:9880)");
-                _charRefAudioBox.Watermark = AppLanguage.T(
-                    "参考音频在服务端的路径（3 到 10 秒）", "Path of the reference audio on the server (3–10 s)");
-                _charRefTextBox.Watermark = AppLanguage.T("参考音频对应的文字", "Text spoken in the reference audio");
-                _engineNote.Text = AppLanguage.T(
-                    "GPT-SoVITS 服务要开 HTTPS 才能从手机访问。参考音频是一段 3 到 10 秒的录音，路径写在运行它的那台机器上。",
-                    "The GPT-SoVITS server must expose HTTPS to be reachable from this phone. The reference audio is a 3–10 s clip whose path is on the machine running it.");
                 break;
             default:
                 _charBaseUrlBox.Watermark = AppLanguage.T(
@@ -756,7 +741,15 @@ public sealed partial class SettingsTabView
         {
             bytes = await host.PickFileBytesAsync(CustomCharacterStore.MaxAvatarFileBytes, "image/*");
             if (bytes is not null)
+            {
                 host.SetCustomAvatarFrame(draft, slot, bytes);
+                // 手机端单图换头像时清掉可能来自桌面三帧角色卡的旧 speaking/blink 帧，避免说话或眨眼闪回旧图
+                if (string.Equals(slot, "idle", StringComparison.OrdinalIgnoreCase))
+                {
+                    host.SetCustomAvatarFrame(draft, "speaking", null);
+                    host.SetCustomAvatarFrame(draft, "blink", null);
+                }
+            }
         }
         catch (Exception ex)
         {

@@ -30,15 +30,13 @@ public sealed partial class SettingsTabView
             return;
         var preset = LlmProviderCatalog.FindPreset(_selectedPresetId);
         var endpoint = preset is null ? null : LlmProviderCatalog.FindEndpoint(preset, _selectedEndpointId);
-        var isLocal = string.Equals(_selectedProtocol, "local", StringComparison.OrdinalIgnoreCase) ||
-                      string.Equals(_selectedProtocol, "ollama", StringComparison.OrdinalIgnoreCase);
         // Key 先看输入框，留空再用这家服务已经保存的那把
         var apiKey = _apiKeyBox.Text?.Trim();
         if (string.IsNullOrEmpty(apiKey))
             apiKey = await host.LoadSavedLlmApiKeyAsync(_selectedPresetId, endpoint?.CredentialDomain ?? string.Empty);
 
         DropFetchedModels();
-        if (!isLocal && string.IsNullOrWhiteSpace(apiKey))
+        if (string.IsNullOrWhiteSpace(apiKey))
         {
             _llmStatusText.Text = AppLanguage.T("请先填写 API Key，再拉取模型列表。", "Enter your API key before fetching the model list.");
             return;
@@ -62,11 +60,8 @@ public sealed partial class SettingsTabView
                     return;
                 if (sorted.Count == 0)
                 {
-                    _llmStatusText.Text = isLocal
-                        ? AppLanguage.T("本地服务没有返回模型。确认它已经启动，或者直接手填模型名。",
-                            "The local service returned no models. Make sure it is running, or type a model name.")
-                        : AppLanguage.T("这个服务没有返回模型列表。可以点推荐的型号，或手填模型名。",
-                            "This service returned no model list. Pick a recommended model or type one.");
+                    _llmStatusText.Text = AppLanguage.T("这个服务没有返回模型列表。可以点推荐的型号，或手填模型名。",
+                        "This service returned no model list. Pick a recommended model or type one.");
                     return;
                 }
                 _fetchedModels = sorted;

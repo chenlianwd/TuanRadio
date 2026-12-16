@@ -59,35 +59,4 @@ public sealed partial class AndroidRadioHost
         await ListeningProfile.RefreshImpressionAsync(CancellationToken.None).ConfigureAwait(false);
         NotifyUpdated();
     }
-
-    public async Task<(bool Started, string Message)> StartVoiceRecordingAsync(
-        Func<VoiceCaptureResult, Task> onCaptured, CancellationToken cancellationToken)
-    {
-        if (VoiceTranscriptionSettings is null)
-            return (false, AppLanguage.T("请先在设置中启用语音转写，也可以继续使用文字输入。",
-                "Enable voice transcription in Settings first, or keep typing."));
-        var granted = await RequestMicrophoneAsync()
-            .WaitAsync(cancellationToken);
-        cancellationToken.ThrowIfCancellationRequested();
-        if (!granted)
-            return (false, AppLanguage.T("未获得麦克风权限，无法按住说话。", "Microphone permission was denied, so hold-to-talk is unavailable."));
-        if (_activeRecorder != null)
-            return (false, AppLanguage.T("上一段录音正在结束，请重新按住说话。", "The previous recording is still finishing. Press and hold again."));
-
-        try
-        {
-            var wavPath = Paths.GetCachePath($"voice-{Guid.NewGuid():N}.wav");
-            Audio.SetVoiceCaptureActive(true);
-            _activeRecorder = VoiceRecorder.StartRecording(wavPath, result => Dispatcher.Post(
-                () => _ = CompleteVoiceRecordingAsync(result, onCaptured)));
-            NotifyUpdated();
-            return (true, AppLanguage.T("正在聆听，松手后转写…", "Listening… release to transcribe…"));
-        }
-        catch (Exception ex)
-        {
-            _activeRecorder = null;
-            Audio.SetVoiceCaptureActive(false);
-            return (false, AppLanguage.T($"录音启动失败：{ex.Message}", $"Couldn't start recording: {ex.Message}"));
-        }
-    }
 }

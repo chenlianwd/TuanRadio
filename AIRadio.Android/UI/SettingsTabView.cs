@@ -65,14 +65,6 @@ public sealed partial class SettingsTabView : UserControl
     private readonly TextBlock _llmStatusText;
     private readonly Button _llmTestSaveBtn;
     private readonly Button _fetchModelsBtn;
-    private readonly Border _sttCard;
-    private readonly TextBox _sttUrlBox;
-    private readonly TextBox _sttModelBox;
-    private readonly TextBox _sttKeyBox;
-    private readonly TextBlock _sttStatusText;
-    private readonly Button _sttSaveBtn;
-    private readonly Button _sttZhipuBtn;
-    private readonly Button _sttDisableBtn;
 
     private readonly Border _accountsCard;
     private readonly TextBlock _neteaseStatusText;
@@ -156,7 +148,6 @@ public sealed partial class SettingsTabView : UserControl
     private Bitmap? _kugouQrBitmap;
     private CancellationTokenSource? _neteaseQrCts;
     private CancellationTokenSource? _kugouQrCts;
-    private (string Endpoint, string Model)? _displayedSttSettings;
 
     private sealed class SettingsPage
     {
@@ -229,7 +220,7 @@ public sealed partial class SettingsTabView : UserControl
         };
 
         // 2. 多服务商多端点大模型配置
-        var llmHeader = MakeSectionTitle(() => AppLanguage.T("大模型服务配置（12 家预设 / 自定义）", "AI model service (12 presets / custom)"));
+        var llmHeader = MakeSectionTitle(() => AppLanguage.T("大模型服务配置（云端预设 / 自定义）", "AI model service (cloud presets / custom)"));
         _presetWrap = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 6, LineSpacing = 6 };
         _endpointWrap = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 6, LineSpacing = 6 };
         _modelWrap = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 6, LineSpacing = 6 };
@@ -261,32 +252,6 @@ public sealed partial class SettingsTabView : UserControl
         {
             Spacing = 8,
             Children = { llmHeader, _presetWrap, _endpointWrap, modelTools, _modelWrap, _baseUrlBox, _modelBox, _apiKeyBox, llmBtnRow, _llmStatusText }
-        });
-
-        var sttDescription = MakeNote(() => AppLanguage.T(
-            "启用后，按住说话的录音将上传到所选转写服务，单次最多 30 秒。语音转写的权限与费用由服务商单独计算。",
-            "When enabled, hold-to-talk recordings are uploaded to the transcription service you choose, up to 30 seconds each. Permission and billing for transcription are handled separately by the provider."));
-        _sttUrlBox = new TextBox();
-        _sttModelBox = new TextBox();
-        _sttKeyBox = new TextBox { PasswordChar = '•' };
-        _sttStatusText = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
-        _sttSaveBtn = MakeButton(() => AppLanguage.T("保存并启用", "Save and enable"), () => _ = SaveSttSettingsAsync(useZhipu: false));
-        _sttZhipuBtn = MakeButton(() => AppLanguage.T("使用当前智谱标准 API Key", "Use the current Zhipu standard API key"), () => _ = SaveSttSettingsAsync(useZhipu: true));
-        _sttDisableBtn = MakeButton(() => AppLanguage.T("关闭转写", "Turn off transcription"), () =>
-        {
-            _host?.DisableVoiceTranscription();
-            _sttStatusText.Text = AppLanguage.T("已关闭语音转写。", "Voice transcription is off.");
-            Refresh();
-        });
-        _sttCard = WrapCard(new StackPanel
-        {
-            Spacing = 8,
-            Children =
-            {
-                MakeSectionTitle(() => AppLanguage.T("语音转写", "Voice transcription")), sttDescription, _sttZhipuBtn, _sttUrlBox, _sttModelBox, _sttKeyBox,
-                new WrapPanel { ItemSpacing = 8, LineSpacing = 6, Children = { _sttSaveBtn, _sttDisableBtn } },
-                _sttStatusText
-            }
         });
 
         // 3. 音源账号管理（网易云 + 酷狗原生扫码）
@@ -584,7 +549,7 @@ public sealed partial class SettingsTabView : UserControl
         _aiVoicePage = CreateSettingsPage(
             () => AppLanguage.T("AI 与语音", "AI & Voice"),
             AiVoiceIcon, Color.Parse("#A855F7"),
-            _freeCard, _llmCard, _characterCard, _characterEditorCard, _sttCard);
+            _freeCard, _llmCard, _characterCard, _characterEditorCard);
         _appearancePage = CreateSettingsPage(
             () => AppLanguage.T("外观与界面", "Appearance & Display"),
             AppearanceIcon, Color.Parse("#EC4899"),
@@ -802,7 +767,7 @@ public sealed partial class SettingsTabView : UserControl
             page.Icon.Foreground = new SolidColorBrush(tint);
         }
 
-        foreach (var card in new[] { _llmCard, _sttCard, _accountsCard, _themeCard, _characterCard, _characterEditorCard, _playbackCard, _logCard, _sourcesCard, _weatherCard, _profileCard, _versionCard })
+        foreach (var card in new[] { _llmCard, _accountsCard, _themeCard, _characterCard, _characterEditorCard, _playbackCard, _logCard, _sourcesCard, _weatherCard, _profileCard, _versionCard })
         {
             card.Background = palette.BrushGlassCard;
             card.BorderBrush = palette.BrushGlassBorder;
@@ -824,13 +789,10 @@ public sealed partial class SettingsTabView : UserControl
         StyleSecondary(_fetchModelsBtn, palette);
         StyleSecondary(_diagnoseBtn, palette);
         _diagnoseText.Foreground = palette.BrushTextPrimary;
-        StylePrimary(_sttSaveBtn, palette);
         StylePrimary(_credentialSave, palette);
         StyleSecondary(_credentialClear, palette);
         _credentialStatus.Foreground = palette.BrushAccent;
         RefreshCredentialEditor();
-        StyleSecondary(_sttZhipuBtn, palette);
-        StyleSecondary(_sttDisableBtn, palette);
         StyleSecondary(_freeGetKeyBtn, palette);
         StyleSecondary(_neteaseLoginBtn, palette);
         StyleSecondary(_neteaseLogoutBtn, palette);
@@ -846,7 +808,6 @@ public sealed partial class SettingsTabView : UserControl
 
         _freeStatusText.Foreground = palette.BrushAccent;
         _llmStatusText.Foreground = palette.BrushAccent;
-        _sttStatusText.Foreground = palette.BrushAccent;
         _sourcesStatusText.Foreground = palette.BrushAccent;
         _profileStatusText.Foreground = palette.BrushAccent;
         _updateStatusText.Foreground = palette.BrushAccent;
@@ -882,8 +843,6 @@ public sealed partial class SettingsTabView : UserControl
             "API Base URL（如 https://api.openai.com/v1）", "API base URL (e.g. https://api.openai.com/v1)");
         _modelBox.Watermark = AppLanguage.T("模型名称", "Model name");
         _apiKeyBox.Watermark = AppLanguage.T("API Key（加密存入 Android Keystore）", "API key (stored encrypted in Android Keystore)");
-        _sttUrlBox.Watermark = AppLanguage.T("OpenAI 兼容 HTTPS 转写地址", "OpenAI-compatible HTTPS transcription endpoint");
-        _sttModelBox.Watermark = AppLanguage.T("转写模型", "Transcription model");
         _weatherSearchBox.Watermark = AppLanguage.T("输入城市名", "Enter a city name");
         _neteaseCookieBox.Watermark = AppLanguage.T("粘贴 MUSIC_U 值或完整 Cookie", "Paste MUSIC_U value or full cookie");
         // 音源行、画像各段与版本行里的字是建的时候取的词，换语言后重建
@@ -903,6 +862,8 @@ public sealed partial class SettingsTabView : UserControl
             : AppLanguage.T("智谱 GLM 标准 API · 免费额度一键验证", "Zhipu GLM standard API · quick free setup");
         _freeHeaderSummary.Text = freeSummary;
         _freeQuickSummary.Text = freeSummary;
+        // 已配好 AI 后一级目录不再常驻免费引导大横幅，保留二级页入口供随时切换
+        _freeQuickCard.IsVisible = !host.IsAiConfigured;
 
         _syncingSwitches = true;
         try
@@ -916,20 +877,6 @@ public sealed partial class SettingsTabView : UserControl
         finally
         {
             _syncingSwitches = false;
-        }
-
-        var sttSettings = host.VoiceTranscriptionSettings;
-        _sttDisableBtn.IsVisible = sttSettings is not null;
-        // 水印每次重设：切换界面语言后它不会随设置变化而重新赋值
-        _sttKeyBox.Watermark = sttSettings is null
-            ? AppLanguage.T("转写 API Key", "Transcription API key")
-            : AppLanguage.T("同一接口留空可沿用已保存的 Key", "Leave blank to keep the saved key for this endpoint");
-        if (sttSettings != _displayedSttSettings)
-        {
-            _displayedSttSettings = sttSettings;
-            _sttUrlBox.Text = sttSettings?.Endpoint;
-            _sttModelBox.Text = sttSettings?.Model;
-            _sttKeyBox.Text = string.Empty;
         }
 
         _neteaseLogoutBtn.IsVisible = !string.IsNullOrEmpty(host.Accounts.NeteaseCookie);
@@ -1007,37 +954,30 @@ public sealed partial class SettingsTabView : UserControl
             : $"v{host.AppVersion}";
     }
 
-    private async Task SaveSttSettingsAsync(bool useZhipu)
-    {
-        if (_host is not { } host)
-            return;
-
-        _sttSaveBtn.IsEnabled = _sttZhipuBtn.IsEnabled = _sttDisableBtn.IsEnabled = false;
-        try
-        {
-            var (success, message) = useZhipu
-                ? await host.EnableZhipuVoiceTranscriptionAsync()
-                : await host.SaveVoiceTranscriptionAsync(
-                    _sttUrlBox.Text ?? string.Empty, _sttModelBox.Text ?? string.Empty, _sttKeyBox.Text ?? string.Empty);
-            if (success)
-                _sttKeyBox.Text = string.Empty;
-            _sttStatusText.Text = message;
-            Refresh();
-        }
-        finally
-        {
-            _sttSaveBtn.IsEnabled = _sttZhipuBtn.IsEnabled = _sttDisableBtn.IsEnabled = true;
-        }
-    }
+    private static bool IsAndroidSupportedLlmPreset(LlmPresetSpec preset)
+        => preset.Endpoints.Any(ep => !string.Equals(ep.Protocol, "local", StringComparison.OrdinalIgnoreCase));
 
     private void SyncFormFromSettings(AndroidRadioHost host)
     {
         var s = host.SettingsStore.Current;
-        _selectedPresetId = s.LlmPresetId;
-        _selectedEndpointId = s.LlmEndpointId;
-        _selectedProtocol = s.LlmProtocol;
-        _baseUrlBox.Text = s.LlmBaseUrl;
-        _modelBox.Text = s.LlmModel;
+        var savedPreset = LlmProviderCatalog.FindPreset(s.LlmPresetId);
+        if (savedPreset is not null && !IsAndroidSupportedLlmPreset(savedPreset))
+        {
+            _selectedPresetId = LlmProviderCatalog.FreeCloudPresetId;
+            _selectedEndpointId = LlmProviderCatalog.FreeCloudEndpointId;
+            _selectedProtocol = "openai";
+            _baseUrlBox.Text = LlmProviderCatalog.FindEndpoint(
+                LlmProviderCatalog.FindPreset(_selectedPresetId)!, _selectedEndpointId)?.BaseUrl ?? string.Empty;
+            _modelBox.Text = LlmProviderCatalog.FreeCloudModelId;
+        }
+        else
+        {
+            _selectedPresetId = s.LlmPresetId;
+            _selectedEndpointId = s.LlmEndpointId;
+            _selectedProtocol = s.LlmProtocol;
+            _baseUrlBox.Text = s.LlmBaseUrl;
+            _modelBox.Text = s.LlmModel;
+        }
         _ = LoadApiKeyIntoFormAsync(host, _selectedPresetId, _selectedEndpointId);
     }
 
@@ -1060,7 +1000,8 @@ public sealed partial class SettingsTabView : UserControl
         {
             _llmChipsSignature = llmSig;
             _presetWrap.Children.Clear();
-            foreach (var preset in LlmProviderCatalog.All)
+            // 安卓端不提供本机 Ollama / LM Studio 且禁止明文 HTTP，仅展示云端 HTTPS 预设
+            foreach (var preset in LlmProviderCatalog.All.Where(IsAndroidSupportedLlmPreset))
             {
                 var captured = preset;
                 var isSelected = string.Equals(captured.Id, _selectedPresetId, StringComparison.OrdinalIgnoreCase);
@@ -1074,16 +1015,20 @@ public sealed partial class SettingsTabView : UserControl
             _endpointWrap.Children.Clear();
             _modelWrap.Children.Clear();
             var activePreset = LlmProviderCatalog.FindPreset(_selectedPresetId);
-            if (activePreset != null)
+            if (activePreset != null && IsAndroidSupportedLlmPreset(activePreset))
             {
-                foreach (var ep in activePreset.Endpoints)
+                var cloudEndpoints = activePreset.Endpoints
+                    .Where(ep => !string.Equals(ep.Protocol, "local", StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                foreach (var ep in cloudEndpoints)
                 {
                     var capturedEp = ep;
                     var isSelected = string.Equals(capturedEp.Id, _selectedEndpointId, StringComparison.OrdinalIgnoreCase);
                     _endpointWrap.Children.Add(MakeChip(capturedEp.DisplayName, isSelected, () => SelectEndpoint(activePreset, capturedEp)));
                 }
 
-                var activeEndpoint = LlmProviderCatalog.FindEndpoint(activePreset, _selectedEndpointId) ?? activePreset.Endpoints.FirstOrDefault();
+                var activeEndpoint = cloudEndpoints.FirstOrDefault(ep => string.Equals(ep.Id, _selectedEndpointId, StringComparison.OrdinalIgnoreCase))
+                                     ?? cloudEndpoints.FirstOrDefault();
                 if (activeEndpoint != null)
                 {
                     // 拉取过清单就用清单（手填的模型不在清单里也放在最前），否则用预设的推荐型号

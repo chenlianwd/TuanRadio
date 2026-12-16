@@ -87,6 +87,25 @@ public sealed class AndroidRadioHostTests : IDisposable
     }
 
     [Fact]
+    public async Task IsMusicSourceAvailable_HidesUnconfiguredCredentialSourcesUntilConfigured()
+    {
+        using var host = Create();
+        await host.Ready;
+        Assert.True(host.IsMusicSourceAvailable("kugou"));
+        Assert.True(host.IsMusicSourceAvailable("netease"));
+        Assert.True(host.IsMusicSourceAvailable("audius"));
+        Assert.False(host.IsMusicSourceAvailable("opensubsonic"));
+        Assert.False(host.IsMusicSourceAvailable("jamendo"));
+        Assert.False(host.IsMusicSourceAvailable("soundcloud"));
+
+        await host.UpdateSourceCredentialsAsync(CredentialSource.Jamendo, clear: false, id: "client-123");
+        Assert.True(host.IsMusicSourceAvailable("jamendo"));
+
+        await host.SetMusicSourceEnabledAsync("jamendo", false);
+        Assert.False(host.IsMusicSourceAvailable("jamendo"));
+    }
+
+    [Fact]
     public async Task SettingsMigration_PreservesLegacyPaletteAndIgnoresRemovedRefreshTierField()
     {
         var path = Paths.GetAppDataPath("android-settings.json");
@@ -533,21 +552,6 @@ public sealed class AndroidRadioHostTests : IDisposable
         Assert.Equal("https://cdn.example/fresh", request.Source);
         Assert.Equal("jamendo", request.MusicProviderId);
         Assert.Equal(20000, request.ResumePositionMs);
-    }
-
-    [Fact]
-    public async Task Voice_DeniedPermissionNeverStartsRecorder()
-    {
-        using var host = Create();
-        await host.Ready;
-        var requests = 0;
-        host.RequestMicrophoneAsync = () => { requests++; return Task.FromResult(false); };
-        Assert.False((await host.StartVoiceRecordingAsync(_ => Task.CompletedTask, default)).Started);
-        Assert.Equal(0, requests);
-        host.VoiceTranscriptionSettings = ("https://example.org", "speech");
-        Assert.False((await host.StartVoiceRecordingAsync(_ => Task.CompletedTask, default)).Started);
-        Assert.Equal(1, requests);
-        Mock.Get(host.VoiceRecorder).VerifyNoOtherCalls();
     }
 
     [Theory]

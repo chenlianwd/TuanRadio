@@ -362,8 +362,6 @@ public sealed class RadioShellView : UserControl
 
     internal void SetForegroundActive(bool active)
     {
-        if (!active)
-            _chatTab.CancelVoiceHold();
         _isForeground = active;
         _radioTab.SetForegroundActive(_isForeground && _activeTab == 0);
         _chatTab.SetForegroundActive(_isForeground && _activeTab == 1);
@@ -397,8 +395,6 @@ public sealed class RadioShellView : UserControl
         }
 
         _activeTab = target;
-        if (_activeTab != 1)
-            _chatTab.CancelVoiceHold();
         for (var i = 0; i < _tabs.Length; i++)
             _tabs[i].IsVisible = i == _activeTab;
 

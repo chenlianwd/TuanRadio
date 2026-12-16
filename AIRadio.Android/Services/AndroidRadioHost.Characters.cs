@@ -10,8 +10,8 @@ public sealed record CharacterSaveResult(bool Saved, string? Failure);
 /// <summary>试听的结果：Played 为假时 Failure 带原因。</summary>
 public sealed record VoicePreviewResult(bool Played, string? Failure);
 
-// Failure 非空表示没导入成。导入成之后还有两件事可能要补：GPT-SoVITS 的参考音频路径（角色卡里不带），
-// 和外部语音引擎的 API Key（卡片里从来不放）
+// Failure 非空表示没导入成。若导入的是桌面端 GPT-SoVITS 角色卡，手机端会在落盘前切回内置音色并通过 NeedsLocalRefAudio 告知界面；
+// 外部云端语音引擎的 API Key 从来不随卡片导出，通过 NeedsApiKey 提示用户补填。
 public sealed record CharacterCardResult(
     bool Imported,
     CharacterProfile? Profile,
@@ -604,6 +604,20 @@ public sealed partial class AndroidRadioHost
             await File.WriteAllBytesAsync(tempPath, archive, cancellationToken).ConfigureAwait(false);
             var imported = await Task.Run(() => new CharacterCardArchiveService(CustomCharacters).ImportCard(tempPath), cancellationToken)
                 .ConfigureAwait(false);
+            var switchedFromGptSovits = string.Equals(
+                TtsEngineKinds.Normalize(imported.Profile.TtsConfig?.Engine),
+                TtsEngineKinds.GptSovits,
+                StringComparison.OrdinalIgnoreCase);
+            if (switchedFromGptSovits)
+            {
+                // 安卓端不提供 GPT-SoVITS，落盘前即切回内置音色，避免未重新保存直接上岗时合成报错
+                imported.Profile.TtsConfig = new CharacterTtsConfig
+                {
+                    EdgePitchHz = imported.Profile.TtsConfig?.EdgePitchHz ?? 0,
+                    EdgeRatePct = imported.Profile.TtsConfig?.EdgeRatePct ?? 0,
+                    ApiKeySlot = CustomCharacterStore.GetTtsApiKeySlot(imported.Profile.Id)
+                };
+            }
             lock (_customCharacters)
                 _customCharacters.Add(imported.Profile);
             try
@@ -618,7 +632,7 @@ public sealed partial class AndroidRadioHost
                 CustomCharacters.DeleteCharacterAssets(imported.Profile.Id);
                 throw;
             }
-            return new(true, imported.Profile, imported.NeedsLocalRefAudio, imported.NeedsApiKey, null);
+            return new(true, imported.Profile, switchedFromGptSovits, !switchedFromGptSovits && imported.NeedsApiKey, null);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

@@ -100,12 +100,6 @@ public sealed partial class AndroidRadioHost : IDisposable
 
     private static Task<string?> ApplyDjSettingChangesAsync(DjChatReply reply) => Task.FromResult<string?>(null);
     private static string FormatLlmError(Exception ex) => ex.GetType().Name;
-    internal (string Endpoint, string Model)? VoiceTranscriptionSettings { get; set; }
-    private IVoiceRecorderSession? _activeRecorder;
-    internal IVoiceRecorder VoiceRecorder { get; } = Mock.Of<IVoiceRecorder>();
-    internal Func<Task<bool>> RequestMicrophoneAsync { get; set; } = () => Task.FromResult(false);
-    private Task CompleteVoiceRecordingAsync(VoiceCaptureResult result, Func<VoiceCaptureResult, Task> captured)
-        => captured(result);
 
     public void Dispose()
     {

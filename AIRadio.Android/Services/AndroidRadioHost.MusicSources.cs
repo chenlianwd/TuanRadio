@@ -37,6 +37,7 @@ public sealed partial class AndroidRadioHost
 
     public int MusicSourcesVersion => Volatile.Read(ref _musicSourcesVersion);
     public bool LocalMusicEnabled => MusicBroker.IsProviderEnabled(LocalLibrary.Descriptor.Id);
+    public bool IsMusicSourceAvailable(string id) => IsPlayableSource(id);
 
     public MusicSourcePolicy SourcePolicy
         => SettingsStore.Current.MusicSourcePolicy switch

@@ -1,21 +1,17 @@
 using System.Text;
-using Android;
 using Android.App;
 using Android.Content;
-using Android.Content.PM;
 using Android.Provider;
-using AndroidX.Core.App;
 using AndroidX.Core.Content;
 
 namespace AIRadio.Android.Platform;
 
 /// <summary>
-/// Android Activity 级能力桥接：剪贴板读写、分享文本与文件、选择文本或二进制文件、运行时权限申请，
+/// Android Activity 级能力桥接：剪贴板读写、分享文本与文件、选择文本或二进制文件，
 /// 以及后台播放引导要打开的系统设置页。
 /// </summary>
 public sealed class AndroidPlatformBridge
 {
-    public const int RequestRecordAudioCode = 4102;
     private const int RequestMusicFolderCode = 4103;
     private const int RequestTextFileCode = 4104;
     private const int RequestFileBytesCode = 4105;
@@ -24,7 +20,6 @@ public sealed class AndroidPlatformBridge
 
     private readonly object _gate = new();
     private WeakReference<Activity>? _activityRef;
-    private TaskCompletionSource<bool>? _pendingMicPermission;
     private TaskCompletionSource<bool>? _pendingMusicFolder;
     private TaskCompletionSource<string?>? _pendingTextFile;
     private TaskCompletionSource<byte[]?>? _pendingFileBytes;
@@ -36,11 +31,9 @@ public sealed class AndroidPlatformBridge
             _activityRef = new WeakReference<Activity>(activity);
     }
 
-    // 只收回麦克风权限的等待：权限弹窗不会让界面停下，离开了就当没问。
-    // 文件与文件夹选择器是另一个全屏界面，打开时本界面一定会停下，结果要等回到前台才送到，所以这里不动它们
+    // 文件与文件夹选择器是另一个全屏界面，打开时本界面一定会停下，结果要等回到前台才送到，所以这里不动等待中的选择器任务
     public void DetachActivity(Activity activity)
     {
-        TaskCompletionSource<bool>? pending = null;
         lock (_gate)
         {
             if (_activityRef is not null &&
@@ -48,63 +41,8 @@ public sealed class AndroidPlatformBridge
                 ReferenceEquals(current, activity))
             {
                 _activityRef = null;
-                pending = _pendingMicPermission;
-                _pendingMicPermission = null;
             }
         }
-        pending?.TrySetResult(false);
-    }
-
-    public bool HasRecordAudioPermission(Context context)
-        => ContextCompat.CheckSelfPermission(context, Manifest.Permission.RecordAudio) == Permission.Granted;
-
-    public Task<bool> EnsureRecordAudioPermissionAsync(Context appContext)
-    {
-        if (HasRecordAudioPermission(appContext))
-            return Task.FromResult(true);
-
-        Activity? activity;
-        TaskCompletionSource<bool> tcs;
-        lock (_gate)
-        {
-            if (_pendingMicPermission != null)
-                return _pendingMicPermission.Task;
-            activity = _activityRef is not null && _activityRef.TryGetTarget(out var target) ? target : null;
-            if (activity is null || activity.IsFinishing || activity.IsDestroyed)
-                return Task.FromResult(false);
-
-            tcs = _pendingMicPermission = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        }
-
-        activity.RunOnUiThread(() =>
-        {
-            try
-            {
-                ActivityCompat.RequestPermissions(activity, [Manifest.Permission.RecordAudio], RequestRecordAudioCode);
-            }
-            catch
-            {
-                CompletePermissionRequest(tcs, granted: false);
-            }
-        });
-        return tcs.Task;
-    }
-
-    public void OnRequestPermissionsResult(Activity activity, int requestCode, Permission[] grantResults)
-    {
-        if (requestCode != RequestRecordAudioCode)
-            return;
-
-        TaskCompletionSource<bool>? pending;
-        lock (_gate)
-        {
-            if (_activityRef is null || !_activityRef.TryGetTarget(out var current) || !ReferenceEquals(current, activity))
-                return;
-            pending = _pendingMicPermission;
-        }
-        var granted = grantResults.Length > 0 && grantResults[0] == Permission.Granted;
-        if (pending != null)
-            CompletePermissionRequest(pending, granted);
     }
 
     public string? TryReadClipboardText(Context context)
@@ -450,15 +388,5 @@ public sealed class AndroidPlatformBridge
         lock (_gate)
             activity = _activityRef is not null && _activityRef.TryGetTarget(out var target) ? target : null;
         return AndroidBatteryPages.TryOpen(activity, appContext, page);
-    }
-
-    private void CompletePermissionRequest(TaskCompletionSource<bool> pending, bool granted)
-    {
-        lock (_gate)
-        {
-            if (ReferenceEquals(_pendingMicPermission, pending))
-                _pendingMicPermission = null;
-        }
-        pending.TrySetResult(granted);
     }
 }

@@ -664,6 +664,44 @@ public sealed class AndroidRadioHostCharactersTests : IDisposable
         Assert.Equal(CharacterProfile.Presets.Count + 1, host.GetCharacters().Count);
     }
 
+    [Fact]
+    public async Task ImportCharacterCard_SwitchesDesktopGptSovitsToBuiltInVoiceBeforePersisting()
+    {
+        using var host = Create();
+        await host.Ready;
+        var profile = await CreateCustomAsync(host);
+        var draft = Draft(profile!);
+        draft.DisplayName = "桌面克隆主播";
+        draft.TtsConfig = new CharacterTtsConfig
+        {
+            Engine = TtsEngineKinds.GptSovits,
+            BaseUrl = "https://192.168.1.10:9880",
+            RefAudioPath = "/srv/ref.wav",
+            EdgePitchHz = 3,
+            EdgeRatePct = -5
+        };
+        Assert.True((await host.SaveCustomCharacterAsync(draft, "secret-key")).Saved);
+
+        var path = host.ExportCharacterCardFile(profile.Id);
+        var archive = await File.ReadAllBytesAsync(path);
+        Assert.True(await host.DeleteCustomCharacterAsync(profile.Id));
+
+        var imported = await host.ImportCharacterCardAsync(archive);
+
+        Assert.True(imported.Imported, imported.Failure);
+        Assert.True(imported.NeedsLocalRefAudio);
+        Assert.False(imported.NeedsApiKey);
+        Assert.Equal(TtsEngineKinds.Edge, imported.Profile!.TtsConfig!.Engine);
+        Assert.Equal(3, imported.Profile.TtsConfig.EdgePitchHz);
+        Assert.Equal(-5, imported.Profile.TtsConfig.EdgeRatePct);
+
+        // 重载后磁盘里的配置同样已切回内置音色，不依赖用户再点一次保存
+        using var reloaded = Create();
+        await reloaded.Ready;
+        var persisted = reloaded.GetCharacters().Single(c => c.Id == imported.Profile.Id);
+        Assert.Equal(TtsEngineKinds.Edge, persisted.TtsConfig!.Engine);
+    }
+
     // 启动时读回自定义主播，头像注册表跟着填上：不必等到第一次保存，自定义头像就能显示
     [Fact]
     public async Task Startup_LoadsCustomCharactersAndFillsVisualRegistry()

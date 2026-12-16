@@ -138,14 +138,6 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
         base.OnStop();
     }
 
-    public override void OnRequestPermissionsResult(int requestCode, string[] permissions, Permission[] grantResults)
-    {
-#pragma warning disable CA1416
-        base.OnRequestPermissionsResult(requestCode, permissions, grantResults);
-#pragma warning restore CA1416
-        AndroidRadioHost.GetOrCreate(this).PlatformBridge.OnRequestPermissionsResult(this, requestCode, grantResults);
-    }
-
     // 清单里声明了深浅色变化不重建 Activity：跟随系统时由宿主记下新的深浅色并通知换肤
     public override void OnConfigurationChanged(Configuration newConfig)
     {

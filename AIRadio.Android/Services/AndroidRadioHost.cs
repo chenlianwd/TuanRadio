@@ -43,13 +43,11 @@ public sealed partial class AndroidRadioHost : IDisposable
 
     private readonly Context _appContext;
     private static IUiDispatcher Dispatcher => AndroidUiDispatcher.Instance;
-    private Task<bool> RequestMicrophoneAsync() => PlatformBridge.EnsureRecordAudioPermissionAsync(_appContext);
     private readonly CompositeDisposable _subscriptions = new();
     private readonly ConcurrentQueue<string> _eventLog = new();
     private readonly ConcurrentDictionary<string, LyricResult?> _lyricCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly HttpClient _httpClient;
     private readonly HttpClient _llmHttpClient;
-    private IVoiceRecorderSession? _activeRecorder;
 
     private CancellationTokenSource? _lyricCts;
     private readonly SemaphoreSlim _updateGate = new(1, 1);
@@ -64,7 +62,6 @@ public sealed partial class AndroidRadioHost : IDisposable
     public AndroidExternalLauncher ExternalLauncher { get; }
     public AndroidSettingsStore SettingsStore { get; }
     public AndroidPlatformBridge PlatformBridge { get; } = new();
-    public AndroidVoiceRecorder VoiceRecorder { get; } = new();
     /// <summary>由播放器解码出的 PCM 算出来的频谱，电台页的舞台每帧来取。</summary>
     public PcmSpectrumSource Spectrum { get; }
     public AndroidPlaybackEngine PlaybackEngine { get; }
@@ -82,7 +79,6 @@ public sealed partial class AndroidRadioHost : IDisposable
     public NeteaseAccountService NeteaseAccount { get; }
     public KugouAccountService KugouAccount { get; }
     public KugouPlaylistService KugouPlaylists { get; }
-    public KugouVerificationService KugouVerification { get; }
     public MusicSourceBroker MusicBroker { get; }
     public CustomRadioStorage CustomRadio { get; }
     public RadioBrowserClient RadioBrowser { get; }
@@ -102,7 +98,6 @@ public sealed partial class AndroidRadioHost : IDisposable
     public LyricResult? CurrentLyrics { get; private set; }
     public bool IsSearching { get; private set; }
     public bool IsProcessing { get; private set; }
-    public bool IsRecordingVoice => _activeRecorder != null;
     public bool IsTtsSpeaking { get; private set; }
     public bool HasFailure { get; private set; }
     public bool IsAiConfigured => Llm.IsConfigured();
@@ -189,9 +184,8 @@ public sealed partial class AndroidRadioHost : IDisposable
         NeteaseAccount = new NeteaseAccountService(NeteaseApiClient);
         KugouAccount = new KugouAccountService(KugouApiClient);
         KugouPlaylists = new KugouPlaylistService(Accounts, KugouApiClient);
-        KugouVerification = new KugouVerificationService(_httpClient, ExternalLauncher);
 
-        MusicBroker = CreateMusicBroker(Accounts, NeteaseApiClient, KugouApiClient, KugouVerification, StreamPolicy);
+        MusicBroker = CreateMusicBroker(Accounts, NeteaseApiClient, KugouApiClient, null, StreamPolicy);
         ApplyMusicSources();
 
         CustomRadio = new CustomRadioStorage(Paths);
@@ -598,23 +592,6 @@ public sealed partial class AndroidRadioHost : IDisposable
         {
             AppendLog($"Export character card failed: {ex.GetType().Name}");
             return false;
-        }
-    }
-
-    public int GetCurrentVoicePeakAmplitude() => _activeRecorder?.PeakAmplitude ?? 0;
-
-    public void StopVoiceRecording()
-    {
-        var session = _activeRecorder;
-        if (session == null)
-            return;
-        try
-        {
-            session.StopRecording();
-        }
-        catch
-        {
-            Audio.SetVoiceCaptureActive(false);
         }
     }
 
@@ -1453,7 +1430,6 @@ public sealed partial class AndroidRadioHost : IDisposable
             var settings = SettingsStore.Current;
             // 兜底：启动时的同步预读失败而这里加载成功时，切到手动指定的语言
             RefreshLanguage();
-            await LoadVoiceTranscriptionAsync().ConfigureAwait(false);
             // 自定义主播读完再让 DJ 上岗：启动时选中的可能正是自定义的那位
             await _charactersReady.ConfigureAwait(false);
             ApplyCharacterProfile(settings.CharacterId, settings.TtsEnabled);
@@ -1505,7 +1481,6 @@ public sealed partial class AndroidRadioHost : IDisposable
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
 
-        StopVoiceRecording();
         _playbackSessionChanges.Writer.TryComplete();
         UnbindPlaybackSession();
         try { _lyricCts?.Cancel(); _lyricCts?.Dispose(); } catch { }
@@ -1522,7 +1497,6 @@ public sealed partial class AndroidRadioHost : IDisposable
         CustomRadio.Dispose();
         ListeningProfile.Dispose();
         _llmHttpClient.Dispose();
-        _sttHttpClient.Dispose();
         _httpClient.Dispose();
         // 各服务收尾时的日志也要落盘，所以放在最后
         Log.CloseAndFlush();

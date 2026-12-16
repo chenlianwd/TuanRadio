@@ -16,7 +16,7 @@ using Orientation = Avalonia.Layout.Orientation;
 namespace AIRadio.Android.UI;
 
 /// <summary>
-/// AI DJ 对话页签：主播切换（六位内置加自定义）、快捷点歌提示、聊天气泡与原生 AudioRecord 按住说话录音。
+/// AI DJ 对话页签：主播切换（六位内置加自定义）、快捷点歌提示与聊天气泡。
 /// </summary>
 public sealed class ChatTabView : UserControl
 {
@@ -32,7 +32,6 @@ public sealed class ChatTabView : UserControl
     private readonly WrapPanel _promptsWrap;
     private readonly StackPanel _messagesPanel;
     private readonly ScrollViewer _messagesScroll;
-    private readonly TextBlock _voiceStatusText;
     private readonly Border _inputDock;
     private readonly SnowLineOverlay _inputSnowLine = new()
     {
@@ -42,15 +41,10 @@ public sealed class ChatTabView : UserControl
         IsVisible = false,
     };
     private readonly TextBox _inputBox;
-    private readonly Button _holdToTalkButton;
     private readonly Button _sendButton;
-    private readonly DispatcherTimer _peakTimer = new() { Interval = TimeSpan.FromMilliseconds(120) };
     private readonly UiLabels _labels = new();
 
     private AndroidRadioHost? _host;
-    private IPointer? _voicePointer;
-    private CancellationTokenSource? _voiceHold;
-    private bool _voiceStarting;
     private bool _isForeground = true;
     private bool _suppressSnowTextSplash;
     private AndroidThemePalette _palette = AndroidThemePalette.Resolve(true, "blue");
@@ -72,15 +66,6 @@ public sealed class ChatTabView : UserControl
         _messagesPanel = new StackPanel { Spacing = 8, Margin = new Thickness(0, 4) };
         _messagesScroll = new ScrollViewer { Content = _messagesPanel };
 
-        _voiceStatusText = new TextBlock
-        {
-            Text = string.Empty,
-            FontSize = 11,
-            IsVisible = false,
-            TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(4, 0)
-        };
-
         _inputBox = new TextBox { MinHeight = 40, CornerRadius = new CornerRadius(18) };
         _labels.Register(() => _inputBox.Watermark = AppLanguage.T("和 AI DJ 聊天或点歌...", "Chat with the AI DJ or request a song..."));
         _inputBox.KeyDown += (_, e) =>
@@ -98,27 +83,11 @@ public sealed class ChatTabView : UserControl
             if (e.Property == TextBox.TextProperty && !_suppressSnowTextSplash && _inputBox.IsFocused)
                 TriggerInputSnowSplash();
         };
-        _holdToTalkButton = new Button
-        {
-            CornerRadius = new CornerRadius(999),
-            Padding = new Thickness(12, 9),
-            FontSize = 12
-        };
-        _labels.Register(() => _holdToTalkButton.Content = AppLanguage.T("🎙 按住", "🎙 Hold"));
-        _holdToTalkButton.AddHandler(InputElement.PointerPressedEvent, OnVoicePointerPressed,
-            RoutingStrategies.Bubble, handledEventsToo: true);
-        _holdToTalkButton.AddHandler(InputElement.PointerReleasedEvent, (_, e) => EndVoiceHold(e.Pointer),
-            RoutingStrategies.Tunnel, handledEventsToo: true);
-        _holdToTalkButton.PointerCaptureLost += (_, e) =>
-        {
-            if (ReferenceEquals(_voicePointer, e.Pointer))
-                CancelVoiceHold();
-        };
 
         _sendButton = new Button
         {
             CornerRadius = new CornerRadius(999),
-            Padding = new Thickness(16, 9),
+            Padding = new Thickness(18, 9),
             FontSize = 13,
             FontWeight = FontWeight.SemiBold
         };
@@ -126,13 +95,12 @@ public sealed class ChatTabView : UserControl
 
         var inputGrid = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"),
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
             ColumnSpacing = 8,
-            Children = { _holdToTalkButton, _inputBox, _sendButton }
+            Children = { _inputBox, _sendButton }
         };
-        Grid.SetColumn(_holdToTalkButton, 0);
-        Grid.SetColumn(_inputBox, 1);
-        Grid.SetColumn(_sendButton, 2);
+        Grid.SetColumn(_inputBox, 0);
+        Grid.SetColumn(_sendButton, 1);
 
         _inputDock = new Border
         {
@@ -148,33 +116,17 @@ public sealed class ChatTabView : UserControl
             Children = { _inputDock, _inputSnowLine }
         };
 
-        _peakTimer.Tick += (_, _) =>
-        {
-            if (_host is { IsRecordingVoice: true } host)
-            {
-                var peakPct = Math.Clamp((int)(host.GetCurrentVoicePeakAmplitude() / 327.67), 0, 100);
-                _voiceStatusText.Text = AppLanguage.T(
-                    $"🎙 录音中... 音量峰值 {peakPct}%（松开结束）",
-                    $"🎙 Recording... peak level {peakPct}% (release to finish)");
-            }
-            else
-            {
-                _peakTimer.Stop();
-            }
-        };
-
         var root = new Grid
         {
-            RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto,Auto"),
+            RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto"),
             RowSpacing = 8,
             Margin = new Thickness(14, 10, 14, 12),
-            Children = { personaScroller, _promptsWrap, _messagesScroll, _voiceStatusText, inputDockHost }
+            Children = { personaScroller, _promptsWrap, _messagesScroll, inputDockHost }
         };
         Grid.SetRow(personaScroller, 0);
         Grid.SetRow(_promptsWrap, 1);
         Grid.SetRow(_messagesScroll, 2);
-        Grid.SetRow(_voiceStatusText, 3);
-        Grid.SetRow(inputDockHost, 4);
+        Grid.SetRow(inputDockHost, 3);
 
         Content = root;
     }
@@ -217,8 +169,6 @@ public sealed class ChatTabView : UserControl
 
     public void Detach()
     {
-        CancelVoiceHold();
-        _peakTimer.Stop();
         _inputSnowLine.ResetMotion();
         _host = null;
     }
@@ -242,11 +192,6 @@ public sealed class ChatTabView : UserControl
         _sendButton.Foreground = palette.BrushAccentFg;
         _sendButton.BorderThickness = new Thickness(0);
 
-        _holdToTalkButton.Background = palette.BrushGlassChip;
-        _holdToTalkButton.Foreground = palette.BrushTextPrimary;
-        _holdToTalkButton.BorderBrush = palette.BrushGlassBorder;
-        _holdToTalkButton.BorderThickness = new Thickness(1);
-        _voiceStatusText.Foreground = palette.BrushAccent;
         SyncWinterSnowLine();
 
         RebuildPromptChips();
@@ -406,136 +351,5 @@ public sealed class ChatTabView : UserControl
             return;
         await host.SendChatAsync(text);
         Dispatcher.UIThread.Post(Refresh);
-    }
-
-    private void OnVoicePointerPressed(object? sender, PointerPressedEventArgs e)
-    {
-        if (_host is not { } host || _voiceHold is not null || !e.GetCurrentPoint(_holdToTalkButton).Properties.IsLeftButtonPressed)
-            return;
-
-        _voiceStatusText.IsVisible = true;
-        if (host.VoiceTranscriptionSettings is null)
-        {
-            _voiceStatusText.Text = AppLanguage.T("请先在设置中启用语音转写，也可以继续使用文字输入。",
-                "Enable voice transcription in Settings first, or keep typing.");
-            return;
-        }
-        _voicePointer = e.Pointer;
-        e.Pointer.Capture(_holdToTalkButton);
-        _ = BeginVoiceHoldAsync(host);
-    }
-
-    private async Task BeginVoiceHoldAsync(AndroidRadioHost host)
-    {
-        var hold = new CancellationTokenSource();
-        _voiceHold = hold;
-        _voiceStarting = true;
-        _voiceStatusText.Text = AppLanguage.T("🎙 正在请求麦克风权限并启动录音...", "🎙 Requesting microphone permission and starting recording...");
-        var started = false;
-        try
-        {
-            var result = await host.StartVoiceRecordingAsync(
-                capture => OnVoiceCapturedAsync(host, hold, capture), hold.Token);
-            started = result.Started;
-            if (hold.IsCancellationRequested)
-                return;
-            _voiceStatusText.Text = result.Message;
-            if (started)
-                _peakTimer.Start();
-        }
-        catch (OperationCanceledException) when (hold.IsCancellationRequested) { }
-        finally
-        {
-            _voiceStarting = false;
-            if (!started)
-                FinishVoiceHold(hold);
-        }
-    }
-
-    private void EndVoiceHold(IPointer pointer)
-    {
-        if (ReferenceEquals(_voicePointer, pointer))
-        {
-            ReleaseVoicePointer();
-            if (_voiceStarting)
-                _voiceHold?.Cancel();
-            _peakTimer.Stop();
-            _host?.StopVoiceRecording();
-        }
-    }
-
-    internal void CancelVoiceHold()
-    {
-        if (_voiceHold is not { } hold)
-            return;
-
-        ReleaseVoicePointer();
-        hold.Cancel();
-        _voiceStatusText.Text = AppLanguage.T("已取消语音输入。", "Voice input canceled.");
-        _peakTimer.Stop();
-        _host?.StopVoiceRecording();
-    }
-
-    private void ReleaseVoicePointer()
-    {
-        var pointer = _voicePointer;
-        _voicePointer = null;
-        if (ReferenceEquals(pointer?.Captured, _holdToTalkButton))
-            pointer!.Capture(null);
-    }
-
-    private void FinishVoiceHold(CancellationTokenSource hold)
-    {
-        ReleaseVoicePointer();
-        _voiceHold = null;
-        hold.Dispose();
-    }
-
-    private async Task OnVoiceCapturedAsync(AndroidRadioHost host, CancellationTokenSource hold, VoiceCaptureResult result)
-    {
-        ReleaseVoicePointer();
-        _peakTimer.Stop();
-        try
-        {
-            if (hold.IsCancellationRequested)
-                return;
-            if (result.Error != null)
-            {
-                _voiceStatusText.Text = AppLanguage.T("录音失败，请检查麦克风权限或使用文字输入。",
-                    "Recording failed. Check the microphone permission or type instead.");
-                return;
-            }
-
-            if (result.RecordedBytes < 9600)
-            {
-                _voiceStatusText.Text = AppLanguage.T("按住时间太短，请长按说话。", "That was too short. Press and hold to talk.");
-                return;
-            }
-
-            _voiceStatusText.Text = AppLanguage.T("正在转写…", "Transcribing…");
-            var text = await host.TranscribeVoiceAsync(result.WavFilePath, hold.Token);
-            hold.Token.ThrowIfCancellationRequested();
-            if (string.IsNullOrWhiteSpace(text))
-            {
-                _voiceStatusText.Text = AppLanguage.T("没有识别到文字，请重试。", "No speech recognized. Try again.");
-                return;
-            }
-
-            var draft = _inputBox.Text;
-            _inputBox.Text = string.IsNullOrWhiteSpace(draft) ? text : $"{draft.TrimEnd()} {text}";
-            _inputBox.CaretIndex = _inputBox.Text.Length;
-            _voiceStatusText.Text = AppLanguage.T("转写完成，确认文字后发送。", "Transcription done. Check the text and send.");
-        }
-        catch (OperationCanceledException) when (hold.IsCancellationRequested) { }
-        catch (Exception ex)
-        {
-            _voiceStatusText.Text = hold.IsCancellationRequested
-                ? AppLanguage.T("已取消语音输入。", "Voice input canceled.")
-                : CloudSttService.FormatFailure(ex);
-        }
-        finally
-        {
-            FinishVoiceHold(hold);
-        }
     }
 }
