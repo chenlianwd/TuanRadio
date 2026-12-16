@@ -1176,7 +1176,8 @@ public sealed partial class SettingsTabView : UserControl
                 Foreground = selected ? _palette.BrushTextPrimary : _palette.BrushTextMuted,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 TextAlignment = TextAlignment.Center,
-                TextTrimming = TextTrimming.CharacterEllipsis
+                TextWrapping = TextWrapping.Wrap,
+                MaxLines = 2
             };
             var swatchBtn = new Button
             {
@@ -1184,7 +1185,9 @@ public sealed partial class SettingsTabView : UserControl
                 BorderThickness = new Thickness(0),
                 Padding = new Thickness(2, 4),
                 HorizontalAlignment = HorizontalAlignment.Stretch,
+                VerticalAlignment = VerticalAlignment.Top,
                 HorizontalContentAlignment = HorizontalAlignment.Center,
+                VerticalContentAlignment = VerticalAlignment.Top,
                 Content = new StackPanel { Spacing = 4, HorizontalAlignment = HorizontalAlignment.Center, Children = { ring, labelText } }
             };
             swatchBtn.Click += (_, _) =>

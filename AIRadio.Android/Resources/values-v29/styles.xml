@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <style name="Theme.TuanRadio" parent="Theme.AppCompat.DayNight.NoActionBar">
+    <!-- 应用自行管理深浅色主题，禁止系统/厂商强制反色覆盖浅色模式下的状态栏图标对比度 -->
+    <item name="android:forceDarkAllowed">false</item>
+  </style>
+</resources>

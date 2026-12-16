@@ -26,6 +26,9 @@ public sealed partial class AndroidRadioHost
             return _chatMessages.ToArray();
     }
 
+    internal void PushDjStationContext()
+        => Dj.UpdateStationContext(Audio.CurrentTrack, GetRecentlyPlayedSnapshot());
+
     private void AddChatMessage(ChatMessage msg)
     {
         lock (_chatGate)
@@ -79,6 +82,8 @@ public sealed partial class AndroidRadioHost
                 return hint;
             }
 
+            // 与桌面端对齐：每次对话前同步当前在播曲目与最近播放历史，确保 DJ 能感知「正在放的这首歌」
+            PushDjStationContext();
             var rawReply = await Dj.GenerateChatResponseAsync(trimmed, cancellationToken).ConfigureAwait(false);
             if (Dj.LastChatFailure is not null)
             {

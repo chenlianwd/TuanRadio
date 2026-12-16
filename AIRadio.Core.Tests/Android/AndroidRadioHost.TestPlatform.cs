@@ -57,6 +57,8 @@ public sealed partial class AndroidRadioHost : IDisposable
     // DJ 与语音合成都是替身：主播分部要核对「让 DJ 怎么上岗」和「拿什么参数去合成」
     internal readonly Mock<IDJService> DjMock = new();
     internal IDJService Dj => DjMock.Object;
+    internal readonly List<Track> RecentlyPlayedForTest = [];
+    private IReadOnlyList<Track> GetRecentlyPlayedSnapshot() => RecentlyPlayedForTest.ToArray();
     internal readonly Mock<ITtsService> TtsMock = new();
     private ITtsService Tts => TtsMock.Object;
     internal readonly PcmSpectrumSource Spectrum = new();

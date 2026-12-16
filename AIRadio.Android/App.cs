@@ -16,6 +16,8 @@ public sealed class App : Avalonia.Application
 
     internal event Action<bool>? CanHandleBackChanged;
     internal bool CanHandleBack => _view?.CanHandleBack ?? false;
+    internal event Action<bool>? ThemeDarkChanged;
+    internal bool IsDarkTheme { get; private set; } = true;
 
     internal bool TryHandleBack() => _view?.TryHandleBack() ?? false;
 
@@ -68,12 +70,16 @@ public sealed class App : Avalonia.Application
 
     internal void ApplyThemeVariant(bool isDark)
     {
+        IsDarkTheme = isDark;
         RequestedThemeVariant = isDark ? ThemeVariant.Dark : ThemeVariant.Light;
+        ThemeDarkChanged?.Invoke(isDark);
     }
 
     internal void ApplyPalette(AndroidThemePalette palette)
     {
+        IsDarkTheme = palette.IsDark;
         RequestedThemeVariant = palette.IsDark ? ThemeVariant.Dark : ThemeVariant.Light;
+        ThemeDarkChanged?.Invoke(palette.IsDark);
         Resources["SystemAccentColor"] = palette.Accent;
         Resources["ToggleSwitchFillOn"] = palette.BrushAccent;
         Resources["ToggleSwitchFillOnPointerOver"] = palette.BrushAccent;

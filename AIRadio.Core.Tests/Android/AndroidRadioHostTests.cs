@@ -453,6 +453,42 @@ public sealed class AndroidRadioHostTests : IDisposable
             Assert.Single(notices);
     }
 
+    [Fact]
+    public async Task SendChatAsync_SyncsCurrentTrackAndHistoryToDjBeforeGeneratingReply()
+    {
+        using var host = Create();
+        await host.Ready;
+        host.IsAiConfigured = true;
+        var playing = new Track { Title = "爱如潮水", Artist = "张信哲" };
+        var previous = new Track { Title = "晴天", Artist = "周杰伦" };
+        host.Audio.StartPlaybackContext([playing]);
+        host.RecentlyPlayedForTest.Add(previous);
+
+        var callOrder = new List<string>();
+        Track? capturedNowPlaying = null;
+        IReadOnlyList<Track>? capturedRecent = null;
+        host.DjMock
+            .Setup(dj => dj.UpdateStationContext(It.IsAny<Track?>(), It.IsAny<IReadOnlyList<Track>>()))
+            .Callback<Track?, IReadOnlyList<Track>>((now, recent) =>
+            {
+                callOrder.Add("context");
+                capturedNowPlaying = now;
+                capturedRecent = recent;
+            });
+        host.DjMock
+            .Setup(dj => dj.GenerateChatResponseAsync("讲讲正在放的这首歌", It.IsAny<CancellationToken>()))
+            .Callback(() => callOrder.Add("chat"))
+            .ReturnsAsync("这首《爱如潮水》是张信哲的经典之作。[calm]");
+
+        await host.SendChatAsync("讲讲正在放的这首歌");
+
+        Assert.Equal(["context", "chat"], callOrder);
+        Assert.Same(playing, capturedNowPlaying);
+        Assert.NotNull(capturedRecent);
+        Assert.Single(capturedRecent);
+        Assert.Equal("晴天", capturedRecent[0].Title);
+    }
+
     // 凭据在后台线程里从安全存储读出。读完之前到的点歌要等，否则已配置的音源会被当成没配置而漏搜
     [Fact]
     public async Task LocalChat_WaitsForCredentialsBeforeSearching()

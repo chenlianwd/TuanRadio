@@ -266,6 +266,7 @@ public sealed partial class AndroidRadioHost : IDisposable
             LastLiveMetadata = string.Empty;
             CurrentLyrics = null;
             LyricsUpdated?.Invoke();
+            PushDjStationContext();
             AppendLog(track is null ? "Track cleared" : $"Track: {track.Title} - {track.Artist}");
             if (!_restoringPlaybackSession && track is not null && !track.IsLiveStream && !track.IsPodcastEpisode)
                 _ = LoadLyricsForTrackAsync(track);
@@ -278,6 +279,7 @@ public sealed partial class AndroidRadioHost : IDisposable
             {
                 PlaybackSessionError = null;
                 OnLocalTrackStarted(Audio.CurrentTrack);
+                PushDjStationContext();
             }
             CheckpointPlaybackSession();
             AppendLog($"State: {state}");
@@ -328,6 +330,9 @@ public sealed partial class AndroidRadioHost : IDisposable
     }
 
     public IReadOnlyList<string> GetEventLogSnapshot() => _eventLog.ToArray();
+
+    private IReadOnlyList<Track> GetRecentlyPlayedSnapshot()
+        => Recommendation.RecentlyPlayed?.ToList() ?? [];
 
     // 带出这么多字符的落盘日志：够排查最近的问题，又不至于让分享面板卡顿
     private const int MaxSharedLogChars = 64 * 1024;

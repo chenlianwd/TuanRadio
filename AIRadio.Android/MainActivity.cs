@@ -19,7 +19,7 @@ namespace AIRadio.Android;
     MainLauncher = true,
     Exported = true,
     LaunchMode = LaunchMode.SingleTop,
-    Theme = "@style/Theme.AppCompat.DayNight.NoActionBar",
+    Theme = "@style/Theme.TuanRadio",
     WindowSoftInputMode = SoftInput.AdjustResize,
     ConfigurationChanges = ConfigChanges.Orientation | ConfigChanges.ScreenSize | ConfigChanges.UiMode)]
 public sealed class MainActivity : AvaloniaMainActivity<App>
@@ -57,6 +57,7 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
         if (_subscribedApp is not null)
         {
             _subscribedApp.CanHandleBackChanged -= OnAppCanHandleBackChanged;
+            _subscribedApp.ThemeDarkChanged -= OnAppThemeDarkChanged;
             _subscribedApp = null;
         }
         _backCallback?.Remove();
@@ -105,6 +106,7 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
         host.PlatformBridge.AttachActivity(this);
         (Avalonia.Application.Current as App)?.AttachHost(host);
         (Avalonia.Application.Current as App)?.SetForegroundActive(true);
+        ApplySystemBarsAppearance(host.SettingsStore.Current.IsDarkTheme);
         SyncBackCallbackSubscription();
         BindMediaService();
     }
@@ -116,6 +118,7 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
         host.PlatformBridge.AttachActivity(this);
         (Avalonia.Application.Current as App)?.SetForegroundActive(true);
         host.NotifyWindowResumed();
+        ApplySystemBarsAppearance(host.SettingsStore.Current.IsDarkTheme);
     }
 
     protected override void OnPause()
@@ -147,7 +150,9 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
     public override void OnConfigurationChanged(Configuration newConfig)
     {
         base.OnConfigurationChanged(newConfig);
-        AndroidRadioHost.GetOrCreate(this).ApplySystemDarkMode();
+        var host = AndroidRadioHost.GetOrCreate(this);
+        host.ApplySystemDarkMode();
+        ApplySystemBarsAppearance(host.SettingsStore.Current.IsDarkTheme);
     }
 
 #pragma warning disable CA1422
@@ -175,17 +180,42 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
         if (!ReferenceEquals(_subscribedApp, app))
         {
             if (_subscribedApp is not null)
+            {
                 _subscribedApp.CanHandleBackChanged -= OnAppCanHandleBackChanged;
+                _subscribedApp.ThemeDarkChanged -= OnAppThemeDarkChanged;
+            }
             _subscribedApp = app;
             app.CanHandleBackChanged += OnAppCanHandleBackChanged;
+            app.ThemeDarkChanged += OnAppThemeDarkChanged;
         }
         OnAppCanHandleBackChanged(app.CanHandleBack);
+        OnAppThemeDarkChanged(AndroidRadioHost.GetOrCreate(this).SettingsStore.Current.IsDarkTheme);
     }
 
     private void OnAppCanHandleBackChanged(bool canHandle)
     {
         if (_backCallback is not null)
             _backCallback.Enabled = canHandle;
+    }
+
+    private void OnAppThemeDarkChanged(bool isDark)
+        => ApplySystemBarsAppearance(isDark);
+
+    // 随应用内深浅色主题同步状态栏与导航栏图标前景色，避免浅色模式下状态栏出现白字白底
+    private void ApplySystemBarsAppearance(bool isDark)
+    {
+        if (Window is not { } window || window.DecorView is not { } decorView)
+            return;
+        RunOnUiThread(() =>
+        {
+            if (IsFinishing || IsDestroyed)
+                return;
+            var controller = WindowCompat.GetInsetsController(window, decorView);
+            if (controller is null)
+                return;
+            controller.AppearanceLightStatusBars = !isDark;
+            controller.AppearanceLightNavigationBars = !isDark;
+        });
     }
 
     private sealed class AppBackPressedCallback() : AndroidX.Activity.OnBackPressedCallback(false)
