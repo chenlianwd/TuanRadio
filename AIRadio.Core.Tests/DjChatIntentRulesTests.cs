@@ -97,6 +97,58 @@ public sealed class DjChatIntentRulesTests
     [InlineData("推荐三首毛不易的歌", "毛不易", 3, true)]
     [InlineData("推荐点轻音乐", "轻音乐", 5, false)]
     [InlineData("来点爵士音乐", "爵士音乐", 5, false)]
+    // 限定词是情绪、场景或语种，不是歌手名：不当成「某位歌手的歌」去严格匹配
+    [InlineData("来几首悲伤的歌", "悲伤的歌", 5, false)]
+    [InlineData("推荐一些适合跑步的歌", "适合跑步的歌", 5, false)]
+    [InlineData("推荐几首英文的歌", "英文的歌", 5, false)]
+    [InlineData("推荐几首睡前听的歌", "睡前听的歌", 5, false)]
+    [InlineData("来几首安静一点的歌", "安静一点的歌", 5, false)]
+    [InlineData("推荐几首欢快一些的歌", "欢快一些的歌", 5, false)]
+    // 收尾的目的、客套或让步（「来听听」「谢谢」「都可以」）不是歌名的一部分
+    [InlineData("推荐几首李荣浩的歌来听听", "李荣浩", 5, true)]
+    [InlineData("来几首周杰伦的歌给我听一下", "周杰伦", 5, true)]
+    [InlineData("推荐几首周杰伦的歌谢谢", "周杰伦", 5, true)]
+    [InlineData("推荐几首周杰伦的歌，谢谢", "周杰伦", 5, true)]
+    [InlineData("推荐几首周杰伦的歌给我", "周杰伦", 5, true)]
+    [InlineData("推荐几首周杰伦的歌给她听", "周杰伦", 5, true)]
+    [InlineData("推荐几首周杰伦的歌都可以", "周杰伦", 5, true)]
+    [InlineData("随便推荐几首周杰伦的歌都行", "周杰伦", 5, true)]
+    // 逗号后面是对这一组的补充要求：点歌只认到逗号前
+    [InlineData("推荐几首周杰伦的歌，要粤语的", "周杰伦", 5, true)]
+    [InlineData("推荐几首周杰伦的歌，不要老唱那几首", "周杰伦", 5, true)]
+    [InlineData("推荐几首周杰伦的歌，快一点的", "周杰伦", 5, true)]
+    // 「某某的歌后面是评价」这条只管推荐类句子：别的动词照旧按关键词去找
+    [InlineData("放几首周杰伦的歌，我觉得都还行", "周杰伦的歌，我觉得都还行", 5, false)]
+    // 收尾叠着好几层（语气词、客套、让步），剥完才是歌手
+    [InlineData("推荐几首周杰伦的歌啦", "周杰伦", 5, true)]
+    [InlineData("推荐几首周杰伦的歌哟", "周杰伦", 5, true)]
+    [InlineData("推荐几首周杰伦的歌～谢谢", "周杰伦", 5, true)]
+    [InlineData("推荐几首周杰伦的歌吧，谢谢", "周杰伦", 5, true)]
+    [InlineData("推荐几首周杰伦的歌！谢谢！", "周杰伦", 5, true)]
+    [InlineData("帮我推荐几首周杰伦的歌，谢谢啦", "周杰伦", 5, true)]
+    [InlineData("推荐几首周杰伦的歌，谢谢，来听听", "周杰伦", 5, true)]
+    [InlineData("推荐几首周杰伦的歌就可以", "周杰伦", 5, true)]
+    [InlineData("推荐几首周杰伦的歌行", "周杰伦", 5, true)]
+    // 不带逗号、直接接在「歌」后面的补充要求
+    [InlineData("推荐几首周杰伦的歌适合跑步的", "周杰伦", 5, true)]
+    [InlineData("推荐几首周杰伦的歌要粤语的", "周杰伦", 5, true)]
+    [InlineData("推荐几首周杰伦的歌，多点中国风", "周杰伦", 5, true)]
+    [InlineData("推荐几首周杰伦的歌，除了晴天", "周杰伦", 5, true)]
+    [InlineData("推荐几首周杰伦的歌，慢的不要快节奏的", "周杰伦", 5, true)]
+    [InlineData("推荐几首周杰伦的歌，随便挑", "周杰伦", 5, true)]
+    // 风格词前面带程度词、或者别的说法，同样不是歌手名
+    [InlineData("推荐几首特别伤感的歌", "特别伤感的歌", 5, false)]
+    [InlineData("推荐几首非常经典的歌", "非常经典的歌", 5, false)]
+    [InlineData("推荐几首有点摇滚的歌", "有点摇滚的歌", 5, false)]
+    [InlineData("推荐几首很火的歌", "很火的歌", 5, false)]
+    [InlineData("推荐几首日韩的歌", "日韩的歌", 5, false)]
+    [InlineData("推荐几首抒情一点的歌", "抒情一点的歌", 5, false)]
+    // 语气词只认紧跟在「歌 / 曲」后面的：歌名里的不动
+    [InlineData("来几首《回家啦》", "回家啦", 5, false)]
+    [InlineData("来几首《我们结婚吧》吧", "我们结婚吧", 5, false)]
+    [InlineData("来几首恋爱啦", "恋爱啦", 5, false)]
+    [InlineData("来几首情歌啦", "情歌", 5, false)]
+    [InlineData("来几首行星", "行星", 5, false)]
     [InlineData("推荐一个李荣浩歌单", "李荣浩", 5, false)]
     [InlineData("queue 4 songs by ZARD", "ZARD", 4, true)]
     [InlineData("queue 15 songs by ZARD", "ZARD", 10, true)]
@@ -133,6 +185,22 @@ public sealed class DjChatIntentRulesTests
     [InlineData("谢谢推荐这些李荣浩的歌")]
     [InlineData("为什么推荐几首李荣浩的歌")]
     [InlineData("你推荐的几首李荣浩的歌")]
+    // 「某某的歌」后面是评价或陈述：在聊歌，不是点歌
+    [InlineData("你推荐几首李荣浩的歌都不合我口味")]
+    [InlineData("你推荐一些周杰伦的歌我都很喜欢")]
+    [InlineData("推荐几首周杰伦的歌的朋友举手")]
+    [InlineData("你推荐几首周杰伦的歌，我觉得都还行")]
+    [InlineData("你推荐几首周杰伦的歌，我全都听过")]
+    [InlineData("推荐几首周杰伦的歌，太老了")]
+    [InlineData("你推荐几首周杰伦的歌有合唱的吗")]
+    // 「某某的歌」后面是在拒绝这位歌手、或者在摇头
+    [InlineData("推荐几首周杰伦的歌不要放")]
+    [InlineData("推荐几首周杰伦的歌，别再放了")]
+    [InlineData("推荐几首周杰伦的歌，不太行")]
+    [InlineData("推荐几首周杰伦的歌太老了吧")]
+    [InlineData("推荐几首周杰伦的歌，听太多了")]
+    [InlineData("推荐几首周杰伦的歌，要不要")]
+    [InlineData("推荐几首周杰伦的歌和林俊杰的歌")]
     [InlineData("推荐一些好用的软件")]
     [InlineData("来点评一下周杰伦的歌")]
     [InlineData("播放点赞最高的歌")]
@@ -199,6 +267,32 @@ public sealed class DjChatIntentRulesTests
         Assert.Equal(expected, DjChatIntentRules.TryParseSongRequest("给我推荐一首李荣浩的歌"));
         Assert.Equal(expected, DjChatIntentRules.TryParseSongRequest("推荐一首李荣浩的歌吧"));
         Assert.Equal(expected, DjChatIntentRules.TryParseSongRequest("能不能推荐一首李荣浩的歌吗"));
+        // 限定词是情绪不是歌手：按普通关键词去找，不按歌手严格匹配；搜索词与「推荐几首悲伤的歌」一致
+        Assert.Equal(
+            new DjSongRequest("悲伤的歌", false, false, null, null),
+            DjChatIntentRules.TryParseSongRequest("推荐一首悲伤的歌"));
+        // 单曲点歌收尾的「来听听」同样不是歌名的一部分
+        Assert.Equal(expected, DjChatIntentRules.TryParseSongRequest("给我推荐一首李荣浩的歌来听听"));
+        Assert.Equal(expected, DjChatIntentRules.TryParseSongRequest("推荐一首李荣浩的歌给她听一下"));
+        Assert.Equal(expected, DjChatIntentRules.TryParseSongRequest("放一首李荣浩的歌，要粤语的"));
+        // 书名号外面的语气词一定在歌名外面
+        Assert.Equal(
+            new DjSongRequest("晴天", false, false, null, "晴天"),
+            DjChatIntentRules.TryParseSongRequest("放一首《晴天》吧"));
+        Assert.Equal(
+            new DjSongRequest("爱你", false, false, null, "爱你"),
+            DjChatIntentRules.TryParseSongRequest("来一首《爱你》啦"));
+        // 歌名自己带的语气词不动（成组点歌里才剥）
+        Assert.Equal(
+            new DjSongRequest("你好吗", false, false, null, "你好吗"),
+            DjChatIntentRules.TryParseSongRequest("放一首你好吗"));
+        Assert.Equal(
+            new DjSongRequest("我们结婚吧", false, false, null, "我们结婚吧"),
+            DjChatIntentRules.TryParseSongRequest("放一首我们结婚吧"));
+        // 歌名本身就叫「谢谢」的不剥
+        Assert.Equal(
+            new DjSongRequest("谢谢", false, false, null, "谢谢"),
+            DjChatIntentRules.TryParseSongRequest("放一首谢谢"));
         Assert.Null(DjChatIntentRules.TryParseSongRequest("推荐一首歌"));
         Assert.Null(DjChatIntentRules.TryParseSongRequest("我给你推荐一首李荣浩的歌"));
         Assert.Null(DjChatIntentRules.TryParseSongRequest("朋友推荐一首李荣浩的歌"));

@@ -138,6 +138,69 @@ public static class DjChatIntentRules
         @"^(?<artist>.+?)\s*的\s*(?:经典)?(?:老)?(?:歌|歌曲|音乐|曲子|代表作|金曲)$",
         RegexOptions.IgnoreCase);
 
+    // 「悲伤的歌」「适合跑步的歌」「睡前听的歌」「英文的歌」：限定词说的是情绪、曲风、语种或场景，不是歌手名；前面带不带「非常 / 有点」都一样
+    private const string StyleDegreePrefix = @"(?:非常|特别|很|超|超级|比较|偏|有点|挺|太)?";
+    private const string StyleDegreeSuffix = @"(?:一点|一点点|点|些|一些)?的?";
+    private static readonly Regex StyleQualifierRegex = new(
+        @"^(" + StyleDegreePrefix + @"(?:悲伤|伤感|伤心|难过|忧郁|忧伤|孤独|寂寞|失落|开心|快乐|高兴|欢快|愉悦|轻松|兴奋|激动|热血|励志|治愈|温暖|温柔|浪漫|甜蜜|幸福|感动|思念|想念|怀旧|恐怖|紧张|放松|平静|宁静|安静|舒缓|轻快|慵懒|梦幻|空灵|抒情|深情|苦情|燃|催泪|扎心|上头|洗脑|解压|提神|催眠|助眠|动感|清新|甜美|可爱|幽默|搞笑|emo)" + StyleDegreeSuffix
+        + @"|" + StyleDegreePrefix + @"(?:爵士|摇滚|民谣|古典|流行|说唱|电音|嘻哈|国风|古风|蓝调|灵魂|纯音乐|轻音乐|钢琴|吉他|电子|乡村|戏曲|儿歌|红歌|经典|复古|青春|校园|冷门|小众|大众|热门|神曲|抖音|网红|影视|原声|动漫|游戏|很火|特火|超火|火的|好听|难听|魔性|有毒)" + StyleDegreeSuffix
+        + @"|(?:英文|英语|日文|日语|韩文|韩语|粤语|华语|国语|欧美|日韩|港台|内地|闽南语|外语|中文)" + StyleDegreeSuffix
+        + @"|适合.+|.+[听用])$",
+        RegexOptions.IgnoreCase);
+
+    // 点歌收尾时表示目的、客套、让步或语气的几个字（「来听听」「给她听一下」「给我」「谢谢」「都可以」「啦」），不是歌名或歌手名的一部分。
+    // 「都可以」「行」「啦」这种单独一两个字就成词的，只认紧跟在「歌 / 曲 / 歌单」后面的（「周杰伦的歌都可以」），免得把歌名末尾的字当成语气词；
+    // 书名号后面的一定在歌名外面（「《晴天》吧」），什么语气词都认
+    private static readonly Regex SetPurposeSuffixRegex = new(
+        @"(?:(?<=[》”""])[，,～~\s]*[吧啊呀哦呗嘛吗呢啦哈哟呦嘞喔喽咯呐哩咩哒嘚]+"
+        + @"|(?:来|来给我|给我)?(?:听听|听一听|听听看|听一下|来听)|给我"
+        + @"|(?:[，,～~\s]+)?(?:谢谢|多谢|感谢|拜托|麻烦了?)[啦呀哦哟哈～~]*"
+        + @"|(?:给|帮)(?:我|你|她|他|它|大家|孩子|小孩|爸妈?|妈妈|爸爸|朋友|同学|同事|女朋友|男朋友|老婆|老公|家人|听众|观众)(?:们)?(?:听听|听一听|听一下|听|看看)"
+        + @"|(?<=[歌曲单场作》]|^)(?:[，,～~\s]+)?(?:的)?(?:(?:随便|哪)?[^，,不]{0,4}?(?:都)?(?<!不)(?:可以|行|就好|就行)(?:的)?|随便[^，,]{0,6}|[～~…—-]+|[啦哈哟呦嘞喔喽咯呐哩咩哒嘚]+)"
+        + @")[～~!！。]*$",
+        RegexOptions.IgnoreCase);
+
+    // 「某某的歌，要粤语的」「，不要老唱那几首」「，快一点的」：逗号后面是对这一组的补充要求，不是评价，点歌只认到逗号前。
+    // 「要 / 不要 / 别」和「…的」这两种不带逗号、直接接在「歌」后面的也算（「周杰伦的歌要粤语的」「适合跑步的」）。
+    // 「不要放」「别播」是在拒绝这位歌手（「周杰伦的歌不要放」），不算补充要求。
+    // 以「我 / 都 / 太」起头的是在评价（「，我觉得都还行」「，我全都听过」），不剥
+    private const string SetRefusePlayGuard = @"(?![，,]|$|放|播|听|来|推|点|唱|再|不|要)";
+    private const string SetConstraintPhrase =
+        @"(?:(?:要|不要|别)" + SetRefusePlayGuard + @"[^，,]*"
+        + @"|(?!有)[^，,我你他她它都也真太很挺]{1,6}?(?:一点|一点点|一些|些|(?:的)?(?<!要)(?:不要|别放|不行|不放)|的)"
+        // 「慢的不要快节奏的」「快歌不要慢歌」：逗号后面连着说了两条要求
+        + @"|(?!有)[^，,我你他她它都也真太很挺]{1,6}?的?不要[^，,我你他她它都也真太很挺]{1,6}?(?:的|歌))";
+    private static readonly Regex SetConstraintTailRegex = new(
+        @"(?:[，,]\s*(?:(?:只要|最好|除了|尽量|多(?:来)?点|少(?:来)?点|不想)[^，,]*|别再" + SetRefusePlayGuard + @"[^，,]*|" + SetConstraintPhrase + @")"
+        + @"|(?<=[歌])" + SetConstraintPhrase + @")$",
+        RegexOptions.IgnoreCase);
+
+    // 「某某的歌」后面还跟着别的话：评价或陈述（「都不合我口味」「我都很喜欢」）
+    private static readonly Regex SetRemarkAfterArtistRegex = new(
+        @"^.+?\s*的\s*(?:经典)?(?:老)?(?:歌|歌曲|音乐|曲子|代表作|金曲).+$",
+        RegexOptions.IgnoreCase);
+
+    private static bool IsStyleQualifier(string qualifier) => StyleQualifierRegex.IsMatch(qualifier);
+
+    // 剥掉收尾的目的、客套、让步与逗号后的补充要求；剥完什么都不剩的（歌名本身就叫「谢谢」这种）保留原样。
+    // 收尾会叠着好几层（「歌吧，谢谢」「歌，谢谢啦」「歌～谢谢～」），一层一层剥到不再变化为止。
+    // 句尾的语气词只在成组点歌里剥：单曲点歌的歌名本身可能就是「你好吗」「我们结婚吧」这种（「推荐一首…」例外，见调用处）
+    private static string StripRequestTails(string subject, bool stripParticles)
+    {
+        var stripped = subject;
+        for (var pass = 0; pass < 4; pass++)
+        {
+            var next = NormalizeSongQuery(SetPurposeSuffixRegex.Replace(stripped, string.Empty));
+            next = SetConstraintTailRegex.Replace(next, string.Empty).TrimEnd('，', ',', '、');
+            if (stripParticles)
+                next = SetTrailingParticleRegex.Replace(next, string.Empty).Trim();
+            if (next == stripped)
+                break;
+            stripped = next;
+        }
+        return stripped.Length == 0 ? subject : stripped;
+    }
+
     /// <summary>认出「编排一组」的请求；否定句、询问句和闲聊返回 null。</summary>
     public static DjSetRequest? TryParseSetRequest(
         string? text,
@@ -188,7 +251,9 @@ public static class DjChatIntentRules
 
         var rawSubject = match.Groups["subject"].Value.Trim();
         rawSubject = SetTrailingParticleRegex.Replace(rawSubject, string.Empty).Trim();
-        rawSubject = NormalizeSongQuery(rawSubject);
+        // 书名号里的字都是歌名（「《我们结婚吧》」），不剥句尾的语气词
+        var quotedTitle = rawSubject.Contains('《') || rawSubject.Contains('》');
+        rawSubject = StripRequestTails(NormalizeSongQuery(rawSubject), stripParticles: !quotedTitle);
         if (requiresMusicCue && !SetMusicCueRegex.IsMatch(rawSubject))
             return null;
 
@@ -199,13 +264,17 @@ public static class DjChatIntentRules
         if (string.IsNullOrWhiteSpace(rawSubject) || rawSubject.Length > 40)
             return null;
 
+        // 「推荐」类句子只认到「某某的歌」为止：后面还跟着评价或陈述的，是在聊刚才听到的歌，不是在点歌
+        if (IsRecommendVerb(verb) && SetRemarkAfterArtistRegex.IsMatch(rawSubject))
+            return null;
+
         var artistMatch = SetArtistQualifierRegex.Match(rawSubject);
         var subject = rawSubject;
         var isArtistRequest = false;
         if (artistMatch.Success)
         {
             var artist = NormalizeSongQuery(artistMatch.Groups["artist"].Value);
-            if (!string.IsNullOrWhiteSpace(artist))
+            if (!string.IsNullOrWhiteSpace(artist) && !IsStyleQualifier(artist))
             {
                 subject = artist;
                 isArtistRequest = true;
@@ -281,7 +350,8 @@ public static class DjChatIntentRules
 
         if (explicitMatch.Success)
         {
-            var rawQuery = explicitMatch.Groups["query"].Value;
+            // 收尾的「来听听」「谢谢」同样不是歌名的一部分；书名号外面的语气词（「《晴天》啦」）也在这里剥掉
+            var rawQuery = StripRequestTails(explicitMatch.Groups["query"].Value, stripParticles: false);
             if (IsRecommendVerb(explicitMatch.Groups["verb"].Value))
             {
                 if (normalized.Contains('?') || normalized.Contains('？'))
@@ -318,6 +388,9 @@ public static class DjChatIntentRules
         if (artistOnlyMatch.Success)
         {
             var artist = NormalizeSongQuery(artistOnlyMatch.Groups["artist"].Value);
+            // 按普通关键词去找，与「推荐几首悲伤的歌」那一头的搜索词一致
+            if (!string.IsNullOrWhiteSpace(artist) && IsStyleQualifier(artist))
+                return new DjSongQuery(normalized, IsArtistRequest: false, Artist: null, Title: null);
             if (!string.IsNullOrWhiteSpace(artist) && !IsGenericMusicRequest(artist))
                 return new DjSongQuery(artist, IsArtistRequest: true, Artist: artist, Title: null);
         }
