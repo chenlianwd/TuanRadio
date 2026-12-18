@@ -1,6 +1,6 @@
 # Android 独立版（脱离电脑运行）设计方案
 
-> 截至 2026-12-13，Android 独立版处于预览阶段。四页界面、原生网易云与酷狗、云端语音转写、SAF 本地曲库和独立构建流水线均已接入。对话点歌、播放反馈、播客、音源与画像设置、天气、手势及更新提示见 §13–21，音源连接与宿主无设备测试见 §22。真机集中验收和正式签名发布仍待验证，清单见 §10。
+> 截至 2026-12-13，Android 独立版处于预览阶段。四页界面、原生网易云与酷狗、SAF 本地曲库和独立构建流水线均已接入（语音转写已于 2026-12-16 移除，见 §28）。对话点歌、播放反馈、播客、音源与画像设置、天气、手势及更新提示见 §13–21，音源连接与宿主无设备测试见 §22。真机集中验收和正式签名发布仍待验证，清单见 §10。
 > 目标：做出可在安卓手机上独立运行的 TuanRadio（AI DJ、串场、点歌、后台连播），不依赖桌面主机。iOS 不在本方案范围，待 Android 主链路通过后另行评估。
 
 ## 1. 目标与非目标
@@ -10,7 +10,7 @@
 - AI DJ 闭环：云端 LLM 推荐 → 云端 TTS 串场 → 音乐淡出/闪避 → 下一首。
 - 音源：纯 C# 音源（酷我、咪咕、OpenSubsonic、Audius、Jamendo、SoundCloud、本地曲库、网络电台、播客 RSS），**加网易云与酷狗（用 C# 原生重写，见 §5.1，作为与 Phase 1 并行的 Track B）**。
 - 云端「免费开启」向导（智谱免费模型）。
-- 按住说话（云端 STT，需可用的转写配置）。
+- 按住说话（云端 STT，需可用的转写配置）。2026-12-16 已从目标里拿掉，手机端只用文字对话，见 §28。
 - 触屏界面：竖屏为主，保留复古电台视觉（时钟舞台、星空、频谱，性能可降级）。
 
 **非目标（v1 不做）**
@@ -233,7 +233,7 @@ Android 方案：
 - **门禁**：目标机型上无布局溢出；字体缩放到 1.3× 仍可用。
 
 ### Phase 4 — 加固与发布
-- 已接入诊断日志分享（§14）与进程重建后的待机恢复（§11）。真机复测权限拒绝、恢复和熄屏跨曲，再根据系统省电限制决定引导内容。提醒的默认方案已实现（§26.2），厂商名单与入口按真机结果调整。
+- 已接入诊断日志分享（§14）与进程重建后的待机恢复（§11）。真机复测权限拒绝、恢复和熄屏跨曲。省电引导做过一版（§26.2），2026-12-18 随设置页精简一并移除。
 - 普通分支构建校验并上传测试 APK。正式签名和 GitHub Release 草稿由 `android-v*` 标签触发，密钥不入库。仍需验证标签发布流程、同签名覆盖安装保留数据和 16 KB 页设备安装运行（§10）。
 
 ## 7. 验证策略
@@ -285,7 +285,7 @@ Android 方案：
 从待验收提交重新生成签名的 arm64 Release APK，记录提交号、APK 的 SHA-256、设备型号、Android 与系统版本。两台设备使用同一份包。§11 记录的旧验收包不含后续修复。
 
 1. 魅族 20 验证全新安装、冷启动与实际出声、默认省电策略下熄屏跨曲、AI DJ 串场闪避、锁屏和蓝牙按键、手动暂停后保持暂停、来电与网络切换。用真实账号走 K1/K2 全新安装扫码、HTTPS 搜歌连播和重启登录恢复。遇到酷狗上游验证时按 K3 记录。
-2. 从免费向导启用文字聊天，再单独启用语音转写。覆盖普通话、30 秒自动截停、编辑识别结果后发送、拒绝麦克风、无转写权限、退后台取消和断网。确认当前账户的智谱转写权限与用量。
+2. （已作废：语音转写于 2026-12-16 移除，见 §28）从免费向导启用文字聊天，再单独启用语音转写。覆盖普通话、30 秒自动截停、编辑识别结果后发送、拒绝麦克风、无转写权限、退后台取消和断网。确认当前账户的智谱转写权限与用量。
 3. 在发现页选择含子目录的音乐目录，检查标签、封面、分页和本地搜索。从父目录改选子目录，确认同一首歌的收藏和播放权限仍有效。连续点播两首歌时以后点的为准。让队列自动播到下一首，重启后检查「播放上次的本地歌曲」。分别在文件选择器打开期间和扫描期间测试进程重建。删除歌曲或撤销目录授权后复测，重新授权并重扫。
 4. 中低端机复测播放、视觉降级及功耗、中文输入和列表操作。两台设备覆盖深浅色、1.3 倍字体和 TalkBack。16 KB 系统镜像验证安装、冷启动及实际出声。
 5. 发版前核对 `versionCode` 递增以及同一应用 ID、同一签名覆盖安装时的数据保留。推送经确认的 `android-v*` 标签后，[Android 流水线](../../.github/workflows/android.yml) 会构建、签名并校验 APK，生成 GitHub Release 草稿。签名使用仓库配置的 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS` 和 `ANDROID_KEY_PASSWORD`。
@@ -301,19 +301,19 @@ Android 方案：
 
 15. 音源连接：从设置页为 OpenSubsonic 配置可信的 HTTPS 服务器，验证错误密码、正常连接、搜索、首播、拖动与切歌。分别填写 Jamendo Client ID 和 SoundCloud Client ID / Client Secret，验证各自的搜索与播放。重启后无需重新填写。停用后保存凭据不会自动启用。清除后重启，确认已清除的音源不再出结果，队列不会直接复用旧播放地址。检查分享的日志和普通设置文件没有密钥或私有服务器鉴权参数。
 
-16. 循环、队列、否定句、收藏、天气城市、深浅色与画像开关：电台页点「循环」四档循环，队列播完的行为与档位对应，重启后档位保持。队列里上移、下移、移除各试一次，正在播放的那一首没有这三个按钮，挪动时不打断播放。搜歌结果点「插播」，当前曲播完先播它。对 DJ 说「别放晴天了」，它点的还是《晴天》时不切歌，回复下面有提示；它换成别的歌照常；说「别放这首歌了」同理。说「别放周杰伦的歌了」，它点周杰伦的歌时不切歌，点别人的歌照常；说「别放音乐了」，它点什么歌都不切。说「放一首晴天」照常。在线歌曲点心形收藏，「收藏」列表里最近收藏的在前，重启后仍在；点播一条已下架的收藏有提示。设置页搜城市并点选，回到电台页让 DJ 聊天气，说的是所选城市；恢复自动定位后回到网络位置。深浅色选「跟随系统」，改系统深浅色后界面跟着变；选「浅色」后系统再变不影响；覆盖安装后原深浅不变。关闭「学习我的口味」，听几首歌后重启，画像卡片说明已关闭；重开后继续记录。点「全部移除」，不爱听的歌清空。
+16. 循环、队列、否定句、收藏、天气城市、深浅色与画像开关：电台页点「循环」四档循环，队列播完的行为与档位对应，重启后档位保持。队列里上移、下移、移除各试一次，正在播放的那一首没有这三个按钮，挪动时不打断播放。搜歌结果点「插播」，当前曲播完先播它。对 DJ 说「别放晴天了」，它点的还是《晴天》时不切歌，回复下面有提示；它换成别的歌照常；说「别放这首歌了」同理。说「别放周杰伦的歌了」，它点周杰伦的歌时不切歌，点别人的歌照常；说「别放音乐了」，它点什么歌都不切。说「放一首晴天」照常。在线歌曲点心形收藏，「收藏」列表里最近收藏的在前，重启后仍在；点播一条已下架的收藏有提示。回到电台页让 DJ 聊天气，说的是按网络位置估计的城市（设置页选城市的入口已于 2026-12-18 移除，见 §28）。深浅色选「跟随系统」，改系统深浅色后界面跟着变；选「浅色」后系统再变不影响；覆盖安装后原深浅不变。关闭「学习我的口味」，听几首歌后重启，画像卡片说明已关闭；重开后继续记录。点「全部移除」，不爱听的歌清空。
 
 17. 电台、播客、拉取模型与逐源诊断：发现页的电台子页逐个流派点一遍，列表里只有 HTTPS 电台；搜一个关键词，结果不被回到前台的刷新冲掉，点当前流派的芯片回到流派列表。给一台电台点心形，在「★ 收藏」里看到它且最近收藏的在前，重启后仍在；再点一次取消。在「自定义」里填一个连不上的 HTTPS 地址，提示连不上且没有保存；地址不改再点「仍然保存」，保存成功。填一个能连通的地址、台名留空，保存后台名是探测到的台名，列表里看得到音质。点「编辑」改名、改地址各试一次；改成的地址若别的电台在用，提示重复。点「删除」两次才删，收藏里的那一条跟着消失。导入一份含 HTTPS、http 与重复地址的 M3U，只有新的 HTTPS 地址进来，提示里的个数对得上。播客页点「退订」两次才退，退订正在看单集的那台时单集收起。导入一份 OPML，新增、已订阅与不合规的个数对得上；点「导出 OPML」出现系统分享面板。设置页大模型卡片点「拉取模型列表」，型号芯片换成服务返回的清单，没填 Key 时提示先填，换一个预设后回到推荐型号。音源卡片点「诊断音源」，逐行出现结果，中途再点一次能停止；断网时各行是超时或失败，应用不崩。
 18. 主播与音色：设置页「主播与音色」里逐个点主播芯片，确认电台页的头像、名字与对话页的署名跟着换，重启后仍是选中的那位。给内置主播换一档音色，点试听能听到那档音色的介绍语，DJ 串场用新音色；点 − ＋ 调音调与语速后试听有变化，点恢复默认回到 0，重启后保持。切到英文界面，音色芯片换成英文的两档，切回中文后原先选的英语音色退回主播默认。新建自定义主播，改名称、简介、人设、识别色与音色后保存，点它的芯片让它上岗，确认 DJ 按新人设说话；不保存直接收起，改动不生效。语音引擎分别试 OpenAI 兼容、GPT-SoVITS、Fish Audio：填 https 地址与 Key 后试听，失败时如实报原因；填 http 地址保存被拒并提示改用 https。留空保存后 Key 还在。给待机、说话、眨眼三帧各选一张图，开像素风，保存后电台页头像换成图片且说话时换帧；清除头像后回到内置像素立绘。选了图还没保存时，电台页上正在上岗的那位头像不变；不保存直接收起，它保持原样。导出角色卡出现系统分享面板，导出的文件导入后主播一致并提示补 Key。点「删除」两次才删，正在用的是它时换回第一位内置主播。电台页头像在 DJ 播报时开口、说完合上，聊天里 DJ 的回复带情绪时表情跟着变，空闲时偶尔眨眼；切到冬日圣诞配色后戴圣诞帽。应用退到后台后头像不再动。关掉调频音效，选台与播报前不再有扫频声。
 
-19. 真实频谱、后台播放提醒与整页歌词：放一首鼓点清楚的歌，频谱跟着音乐的起伏变（鼓点弹起、安静段落变矮），不再是从前那种匀速起伏；暂停后频谱很快回落；DJ 串场时频谱跟着人声走。设置页外观卡片点「真实频谱」关掉，回到匀速起伏的模拟波形，重启后仍是关的；再点开。锁屏连续播放 30 分钟以上，「真实频谱」开与关各测一次，比较有没有卡顿、断音和明显的耗电差别；省电帧率档位下再看一次。电台页如果出现「系统省电设置可能打断后台播放」的横幅，点「去设置」：出现系统的电池优化对话框，或白名单列表，或应用信息页；把 TuanRadio 设为不受限制后回到应用，横幅消失。点横幅上的 ×，不再出现；到设置页「后台播放与省电」点「恢复电台页提醒」，重新出现。点「自启动管理」，进入这台手机厂商的自启动页；点「应用信息」，进入应用信息页。放在电池优化白名单里的手机、以及原生子系统的手机，不该看到横幅。放一首带同步歌词的歌，在舞台上向下拉，展开整页歌词：唱到的那一行放大变色并停在正中，换行时列表跟着滚；手指把列表往上推以后，到下一行时回到当前行；点一行，从那一行接着唱；点右上角的 ∨ 或在标题栏上向上滑，收起。先把电台页的内容往上推一点，再在舞台上向下拉，是页面滚回来，不展开歌词；没有歌词或纯音乐时下拉不展开。
+19. 真实频谱与整页歌词：放一首鼓点清楚的歌，频谱跟着音乐的起伏变（鼓点弹起、安静段落变矮），不再是从前那种匀速起伏；暂停后频谱很快回落；DJ 串场时频谱跟着人声走。锁屏连续播放 30 分钟以上，看有没有卡顿、断音和明显的耗电差别；省电帧率档位下再看一次（设置页的「真实频谱」开关与后台播放提醒已于 2026-12-18 移除，见 §28）。放一首带同步歌词的歌，在舞台上向下拉，展开整页歌词：唱到的那一行放大变色并停在正中，换行时列表跟着滚；手指把列表往上推以后，到下一行时回到当前行；点一行，从那一行接着唱；点右上角的 ∨ 或在标题栏上向上滑，收起。先把电台页的内容往上推一点，再在舞台上向下拉，是页面滚回来，不展开歌词；没有歌词或纯音乐时下拉不展开。
 
 ## 11. Android 播放会话恢复 Review 交接（已修复，待真机验收）
 
 会话恢复已实现：快照保存队列、当前曲目和最近播放位置，冷启动恢复到待机，显式续播才重新解析音源。审查用假播放引擎核实的 3 条回归路径已于 2026-12-13 修复，会话恢复相关测试共 13 项通过。
 
-1. **P2 冷启动太早按「上一首」会覆盖已有快照（已修复）。** 原因是主控、迷你播放栏和 MediaSession 的部分播控指令直接调用核心。在快照加载完成前调用 `Previous()`，空队列上没有实际切歌，但播放意图版本已推进，随后 `TryRestorePlaybackSession` 返回 `false`，加载结束安排的保存用空队列覆盖了旧快照。现在播控命令统一经[会话闸门](../../AIRadio.Core/Services/PlaybackSessionGate.cs)进入核心：恢复完成前到达的命令排队，加载结束后在主线程按到达顺序放行，「续播」记下选曲版本这一步也在队列里。恢复完成之后到达的停止或切歌照常生效。加载期间用户自己选歌的入口不走闸门，恢复仍然落空，以用户操作为准。回归 `PlaybackSession_TransportCommandBeforeSnapshotLoads_WaitsForRestore` 用可控的延迟加载复现；`PlaybackSession_StopOrSelectionBeforeSnapshotLoads_IsNotOverriddenByRestore` 钉住核心一侧的约定：恢复之前已经到达核心的停止或选歌不被恢复覆盖。入口见 [Android 宿主](../../AIRadio.Android/Services/AndroidRadioHost.PlaybackSession.cs#L167)、[系统播控](../../AIRadio.Android/Services/TuanRadioMediaService.cs#L166)和[核心恢复](../../AIRadio.Core/Services/AudioService.PlaybackSession.cs#L55)。§22 已覆盖宿主恢复期间的播控顺序与显式续播，系统按钮和服务生命周期仍需真机验证。
-2. **P2 关闭循环时，末曲播完后可能恢复已耗尽的队列（已修复）。** 原因是自然完播先发出 `Ended` 并触发保存，约 100 毫秒后才清空队列，清空没有发出新的保存通知。实测两首曲目的队列播完后，最后一次通知对应的快照仍有两首。现在核心在播放队列内容被改动时（加入或清空，含播完耗尽后的清空）发出 `PlaybackQueueChanged`，Android 宿主订阅后保存快照。回归 `PlaybackSession_ExhaustedQueueIsClearedInTheSavedSnapshot` 让保存在清空前消费 `Ended` 通知，确认随后会写下空队列，重开也不会恢复旧队列。入口见 [Android 保存触发点](../../AIRadio.Android/Services/AndroidRadioHost.PlaybackSession.cs#L28)和[核心队列耗尽分支](../../AIRadio.Core/Services/AudioService.cs#L1844)。
+1. **P2 冷启动太早按「上一首」会覆盖已有快照（已修复）。** 原因是主控、迷你播放栏和 MediaSession 的部分播控指令直接调用核心。在快照加载完成前调用 `Previous()`，空队列上没有实际切歌，但播放意图版本已推进，随后 `TryRestorePlaybackSession` 返回 `false`，加载结束安排的保存用空队列覆盖了旧快照。现在播控命令统一经[会话闸门](../../AIRadio.Core/Services/PlaybackSessionGate.cs)进入核心：恢复完成前到达的命令排队，加载结束后在主线程按到达顺序放行，「续播」记下选曲版本这一步也在队列里。恢复完成之后到达的停止或切歌照常生效。加载期间用户自己选歌的入口不走闸门，恢复仍然落空，以用户操作为准。回归 `PlaybackSession_TransportCommandBeforeSnapshotLoads_WaitsForRestore` 用可控的延迟加载复现；`PlaybackSession_StopOrSelectionBeforeSnapshotLoads_IsNotOverriddenByRestore` 钉住核心一侧的约定：恢复之前已经到达核心的停止或选歌不被恢复覆盖。入口见 [Android 宿主](../../AIRadio.Android/Services/AndroidRadioHost.PlaybackSession.cs#L239)、[系统播控](../../AIRadio.Android/Services/TuanRadioMediaService.cs#L255)和[核心恢复](../../AIRadio.Core/Services/AudioService.PlaybackSession.cs#L55)。§22 已覆盖宿主恢复期间的播控顺序与显式续播，系统按钮和服务生命周期仍需真机验证。
+2. **P2 关闭循环时，末曲播完后可能恢复已耗尽的队列（已修复）。** 原因是自然完播先发出 `Ended` 并触发保存，约 100 毫秒后才清空队列，清空没有发出新的保存通知。实测两首曲目的队列播完后，最后一次通知对应的快照仍有两首。现在核心在播放队列内容被改动时（加入或清空，含播完耗尽后的清空）发出 `PlaybackQueueChanged`，Android 宿主订阅后保存快照。回归 `PlaybackSession_ExhaustedQueueIsClearedInTheSavedSnapshot` 让保存在清空前消费 `Ended` 通知，确认随后会写下空队列，重开也不会恢复旧队列。入口见 [Android 保存触发点](../../AIRadio.Android/Services/AndroidRadioHost.PlaybackSession.cs#L31)和[核心队列耗尽分支](../../AIRadio.Core/Services/AudioService.cs#L1844)。
 3. **P3 恢复到待机后，「上一首」在应从头重播时仍使用断点（已修复）。** 已播超过 3 秒时，「上一首」原本从头重播当前曲。恢复到待机后重播的仍是快照里的当前曲目实例，带着恢复断点。现在显式重播前丢弃断点，点「续播」仍使用保存位置。回归 `PlaybackSession_PreviousReplaysFromStartWhilePlayResumesSavedPosition` 用同一份快照分别验证这两个入口。入口见 [上一首处理](../../AIRadio.Core/Services/AudioService.cs#L1375)和[播放请求的起始位置](../../AIRadio.Core/Services/AudioService.cs#L2200)。
 
 验证（SDK 10.0.404，与 CI 一致）：桌面精简变体 Release 构建 0 警告 0 错误，Core 全量 713 通过，桌面全量 1630 通过 / 1 跳过 / 0 失败。Android 工程用默认的 SDK 11.0.101 编译通过，0 条 `IL2026`。
@@ -345,14 +345,14 @@ Android 方案：
 DJ 的系统提示词只教一种协议：在回复末尾附一个 JSON 控制块，例如 `<cmd>{"action":"play","query":"歌手 歌名"}</cmd>`。Android 对话页此前只认旧格式 `[PLAY: …]`，也不剥控制块。按代码推断，模型照提示词输出时点歌不会执行，气泡里还会露出原始 JSON。2026-12-13 补齐；同日按用户裁决把对话链路上两端重复的部分并进了核心库，桌面端改为调用，并给 Android 加上模型漏发指令时的补发和三项对话改设置。
 
 - **解析放在核心**：[`DjChatReplyParser`](../../AIRadio.Core/Services/DjChatReplyParser.cs) 剥掉情绪标签与全部控制块，并取出播放指令和要改的设置。播放侧与桌面端一致：首个解析成功的播放指令生效，多条纯点歌合并成一组。一组点播逐首读 `queries`（也认 `tracks`、`songs`），条目可以是字符串，也可以是带 `query` 或 `artist` 加 `title` 的对象；兜底词依次取 `query`、`artist`、`theme`；首数夹在 2 到 10 之间，没给时默认 5 首，明确列出的曲目满两首时按曲目数。设置侧取出键和原始取值，每轮最多 3 项，缺键或缺取值的条目跳过、不占名额。回复里带没带「改设置」的控制块另外记下，认不出要改什么时调用方也能提示。
-- **执行落在现成的播控能力上**（[Android 宿主](../../AIRadio.Android/Services/AndroidRadioHost.cs#L995)）：
+- **执行落在现成的播控能力上**（[Android 宿主](../../AIRadio.Android/Services/AndroidRadioHost.cs#L1107)）：
   - 点歌与一组点播：按关键词搜歌，逐首关键词各取一个结果，不够首数时用兜底词回填。伴奏、翻唱、改编这类版本跳过，同一首歌不重复。第一首解析出来就开播，其余解析一首入队一首。哪一首解析不出来都换下一个搜索结果，首曲的几个候选都播不了时提示没找到。整条点播在交给后台前登记一次选曲，DJ 回复期间听众已经另选的不执行；之后每一首播上或入队前再核对一次，中途另选了一首，剩下的既不替换当前播放，也不追加到新的队列里。
   - 一组点播与桌面端共用歌手匹配。逐首保留显式的 `artist` 和 `title`，按各自字段核对候选；只写了歌名时优先取专场歌手的版本，歌手和歌名都写了时，把「歌手 - 歌名」整串放进标题的结果也算命中。字符串条目只写歌名时同样优先专场歌手；写成「歌手 歌名」时，歌手与歌名各归各位的结果优先于把整条检索词放进标题的同名曲。明确命中的逐首歌手优先于整组线索，逐首歌手没有命中时，整组歌手名可用于匹配别名。回填保留 `artist` 和 `theme` 的类型，即使同一检索词也出现在 `query` 中。明确的主题沿用音源排序，歌手专场命中时只从匹配歌手中补齐，名字全未命中时兼容音源使用的别名。桌面首曲取流失败时，先尝试同曲的专场别名，再尝试下一首。
   - 下一首、暂停、继续：与界面上的播控按钮走同一条路。
   - 推荐一首：等这句回复说完，再向编排器要一首推荐曲插播，并补一条消息写出歌名和歌手。编排器取推荐时会先停掉正在播的语音，所以必须等。
   - 调氛围：写入推荐服务的会话氛围偏好，并补一条确认消息。
-- **模型漏发指令时补发**（[补发判定](../../AIRadio.Core/Services/DjChatIntentRules.cs#L363)，与桌面端共用）：DJ 在台词里答应了放歌、编排或推歌却没有附带控制块时，按听众原话认出意图补出指令；听众要的是一组而 DJ 只点了单曲时，升级成一组，DJ 点的这首留作首曲。点歌只认带动词的句式，求推荐只认整句，否定句和询问句都不认。台词是拒绝或反问时不补，本轮带了设置变更时不补。大模型调用失败时直接尝试 §15 的本地点歌，未命中才显示失败提示。
-- **对话改设置支持三项**（[宿主](../../AIRadio.Android/Services/AndroidRadioHost.cs#L932)）：睡眠定时（分钟数、播完当前曲停止、关闭）、DJ 说话开关、随机播放。先落实设置再决定这句回复读不读，「别说话了」当轮就静默。其余设置、认不出的取值，以及认不出要改什么的控制块都不改，回复下面追加一条系统提示，请听众在界面上手动调整。DJ 多半已经在回复里说了调好了，不提示会让人误以为生效。落实途中哪一项出了错只算这一项没成，DJ 的回复照常显示。正在听直播时没有曲终，「播完当前曲停止」落不了地，同样给出这条提示。
+- **模型漏发指令时补发**（[补发判定](../../AIRadio.Core/Services/DjChatIntentRules.cs#L454)，与桌面端共用）：DJ 在台词里答应了放歌、编排或推歌却没有附带控制块时，按听众原话认出意图补出指令；听众要的是一组而 DJ 只点了单曲时，升级成一组，DJ 点的这首留作首曲。点歌只认带动词的句式，求推荐只认整句，否定句和询问句都不认。台词是拒绝或反问时不补，本轮带了设置变更时不补。大模型调用失败时直接尝试 §15 的本地点歌，未命中才显示失败提示。
+- **对话改设置支持三项**（[宿主](../../AIRadio.Android/Services/AndroidRadioHost.cs#L954)）：睡眠定时（分钟数、播完当前曲停止、关闭）、DJ 说话开关、随机播放。先落实设置再决定这句回复读不读，「别说话了」当轮就静默。其余设置、认不出的取值，以及认不出要改什么的控制块都不改，回复下面追加一条系统提示，请听众在界面上手动调整。DJ 多半已经在回复里说了调好了，不提示会让人误以为生效。落实途中哪一项出了错只算这一项没成，DJ 的回复照常显示。正在听直播时没有曲终，「播完当前曲停止」落不了地，同样给出这条提示。
 - **提示词按平台列设置**：`DJService.SetSettingCatalogProvider` 让平台声明哪些设置能通过对话修改，提示词的设置规则只列这些。Android 列的就是上面三项，并告诉模型其余设置请听众到界面上改。不设时沿用桌面端的完整清单，桌面端的四种系统提示词改前改后逐字节一致。
 - **不再回退到原文**：只含控制块的回复没有可显示的话，不显示气泡。此前会把回复原文放进气泡。
 
@@ -394,8 +394,8 @@ DJ 的系统提示词只教一种协议：在回复末尾附一个 JSON 控制�
 
 2026-12-13 按用户决定补齐：先把开发做完，再统一真机验收。三件事都落在两端共用的核心代码上，桌面端跟着受益。
 
-- **没配大模型也能点歌**：Android 原先在没配置大模型、或大模型调用失败时只给提示，不点歌；桌面端这两种情况下会按本地规则直接点。现在两端共用 [`DjChatIntentRules`](../../AIRadio.Core/Services/DjChatIntentRules.cs#L416) 的本地规则，求推荐、编排一组、点歌依次认，认不出就不点。裸歌名是弱命中，执行前先搜一下，首条结果与关键词对得上才继续。执行时复用同一次搜索，只在匹配且未被版本过滤的候选之间重试。预检与模型对话共用防重入保护，取得选曲权后才确认本地点播。点某位歌手的歌按只要一首的歌手专场处理，沿用专场只从这位歌手里补齐的规则。没配置时先试本地规则，认不出才提示去开启；调用失败时也按本地规则接一手，明确的点歌照样执行，不把失败提示当成 DJ 的回复。入口见 [Android 宿主](../../AIRadio.Android/Services/AndroidRadioHost.Chat.cs#L230)。
-- **DJ 知道三项设置的现值**：提示词的设置规则下面多一段当前值，例如 `sleep_timer=30m, tts_enabled=true, is_shuffled=false, curated_set_size=5`，写法与清单教给模型的一致，每次对话现取（[`DescribeCurrentValues`](../../AIRadio.Core/Services/DjSettingValues.cs#L116)，宿主在 [`SetSettingsContextProvider`](../../AIRadio.Android/Services/AndroidRadioHost.cs#L220) 里提供）。被问起定时多久、随机开了没，DJ 能照实回答。
+- **没配大模型也能点歌**：Android 原先在没配置大模型、或大模型调用失败时只给提示，不点歌；桌面端这两种情况下会按本地规则直接点。现在两端共用 [`DjChatIntentRules`](../../AIRadio.Core/Services/DjChatIntentRules.cs#L32) 的本地规则，求推荐、编排一组、点歌依次认，认不出就不点。裸歌名是弱命中，执行前先搜一下，首条结果与关键词对得上才继续。执行时复用同一次搜索，只在匹配且未被版本过滤的候选之间重试。预检与模型对话共用防重入保护，取得选曲权后才确认本地点播。点某位歌手的歌按只要一首的歌手专场处理，沿用专场只从这位歌手里补齐的规则。没配置时先试本地规则，认不出才提示去开启；调用失败时也按本地规则接一手，明确的点歌照样执行，不把失败提示当成 DJ 的回复。入口见 [Android 宿主](../../AIRadio.Android/Services/AndroidRadioHost.Chat.cs#L242)。
+- **DJ 知道三项设置的现值**：提示词的设置规则下面多一段当前值，例如 `sleep_timer=30m, tts_enabled=true, is_shuffled=false, curated_set_size=5`，写法与清单教给模型的一致，每次对话现取（[`DescribeCurrentValues`](../../AIRadio.Core/Services/DjSettingValues.cs#L480)，宿主在 [`SetSettingsContextProvider`](../../AIRadio.Android/Services/AndroidRadioHost.cs#L217) 里提供）。被问起定时多久、随机开了没，DJ 能照实回答。
 - **歌手匹配两处修正**（[`DjSetArtistMatcher`](../../AIRadio.Core/Services/DjSetArtistMatcher.cs#L122)）：
   - 条目写成提示词教的「歌手 歌名」、又没有整条检索词的精确命中时，先取歌手与歌名各归各位的结果。原先两段都被当作歌手线索，排在前面的同名的别的歌手、或这位歌手的另一首歌会被选中。
   - 条目只写歌名时，音源把「歌手 - 歌名」整串放进标题的也算这首歌，歌手栏空白时从标题前段识别专场歌手，非空时以歌手栏为准（[`MatchCombinedTitles`](../../AIRadio.Core/Services/DjSetArtistMatcher.cs#L240)）。
@@ -418,16 +418,16 @@ DJ 的系统提示词只教一种协议：在回复末尾附一个 JSON 控制�
 
 ## 17. 播客倍速、快进快退与 AI 速读
 
-- **播客行**：播客单集时电台页的播控下面多一行，−15s、倍速、+30s。六档倍速（0.75 到 2.0 倍）循环一档，与桌面端同一组档位，记进设置，下次开播客还是这个速度，只对播客单集生效。入口见 [播控](../../AIRadio.Android/Services/AndroidRadioHost.PlaybackSession.cs#L75)。
-- **AI 速读**：发现页播客子页的单集行多一个「AI 速读」按钮。有文字简介的单集由大模型提炼成一分钟导听，没配大模型时按简介抽取句子兜底，与桌面端同一条路。正文进气泡，DJ 卡片同步显示并朗读；发现页的状态行先显示正在生成，写完换成结果。朗读交给编排器排队，不等它念完，所以 DJ 念着上一篇时可以再点下一期，两段先后念。大模型写完之前同一期重复点按不重复生成。入口见 [宿主](../../AIRadio.Android/Services/AndroidRadioHost.Feedback.cs#L176)与[发现页](../../AIRadio.Android/UI/DiscoverTabView.cs#L858)。
+- **播客行**：播客单集时电台页的播控下面多一行，−15s、倍速、+30s。六档倍速（0.75 到 2.0 倍）循环一档，与桌面端同一组档位，记进设置，下次开播客还是这个速度，只对播客单集生效。入口见 [播控](../../AIRadio.Android/Services/AndroidRadioHost.PlaybackSession.cs#L97)。
+- **AI 速读**：发现页播客子页的单集行多一个「AI 速读」按钮。有文字简介的单集由大模型提炼成一分钟导听，没配大模型时按简介抽取句子兜底，与桌面端同一条路。正文进气泡，DJ 卡片同步显示并朗读；发现页的状态行先显示正在生成，写完换成结果。朗读交给编排器排队，不等它念完，所以 DJ 念着上一篇时可以再点下一期，两段先后念。大模型写完之前同一期重复点按不重复生成。入口见 [宿主](../../AIRadio.Android/Services/AndroidRadioHost.Feedback.cs#L176)与[发现页](../../AIRadio.Android/UI/DiscoverTabView.cs#L1394)。
 - **没有音频转写**：转写服务依赖桌面端的语音识别模型，Android 没有移植。没有文字简介的单集做不了速读，点了提示「本期节目暂无文字简介」。
 
 ## 18. 音源顺序与启停、收听画像
 
 设置页新增两张卡片。内容每次刷新都要现算，只在内容真的变了时才重建控件，换主题和换语言后强制重建。
 
-- **音源顺序与启停**：每个音源一行，可开关，可用上下箭头挪。排在前面的音源优先。关闭后正在播放的歌曲可听完，队列和预排歌曲下次开播前检查来源，禁用来源的在线歌曲重新取流。关闭本地源后禁用本地搜索，隐藏上次播放入口；收藏入口保留，只列在线收藏（§23.4）。本地文档即使失效或来源停用也不发给在线音源搜索。至少保留一个启用的，关最后一个时提示。下面的三个策略（覆盖优先、稳定优先、音质优先）决定一个音源放不出歌时先换哪类音源，只影响跨源回退的先后与搜索重排的源权重，不改首选音源。规则与桌面端一致，落在同一个聚合层，入口见 [宿主](../../AIRadio.Android/Services/AndroidRadioHost.MusicSources.cs#L50)。顺序、启停与策略存进 `android-settings.json`，设置里没排到的音源排在后面、按默认顺序，旧设置文件没有这些字段时行为不变。
-- **收听画像**：口味归纳、性格印象、听歌习惯、常听歌手、回避歌手、语种配比、时段偏好和不爱听的歌，词条沿用桌面端。不爱听的歌每条可以移除，长期画像与本次会话两处都撤；两处都没有匹配时不发「已移除」的确认。「重新归纳」刷新口味，开启聊天归纳后也会尝试更新性格印象。两段都没变时提示没归纳出来。画像为空时显示一句引导。入口见 [设置页](../../AIRadio.Android/UI/SettingsTabView.SourcesProfileVersion.cs#L99)。
+- **音源顺序与启停**：每个音源一行，可开关，可用上下箭头挪。排在前面的音源优先。关闭后正在播放的歌曲可听完，队列和预排歌曲下次开播前检查来源，禁用来源的在线歌曲重新取流。关闭本地源后禁用本地搜索，隐藏上次播放入口；收藏入口保留，只列在线收藏（§23.4）。本地文档即使失效或来源停用也不发给在线音源搜索。至少保留一个启用的，关最后一个时提示。下面的三个策略（覆盖优先、稳定优先、音质优先）决定一个音源放不出歌时先换哪类音源，只影响跨源回退的先后与搜索重排的源权重，不改首选音源。规则与桌面端一致，落在同一个聚合层，入口见 [宿主](../../AIRadio.Android/Services/AndroidRadioHost.MusicSources.cs#L51)。顺序、启停与策略存进 `android-settings.json`，设置里没排到的音源排在后面、按默认顺序，旧设置文件没有这些字段时行为不变。
+- **收听画像**：口味归纳、性格印象、听歌习惯、常听歌手、回避歌手、语种配比、时段偏好和不爱听的歌，词条沿用桌面端。不爱听的歌每条可以移除，长期画像与本次会话两处都撤；两处都没有匹配时不发「已移除」的确认。「重新归纳」刷新口味，开启聊天归纳后也会尝试更新性格印象。两段都没变时提示没归纳出来。画像为空时显示一句引导。入口见 [设置页](../../AIRadio.Android/UI/SettingsTabView.SourcesProfileVersion.cs#L276)。
 
 Android 持续记录听歌偏好。「从聊天归纳性格」单独控制，默认关闭。开启后，本地最多暂存 20 条听众消息片段，每条最多 200 字。通常积累 8 条后交给已配置的 AI 服务归纳，也可以手动触发。归纳成功后删除已用片段。关闭后清除画像中的片段和性格印象，丢弃在途归纳结果，保留听歌偏好。口味学习本身另有一个总开关，见 §23.7。
 
@@ -435,14 +435,14 @@ Android 持续记录听歌偏好。「从聊天归纳性格」单独控制，默
 
 Android 原先没有给 DJ 提供天气，开台、串场和聊天里都不聊。现在补上，只作背景。
 
-- **取数**：按网络位置取当前天气，也可以在设置里指定城市（§23.5），定位不到就不聊，也不提示。启动、回到前台和切换界面语言时刷新，同一时间只刷一次，服务里另有 30 分钟缓存，地名随界面语言。入口见 [宿主](../../AIRadio.Android/Services/AndroidRadioHost.Weather.cs#L14)。
-- **定位与数据流向**：原有 HTTP 定位不可用时，回退到支持 HTTPS 的 ipwho.is（[定位](../../AIRadio.Core/Services/IWeatherService.cs#L281)）。定位服务根据网络出口 IP 估算城市，应用将近似坐标交给 Open-Meteo 查询天气。地名和天气会进入本机诊断日志，也可能随 DJ 上下文发送给已配置的模型服务。
+- **取数**：按网络位置取当前天气，也可以在设置里指定城市（§23.5），定位不到就不聊，也不提示。启动、回到前台和切换界面语言时刷新，同一时间只刷一次，服务里另有 30 分钟缓存，地名随界面语言。入口见 [宿主](../../AIRadio.Android/Services/AndroidRadioHost.Weather.cs#L11)。
+- **定位与数据流向**：原有 HTTP 定位不可用时，回退到支持 HTTPS 的 ipwho.is（[定位](../../AIRadio.Core/Services/IWeatherService.cs#L287)）。定位服务根据网络出口 IP 估算城市，应用将近似坐标交给 Open-Meteo 查询天气。地名和天气会进入本机诊断日志，也可能随 DJ 上下文发送给已配置的模型服务。
 
 ## 20. 舞台左右滑动切歌
 
 电台页的舞台上，手指向左滑切下一首，向右滑切上一首。
 
-- **与页面滚动怎么分**：电台页整页可以竖向滚动，页面自己的滚动识别器在竖向偏移超过系统触摸容差（通常 8dp）时就接手这次触摸，普通的指针事件处理器拦不住它。所以舞台上挂了自己的[识别器](../../AIRadio.Android/UI/StageSwipeGestureRecognizer.cs#L52)，排在滚动识别器之前看到每一次移动：按下后第一次走出同样的距离时比方向，横向占多就由它接手，页面这一次不再滚动；纵向占多就让给页面。接手后方向不再变，往那个方向走出 56dp 算一次滑动，一次按压至多切一首。判定在核心的 [`SwipeGestureDetector`](../../AIRadio.Core/Services/SwipeGestureDetector.cs#L82)。
+- **与页面滚动怎么分**：电台页整页可以竖向滚动，页面自己的滚动识别器在竖向偏移超过系统触摸容差（通常 8dp）时就接手这次触摸，普通的指针事件处理器拦不住它。所以舞台上挂了自己的[识别器](../../AIRadio.Android/UI/StageSwipeGestureRecognizer.cs#L71)，排在滚动识别器之前看到每一次移动：按下后第一次走出同样的距离时比方向，横向占多就由它接手，页面这一次不再滚动；纵向占多就让给页面。接手后方向不再变，往那个方向走出 56dp 算一次滑动，一次按压至多切一首。判定在核心的 [`SwipeGestureDetector`](../../AIRadio.Core/Services/SwipeGestureDetector.cs#L82)。
 - **按钮照常点按**：从舞台右上角的两个按钮上起手的滑动不参与。一次只跟一根手指。
 - **鼠标拖动同样算滑动**：蓝牙鼠标连着手机时，拖动舞台也会切歌。
 
@@ -486,13 +486,13 @@ Android 宿主原先只有「编译通过」和真机两条验证路径。现在
 
 ### 22.2 音源连接
 
-OpenSubsonic、Jamendo 和 SoundCloud 此前已注册，但设置页没有地方填服务器或凭据，等于用不上。入口在设置页「音源顺序与启停」卡片的下方，三个芯片各对应一家（[设置页](../../AIRadio.Android/UI/SettingsTabView.Credentials.cs#L24)、[凭据读写](../../AIRadio.Android/Services/AndroidSourceCredentials.cs#L17)）。
+OpenSubsonic、Jamendo 和 SoundCloud 此前已注册，但设置页没有地方填服务器或凭据，等于用不上。入口在设置页「音源顺序与启停」卡片的下方，三个芯片各对应一家（[设置页](../../AIRadio.Android/UI/SettingsTabView.Credentials.cs#L38)、[凭据读写](../../AIRadio.Android/Services/AndroidSourceCredentials.cs#L17)）。
 
 - **OpenSubsonic**：填 HTTPS 地址、用户名和密码，点「测试并保存」。先拿同一组账号向服务器问一声，成功才写入安全存储；失败时原来能用的配置原样保留。地址只收 HTTPS，不能带账号信息、查询串或片段。已配置时，地址和用户名都没改的话密码可以留空，沿用原密码。
 - **Jamendo 与 SoundCloud**：保存时只查格式（非空、不含空白、长度不超限），到第一次搜索时才向服务验证，所以提示是「已保存，首次搜索时验证凭据」。
 - **保存位置**：凭据只经各家音源写进系统安全存储，普通设置文件里没有服务器地址、账号和密钥。密码与 Client ID / Secret 不回填，离开设置页就清空输入框。读取出错时只让这一家保持未配置，不阻断其他音源。
 - **与启停的关系**：保存凭据不改变启停，停用也不删凭据。「清除」要点两次。凭据一变，音源版本号跟着推进，发现页据此让上一次的搜索结果作废。
-- **清除或改密之后**：聚合层照旧清掉这家音源的解析缓存。宿主另外把「已配置」并进[来源可用判定](../../AIRadio.Android/Services/AndroidRadioHost.MusicSources.cs#L21)，队列和预排节目单里的旧直链开播前重新解析，取不到就按回退规则换源或换下一首。播放引擎对私有曲库的实际媒体请求走[按源校验的数据源](../../AIRadio.Android/Platform/AndroidCheckedMediaDataSource.cs#L61)，只认当前配置服务器的取流端点，每一跳重定向都复查（[引擎](../../AIRadio.Android/Platform/AndroidPlaybackEngine.cs#L137)）。撤销之后，队列里的旧地址不能直接复用。
+- **清除或改密之后**：聚合层照旧清掉这家音源的解析缓存。宿主另外把「已配置」并进[来源可用判定](../../AIRadio.Android/Services/AndroidRadioHost.MusicSources.cs#L21)，队列和预排节目单里的旧直链开播前重新解析，取不到就按回退规则换源或换下一首。播放引擎对私有曲库的实际媒体请求走[按源校验的数据源](../../AIRadio.Android/Platform/AndroidCheckedMediaDataSource.cs#L73)，只认当前配置服务器的取流端点，每一跳重定向都复查（[引擎](../../AIRadio.Android/Platform/AndroidPlaybackEngine.cs#L137)）。撤销之后，队列里的旧地址不能直接复用。
 - **两端共用的契约**：播放请求多了来源编号（[请求](../../AIRadio.Core/Services/IPlaybackEngine.cs#L21)），由[核心播放服务](../../AIRadio.Core/Services/AudioService.cs#L2227)从曲目的来源编号填，引擎靠它认出私有曲库。桌面端不消费这一项。
 - **桌面不受影响**：桌面的 OpenSubsonic 仍收 HTTP 的局域网地址，「只收 HTTPS」是 Android 构造音源时才打开的开关（[音源](../../AIRadio.Desktop.Music/Services/Music/Providers/OpenSubsonicProvider.cs#L50)）。
 
@@ -520,45 +520,46 @@ OpenSubsonic、Jamendo 和 SoundCloud 此前已注册，但设置页没有地方
 
 ### 23.1 循环模式
 
-电台页的快捷操作多一个「循环」按钮，四档循环：电台模式 → 列表循环 → 单曲循环 → 关闭循环，与桌面端同一组档位（[入口](../../AIRadio.Android/Services/AndroidRadioHost.PlaybackSession.cs#L128)）。电台模式下队列播完由 DJ 续排，换到其余三档会清空队列，桌面端也是这样。档位随播放会话保存，重启后保持。
+电台页的快捷操作多一个「循环」按钮，四档循环：电台模式 → 列表循环 → 单曲循环 → 关闭循环，与桌面端同一组档位（[入口](../../AIRadio.Android/Services/AndroidRadioHost.PlaybackSession.cs#L187)）。电台模式下队列播完由 DJ 续排，换到其余三档会清空队列，桌面端也是这样。档位随播放会话保存，重启后保持。
 
 ### 23.2 队列操作与插播
 
-- **逐首移除与上移下移**：发现页的队列里，除正在播放的那一首外每行三个按钮（[界面](../../AIRadio.Android/UI/DiscoverTabView.cs#L573)）。正在播放的那一首留在原位，移除它等于切歌，走显式的切歌入口。挪动不打断当前曲，当前曲之前或之后的条目跨过它时当前位置跟着移。判定在[核心播放服务](../../AIRadio.Core/Services/AudioService.cs#L1663)，桌面端这版不调用。
-- **插播**：搜歌结果每行多一个「插播」，解析后紧贴当前曲之后播放，先于队列里其余的待播歌曲（[入口](../../AIRadio.Android/UI/DiscoverTabView.cs#L520)）。
+- **逐首移除与上移下移**：电台页的播放队列面板里，除正在播放的那一首外每行三个按钮（[界面](../../AIRadio.Android/UI/RadioTabView.cs#L1124)）。正在播放的那一首留在原位，移除它等于切歌，走显式的切歌入口。挪动不打断当前曲，当前曲之前或之后的条目跨过它时当前位置跟着移。判定在[核心播放服务](../../AIRadio.Core/Services/AudioService.cs#L1663)，桌面端这版不调用。
+- **插播**：搜歌结果的「更多操作」里多一项「下一首播放」，解析后紧贴当前曲之后播放，先于队列里其余的待播歌曲（[入口](../../AIRadio.Android/UI/DiscoverTabView.cs#L967)）。
 - **插播窗口跟着增减**：紧贴当前曲之后的待优先曲目是一个连续窗口。移除窗口里的条目、把普通曲目挪进窗口、把插播曲目挪出窗口，窗口大小都跟着变，窗口里的曲目始终先于随机抽取。
 
 ### 23.3 否定句拦截
 
-两端共用。听众在拒绝或叫停某首歌（「别放晴天了」「不想听周杰伦了」「停止播放」），模型点的却正是被拒的那一首时，不执行，回复下面说明「听上去你并不想听这首歌，这次没有点播」（[Android](../../AIRadio.Android/Services/AndroidRadioHost.Chat.cs#L132)、[桌面](../../AIRadio.Desktop/ViewModels/ChatViewModel.cs#L950)）。
+两端共用。听众在拒绝或叫停某首歌（「别放晴天了」「不想听周杰伦了」「停止播放」），模型点的却正是被拒的那一首时，不执行，回复下面说明「听上去你并不想听这首歌，这次没有点播」（[Android](../../AIRadio.Android/Services/AndroidRadioHost.Chat.cs#L144)、[桌面](../../AIRadio.Desktop/ViewModels/ChatViewModel.cs#L950)）。
 
-- **怎么判**（[规则](../../AIRadio.Core/Services/DjChatIntentRules.cs#L560)）：句中每一处播放动词前面都要有紧贴的否定词才算拒绝，中文和英文各有一份动词表。有一处没被否定（「别再放周杰伦了，来首陈奕迅」「Don't play that song, play Jay Chou instead」），或话里有认得出的「编排一组」、求推荐（「别放周杰伦了，安排几首陈奕迅的歌」），就按正向请求处理。紧跟在一个动词后面的动词字多半是歌名的一部分（「别放听海」），不单独算一处。
-- **拦哪一条**（[判定](../../AIRadio.Core/Services/DjChatIntentRules.cs#L571)）：被拒的是哪一首从听众原话里取（否定动词后面到停顿为止的那一段），点的正是它的才拦——关键词，或一组点播里的某一首，说到了它。模型顺势换一首别的歌不受影响：「别放晴天了」之后点《稻香》照常。说「这首」「这首歌」时拿正在播的那一首的歌名去比；说不出被拒的是哪一首（「停止播放」「别放了」）时点了什么都拦。
+- **怎么判**（[规则](../../AIRadio.Core/Services/DjChatIntentRules.cs#L692)）：句中每一处播放动词前面都要有紧贴的否定词才算拒绝，中文和英文各有一份动词表。有一处没被否定（「别再放周杰伦了，来首陈奕迅」「Don't play that song, play Jay Chou instead」），或话里有认得出的「编排一组」、求推荐（「别放周杰伦了，安排几首陈奕迅的歌」），就按正向请求处理。紧跟在一个动词后面的动词字多半是歌名的一部分（「别放听海」），不单独算一处。
+- **拦哪一条**（[判定](../../AIRadio.Core/Services/DjChatIntentRules.cs#L703)）：被拒的是哪一首从听众原话里取（否定动词后面到停顿为止的那一段），点的正是它的才拦——关键词，或一组点播里的某一首，说到了它。模型顺势换一首别的歌不受影响：「别放晴天了」之后点《稻香》照常。说「这首」「这首歌」时拿正在播的那一首的歌名去比；说不出被拒的是哪一首（「停止播放」「别放了」）时点了什么都拦。
 - **几种说法**：「周杰伦的歌」「《晴天》」取出来的分别是周杰伦、晴天，带不带「的歌」与书名号都认得出；「那英」「那一年」是名字，不算「那首」；「别放音乐了」「别放歌曲了」是泛指，与说不出是哪一首同样处理。英文的歌名里有空格（「don't play love story anymore」），取到句尾的 anymore 为止，不会只拿第一个词去比；「anything by Jay Chou」只看 Jay Chou。一次拒了两位（「别放周杰伦和陈奕迅了」）分开比。拦不住的一类：被拒的是某种风格的歌（「别放悲伤的歌」）时，点了一类里的哪首都对不上关键词，照常执行。
 - **范围**：只拦点歌与编排。下一首、暂停、求推荐等指令不受影响。模型漏发指令时的补发原本就不补否定句，这里管的是模型已经发出来的指令。
 - **桌面端的行为变化只有这一处**。
 
 ### 23.4 在线歌曲收藏
 
-- **入口**：搜歌结果的每一行都有心形。本地歌曲记在本地曲库那份收藏里，在线歌曲另存一份。原先的「本地收藏」按钮改成「收藏」，本地曲库停用时也能用（[发现页](../../AIRadio.Android/UI/DiscoverTabView.cs#L388)）。
+- **入口**：搜歌结果的每一行都有心形。本地歌曲记在本地曲库那份收藏里，在线歌曲另存一份。原先的「本地收藏」按钮改成「收藏」，本地曲库停用时也能用（[发现页](../../AIRadio.Android/UI/DiscoverTabView.cs#L692)）。
 - **排序**：在线收藏按收藏时间倒序排在前，本地收藏按歌名接在后面。
 - **存什么**：只存音源编号、显示信息和解析播放地址要用的音源参数（[文件](../../AIRadio.Android/Platform/AndroidOnlineFavoritesStore.cs#L13)）。播放地址在下次点播时重新解析，不落盘。文件损坏时当作没有收藏。播客与直播电台不进这份收藏，它们的列表里没有心形。
 - **放不出来时**：点播放取不到地址会提示「这首歌暂时无法播放」，原先只有本地歌曲有提示。
 
 ### 23.5 天气城市
 
-设置页多一张「DJ 聊天气用的天气」卡片（[界面](../../AIRadio.Android/UI/SettingsTabView.Weather.cs#L54)）。默认按网络位置估计。输入城市名搜索，点选候选后按该城市的坐标取，可以「恢复自动定位」。城市与坐标存进设置（[宿主](../../AIRadio.Android/Services/AndroidRadioHost.Weather.cs#L38)）。选完立刻按新城市刷新；恰好有一次刷新在跑时等它结束再刷。城市名保持选择时的语言。
+2026-12-13 做的是：设置页多一张「DJ 聊天气用的天气」卡片，默认按网络位置估计；输入城市名搜索，点选候选后按该城市的坐标取，可以「恢复自动定位」。城市名保持选择时的语言。
+2026-12-18 设置页精简时这张卡片已移除（§28）。城市与坐标仍存放在设置里（[宿主](../../AIRadio.Android/Services/AndroidRadioHost.Weather.cs#L17)），留有城市就按它取，没有入口再改。
 
 ### 23.6 深浅色三态
 
-- **三档**：设置页「主题外观」里原来的一键切换改成三个芯片：跟随系统 / 浅色 / 深色（[界面](../../AIRadio.Android/UI/SettingsTabView.cs#L661)）。顶部栏的快捷按钮仍是一键切换，点了等于选定固定的一档。
-- **跟随系统**：按系统现在的深浅色显示。启动加载设置后、回到前台时、系统切换深浅色时各对一次，变了就换肤并通知界面（[宿主](../../AIRadio.Android/Services/AndroidRadioHost.Appearance.cs#L17)）。清单里声明了深浅色变化不重建 Activity，系统切换时由[界面层](../../AIRadio.Android/MainActivity.cs#L76)把新的深浅色交给宿主。
-- **旧安装不改观感**：设置里没写过这一项的沿用原来的深浅色（[解读](../../AIRadio.Android/Platform/AndroidSettingsStore.cs#L87)）。新安装默认深色，与桌面端一致。
+- **三档**：设置页「主题外观」里原来的一键切换改成三个芯片：跟随系统 / 浅色 / 深色（[界面](../../AIRadio.Android/UI/SettingsTabView.cs#L1202)）。顶部栏的快捷按钮仍是一键切换，点了等于选定固定的一档。
+- **跟随系统**：按系统现在的深浅色显示。启动加载设置后、回到前台时、系统切换深浅色时各对一次，变了就换肤并通知界面（[宿主](../../AIRadio.Android/Services/AndroidRadioHost.Appearance.cs#L17)）。清单里声明了深浅色变化不重建 Activity，系统切换时由[界面层](../../AIRadio.Android/MainActivity.cs#L141)把新的深浅色交给宿主。
+- **旧安装不改观感**：设置里没写过这一项的沿用原来的深浅色（[解读](../../AIRadio.Android/Platform/AndroidSettingsStore.cs#L115)）。新安装默认深色，与桌面端一致。
 
 ### 23.7 学习我的口味的开关与黑名单全部移除
 
-- **开关**：收听画像卡片多一个「学习我的口味」，默认开。关闭后停止记录收听习惯，DJ 与推荐暂不参考，已有的记录保留，重开即恢复（[入口](../../AIRadio.Android/Services/AndroidRadioHost.Startup.cs#L37)）。关闭期间卡片说明现状，不再显示「多听几首歌」。
-- **全部移除**：「不爱听的歌」多一个「全部移除」，与单条移除一样，长期画像与本次会话两处一起撤（[入口](../../AIRadio.Android/UI/SettingsTabView.SourcesProfileVersion.cs#L228)）。
+- **开关**：收听画像卡片多一个「学习我的口味」，默认开。关闭后停止记录收听习惯，DJ 与推荐暂不参考，已有的记录保留，重开即恢复（[入口](../../AIRadio.Android/Services/AndroidRadioHost.Startup.cs#L26)）。关闭期间卡片说明现状，不再显示「多听几首歌」。
+- **全部移除**：「不爱听的歌」多一个「全部移除」，与单条移除一样，长期画像与本次会话两处一起撤（[入口](../../AIRadio.Android/UI/SettingsTabView.SourcesProfileVersion.cs#L400)）。
 
 ### 23.8 宿主无设备测试
 
@@ -578,30 +579,30 @@ OpenSubsonic、Jamendo 和 SoundCloud 此前已注册，但设置页没有地方
 
 ### 24.1 发现页的电台子页
 
-电台子页抽成了独立的[分部](../../AIRadio.Android/UI/DiscoverTabView.Radio.cs#L61)。
+电台子页抽成了独立的[分部](../../AIRadio.Android/UI/DiscoverTabView.Radio.cs#L53)。
 
-- **流派**：顶部一排芯片——精选、Lofi 低保真、爵士、古典、合成波、流行、新闻资讯、中文电台、热门榜单、★ 收藏、自定义，名称与桌面端一致（[芯片](../../AIRadio.Android/UI/DiscoverTabView.Radio.cs#L115)）。精选是随包内置的固定地址，原先就在这一页；其余八个流派来自电台浏览服务，接口不通时服务内部退回精选库。只保留 HTTPS 地址，每个流派最多 30 个（[宿主](../../AIRadio.Android/Services/AndroidRadioHost.Stations.cs#L190)）。搜台同样只留 HTTPS，最多 15 个（[宿主](../../AIRadio.Android/Services/AndroidRadioHost.Stations.cs#L205)）。
-- **搜索结果不被冲掉**：搜索结果留在列表里，直到换流派或再次搜索（[加载](../../AIRadio.Android/UI/DiscoverTabView.Radio.cs#L143)）。宿主每次通知刷新时只补还没加载过的流派；看搜索结果时点当前流派的芯片，回到流派列表。电台列表换界面语言后的处理与搜歌结果一致，下一次加载才换成新语言。
+- **流派**：顶部一排芯片——精选、Lofi 低保真、爵士、古典、合成波、流行、新闻资讯、中文电台、热门榜单、★ 收藏、自定义，名称与桌面端一致（[芯片](../../AIRadio.Android/UI/DiscoverTabView.Radio.cs#L108)）。精选是随包内置的固定地址，原先就在这一页；其余八个流派来自电台浏览服务，接口不通时服务内部退回精选库。只保留 HTTPS 地址，每个流派最多 30 个（[宿主](../../AIRadio.Android/Services/AndroidRadioHost.Stations.cs#L190)）。搜台同样只留 HTTPS，最多 15 个（[宿主](../../AIRadio.Android/Services/AndroidRadioHost.Stations.cs#L205)）。
+- **搜索结果不被冲掉**：搜索结果留在列表里，直到换流派或再次搜索（[加载](../../AIRadio.Android/UI/DiscoverTabView.Radio.cs#L134)）。宿主每次通知刷新时只补还没加载过的流派；看搜索结果时点当前流派的芯片，回到流派列表。电台列表换界面语言后的处理与搜歌结果一致，下一次加载才换成新语言。
 - **收藏**：每一行都有心形，再点一次取消，最近收藏的排最前（[宿主](../../AIRadio.Android/Services/AndroidRadioHost.Stations.cs#L36)）。收藏存在 `favorite-stations.json`，只存编号、台名、地址与音质这些展示信息；文件损坏时当作没有收藏。精选电台与自定义电台按编号对应，重启后还在。删除自定义电台时，收藏里的那一条一并撤掉（[宿主](../../AIRadio.Android/Services/AndroidRadioHost.Stations.cs#L73)）。
-- **添加前探测**：编辑器只在「自定义」下出现。添加时先探测地址（[保存](../../AIRadio.Android/UI/DiscoverTabView.Radio.cs#L346)、[宿主](../../AIRadio.Android/Services/AndroidRadioHost.Stations.cs#L99)）：连不上不保存，状态行给出原因；地址没改再点一次「仍然保存」就跳过探测，因为有些电台会挡探测，播放器却放得出来。台名留空用探测到的台名，再没有就用地址；探测到的编码与码率一起存下，列表里看得到。探测发现地址更像一个音频文件而不是直播流时，保存后在状态行提醒一句。只收 HTTPS。
-- **修改**：自定义电台的行多一个「编辑」，点进去编辑器滚回顶部，按钮变成「保存修改」（[编辑器](../../AIRadio.Android/UI/DiscoverTabView.Radio.cs#L323)）。修改不改编号；跳过探测时沿用原先记下的编码与码率；改成别的电台正在用的地址按重复处理；要改的那台已经不在了就不去探测。
-- **删除**：删除在编辑器里。点一次只换成「确认删除」，动过输入框就收回去，再点一次才真删（[入口](../../AIRadio.Android/UI/DiscoverTabView.Radio.cs#L404)）。
-- **导入播放列表**：支持 M3U / M3U8 / PLS。走系统文件选择器选文件（[平台桥](../../AIRadio.Android/Platform/AndroidPlatformBridge.cs#L207)），上限 5 MB。选好的内容在回到前台后才送到：系统选择器是另一个全屏界面，打开期间本应用会停下。文件太大或打不开时在状态行说明原因。只收还没加过的 HTTPS 地址，其余（非 HTTPS、重复、无效条目）计入没导入的个数（[宿主](../../AIRadio.Android/Services/AndroidRadioHost.Stations.cs#L170)），导入的电台不逐个探测。
+- **添加前探测**：编辑器只在「自定义」下出现。添加时先探测地址（[保存](../../AIRadio.Android/UI/DiscoverTabView.Radio.cs#L418)、[宿主](../../AIRadio.Android/Services/AndroidRadioHost.Stations.cs#L99)）：连不上不保存，状态行给出原因；地址没改再点一次「仍然保存」就跳过探测，因为有些电台会挡探测，播放器却放得出来。台名留空用探测到的台名，再没有就用地址；探测到的编码与码率一起存下，列表里看得到。探测发现地址更像一个音频文件而不是直播流时，保存后在状态行提醒一句。只收 HTTPS。
+- **修改**：自定义电台的行多一个「编辑」，点进去编辑器滚回顶部，按钮变成「保存修改」（[编辑器](../../AIRadio.Android/UI/DiscoverTabView.Radio.cs#L362)）。修改不改编号；跳过探测时沿用原先记下的编码与码率；改成别的电台正在用的地址按重复处理；要改的那台已经不在了就不去探测。
+- **删除**：删除在编辑器里。点一次只换成「确认删除」，动过输入框就收回去，再点一次才真删（[入口](../../AIRadio.Android/UI/DiscoverTabView.Radio.cs#L491)）。
+- **导入播放列表**：支持 M3U / M3U8 / PLS。走系统文件选择器选文件（[平台桥](../../AIRadio.Android/Platform/AndroidPlatformBridge.cs#L145)），上限 5 MB。选好的内容在回到前台后才送到：系统选择器是另一个全屏界面，打开期间本应用会停下。文件太大或打不开时在状态行说明原因。只收还没加过的 HTTPS 地址，其余（非 HTTPS、重复、无效条目）计入没导入的个数（[宿主](../../AIRadio.Android/Services/AndroidRadioHost.Stations.cs#L170)），导入的电台不逐个探测。
 
 ### 24.2 播客的退订与 OPML
 
-- **退订**：订阅列表每一行多一个「退订」，点一次换成「确认退订」，再点一次才退（[界面](../../AIRadio.Android/UI/DiscoverTabView.cs#L665)、[宿主](../../AIRadio.Android/Services/AndroidRadioHost.Podcasts.cs#L12)）。退订只删订阅，不动播放进度；正在看这台的单集时一并收起。
+- **退订**：订阅列表每一行多一个「退订」，点一次换成「确认退订」，再点一次才退（[界面](../../AIRadio.Android/UI/DiscoverTabView.cs#L1248)、[宿主](../../AIRadio.Android/Services/AndroidRadioHost.Podcasts.cs#L12)）。退订只删订阅，不动播放进度；正在看这台的单集时一并收起。
 - **导入 OPML**：选文件后解析（[宿主](../../AIRadio.Android/Services/AndroidRadioHost.Podcasts.cs#L17)）。只收 HTTPS；已经订阅过的算重复，解析器不收的地址算拦截，分别计数，状态行按个数说明；文件解析不了时带上原因。
 - **导出 OPML**：把全部订阅导出成 OPML 文本，经系统分享面板送出去，保存成文件或发到别的应用都行（[宿主](../../AIRadio.Android/Services/AndroidRadioHost.Podcasts.cs#L57)）。没订阅时提示没有可导出的。
 
 ### 24.3 设置页的拉取模型与逐源诊断
 
-- **拉取模型列表**：大模型卡片的型号芯片上方多一个按钮（[界面](../../AIRadio.Android/UI/SettingsTabView.ModelsDiagnosis.cs#L27)）。按当前选的协议、服务地址和 Key 向服务要模型清单，Key 先看输入框，留空用这家服务已保存的那把，本地服务不需要。结果去重排序后填进型号芯片，最多 30 个，手填的型号不在清单里也排在最前（[芯片](../../AIRadio.Android/UI/SettingsTabView.cs#L609)）。换预设、端点或改了地址就作废，回到预设的推荐型号。服务对拉取失败一律回空清单，所以只分「拿到了」和「没拿到」两种提示，本地服务没拿到时提醒确认服务已启动。
-- **诊断音源**：音源卡片多一个按钮（[界面](../../AIRadio.Android/UI/SettingsTabView.ModelsDiagnosis.cs#L90)）。逐个开着的音源各搜一次，每个音源一行结果，要等几秒到几十秒，跑着的时候按钮变成「停止诊断」。结果里的字是当时取的，换语言后保留，再点一次才换。
+- **拉取模型列表**：大模型卡片的型号芯片上方多一个按钮（[界面](../../AIRadio.Android/UI/SettingsTabView.ModelsDiagnosis.cs#L30)）。按当前选的协议、服务地址和 Key 向服务要模型清单，Key 先看输入框，留空用这家服务已保存的那把，本地服务不需要。结果去重排序后填进型号芯片，最多 30 个，手填的型号不在清单里也排在最前（[芯片](../../AIRadio.Android/UI/SettingsTabView.cs#L1051)）。换预设、端点或改了地址就作废，回到预设的推荐型号。服务对拉取失败一律回空清单，所以只分「拿到了」和「没拿到」两种提示，本地服务没拿到时提醒确认服务已启动。
+- **诊断音源**：音源卡片多一个按钮（[界面](../../AIRadio.Android/UI/SettingsTabView.ModelsDiagnosis.cs#L96)）。逐个开着的音源各搜一次，每个音源一行结果，要等几秒到几十秒，跑着的时候按钮变成「停止诊断」。结果里的字是当时取的，换语言后保留，再点一次才换。
 
 ### 24.4 两端共用的逐源状态文案
 
-诊断结果每一行的写法——按失败分类给恢复建议、按语言重取备注——原先在桌面端的搜索状态行里。这次把它下沉到音乐类库（[文案](../../AIRadio.Desktop.Music/Services/Music/Contracts/ProviderDiagnostics.cs#L23)），桌面端的原方法改为[转发](../../AIRadio.Desktop/ViewModels/PlaylistViewModel.cs#L1768)，行为不变。只多了一个开关：安卓设置页没有「滑块验证」入口，风控那条在这里改说「过一会儿再试」。
+诊断结果每一行的写法——按失败分类给恢复建议、按语言重取备注——原先在桌面端的搜索状态行里。这次把它下沉到音乐类库（[文案](../../AIRadio.Desktop.Music/Services/Music/Contracts/ProviderDiagnostics.cs#L23)），桌面端的原方法改为[转发](../../AIRadio.Desktop/ViewModels/PlaylistViewModel.cs#L1858)，行为不变。只多了一个开关：安卓设置页没有「滑块验证」入口，风控那条在这里改说「过一会儿再试」。
 
 ### 24.5 宿主无设备测试
 
@@ -627,9 +628,9 @@ OpenSubsonic、Jamendo 和 SoundCloud 此前已注册，但设置页没有地方
 
 ### 25.2 选主播、换音色与语速音调
 
-设置页多一张「主播与音色」卡片（[界面](../../AIRadio.Android/UI/SettingsTabView.Characters.cs#L95)），放在「主题外观」后面。
+设置页多一张「主播与音色」卡片（[界面](../../AIRadio.Android/UI/SettingsTabView.Characters.cs#L92)），放在「主题外观」后面。
 
-- **主播芯片**：六位内置的在前，自定义的在后，点一下换主播，正在用的那一位前面带一个圆点。对话页顶部的芯片是同一份名单（[对话页](../../AIRadio.Android/UI/ChatTabView.cs#L209)）。
+- **主播芯片**：六位内置的在前，自定义的在后，点一下换主播，正在用的那一位前面带一个圆点。对话页顶部的芯片是同一份名单（[对话页](../../AIRadio.Android/UI/ChatTabView.cs#L305)）。
 - **音色**：内置主播的音色芯片按界面语言给出，选中的那档记在设置的覆盖项里，只对这一位生效（[宿主](../../AIRadio.Android/Services/AndroidRadioHost.Characters.cs#L127)）。
 - **语速音调**：音调每次 1 Hz（−10 到 +10），语速每次 5%（−25 到 +25），超出的夹到范围内；「恢复默认」把三项都归零，三项都是默认时这一条覆盖项从设置里删掉（[宿主](../../AIRadio.Android/Services/AndroidRadioHost.Characters.cs#L139)）。
 - **什么时候动 DJ**（[宿主](../../AIRadio.Android/Services/AndroidRadioHost.Characters.cs#L153)）：改的是正在上岗的那位时，换音色要让它按新音色重新上岗，改语速音调直接改读法、不重新上岗；改别的都不动 DJ。
@@ -638,7 +639,7 @@ OpenSubsonic、Jamendo 和 SoundCloud 此前已注册，但设置页没有地方
 
 ### 25.3 自定义主播编辑器
 
-编辑器是卡片下面另一张卡，平时收着（[界面](../../AIRadio.Android/UI/SettingsTabView.Characters.cs#L336)、[宿主](../../AIRadio.Android/Services/AndroidRadioHost.Characters.cs#L248)）。正在上岗的是自定义主播时自动展开，用户收起过就不再自动展开；新建、导入时打开对应的那一位。**编辑器改的是一份副本**（[副本](../../AIRadio.Android/UI/SettingsTabView.Characters.cs#L280)），点保存才写回去：这期间正在上岗的那位不受影响。收起或换一位时没保存的改动直接丢弃，没有「有未保存改动」的提醒。
+编辑器是卡片下面另一张卡，平时收着（[界面](../../AIRadio.Android/UI/SettingsTabView.Characters.cs#L331)、[宿主](../../AIRadio.Android/Services/AndroidRadioHost.Characters.cs#L248)）。正在上岗的是自定义主播时自动展开，用户收起过就不再自动展开；新建、导入时打开对应的那一位。**编辑器改的是一份副本**（[副本](../../AIRadio.Android/UI/SettingsTabView.Characters.cs#L279)），点保存才写回去：这期间正在上岗的那位不受影响。收起或换一位时没保存的改动直接丢弃，没有「有未保存改动」的提醒。
 
 - **新建**：默认名字「自定义主播 N」、默认人设、内置音色，立刻落盘（与桌面端一致），但不自动上岗；上限 40 位。
 - **字段**：名称（40 字）、简介（120 字）、人设（4000 字），超长的截到上限；识别色六档，名称与桌面端一致；语音引擎与音色；头像。
@@ -647,16 +648,16 @@ OpenSubsonic、Jamendo 和 SoundCloud 此前已注册，但设置页没有地方
 - **Key**：只进系统安全存储，主播文件里留的是槽位名。输入框空着保存表示不动已经保存的那把，填空白表示清除；改回内置音色时用不上的 Key 一并清掉。界面上只说明「已保存过 Key」，不回显。
 - **试听**：外部引擎的草稿用这份配置去合成，失败不退回内置音色，原因原样显示。Key 框填了就严格用这一把临时的（空着也一样，不掩盖「没填 Key」）；没填就用已经保存的那把。
 - **头像**：待机、说话、眨眼三帧各选一张图（PNG / JPEG / WebP / BMP，2 MB 以内），可开 24×24 像素风。选中的图片当场落盘，不过落在草稿自己的目录里，文件名记在草稿上；保存时才搬进这位主播的目录——换上的搬过去，撤掉的删掉，没动的不碰（[宿主](../../AIRadio.Android/Services/AndroidRadioHost.Characters.cs#L467)）。所以保存之前，正在上岗的那位与导出的角色卡看到的仍是已保存的那一版。收起、换一位或删除时草稿目录一并清掉；上次退出时还开着的编辑器留下的草稿目录，下次启动时清掉。
-- **角色卡**：导入（`.trdj`，5 MB 以内）换成新编号落盘，并提示还要补 Key 或参考音频路径（[宿主](../../AIRadio.Android/Services/AndroidRadioHost.Characters.cs#L593)）；导出的是已保存的那一份（[宿主](../../AIRadio.Android/Services/AndroidRadioHost.Characters.cs#L640)），经系统分享面板送出去。卡片里不放密钥与本机路径，这是核心库里原有的规则。
-- **删除**：点一次换成「再点一次确认删除」，再点才删（[界面](../../AIRadio.Android/UI/SettingsTabView.Characters.cs#L838)）。密钥、头像文件一并清掉；正在用的是它就换回第一位内置主播（[宿主](../../AIRadio.Android/Services/AndroidRadioHost.Characters.cs#L418)）。
+- **角色卡**：导入（`.trdj`，5 MB 以内）换成新编号落盘，并提示还要补 Key 或参考音频路径（[宿主](../../AIRadio.Android/Services/AndroidRadioHost.Characters.cs#L593)）；导出的是已保存的那一份（[宿主](../../AIRadio.Android/Services/AndroidRadioHost.Characters.cs#L654)），经系统分享面板送出去。卡片里不放密钥与本机路径，这是核心库里原有的规则。
+- **删除**：点一次换成「再点一次确认删除」，再点才删（[界面](../../AIRadio.Android/UI/SettingsTabView.Characters.cs#L834)）。密钥、头像文件一并清掉；正在用的是它就换回第一位内置主播（[宿主](../../AIRadio.Android/Services/AndroidRadioHost.Characters.cs#L418)）。
 - **没保存成时**（[宿主](../../AIRadio.Android/Services/AndroidRadioHost.Characters.cs#L386)）：主播文件写不进去的话（磁盘满之类），内存里的那一位退回保存之前的样子，草稿留着可以再保存一次；导入角色卡没写成时不多出这一位，从卡片里解出来的头像一并清掉。保存那一步已经搬进这位主播目录的头像帧不退回去。
 
-选文件走系统文件选择器（[平台桥](../../AIRadio.Android/Platform/AndroidPlatformBridge.cs#L288)），分享文件经清单里登记的 FileProvider（[清单](../../AIRadio.Android/Properties/AndroidManifest.xml#L14)、[分享](../../AIRadio.Android/Platform/AndroidPlatformBridge.cs#L380)）。系统文件选择器是另一个全屏界面，打开期间本应用一定会停下，选好的内容在回到前台后才送到，所以离开界面时不取消这次选择（[离开界面时的处理](../../AIRadio.Android/Platform/AndroidPlatformBridge.cs#L41)）。§24 里播放列表与 OPML 的导入原先会在这里被当成取消，这一轮一并更正；选了文件却读不出来时（太大、打不开）在状态行说明原因，不再没有反应。
+选文件走系统文件选择器（[平台桥](../../AIRadio.Android/Platform/AndroidPlatformBridge.cs#L226)），分享文件经清单里登记的 FileProvider（[清单](../../AIRadio.Android/Properties/AndroidManifest.xml#L11)、[分享](../../AIRadio.Android/Platform/AndroidPlatformBridge.cs#L318)）。系统文件选择器是另一个全屏界面，打开期间本应用一定会停下，选好的内容在回到前台后才送到，所以离开界面时不取消这次选择（[离开界面时的处理](../../AIRadio.Android/Platform/AndroidPlatformBridge.cs#L35)）。§24 里播放列表与 OPML 的导入原先会在这里被当成取消，这一轮一并更正；选了文件却读不出来时（太大、打不开）在状态行说明原因，不再没有反应。
 
 ### 25.4 电台页的主播头像与口型
 
-- **画法与桌面共用**：像素头像控件直接从桌面工程链接进来（[工程](../../AIRadio.Android/AIRadio.Android.csproj#L50)），六位的像素立绘、六种情绪、四档口型、圣诞帽都是同一份代码。它靠一个同名的配色类判断要不要戴圣诞帽，安卓工程里放了一份只回答这一个问题的垫片（[垫片](../../AIRadio.Android/UI/LinkedDesktopPalette.cs#L19)），界面换肤时把当前配色告诉它（[外壳](../../AIRadio.Android/UI/RadioShellView.cs#L332)）。
-- **位置**：电台页 DJ 卡片的左边，56×56（[电台页](../../AIRadio.Android/UI/RadioTabView.cs#L79)）。名字、最近一句台词与「播报中」的提示不变。
+- **画法与桌面共用**：像素头像控件直接从桌面工程链接进来（[工程](../../AIRadio.Android/AIRadio.Android.csproj#L61)），六位的像素立绘、六种情绪、四档口型、圣诞帽都是同一份代码。它靠一个同名的配色类判断要不要戴圣诞帽，安卓工程里放了一份只回答这一个问题的垫片（[垫片](../../AIRadio.Android/UI/LinkedDesktopPalette.cs#L19)），界面换肤时把当前配色告诉它（[外壳](../../AIRadio.Android/UI/RadioShellView.cs#L812)）。
+- **位置**：电台页 DJ 卡片的左边，56×56（[电台页](../../AIRadio.Android/UI/RadioTabView.cs#L109)）。名字、最近一句台词与「播报中」的提示不变。
 - **口型**：桌面端用语音的真实音量驱动口型，手机上的语音输出拿不到音量，所以按「正在说话」用程序化的包络开合（[包络](../../AIRadio.Android/UI/DjMouthAnimator.cs#L37)）：音节约 170 到 270 毫秒一个、峰高不一，每三到七个音节停顿一下，说完几帧内合上。平滑系数与桌面相同（0.45），包络到口型档位的换算与滞回用的是桌面那个函数。它不是真实音量驱动，口型与声音的起伏对不上。
 - **表情**：聊天回复里带的情绪标签优先，其次是 DJ 自己台词里的情绪（[宿主](../../AIRadio.Android/Services/AndroidRadioHost.Characters.cs#L44)）。空闲时隔 3 到 6 秒眨一次眼（[头像](../../AIRadio.Android/UI/DjAvatarView.cs#L104)）。
 - **计时器**（[头像](../../AIRadio.Android/UI/DjAvatarView.cs#L82)）：只在挂到界面上、应用在前台、电台页正在显示时走。说话中每秒 30 帧，其余时候放慢到 150 毫秒一帧、只管眨眼。设置页编辑器里的预览头像是同一个控件，按同一套规则走。
@@ -664,7 +665,7 @@ OpenSubsonic、Jamendo 和 SoundCloud 此前已注册，但设置页没有地方
 
 ### 25.5 调频音效与外部语音回退
 
-- **调频音效**：安卓端用 AudioTrack 放两端共用的合成波形（[播放](../../AIRadio.Android/Platform/AndroidRadioSoundFxService.cs#L40)）。触发点与桌面端一致：DJ 开口前一段扫频、选台时一段扫频（[选台](../../AIRadio.Android/Services/AndroidRadioHost.cs#L668)）、节目单排好时一声台呼（[台呼](../../AIRadio.Android/Services/AndroidRadioHost.cs#L257)）。手机上没有可用的输出、或被别的应用占住时静默，不影响主流程。
+- **调频音效**：安卓端用 AudioTrack 放两端共用的合成波形（[播放](../../AIRadio.Android/Platform/AndroidRadioSoundFxService.cs#L40)）。触发点与桌面端一致：DJ 开口前一段扫频、选台时一段扫频（[选台](../../AIRadio.Android/Services/AndroidRadioHost.cs#L625)）、节目单排好时一声台呼（[台呼](../../AIRadio.Android/Services/AndroidRadioHost.cs#L254)）。手机上没有可用的输出、或被别的应用占住时静默，不影响主流程。
 - **两个开关**：卡片上的「调频音效」与「外部语音连不上时改用内置音色」，默认都开着，重启后照旧生效（[宿主](../../AIRadio.Android/Services/AndroidRadioHost.Characters.cs#L221)）。
 
 ### 25.6 宿主无设备测试
@@ -690,23 +691,19 @@ OpenSubsonic、Jamendo 和 SoundCloud 此前已注册，但设置页没有地方
 - **两路**：音乐与人声是两个播放器，各接一路（[音乐](../../AIRadio.Android/Platform/AndroidPlaybackEngine.cs#L81)、[人声](../../AIRadio.Android/Platform/AndroidTtsOutput.cs#L45)）。DJ 说话时频谱跟着人声走，与桌面端的回环采集一致。两路各算各的，界面逐段取较大者（[合并](../../AIRadio.Core/Services/PcmSpectrumSource.cs#L60)）。
 - **纯计算在核心库**：FFT 与分段（[计算](../../AIRadio.Core/Services/SpectrumFft.cs#L37)）从桌面端的回环分析里原样搬出来，桌面端改为调用（[桌面](../../AIRadio.Desktop/Services/SpectrumAnalyzer.cs#L277)）；PCM 的读取、多声道取平均、凑满 1024 个采样算一次、180 毫秒内算出的才算数，都在 [PCM 频谱源](../../AIRadio.Core/Services/PcmSpectrumSource.cs#L103)。
 - **在播放线程上算**：1024 点的 FFT 约每 21 毫秒一次，计算量远小于解码，没有另起线程。送与清空在播放线程，取在界面线程；算出来的那一组发出去以后不再改。
-- **拿不到的时候用模拟波形**：暂停后的余量、缓冲、压缩直出（不经过 PCM）、不认识的编码、总开关关着。歌曲里的安静段落是真实的矮，不换成模拟（[舞台取数](../../AIRadio.Android/UI/RetroVisualStageView.cs#L451)）。
-- **开关**：设置页外观卡片的「真实频谱」，默认开；关掉后播放线程不再为频谱做计算（[落到频谱源](../../AIRadio.Android/Services/AndroidRadioHost.Startup.cs#L19)）。真机上若发现卡顿或耗电（S6 的门槛），关掉就回到从前的模拟波形。
+- **拿不到的时候用模拟波形**：暂停后的余量、缓冲、压缩直出（不经过 PCM）、不认识的编码、总开关关着。歌曲里的安静段落是真实的矮，不换成模拟（[舞台取数](../../AIRadio.Android/UI/RetroVisualStageView.cs#L707)）。
+- **开关**：设置里的「真实频谱」默认开；关掉后播放线程不再为频谱做计算（[落到频谱源](../../AIRadio.Android/Services/AndroidRadioHost.Startup.cs#L19)）。设置页外观卡片上的开关已于 2026-12-18 随界面精简移除（§28），设置项本身还在，旧版本关过的仍是关的。
 
 ### 26.2 后台播放提醒
 
-- **规则**（§5.3「引导只给受限的设备」）：进了电池优化白名单一律不提醒；没进时，省电模式开着、或厂商在「会清后台」的名单里，才算受限（[判断](../../AIRadio.Android/Platform/BackgroundPlaybackRules.cs#L112)）。名单是小米、华为、荣耀、OPPO、realme、一加、vivo、魅族、努比亚、中兴（[名单](../../AIRadio.Android/Platform/BackgroundPlaybackRules.cs#L49)），验收时可以增减。
-- **两处**：电台页的横幅，受限而且提醒没被关掉时才亮（[横幅](../../AIRadio.Android/UI/RadioTabView.cs#L402)）；设置页的「后台播放与省电」卡片一直都在，写明现状并给出入口（[卡片](../../AIRadio.Android/UI/SettingsTabView.Playback.cs#L27)）。
-- **能打开的页**（[入口与退路](../../AIRadio.Android/Platform/AndroidBatteryPages.cs#L55)）：电池优化白名单先弹系统的对话框（清单里为此加了 `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`，只是打开一个系统对话框，不是运行时权限），系统不给弹就退到白名单列表，再退到应用信息页；自启动管理按厂商试已知的入口（[入口名单](../../AIRadio.Android/Platform/BackgroundPlaybackRules.cs#L107)），都打不开也退到应用信息页。哪一页都打不开时，把手动路径写出来。没有已知入口的厂商不出「自启动管理」这个按钮。
-- **何时重新判断**：启动读完设置、每次回到前台（用户多半是去系统设置页处理过了）各对一次（[重新判断](../../AIRadio.Android/Services/AndroidRadioHost.Power.cs#L29)），结论没变就不惊动界面。
-- **没做的**：不记录「后台播放被系统掐断」的次数。分不清是被清后台、重启还是没电，只按系统现在的状态判断。
+2026-12-14 按默认方案做过一版：进了电池优化白名单一律不提醒，没进时省电模式开着、或厂商在「会清后台」的名单里才提醒；电台页出横幅，设置页有「后台播放与省电」卡片，入口一路退到应用信息页，清单里为此声明了 `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`。2026-12-18 设置页精简时横幅与卡片已移除，相关的规则、系统设置页入口、宿主分部与那条权限随后一并清掉（§28）。后台播放本身不受影响，熄屏跨曲仍按 §10 第 1 条验收。
 
 ### 26.3 整页歌词
 
-- **展开**：在舞台上向下拉。与页面滚动抢手势的处理和滑动切歌相同——识别器在舞台这一层先比方向；纵向占多时问一次「现在收不收」（[问](../../AIRadio.Android/UI/StageSwipeGestureRecognizer.cs#L45)），有带时间的歌词、而且电台页停在最上面才收（[条件](../../AIRadio.Android/UI/RadioTabView.cs#L132)）。页面已经往下滚了的时候，下拉是把页面拉回来。
-- **收起**：右上角的按钮，或在标题栏上向上滑（[标题栏](../../AIRadio.Android/UI/LyricsSheetView.cs#L75)）。歌词列表自己要竖向滚动，所以收起的手势只认标题栏那一条。
-- **行**：唱到的那一行放大变色，换行时滚到正中，头尾各垫半屏让第一行和最后一行也能到中间（[滚动](../../AIRadio.Android/UI/LyricsSheetView.cs#L207)、[位置](../../AIRadio.Android/UI/LyricsSheetLayout.cs#L23)）。点一行从那一行接着唱，用的是点按而不是按下，手指落在一行上拖动列表时不触发；直播流、没有时长、等用户点了才续播的不能拖，与进度条一致（[跳转](../../AIRadio.Android/UI/RadioTabView.cs#L566)）。
-- **跟着歌走**：开着的时候换了歌词就按新的重建；换到没有歌词的曲目就收起（[同步](../../AIRadio.Android/UI/RadioTabView.cs#L541)）。
+- **展开**：在舞台上向下拉。与页面滚动抢手势的处理和滑动切歌相同——识别器在舞台这一层先比方向；纵向占多时问一次「现在收不收」（[问](../../AIRadio.Android/UI/StageSwipeGestureRecognizer.cs#L61)），有带时间的歌词、而且电台页停在最上面才收（[条件](../../AIRadio.Android/UI/RadioTabView.cs#L166)）。页面已经往下滚了的时候，下拉是把页面拉回来。
+- **收起**：右上角的按钮，或在标题栏上向上滑（[标题栏](../../AIRadio.Android/UI/LyricsSheetView.cs#L77)）。歌词列表自己要竖向滚动，所以收起的手势只认标题栏那一条。
+- **行**：唱到的那一行放大变色，换行时滚到正中，头尾各垫半屏让第一行和最后一行也能到中间（[滚动](../../AIRadio.Android/UI/LyricsSheetView.cs#L218)、[位置](../../AIRadio.Android/UI/LyricsSheetLayout.cs#L23)）。点一行从那一行接着唱，用的是点按而不是按下，手指落在一行上拖动列表时不触发；直播流、没有时长、等用户点了才续播的不能拖，与进度条一致（[跳转](../../AIRadio.Android/UI/RadioTabView.cs#L1191)）。
+- **跟着歌走**：开着的时候换了歌词就按新的重建；换到没有歌词的曲目就收起（[同步](../../AIRadio.Android/UI/RadioTabView.cs#L1166)）。
 - **已知边界**：用户手动滚动列表以后，到下一行时会跳回当前行。
 
 ### 26.4 宿主无设备测试
@@ -727,7 +724,7 @@ OpenSubsonic、Jamendo 和 SoundCloud 此前已注册，但设置页没有地方
 
 ### 27.1 改了什么
 
-- **否定句不再拦掉 DJ 换的歌**（§23.3）：原先只要听众在拒绝某首歌、模型又发了点歌指令，就一律不执行。「别放晴天了」之后 DJ 顺势点《稻香》也被拦掉，被拒的那一首照常放完，与这条规则的本意相反。现在只拦点的正是被拒的那一首，怎么判见 §23.3；两端共用一条判定，各自把正在播的歌名传进去（[桌面](../../AIRadio.Desktop/ViewModels/ChatViewModel.cs#L950)、[Android](../../AIRadio.Android/Services/AndroidRadioHost.Chat.cs#L132)）。口径跟着变：从「在拒绝就不点歌」收窄为「不点被拒的那一首」。规则改窄以后按真实句子逐句核对，又补了六种说法（§23.3 的「几种说法」），每一种都有用例，改动点都做过变异。
+- **否定句不再拦掉 DJ 换的歌**（§23.3）：原先只要听众在拒绝某首歌、模型又发了点歌指令，就一律不执行。「别放晴天了」之后 DJ 顺势点《稻香》也被拦掉，被拒的那一首照常放完，与这条规则的本意相反。现在只拦点的正是被拒的那一首，怎么判见 §23.3；两端共用一条判定，各自把正在播的歌名传进去（[桌面](../../AIRadio.Desktop/ViewModels/ChatViewModel.cs#L950)、[Android](../../AIRadio.Android/Services/AndroidRadioHost.Chat.cs#L144)）。口径跟着变：从「在拒绝就不点歌」收窄为「不点被拒的那一首」。规则改窄以后按真实句子逐句核对，又补了六种说法（§23.3 的「几种说法」），每一种都有用例，改动点都做过变异。
 - **自定义主播保存没写成时退回去**（§25.3「没保存成时」）：主播文件写不进去时（磁盘满之类），内存里的那一位原先已经是新的样子，与文件里的对不上；新建的那一位会多出来；导入角色卡没写成时，从卡片里解出来的头像留在盘上。现在保存没写成时内存里退回保存之前的样子，导入没写成时不多出这一位、头像一并清掉。保存那一步已经搬进主播目录的头像帧不退回去。
 - **编辑器里选的头像保存后才生效**（§25.3「头像」）：编辑器改的是副本、点了保存才写回去，头像却原先直接写进这位主播的目录——选图那一刻，正在上岗的主播与导出的角色卡就换成了新头像；不保存直接收起，新头像也留着。现在先落在草稿自己的目录，保存时才搬进去；收起、换一位、删除时草稿目录一并清掉，上次退出时还开着的编辑器留下的草稿目录下次启动时清掉。编辑器里的预览头像读草稿目录里的那一帧，保存后重新读。
 - **文件选择器的注释写准**（§25.3 末尾一段说的行为）：选了文件却读不出来时是提示原因，不是悄悄返回空。
@@ -749,3 +746,61 @@ OpenSubsonic、Jamendo 和 SoundCloud 此前已注册，但设置页没有地方
 ### 27.4 本机区域格式变了一回
 
 复审收尾时，这台机器的区域格式把小数符号改成了逗号（区域仍是中文（中国）；系统设置在 06:56:28 被写入，本轮的操作都不碰系统设置）。倍速与音质文案的格式化跟着系统区域走，显示成了「1,0x」「44,1 kHz」（[倍速](../../AIRadio.Desktop/ViewModels/PlayerViewModel.cs#L378)、[音质](../../AIRadio.Desktop/ViewModels/PlayerViewModel.cs#L484)），桌面全量里有 3 条既有用例因此变红：音质文案里采样率的那一条，倍速文案的两条。这几处的代码与用例在这一批里没有改动，改动之前的代码上同样变红；CI 的运行环境用小数点，不受影响。同一份最终代码按两种区域格式各跑了一遍全量，只差这 3 条：按系统现在的设置跑，构建 0 警告 0 错误，Core 全量 1448 通过，桌面全量 1651 通过 / 3 失败 / 1 跳过。27.3 里的数字是测试进程启动时把区域格式固定回小数点以后量的（做法放在仓库外，不改系统设置），与改动之前、与 CI 一致。要不要让这两处文案不跟着系统区域走，留给用户定。
+
+## 28. 产品化精简后的收尾与审查修复（2026-12-18）
+
+`650a400`（移除语音转写）与 `6f8ac2f`（各页与设置页精简）之后，有几项已交付功能的入口被拿掉。用户 2026-12-18 确认这些是**有意精简**，不做恢复。这一节记下收尾时清掉的东西，以及同日审查后修掉的三处规则缺陷和流水线上的一处修复。
+
+### 28.1 移除了什么、留下了什么
+
+- **语音转写（2026-12-16）**：按住说话、录音权限、云端转写服务及其用例一并移除，手机端只用文字对话。§5 的转写设计、§10 第 2 条与 §12 里提到转写失败文案的地方是当时的设计，不再适用。
+- **设置页精简（用户确认有意）**：后台播放的省电引导（电台页横幅与设置卡片）、天气手动选城市的卡片、外观卡片的「真实频谱」开关都不再有入口。
+- **随后清掉的**：省电引导的规则、系统设置页入口、宿主分部与它们的用例，清单里的 `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`（再没有代码请求它），以及选城市、切频谱这两个已经没有调用方的宿主入口。
+- **仍然生效的设置项**：真实频谱的开关（旧版本关过的仍是关的）与留有城市的天气（有城市就按它取，[取法](../../AIRadio.Android/Services/AndroidRadioHost.Weather.cs#L17)）。没有界面再改它们；要不要连设置项一起拿掉，由用户定。
+- **按用户的决定不动的**：列表卡片与底部导航是 `Border` + `Tapped`（读屏软件读不到、外接键盘选不中，审查时提过）；聊天学习默认开启。README 里「聊天归纳默认关闭」的说法已改成与代码一致。
+
+### 28.2 对话规则的三处修正
+
+- **音量兜底**：07ff3fc 起它每轮对话都跑，听众聊歌时的「声音高一点」「声音小一点」也会改系统媒体音量。现在只有 DJ 的回复里声称调过了音量，才从听众原话补执行（[补执行](../../AIRadio.Core/Services/DjSettingValues.cs#L435)）。声称按分句认（[判定](../../AIRadio.Core/Services/DjSettingValues.cs#L417)）：「音量已经调大」「这就帮你调小」「调好了呢」「调到 70% 了」「volume set to…」都算；在问听众的（「要不要我再调低一点」）、只是条件或提议的（「需要的话告诉我」「I can turn it up if you like」）、让听众自己去调或只是建议的（「你可以按音量键」「建议调到 60%」）都不算；描述歌曲的（「人声调高了一点」）不算。DJ 只报了一个数的（「音量是 60%」）也不算声称，除非听众要的正是这个数（「调到 60%」）——那说明它以为自己已经设好了。原话的认定同时收紧：否定词按词认，「特别小」不再被当成否定（[否定词](../../AIRadio.Core/Services/DjSettingValues.cs#L322)）；方向词后面紧跟「的」「的话」是在形容或假设某个东西（「声音高一点的部分」「音量调小的话会听不清」），去掉以后没有别的要求就不算（[片段](../../AIRadio.Core/Services/DjSettingValues.cs#L327)）；在问原因或现状的（「音量怎么突然调大了」「音量调大了吗」）不是要调（[问句](../../AIRadio.Core/Services/DjSettingValues.cs#L331)）。
+- **推荐类句子**：87e77f6 把「推荐」加进编排动词后，「你推荐几首李荣浩的歌都不合我口味」也被当成点歌，「推荐一些悲伤的歌」把「悲伤」当成歌手。现在「某某的歌」后面还跟着评价、陈述，或者是在拒绝这位歌手（「不要放」）的，不算点歌，这条只管推荐类句子（[规则](../../AIRadio.Core/Services/DjChatIntentRules.cs#L268)）；逗号后面是对这一组的补充要求（「，要粤语的」「，不要老唱那几首」），收尾带着目的、客套、让步或语气词的（「来听听」「谢谢」「都可以」「啦」），剥掉以后再认歌手，会叠着好几层，一层一层剥到不变为止（[入口](../../AIRadio.Core/Services/DjChatIntentRules.cs#L188)）；限定词是情绪、曲风、语种或场景的不套歌手规则，按普通关键词去找，前面带不带「非常 / 有点」都一样（[词表](../../AIRadio.Core/Services/DjChatIntentRules.cs#L144)）。单曲点歌也剥这些收尾，但歌名里的语气词不动（「放一首你好吗」仍是《你好吗》），书名号外面的一定在歌名外面（「《晴天》吧」）。三条规则两端共用，桌面端同样生效。认不出的尾巴仍然不认：一次点两位歌手的（「周杰伦的和林俊杰的」）、逗号后面另有要求的（「，来两首快歌」）不算点歌，交给模型自己的回复。
+- **酷狗取流**：授权这一步返回 403、5xx 时不再直接抛出，当作这条路没走通、照旧去试旧接口——上游这几类错误多半回的是 HTML 错误页，连 JSON 都解析不了，所以解析失败同样算这条路没走通；两条都失败时异常照常往上抛。授权过期（35007）的刷新重试不变（[入口](../../AIRadio.Desktop.Music/Services/KugouMusicService.cs#L298)）。授权步骤的非 2xx 响应是 6f8ac2f 起才原样往上传的（为了认出 35007），在那之前被抹成通用错误、自然落到旧接口。
+
+### 28.3 安卓流水线
+
+`ubuntu-latest` 的镜像 2026-12-15 起预装 SDK 10.0.405，而 `global.json` 写的是 `latestPatch`，CI 选到了 10.0.405；它请求的链接器包是 10.0.16，与锁文件里的 10.0.15 对不上，锁定模式的还原当场被拒（NU1004）。`global.json` 改为 `disable`，CI 固定用工作负载装好的 10.0.404。本机在导出副本里用带运行时 10.0.16 的 SDK 对原锁文件做锁定还原，报的就是这一条；本机没有 10.0.405，CI 上的确认要等推送后流水线变绿。
+
+### 28.4 行号链接
+
+`ddb4b7f` 之后提交改了代码，这份文档里的行号链接没有跟着重排。这次以 `ddb4b7f`（上一次逐个对过）为基线重排了一遍：把两份文档按行对齐、逐个链接配对，拿基线指的那一行内容到现在的文件里去找。
+
+- 146 处里 74 处原地未动，47 处按唯一命中改到新位置，13 处指的代码被重写或改名，按接替它的代码逐个手工定位，其余是本节新写的。
+- 这 13 处里有三处的说法跟着界面变了，句子随链接一起改：播放队列从发现页挪到了电台页的队列面板（每行仍是上移、下移、移除三个按钮）；搜歌结果的「插播」改叫「下一首播放」，收在每行的「更多操作」里；凭据编辑、电台编辑器、诊断音源都从页面里的卡片改成了弹出面板（只改了链接）。
+- 改完再核对一遍：没有指向空行、花括号或注释中间的链接。
+- **没有逐句改写的**：§24–§26 里按 12-14 当时的界面写的句子（行内按钮、内联编辑器、尺寸——比如电台页的头像现在是 50×50，正文仍写 56×56）只改了链接，没有逐句对照现在的界面重写。要不要重写，留给用户定。
+
+### 28.5 验证
+
+SDK 10.0.404，最终代码：精简构建 0 警告 0 错误；Core 1753 通过；桌面 1662 通过 / 1 跳过 / 0 失败。安卓在导出副本里用 SDK 11 编译：0 错误，0 条 `IL2026`，既有的 2 条 `IL2104`，`packages.lock.json` 未变。全篇 149 处行号链接重新核对过：没有指到空行、花括号或不存在的文件。
+
+两条规则（音量兜底、推荐类句子）在最终代码上做了 63 处变异，全部被用例捕获：音量 36 处、点歌 27 处。第一次跑有 7 处没红，逐条看过：3 处是变异自己写错了（往字符类里加了一个字母，等于没删），改对以后抓住；2 处是用例里那句话同时被别的规则挡着，换成只靠这一条规则的句子以后抓住；1 处是「音量是不是…」的判断没有用例，补了一条；1 处是等价的（英文声称里 turned 有两条分支都认），把多余的那半条从代码里删了。改过用例之后在最终代码上整轮重跑，全部捕获。
+
+更早一轮的 27 处变异针对的是第一版写法。其中酷狗 2 处与天气「刷新在跑时跳过」1 处的代码此后没动，在当前代码上重跑，都被捕获（天气另一处对应的「选城市后等上一次刷完」已随入口一起删掉）；其余 24 处针对音量与推荐规则的第一版写法，已由上面的 63 处取代。
+
+逐笔中间状态也各验了一遍（导出 HEAD、叠上到该笔为止的文件）：只有流水线配置的第 1 笔不涉及代码；第 2 笔 Core 1718 通过，第 3 笔 1727，第 4 笔 1785（清理那一笔还没做，旧的省电引导用例仍在编），第 5 笔 1753；第 2 到第 5 笔的桌面全量都是 1660 通过 / 3 跳过 / 0 失败。跳过的三条都与改动无关：真实下载运行时包的用例一直跳过；音源清单的用例在干净的精简构建里按设计跳过（导出目录没有以前完整构建留下的清单，仓库目录里这一条照常跑）；还有一条依赖桌面会话（系统媒体控制或任务栏工具栏的 COM 激活），同一份代码单独再跑一遍只跳过两条。第 6 笔只改文档，就是上面的全量。宿主主文件里「音量兜底」与「清理」两笔的改动混在一个文件里，第 2 到第 4 笔的状态用的是只带前一块的版本，逐个与 HEAD 比过，只差那一块。
+
+这几处规则有用例盯着；真机上轻量模型漏发控制块时兜底调音量的实际表现没有自动化覆盖。
+
+### 28.6 对修改的自查（同日）
+
+用户要求 review 这一轮的修改。逐块重读差异之外，另做了新旧对比：把修改前（HEAD）和修改后的核心库各编一份，同一批句子喂给两边逐句比——388 句点歌、613 组「听众原话 + DJ 回复」。第一版的修复自己带出了下面这些缺陷，都是靠这个查出来、改掉的：
+
+- **让步收尾写得太松**：「都可以」「行」这一支从句中任意位置起算，把「周杰伦的歌都可以」削成了「周」。现在这类单独一两个字就成词的，只认紧跟在「歌 / 曲 / 歌单」后面的。
+- **剥收尾会伤到歌名**：一层一层剥到不变为止的循环里带上了句尾语气词，单曲点歌的「你好吗」「我们结婚吧」被削成「你好」「我们结婚」；带书名号的「《我们结婚吧》」剥掉书名号以后也被再剥一次。现在语气词只在成组点歌里剥，书名号里面的字不动；书名号外面的一定在歌名外面（「《晴天》吧」「《爱你》啦」原先搜的是「晴天》吧」这种残缺关键词，现在是对的）。
+- **「要 + 不要」被拆错**：「歌，要不要」里的「要」被当成前面的限定词、「不要」当成后面的要求。现在「不要」前面紧挨着「要」的不算。
+- **问句变成点歌**：「有合唱的吗」的「吗」剥掉以后，「有合唱的」被当成补充要求。现在以「有」起头的不算补充要求。
+- **声称判定第一版认得太少**：82 句 DJ 回复里只认出 30 句，「调好了呢」「音量上去了」「已调至 70%」「I've turned it up」都不算，句子里带问号的整句不算（「我把音量调大了。现在听起来怎么样？」）。改成按分句认之后又收了几轮：建议和让听众自己调的（「建议你把音量加到 60%」「你把音量调到 60%」）、带条件的提议（「I can turn it up if you like」）、只是报了一个数的（「音量是 50%」）都不再算声称；报数只有和听众要的数一致时（「调到 60%」对「音量是 60%」）才补执行。
+- **写错的正则**：「调好了呢」那条排除问句的写法把向前看的限制放错了位置，等于没限制；发现以后才把「呢」和「吗 / 嘛 / 么」分开处理。
+
+对比的最终结果：音量这边，从听众原话猜音量的结果变了 23 句，全部是预期的收紧（聊歌、形容、问现状不再算指令；「特别小」不再被当成否定）；DJ 回复的声称判定 275 句逐句看过。点歌这边，388 句里 201 句结果不同：35 句不再认，都是评价、拒绝这位歌手或自问（「你推荐几首周杰伦的歌，我觉得都还行」「不要放」「行不行」），旧版是拿整句当关键词去搜；139 句认得更对（风格词不再当歌手、收尾剥干净、逗号后的补充要求不再挡住点歌）；其余是单曲路径上的变化。另外补了「经典」「抒情」「日韩」「很火」这些词和带程度词的写法（「非常经典」「有点摇滚」）。
+
+**已知边界（没改）**：认不出的尾巴仍然不认——一次点两位歌手的（「周杰伦的和林俊杰的」）、逗号后面另有要求的（「，来两首快歌」）不算点歌，交给模型自己的回复；风格词是一份词表，表外的说法（「推荐几首小清新的歌」）仍会被当成歌手名去严格匹配；DJ 回复里的「调大了嘛」「调好了么」按问句处理，不算声称；酷狗授权步骤超时不回退旧接口，照常抛出。
