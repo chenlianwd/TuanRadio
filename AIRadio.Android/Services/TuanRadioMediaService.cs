@@ -1,6 +1,7 @@
 using Android.App;
 using Android.Content;
 using Android.Content.PM;
+using Android.Runtime;
 using AndroidX.Concurrent.Futures;
 using AndroidX.Lifecycle;
 using AndroidX.Media3.Common;
@@ -221,10 +222,48 @@ public sealed class TuanRadioMediaService : MediaSessionService
             if (track is not null)
             {
                 using var metaBuilder = new MediaMetadata.Builder();
-                metaBuilder.SetTitle(string.IsNullOrWhiteSpace(_host.LastLiveMetadata) ? track.Title : _host.LastLiveMetadata);
-                metaBuilder.SetArtist(track.Artist);
+                var displayTitle = string.IsNullOrWhiteSpace(_host.LastLiveMetadata) ? track.Title : _host.LastLiveMetadata;
+                metaBuilder.SetTitle(displayTitle);
+                metaBuilder.SetArtist(track.DisplayArtist);
                 metaBuilder.SetAlbumTitle(string.IsNullOrWhiteSpace(track.Album) ? "TuanRadio FM" : track.Album);
-                builder.SetPlaylistMetadata(metaBuilder.Build()!);
+                if (track.CoverArt is { Length: > 0 } artwork)
+                    metaBuilder.SetArtworkData(artwork, Java.Lang.Integer.ValueOf(MediaMetadata.PictureTypeFrontCover));
+                using var metadata = metaBuilder.Build()!;
+                builder.SetPlaylistMetadata(metadata);
+
+                var playlist = state?.Playlist;
+                var currentIdx = state?.CurrentMediaItemIndex ?? -1;
+                var itemCount = playlist?.Size() ?? 0;
+                if (playlist is not null && currentIdx >= 0 && currentIdx < itemCount)
+                {
+                    var updatedList = new List<MediaItemData>(itemCount);
+                    for (var i = 0; i < itemCount; i++)
+                    {
+                        var item = playlist.Get(i)?.JavaCast<MediaItemData>();
+                        if (i == currentIdx && item is not null)
+                        {
+                            using var itemBuilder = item.BuildUpon();
+                            if (itemBuilder is not null)
+                            {
+                                itemBuilder.SetMediaMetadata(metadata);
+                                if (itemBuilder.Build() is { } built)
+                                    updatedList.Add(built);
+                                else
+                                    updatedList.Add(item);
+                            }
+                            else
+                            {
+                                updatedList.Add(item);
+                            }
+                        }
+                        else if (item is not null)
+                        {
+                            updatedList.Add(item);
+                        }
+                    }
+                    if (updatedList.Count == itemCount)
+                        builder.SetPlaylist(updatedList);
+                }
             }
 
             return builder.Build();

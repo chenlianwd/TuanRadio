@@ -121,6 +121,28 @@ public sealed partial class DiscoverTabView : UserControl
         _searchBox = new TextBox { CornerRadius = new CornerRadius(16) };
         _labels.Register(() => _searchBox.Watermark =
             AppLanguage.T("搜索歌曲、歌手或专辑…", "Search songs, artists, or albums…"));
+        var clearSearchBtn = new Button
+        {
+            Content = "×",
+            Width = 30,
+            Height = 30,
+            Padding = new Thickness(0),
+            CornerRadius = new CornerRadius(999),
+            FontSize = 14,
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 4, 0),
+            Focusable = false,
+            IsVisible = false
+        };
+        clearSearchBtn.Click += (_, _) => _searchBox.Text = string.Empty;
+        _searchBox.TextChanged += (_, _) => clearSearchBtn.IsVisible = !string.IsNullOrEmpty(_searchBox.Text);
+        // 放进输入框自带的右侧槽位：文字区会给它让位，不会压到 × 底下
+        _searchBox.InnerRightContent = clearSearchBtn;
         _searchBox.KeyDown += (_, e) =>
         {
             if (e.Key == Key.Enter)
@@ -545,7 +567,9 @@ public sealed partial class DiscoverTabView : UserControl
                 return;
             _searchStatus.Text = results.Count == 0
                 ? AppLanguage.T("没有找到相关歌曲，换个关键词或音源试试。", "No matches found. Try another keyword or source.")
-                : AppLanguage.T($"找到 {results.Count} 首曲目 · {scopeLabel}", $"{results.Count} results · {scopeLabel}");
+                : results.Count > MaxOnlineSearchRenderCount
+                    ? AppLanguage.T($"展示前 {MaxOnlineSearchRenderCount} / 共 {results.Count} 首曲目 · {scopeLabel}", $"Showing {MaxOnlineSearchRenderCount} of {results.Count} results · {scopeLabel}")
+                    : AppLanguage.T($"找到 {results.Count} 首曲目 · {scopeLabel}", $"{results.Count} results · {scopeLabel}");
             RenderOnlineTrackList(host, results, playAsListContext: false, contextName: null);
         });
     }

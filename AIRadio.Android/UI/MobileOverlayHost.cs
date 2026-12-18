@@ -23,6 +23,7 @@ internal sealed class MobileOverlayHost : Grid
 {
     private readonly Border _scrim;
     private readonly Border _sheetCard;
+    private readonly TranslateTransform _sheetTranslate = new();
     private readonly Border _grabber;
     private readonly TextBlock _sheetTitle;
     private readonly ContentControl _sheetHeaderTrailing;
@@ -40,6 +41,9 @@ internal sealed class MobileOverlayHost : Grid
     private Action? _onClosed;
     private bool _sheetOpen;
     private double _keyboardBottomDip;
+    private IPointer? _dragPointer;
+    private double _dragStartY;
+    private double _dragOffsetY;
 
     public bool IsSheetOpen => _sheetOpen;
     public event Action? OpenStateChanged;
@@ -121,15 +125,24 @@ internal sealed class MobileOverlayHost : Grid
             MaxHeight = 520
         };
 
+        var headerDragZone = new StackPanel
+        {
+            Background = Brushes.Transparent,
+            Children = { _grabber, headerGrid }
+        };
+        headerDragZone.PointerPressed += OnHeaderDragPressed;
+        headerDragZone.PointerMoved += OnHeaderDragMoved;
+        headerDragZone.PointerReleased += OnHeaderDragReleased;
+        headerDragZone.PointerCaptureLost += OnHeaderDragCancelled;
+
         var sheetLayout = new Grid
         {
-            RowDefinitions = new RowDefinitions("Auto,Auto,Auto,*"),
-            Children = { _grabber, headerGrid, _sheetDivider, _sheetScroll }
+            RowDefinitions = new RowDefinitions("Auto,Auto,*"),
+            Children = { headerDragZone, _sheetDivider, _sheetScroll }
         };
-        Grid.SetRow(_grabber, 0);
-        Grid.SetRow(headerGrid, 1);
-        Grid.SetRow(_sheetDivider, 2);
-        Grid.SetRow(_sheetScroll, 3);
+        Grid.SetRow(headerDragZone, 0);
+        Grid.SetRow(_sheetDivider, 1);
+        Grid.SetRow(_sheetScroll, 2);
 
         _sheetCard = new Border
         {
@@ -138,6 +151,7 @@ internal sealed class MobileOverlayHost : Grid
             Padding = new Thickness(0, 0, 0, 10),
             VerticalAlignment = VerticalAlignment.Bottom,
             HorizontalAlignment = HorizontalAlignment.Stretch,
+            RenderTransform = _sheetTranslate,
             Child = sheetLayout
         };
 
@@ -216,6 +230,7 @@ internal sealed class MobileOverlayHost : Grid
         _sheetHeaderTrailing.Content = headerTrailing;
         _sheetBodyHost.Child = body;
         _sheetScroll.Offset = new Vector(0, 0);
+        ResetSheetDrag();
         UpdateMaxSheetHeight();
         _sheetLayer.IsVisible = true;
         if (!_sheetOpen)
@@ -265,7 +280,7 @@ internal sealed class MobileOverlayHost : Grid
                 Foreground = captured.IsPrimary
                     ? _palette.BrushAccentFg
                     : captured.IsDestructive
-                        ? new SolidColorBrush(Color.Parse("#F87171"))
+                        ? _palette.BrushDanger
                         : _palette.BrushTextPrimary,
                 BorderBrush = captured.IsPrimary ? Brushes.Transparent : _palette.BrushGlassBorder,
                 BorderThickness = new Thickness(captured.IsPrimary ? 0 : 1)
@@ -350,6 +365,7 @@ internal sealed class MobileOverlayHost : Grid
         if (!_sheetOpen)
             return;
         _sheetOpen = false;
+        ResetSheetDrag();
         _sheetLayer.IsVisible = false;
         _sheetBodyHost.Child = null;
         _sheetHeaderTrailing.Content = null;
@@ -389,6 +405,53 @@ internal sealed class MobileOverlayHost : Grid
         _sheetCard.Margin = new Thickness(0, 0, 0, clamped);
         _toastPill.Margin = new Thickness(20, 0, 20, clamped > 0 ? clamped + 16 : 96);
         UpdateMaxSheetHeight();
+    }
+
+    private void OnHeaderDragPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!_sheetOpen || IsFromButton(e) || sender is not Control zone)
+            return;
+        _dragPointer = e.Pointer;
+        _dragStartY = e.GetPosition(this).Y;
+        _dragOffsetY = 0;
+        e.Pointer.Capture(zone);
+        e.Handled = true;
+    }
+
+    private void OnHeaderDragMoved(object? sender, PointerEventArgs e)
+    {
+        if (!ReferenceEquals(_dragPointer, e.Pointer))
+            return;
+        var dy = e.GetPosition(this).Y - _dragStartY;
+        _dragOffsetY = Math.Max(0, dy);
+        _sheetTranslate.Y = _dragOffsetY;
+        e.Handled = true;
+    }
+
+    private void OnHeaderDragReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (!ReferenceEquals(_dragPointer, e.Pointer))
+            return;
+        var shouldClose = _dragOffsetY >= 72;
+        e.Pointer.Capture(null);
+        ResetSheetDrag();
+        e.Handled = true;
+        if (shouldClose)
+            CloseSheet();
+    }
+
+    private void OnHeaderDragCancelled(object? sender, PointerCaptureLostEventArgs e)
+    {
+        if (_dragPointer is null)
+            return;
+        ResetSheetDrag();
+    }
+
+    private void ResetSheetDrag()
+    {
+        _dragPointer = null;
+        _dragOffsetY = 0;
+        _sheetTranslate.Y = 0;
     }
 
     private void UpdateMaxSheetHeight()

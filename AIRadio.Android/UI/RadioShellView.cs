@@ -89,6 +89,7 @@ public sealed class RadioShellView : UserControl
     private AndroidRadioHost? _host;
     private AndroidThemePalette _palette = AndroidThemePalette.Resolve(true, "blue");
     private int _activeTab;
+    private readonly bool[] _tabDirty = [true, true, true, true];
     private int? _previewTab;
     private bool _pointerActive;
     private bool _isDraggingDock;
@@ -189,9 +190,9 @@ public sealed class RadioShellView : UserControl
         _aiStatusPill = new Border
         {
             CornerRadius = new CornerRadius(999),
-            Padding = new Thickness(9, 4),
+            Padding = new Thickness(10, 4),
             BorderThickness = new Thickness(1),
-            Margin = new Thickness(10, 0, 0, 0),
+            HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Center,
             Child = new StackPanel
             {
@@ -212,20 +213,20 @@ public sealed class RadioShellView : UserControl
                 _settingsTab.ExpandFreeAiSetup();
             }
         };
+        var brandRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { _winterSnowflakeIcon, _brandTitle, _winterHollyEmblem }
+        };
         var topGrid = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("*"),
-            Children =
-            {
-                new StackPanel
-                {
-                    Orientation = Orientation.Horizontal,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Children = { _winterSnowflakeIcon, _brandTitle, _winterHollyEmblem, _aiStatusPill }
-                }
-            }
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            ColumnSpacing = 10,
+            Children = { brandRow, _aiStatusPill }
         };
-        Grid.SetColumn((Control)topGrid.Children[0], 0);
+        Grid.SetColumn(brandRow, 0);
+        Grid.SetColumn(_aiStatusPill, 1);
 
         _topBar = new Border
         {
@@ -297,7 +298,9 @@ public sealed class RadioShellView : UserControl
         _miniPlayPauseBtn.Click += async (_, _) =>
         {
             if (_host is not { } h) return;
-            if (h.Audio.IsPlaying) h.Pause(); else await h.PlayAsync();
+            AndroidHaptics.Tap();
+            // 缓冲中还没出声，但播放已经在进行：这时点一下是暂停
+            if (h.Audio.IsPlaying || h.PlaybackEngine.IsBuffering) h.Pause(); else await h.PlayAsync();
         };
 
         _miniNextIcon = new PathIcon
@@ -496,6 +499,7 @@ public sealed class RadioShellView : UserControl
             if (hovered != _previewTab)
             {
                 _previewTab = hovered;
+                AndroidHaptics.Tick();
                 UpdateNavStyles();
             }
             StartLensAnimation();
@@ -757,6 +761,8 @@ public sealed class RadioShellView : UserControl
         _radioTab.SetForegroundActive(_isForeground && _activeTab == 0);
         _chatTab.SetForegroundActive(_isForeground && _activeTab == 1);
         _settingsTab.SetForegroundActive(_isForeground && _activeTab == 3);
+        if (_host is not null && _tabDirty[_activeTab])
+            RefreshTab(_activeTab);
         _lensTargetX = _activeTab * SlotWidth;
         if (SlotWidth > 0)
             StartLensAnimation();
@@ -896,11 +902,25 @@ public sealed class RadioShellView : UserControl
 
         _aiStatusBadge.Text = host.IsAiConfigured ? $"AI · {host.Dj.DjName}" : AppLanguage.T("AI 待开启", "AI DJ off");
         UpdateAiStatusDot();
-        _radioTab.Refresh();
-        _chatTab.Refresh();
-        _discoverTab.Refresh();
-        _settingsTab.Refresh();
+        // 仅立即刷新当前可见页签，其余 3 个隐藏页签打脏标记并在切入时懒刷新，避免切歌/播控触发全量后台重建
+        for (var i = 0; i < _tabDirty.Length; i++)
+            _tabDirty[i] = true;
+        RefreshTab(_activeTab);
         UpdateMiniPlayer();
+    }
+
+    private void RefreshTab(int index)
+    {
+        if (index < 0 || index >= _tabDirty.Length)
+            return;
+        _tabDirty[index] = false;
+        switch (index)
+        {
+            case 0: _radioTab.Refresh(); break;
+            case 1: _chatTab.Refresh(); break;
+            case 2: _discoverTab.Refresh(); break;
+            case 3: _settingsTab.Refresh(); break;
+        }
     }
 
     private void UpdateMiniPlayer()
@@ -914,6 +934,9 @@ public sealed class RadioShellView : UserControl
         var track = host.Audio.CurrentTrack;
         _miniPlayer.IsVisible = true;
         _miniTitle.Text = $"{track.Title} — {track.DisplayArtist}";
-        _miniPlayPauseIcon.Data = host.Audio.IsPlaying ? MiniPauseIcon : MiniPlayIcon;
+        // 出声了或引擎正缓冲着要出声，都按播放中显示（与点一下走暂停一致）
+        var isPlaying = host.Audio.IsPlaying || host.PlaybackEngine.IsBuffering;
+        _miniPlayPauseIcon.Data = isPlaying ? MiniPauseIcon : MiniPlayIcon;
+        _miniPlayPauseIcon.Margin = isPlaying ? new Thickness(0) : new Thickness(1.5, 0, 0, 0);
     }
 }

@@ -104,6 +104,7 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
         // 系统语言变化会重建 Activity：回到前台时重新解析界面语言
         host.RefreshLanguage();
         host.PlatformBridge.AttachActivity(this);
+        AIRadio.Android.Platform.AndroidHaptics.Attach(this);
         (Avalonia.Application.Current as App)?.AttachHost(host);
         (Avalonia.Application.Current as App)?.SetForegroundActive(true);
         ApplySystemBarsAppearance(host.SettingsStore.Current.IsDarkTheme);
@@ -116,6 +117,7 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
         base.OnResume();
         var host = AndroidRadioHost.GetOrCreate(this);
         host.PlatformBridge.AttachActivity(this);
+        AIRadio.Android.Platform.AndroidHaptics.Attach(this);
         (Avalonia.Application.Current as App)?.SetForegroundActive(true);
         host.NotifyWindowResumed();
         ApplySystemBarsAppearance(host.SettingsStore.Current.IsDarkTheme);
@@ -134,6 +136,7 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
         (Avalonia.Application.Current as App)?.SetForegroundActive(false);
         (Avalonia.Application.Current as App)?.DetachHost();
         host.PlatformBridge.DetachActivity(this);
+        AIRadio.Android.Platform.AndroidHaptics.Detach(this);
         ReleaseController();
         base.OnStop();
     }

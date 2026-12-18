@@ -26,6 +26,13 @@ public sealed partial class AndroidRadioHost
             return _chatMessages.ToArray();
     }
 
+    public void ClearChatMessages()
+    {
+        lock (_chatGate)
+            _chatMessages.Clear();
+        ChatUpdated?.Invoke();
+    }
+
     internal void PushDjStationContext()
         => Dj.UpdateStationContext(Audio.CurrentTrack, GetRecentlyPlayedSnapshot());
 

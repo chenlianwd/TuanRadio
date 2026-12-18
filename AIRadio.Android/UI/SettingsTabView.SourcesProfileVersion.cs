@@ -1,3 +1,4 @@
+using AIRadio.Android.Platform;
 using AIRadio.Android.Services;
 using AIRadio.Desktop.Services;
 using AIRadio.Desktop.Services.Music;
@@ -197,6 +198,7 @@ public sealed partial class SettingsTabView
                 if (nextTarget != currentTarget)
                 {
                     currentTarget = nextTarget;
+                    AndroidHaptics.Tick();
                     for (var idx = 0; idx < rowBorders.Count; idx++)
                         rowBorders[idx].BorderBrush = idx == currentTarget || idx == startIndex
                             ? _palette.BrushAccent

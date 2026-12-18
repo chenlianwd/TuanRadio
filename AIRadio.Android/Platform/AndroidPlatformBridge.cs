@@ -196,11 +196,16 @@ public sealed class AndroidPlatformBridge
                 using var stream = resolver.OpenInputStream(uri)
                     ?? throw new IOException("The selected file could not be opened.");
                 using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-                var buffer = new char[MaxTextFileChars + 1];
-                var read = await reader.ReadBlockAsync(buffer.AsMemory(0, buffer.Length)).ConfigureAwait(false);
-                if (read > MaxTextFileChars)
-                    throw new InvalidDataException("The selected file is too large.");
-                text = new string(buffer, 0, read);
+                var sb = new StringBuilder();
+                var chunk = new char[32 * 1024];
+                int read;
+                while ((read = await reader.ReadAsync(chunk.AsMemory(0, chunk.Length)).ConfigureAwait(false)) > 0)
+                {
+                    if (sb.Length + read > MaxTextFileChars)
+                        throw new InvalidDataException("The selected file is too large.");
+                    sb.Append(chunk, 0, read);
+                }
+                text = sb.ToString();
             }
         }
         catch (Exception ex)

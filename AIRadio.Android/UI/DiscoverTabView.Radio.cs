@@ -69,6 +69,33 @@ public sealed partial class DiscoverTabView
                 _ = SearchRadioStationsAsync();
             }
         };
+        var clearRadioSearchBtn = new Button
+        {
+            Content = "×",
+            Width = 30,
+            Height = 30,
+            Padding = new Thickness(0),
+            CornerRadius = new CornerRadius(999),
+            FontSize = 14,
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 4, 0),
+            Focusable = false,
+            IsVisible = false
+        };
+        clearRadioSearchBtn.Click += (_, _) =>
+        {
+            _radioSearchBox.Text = string.Empty;
+            if (_radioShowingSearch)
+                _ = LoadRadioCategoryAsync(_radioCategory);
+        };
+        _radioSearchBox.TextChanged += (_, _) => clearRadioSearchBtn.IsVisible = !string.IsNullOrEmpty(_radioSearchBox.Text);
+        // 放进输入框自带的右侧槽位：文字区会给它让位，不会压到 × 底下
+        _radioSearchBox.InnerRightContent = clearRadioSearchBtn;
         var searchBtn = MakeLocalizedButton(() => AppLanguage.T("搜索", "Search"), () => _ = SearchRadioStationsAsync());
         var searchRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8, Children = { _radioSearchBox, searchBtn } };
         Grid.SetColumn(_radioSearchBox, 0);
@@ -468,7 +495,7 @@ public sealed partial class DiscoverTabView
                 Padding = new Thickness(14, 11),
                 FontSize = 13,
                 Background = _palette.BrushGlassChip,
-                Foreground = new SolidColorBrush(Color.Parse("#F87171")),
+                Foreground = _palette.BrushDanger,
                 BorderBrush = _palette.BrushGlassBorder,
                 BorderThickness = new Thickness(1)
             };

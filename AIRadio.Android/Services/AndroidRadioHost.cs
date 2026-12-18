@@ -46,10 +46,12 @@ public sealed partial class AndroidRadioHost : IDisposable
     private readonly CompositeDisposable _subscriptions = new();
     private readonly ConcurrentQueue<string> _eventLog = new();
     private readonly ConcurrentDictionary<string, LyricResult?> _lyricCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, byte[]?> _coverCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly HttpClient _httpClient;
     private readonly HttpClient _llmHttpClient;
 
     private CancellationTokenSource? _lyricCts;
+    private CancellationTokenSource? _coverCts;
     private readonly SemaphoreSlim _updateGate = new(1, 1);
     private long _lastUpdateCheckMs;
     private int _updateCheckState; // 0 = 还没查过，1 = 查成了，2 = 没查成
@@ -98,11 +100,39 @@ public sealed partial class AndroidRadioHost : IDisposable
 
     public string LastLiveMetadata { get; private set; } = string.Empty;
     public LyricResult? CurrentLyrics { get; private set; }
+    public TrackMediaInfo? CurrentMediaInfo { get; private set; }
     public bool IsSearching { get; private set; }
     public bool IsProcessing { get; private set; }
     public bool IsTtsSpeaking { get; private set; }
     public bool HasFailure { get; private set; }
     public bool IsAiConfigured => Llm.IsConfigured();
+
+    /// <summary>当前曲目音质徽标：优先展示 ExoPlayer 实测编码/码率，尚未解出时以音源声明值兜底。</summary>
+    public string CurrentDisplayQuality
+    {
+        get
+        {
+            var track = Audio.CurrentTrack;
+            if (track is null)
+                return string.Empty;
+
+            if (CurrentMediaInfo is { } info &&
+                (string.Equals(info.TrackId, track.Id, StringComparison.Ordinal) ||
+                 string.Equals(info.TrackId, track.SourceId, StringComparison.Ordinal)))
+            {
+                var codec = string.IsNullOrWhiteSpace(info.Codec) ||
+                            string.Equals(info.Codec, "UNKNOWN", StringComparison.OrdinalIgnoreCase)
+                    ? null
+                    : info.Codec.Trim();
+                if (info.BitrateKbps is > 0)
+                    return string.IsNullOrEmpty(codec) ? $"{info.BitrateKbps.Value}k" : $"{codec} {info.BitrateKbps.Value}k";
+                if (!string.IsNullOrEmpty(codec))
+                    return codec;
+            }
+
+            return track.DisplayQuality;
+        }
+    }
 
     /// <summary>最近一次取到的天气，只给 DJ 当背景；取不到为 null。</summary>
     public WeatherInfo? CurrentWeather { get; private set; }
@@ -206,6 +236,7 @@ public sealed partial class AndroidRadioHost : IDisposable
             appContext,
             SourceCredentials.OpenSubsonic.IsAllowedMediaUri,
             Spectrum.CreateInput());
+        PlaybackEngine.BufferingChanged += OnPlaybackEngineBufferingChanged;
         TtsOutput = new AndroidTtsOutput(appContext, Spectrum.CreateInput());
         Audio = new AudioService(PlaybackEngine, TtsOutput, new AndroidRadioSoundFxService());
         ListeningProfile = new ListeningProfileService(Llm, Paths);
@@ -259,12 +290,17 @@ public sealed partial class AndroidRadioHost : IDisposable
         {
             PlaybackSessionError = null;
             LastLiveMetadata = string.Empty;
+            CurrentMediaInfo = null;
             CurrentLyrics = null;
             LyricsUpdated?.Invoke();
             PushDjStationContext();
             AppendLog(track is null ? "Track cleared" : $"Track: {track.Title} - {track.Artist}");
-            if (!_restoringPlaybackSession && track is not null && !track.IsLiveStream && !track.IsPodcastEpisode)
+            if (track is not null && !track.IsLiveStream && !track.IsPodcastEpisode)
+            {
                 _ = LoadLyricsForTrackAsync(track);
+                if (track.CoverArt is null)
+                    _ = LoadCoverArtForTrackAsync(track);
+            }
             CheckpointPlaybackSession();
             NotifyUpdated();
         }));
@@ -302,6 +338,7 @@ public sealed partial class AndroidRadioHost : IDisposable
         }));
         _subscriptions.Add(Audio.TrackMediaInfo.Subscribe(info =>
         {
+            CurrentMediaInfo = info;
             AppendLog($"Media: {info.Codec ?? "?"} {info.BitrateKbps?.ToString() ?? "?"}kbps");
             NotifyUpdated();
         }));
@@ -669,9 +706,9 @@ public sealed partial class AndroidRadioHost : IDisposable
         HasFailure = false;
         var track = episode.ToTrack();
         track.FilePath = decision.EffectiveUri.AbsoluteUri;
+        // 断点位置已随 episode.ToTrack() 写入 ProviderMetadata["resume_ms"]，
+        // 由 AudioService 经 PlaybackMediaRequest.ResumePositionMs 在 ExoPlayer Prepare 前精准跳转，避免异步竞态。
         Audio.PlayTrack(track);
-        if (episode.HasResumePosition)
-            Audio.Seek(TimeSpan.FromMilliseconds(episode.ResumePositionMs));
         AppendLog($"Play podcast: {episode.Title}");
         NotifyUpdated();
         return true;
@@ -1428,6 +1465,137 @@ public sealed partial class AndroidRadioHost : IDisposable
     }
 
     private const int LyricCacheCapacity = 128;
+    private const int CoverCacheCapacity = 48;
+
+    private void OnPlaybackEngineBufferingChanged(bool buffering)
+    {
+        _engineBuffering = buffering;
+        NotifyUpdated();
+    }
+
+    public bool IsTrackFavorite(Track? track)
+    {
+        if (!DjFeedbackRules.IsSong(track))
+            return false;
+        var id = ResolveFavoriteId(track);
+        if (string.IsNullOrWhiteSpace(id))
+            return false;
+        return id.StartsWith("local:", StringComparison.OrdinalIgnoreCase)
+            ? IsLocalFavorite(id)
+            : IsOnlineFavorite(id);
+    }
+
+    /// <summary>
+    /// 统一电台页红心与「我的收藏」：线上/本地曲目切换收藏并落盘，收藏成功时顺带向 DJ 画像上报喜欢信号。
+    /// </summary>
+    public async Task<bool> ToggleTrackFavoriteAsync(Track track)
+    {
+        if (!DjFeedbackRules.IsSong(track))
+            return false;
+        var id = ResolveFavoriteId(track);
+        if (string.IsNullOrWhiteSpace(id))
+            return false;
+
+        bool saved;
+        if (id.StartsWith("local:", StringComparison.OrdinalIgnoreCase))
+        {
+            ToggleLocalFavorite(id);
+            saved = IsLocalFavorite(id);
+            NotifyUpdated();
+        }
+        else
+        {
+            var colon = id.IndexOf(':');
+            var source = colon > 0 ? id[..colon] : string.Empty;
+            var online = new OnlineTrack
+            {
+                Id = id,
+                Title = track.Title,
+                Artist = track.Artist,
+                Album = track.Album,
+                DurationMs = (long)Math.Max(0, track.Duration.TotalMilliseconds),
+                Source = source,
+                ProviderMetadata = new Dictionary<string, string>(track.ProviderMetadata, StringComparer.OrdinalIgnoreCase)
+            };
+            saved = await ToggleOnlineFavoriteAsync(online).ConfigureAwait(false);
+        }
+
+        if (saved)
+            SendTrackFeedback(MusicFeedbackAction.Like);
+        return saved;
+    }
+
+    private static string ResolveFavoriteId(Track track)
+        => !string.IsNullOrWhiteSpace(track.SourceId) ? track.SourceId.Trim() : track.Id.Trim();
+
+    private async Task LoadCoverArtForTrackAsync(Track track)
+    {
+        if (track.IsLiveStream || track.IsPodcastEpisode || track.CoverArt is not null)
+            return;
+        if (track.SourceId?.StartsWith("local:", StringComparison.OrdinalIgnoreCase) == true)
+            return;
+
+        var cacheKey = !string.IsNullOrWhiteSpace(track.SourceId)
+            ? track.SourceId
+            : !string.IsNullOrWhiteSpace(track.Title)
+                ? $"{track.Title}|{track.Artist}"
+                : string.Empty;
+        if (string.IsNullOrWhiteSpace(cacheKey))
+            return;
+
+        if (_coverCache.TryGetValue(cacheKey, out var cached))
+        {
+            if (ReferenceEquals(Audio.CurrentTrack, track))
+            {
+                await AndroidUiDispatcher.Instance.InvokeAsync(() =>
+                {
+                    if (ReferenceEquals(Audio.CurrentTrack, track) && track.CoverArt is null)
+                    {
+                        track.CoverArt = cached;
+                        NotifyUpdated();
+                    }
+                }).ConfigureAwait(false);
+            }
+            return;
+        }
+
+        var cts = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+        var prev = Interlocked.Exchange(ref _coverCts, cts);
+        try { prev?.Cancel(); prev?.Dispose(); } catch { }
+
+        try
+        {
+            var bytes = await AndroidCoverArtClient.FetchAsync(
+                _httpClient,
+                track,
+                neteaseEnabled: MusicBroker.IsProviderEnabled("netease"),
+                cts.Token).ConfigureAwait(false);
+
+            if (bytes is not { Length: > 0 })
+                return;
+
+            // 没拉到的不进缓存：下次换到这首歌还试
+            if (_coverCache.Count >= CoverCacheCapacity)
+                _coverCache.Clear();
+            _coverCache[cacheKey] = bytes;
+
+            if (ReferenceEquals(Audio.CurrentTrack, track))
+            {
+                await AndroidUiDispatcher.Instance.InvokeAsync(() =>
+                {
+                    if (ReferenceEquals(Audio.CurrentTrack, track) && track.CoverArt is null)
+                    {
+                        track.CoverArt = bytes;
+                        NotifyUpdated();
+                    }
+                }).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            global::Android.Util.Log.Debug("TuanRadioAndroid", $"Cover art fetch skipped: {ex.GetType().Name}");
+        }
+    }
 
     private async Task LoadLyricsForTrackAsync(Track track)
     {
@@ -1529,48 +1697,56 @@ public sealed partial class AndroidRadioHost : IDisposable
         bool requireAlternative,
         CancellationToken cancellationToken)
     {
-        if (track.IsLiveStream)
-            return requireAlternative ? null : await ResolveStationForPlaybackAsync(track, cancellationToken).ConfigureAwait(false);
-        if (track.IsPodcastEpisode)
-            return requireAlternative ? null : await ResolvePodcastForPlaybackAsync(track, cancellationToken).ConfigureAwait(false);
-        if (requireAlternative && track.SourceId?.StartsWith("local:", StringComparison.OrdinalIgnoreCase) == true)
-            return null;
-
-        var online = new OnlineTrack
+        BeginPlaybackResolve();
+        try
         {
-            Id = string.IsNullOrWhiteSpace(track.SourceId) ? track.Id : track.SourceId,
-            Title = track.Title,
-            Artist = track.Artist,
-            Album = track.Album,
-            DurationMs = (long)Math.Max(0, track.Duration.TotalMilliseconds),
-            ProviderMetadata = track.ProviderMetadata
-        };
+            if (track.IsLiveStream)
+                return requireAlternative ? null : await ResolveStationForPlaybackAsync(track, cancellationToken).ConfigureAwait(false);
+            if (track.IsPodcastEpisode)
+                return requireAlternative ? null : await ResolvePodcastForPlaybackAsync(track, cancellationToken).ConfigureAwait(false);
+            if (requireAlternative && track.SourceId?.StartsWith("local:", StringComparison.OrdinalIgnoreCase) == true)
+                return null;
 
-        ResolveTrackResult? resolved;
-        if (requireAlternative)
-        {
-            resolved = await MusicBroker.ResolveAlternativeTrackAsync(online, cancellationToken).ConfigureAwait(false);
+            var online = new OnlineTrack
+            {
+                Id = string.IsNullOrWhiteSpace(track.SourceId) ? track.Id : track.SourceId,
+                Title = track.Title,
+                Artist = track.Artist,
+                Album = track.Album,
+                DurationMs = (long)Math.Max(0, track.Duration.TotalMilliseconds),
+                ProviderMetadata = track.ProviderMetadata
+            };
+
+            ResolveTrackResult? resolved;
+            if (requireAlternative)
+            {
+                resolved = await MusicBroker.ResolveAlternativeTrackAsync(online, cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                var outcome = await MusicBroker.ResolveTrackDetailedAsync(online, forceRefresh: true, cancellationToken).ConfigureAwait(false);
+                resolved = outcome.Track;
+                _lastPlaybackResolveFailure = outcome.Failure;
+                if (resolved is null || string.IsNullOrWhiteSpace(resolved.Url))
+                    AppendLog($"Resolve failed ({online.Id}): {outcome.Failure}");
+            }
+
+            if (resolved == null || string.IsNullOrWhiteSpace(resolved.Url))
+                return null;
+
+            return new TrackUrlResolution(
+                resolved.Url,
+                resolved.Track.ToSourceId(),
+                resolved.ProviderMetadata,
+                resolved.Codec,
+                resolved.BitrateKbps,
+                resolved.IsPreview,
+                resolved.Headers);
         }
-        else
+        finally
         {
-            var outcome = await MusicBroker.ResolveTrackDetailedAsync(online, forceRefresh: true, cancellationToken).ConfigureAwait(false);
-            resolved = outcome.Track;
-            _lastPlaybackResolveFailure = outcome.Failure;
-            if (resolved is null || string.IsNullOrWhiteSpace(resolved.Url))
-                AppendLog($"Resolve failed ({online.Id}): {outcome.Failure}");
+            EndPlaybackResolve();
         }
-
-        if (resolved == null || string.IsNullOrWhiteSpace(resolved.Url))
-            return null;
-
-        return new TrackUrlResolution(
-            resolved.Url,
-            resolved.Track.ToSourceId(),
-            resolved.ProviderMetadata,
-            resolved.Codec,
-            resolved.BitrateKbps,
-            resolved.IsPreview,
-            resolved.Headers);
     }
 
     private static KugouDeviceProfile ToKugouDeviceProfile(KugouDeviceIdentity identity)
@@ -1760,9 +1936,11 @@ public sealed partial class AndroidRadioHost : IDisposable
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
 
+        PlaybackEngine.BufferingChanged -= OnPlaybackEngineBufferingChanged;
         _playbackSessionChanges.Writer.TryComplete();
         UnbindPlaybackSession();
         try { _lyricCts?.Cancel(); _lyricCts?.Dispose(); } catch { }
+        try { _coverCts?.Cancel(); _coverCts?.Dispose(); } catch { }
         _subscriptions.Dispose();
         Orchestrator.Dispose();
         Preflight.Dispose();

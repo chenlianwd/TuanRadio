@@ -170,6 +170,85 @@ public sealed class AndroidRadioHostTests : IDisposable
         Assert.Equal(35000, request.ResumePositionMs);
     }
 
+    // 取流挡着开播时再点播放会被丢掉：核心库会重新取流，把在途的那次打断
+    [Fact]
+    public async Task PlayAsync_WhileResolveIsHoldingTheStart_IsDropped()
+    {
+        await SaveSessionAsync();
+        using var host = Create();
+        await host.Ready;
+        var opened = new TaskCompletionSource<PlaybackMediaRequest>(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.Engine.Setup(e => e.OpenAndPlay(It.IsAny<PlaybackMediaRequest>())).Callback<PlaybackMediaRequest>(r => opened.TrySetResult(r));
+        host.Audio.SetTrackUrlResolver((t, _) =>
+            Task.FromResult<TrackUrlResolution?>(new("https://music.example/fresh", t.SourceId)));
+
+        using (host.HoldPlaybackResolve())
+        {
+            Assert.True(host.IsPlaybackBusy);
+            await host.PlayAsync();
+            Assert.False(opened.Task.IsCompleted);
+        }
+
+        Assert.False(host.IsPlaybackBusy);
+        await host.PlayAsync();
+        await opened.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    // 引擎在缓冲（已经表示要播）时再点播放，核心库会重头开播，同样丢掉
+    [Fact]
+    public async Task PlayAsync_WhileEngineIsBuffering_IsDropped()
+    {
+        await SaveSessionAsync();
+        using var host = Create();
+        await host.Ready;
+        var opened = new TaskCompletionSource<PlaybackMediaRequest>(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.Engine.Setup(e => e.OpenAndPlay(It.IsAny<PlaybackMediaRequest>())).Callback<PlaybackMediaRequest>(r => opened.TrySetResult(r));
+        host.Audio.SetTrackUrlResolver((t, _) =>
+            Task.FromResult<TrackUrlResolution?>(new("https://music.example/fresh", t.SourceId)));
+
+        host.SetEngineBuffering(true);
+        Assert.True(host.IsPlaybackBusy);
+        await host.PlayAsync();
+        Assert.False(opened.Task.IsCompleted);
+
+        host.SetEngineBuffering(false);
+        Assert.False(host.IsPlaybackBusy);
+        await host.PlayAsync();
+        await opened.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    // 出声之前就开始的取流挡着开播；出声之后还没结束的，只是后台刷新地址，不再算忙
+    [Fact]
+    public async Task ResolveStartedBeforePlayback_StopsCountingOncePlaying()
+    {
+        await SaveSessionAsync();
+        using var host = Create();
+        await host.Ready;
+        var opened = new TaskCompletionSource<PlaybackMediaRequest>(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.Engine.Setup(e => e.OpenAndPlay(It.IsAny<PlaybackMediaRequest>())).Callback<PlaybackMediaRequest>(r => opened.TrySetResult(r));
+        host.Audio.SetTrackUrlResolver((t, _) =>
+            Task.FromResult<TrackUrlResolution?>(new("https://music.example/fresh", t.SourceId)));
+        await host.PlayAsync();
+        var request = await opened.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        using (host.HoldPlaybackResolve())
+        {
+            // 还没出声：在途的取流挡着开播
+            Assert.True(host.IsPlaybackBusy);
+
+            host.Engine.Raise(e => e.Playing += null, request.Generation);
+            Assert.True(host.Audio.IsPlaying);
+            Assert.False(host.IsPlaybackBusy);
+
+            // 出声之后才开始、以及出声后暂停时仍在途的，都只是后台刷新
+            using (host.HoldPlaybackResolve())
+                Assert.False(host.IsPlaybackBusy);
+            host.Engine.Raise(e => e.Paused += null, request.Generation);
+            Assert.False(host.Audio.IsPlaying);
+            Assert.False(host.IsPlaybackBusy);
+        }
+    }
+
     [Fact]
     public async Task StopWhileRestoring_CancelsQueuedPlay()
     {

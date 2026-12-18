@@ -306,6 +306,7 @@ public sealed partial class SettingsTabView
         StyleSecondary(_charCollapseBtn, palette);
         StyleSecondary(_charExportBtn, palette);
         StyleSecondary(_charDeleteBtn, palette);
+        _charDeleteBtn.Foreground = palette.BrushDanger;
         _charStatusText.Foreground = palette.BrushAccent;
         _charKeyStatusText.Foreground = palette.BrushTextSecondary;
         _engineNote.Foreground = palette.BrushTextSecondary;

@@ -40,6 +40,9 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
     private FocusListener? _focusListener;
     private bool _noisyRegistered;
     private bool _suspendedForFocus;
+    private bool _duckedForFocus;
+    private float _targetVolume = 1.0f;
+    private volatile bool _isBuffering;
     private int _currentGeneration;
     private string _currentTrackId = string.Empty;
     private string _currentTrackTitle = string.Empty;
@@ -48,6 +51,8 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
     private long _cachedPositionMs;
     private int _disposed;
 
+    public bool IsBuffering => _isBuffering;
+
     public event Action<int>? Playing;
     public event Action<int>? Paused;
     public event Action<int>? Stopped;
@@ -55,6 +60,7 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
     public event Action<int>? EndReached;
     public event Action<int, string>? LiveMetadataChanged;
     public event Action<int, TrackMediaInfo>? MediaInfoParsed;
+    public event Action<bool>? BufferingChanged;
 
     internal IExoPlayer UnderlyingPlayer => _player;
 
@@ -112,9 +118,11 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
             _currentIsLiveStream = request.IsLiveStream;
             _mediaInfoEmitted = false;
             Interlocked.Exchange(ref _cachedPositionMs, request.ResumePositionMs ?? 0);
+            SetBuffering(true);
 
             if (!RequestAudioFocusOnMain())
             {
+                SetBuffering(false);
                 global::Android.Util.Log.Warn(LogTag, "Audio focus denied before OpenAndPlay");
                 EncounteredError?.Invoke(request.Generation);
                 return;
@@ -170,9 +178,11 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
 
                 _player.Prepare();
                 _player.Play();
+                SyncBufferingAfterPlay();
             }
             catch (Exception ex)
             {
+                SetBuffering(false);
                 global::Android.Util.Log.Warn(LogTag, $"OpenAndPlay failed: {ex.GetType().Name}");
                 EncounteredError?.Invoke(request.Generation);
             }
@@ -190,6 +200,8 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
                 return;
 
             _suspendedForFocus = false;
+            _duckedForFocus = false;
+            _player.Volume = _targetVolume;
             if (!RequestAudioFocusOnMain())
                 return;
 
@@ -199,6 +211,7 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
                 _player.SeekToDefaultPosition();
 
             _player.Play();
+            SyncBufferingAfterPlay();
         });
     }
 
@@ -213,8 +226,14 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
                 return;
 
             _suspendedForFocus = false;
+            Unduck();
+            // 缓冲中暂停不走 OnIsPlayingChanged（本来就还没出声），暂停要在这里报出去
+            var wasBufferingToPlay = _player.PlayWhenReady && _player.PlaybackState == StateBuffering;
+            SetBuffering(false);
             _player.Pause();
             AbandonAudioFocusOnMain();
+            if (wasBufferingToPlay)
+                Paused?.Invoke(Volatile.Read(ref _currentGeneration));
         });
     }
 
@@ -229,6 +248,8 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
                 return;
 
             _suspendedForFocus = false;
+            Unduck();
+            SetBuffering(false);
             _player.Stop();
             AbandonAudioFocusOnMain();
         });
@@ -269,8 +290,10 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
         var gain = Math.Clamp(volumePercent, 0, 100) / 100f;
         RunOnMain(() =>
         {
-            if (!IsDisposed)
-                _player.Volume = gain;
+            if (IsDisposed)
+                return;
+            _targetVolume = gain;
+            _player.Volume = _duckedForFocus ? Math.Min(gain, 0.25f) : gain;
         });
     }
 
@@ -284,10 +307,12 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
         var gen = Volatile.Read(ref _currentGeneration);
         if (isPlaying)
         {
+            SetBuffering(false);
             Playing?.Invoke(gen);
         }
         else if (_player.PlaybackState == StateReady && !_player.PlayWhenReady)
         {
+            SetBuffering(false);
             Paused?.Invoke(gen);
         }
     }
@@ -298,13 +323,23 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
             return;
 
         var gen = Volatile.Read(ref _currentGeneration);
-        if (playbackState == StateEnded)
+        if (playbackState == StateBuffering)
         {
+            SetBuffering(_player.PlayWhenReady);
+        }
+        else if (playbackState == StateReady)
+        {
+            SetBuffering(false);
+        }
+        else if (playbackState == StateEnded)
+        {
+            SetBuffering(false);
             AbandonAudioFocusOnMain();
             EndReached?.Invoke(gen);
         }
         else if (playbackState == StateIdle)
         {
+            SetBuffering(false);
             Stopped?.Invoke(gen);
         }
     }
@@ -314,9 +349,35 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
         if (IsDisposed)
             return;
 
+        SetBuffering(false);
         global::Android.Util.Log.Warn(LogTag, $"ExoPlayer error code={error?.ErrorCode} msg={error?.Message}");
         AbandonAudioFocusOnMain();
         EncounteredError?.Invoke(Volatile.Read(ref _currentGeneration));
+    }
+
+    private void SetBuffering(bool buffering)
+    {
+        if (_isBuffering == buffering)
+            return;
+        _isBuffering = buffering;
+        BufferingChanged?.Invoke(buffering);
+    }
+
+    // 刚表示了「要播」：还停在缓冲态就把缓冲标志补上。
+    // Prepare 会在返回前同步派发缓冲回调，那时 PlayWhenReady 还是上一首留下的值，回调里读不准
+    private void SyncBufferingAfterPlay()
+    {
+        if (_player.PlaybackState == StateBuffering)
+            SetBuffering(true);
+    }
+
+    // 取消压低并把音量还回去：交出焦点之后系统不会再回调恢复
+    private void Unduck()
+    {
+        if (!_duckedForFocus)
+            return;
+        _duckedForFocus = false;
+        _player.Volume = _targetVolume;
     }
 
     public void OnMediaMetadataChanged(MediaMetadata? mediaMetadata)
@@ -438,20 +499,39 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
         {
             case AudioFocus.Loss:
                 _suspendedForFocus = false;
+                _duckedForFocus = false;
+                _player.Volume = _targetVolume;
+                SetBuffering(false);
                 _player.Pause();
                 AbandonAudioFocusOnMain();
                 break;
             case AudioFocus.LossTransient:
-            case AudioFocus.LossTransientCanDuck:
                 if (_player.PlayWhenReady)
                 {
                     _suspendedForFocus = true;
+                    SetBuffering(false);
                     _player.Pause();
                 }
                 break;
-            case AudioFocus.Gain when _suspendedForFocus:
-                _suspendedForFocus = false;
-                _player.Play();
+            case AudioFocus.LossTransientCanDuck:
+                if (_player.PlayWhenReady)
+                {
+                    _duckedForFocus = true;
+                    _player.Volume = Math.Min(_targetVolume, 0.25f);
+                }
+                break;
+            case AudioFocus.Gain:
+                if (_duckedForFocus)
+                {
+                    _duckedForFocus = false;
+                    _player.Volume = _targetVolume;
+                }
+                if (_suspendedForFocus)
+                {
+                    _suspendedForFocus = false;
+                    _player.Play();
+                    SyncBufferingAfterPlay();
+                }
                 break;
         }
     }

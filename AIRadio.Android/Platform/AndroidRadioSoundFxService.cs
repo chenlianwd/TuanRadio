@@ -33,27 +33,27 @@ public sealed class AndroidRadioSoundFxService : IRadioSoundFxService
         if (pcm.Length == 0)
             return;
 
-        // 调用方在播放线程上，建轨和等待都放到线程池
-        ThreadPool.QueueUserWorkItem(_ => PlayPcm(pcm));
+        // 建轨和异步等待释放放到后台，不阻塞调用方与线程池线程
+        _ = Task.Run(() => PlayPcmAsync(pcm));
     }
 
-    private void PlayPcm(byte[] pcm)
+    private async Task PlayPcmAsync(byte[] pcm)
     {
         if (Volatile.Read(ref _disposed) != 0)
             return;
 
         try
         {
-            // 绑定库把这几个方法的返回值标成了可能为空，逐句调用、不串成链
-            var attributeBuilder = new AudioAttributes.Builder();
+            // 绑定库把这几个方法的返回值标成了可能为空，逐句调用并用 using 及时释放 Java peer
+            using var attributeBuilder = new AudioAttributes.Builder();
             attributeBuilder.SetUsage(AudioUsageKind.Media);
             attributeBuilder.SetContentType(AudioContentType.Music);
-            var attributes = attributeBuilder.Build()!;
-            var formatBuilder = new AudioFormat.Builder();
+            using var attributes = attributeBuilder.Build()!;
+            using var formatBuilder = new AudioFormat.Builder();
             formatBuilder.SetEncoding(Encoding.Pcm16bit);
             formatBuilder.SetSampleRate(RadioSoundFxSynthesizer.SampleRate);
             formatBuilder.SetChannelMask(ChannelOut.Mono);
-            var format = formatBuilder.Build()!;
+            using var format = formatBuilder.Build()!;
             // Static 模式：整段波形一次写进缓冲再放，适合几百毫秒的短音效
             using var track = new AudioTrack(attributes, format, pcm.Length, AudioTrackMode.Static, 0);
             if (track.State != AudioTrackState.Initialized)
@@ -62,9 +62,9 @@ public sealed class AndroidRadioSoundFxService : IRadioSoundFxService
             track.SetVolume(Math.Clamp(Volume, 0f, 1f));
             track.Write(pcm, 0, pcm.Length);
             track.Play();
-            // 等它放完再释放：按字节数算时长，多留一点余量
+            // 异步等待放完再释放，不阻塞线程池线程
             var durationMs = pcm.Length / 2 * 1000 / RadioSoundFxSynthesizer.SampleRate;
-            Thread.Sleep(durationMs + 60);
+            await Task.Delay(durationMs + 60).ConfigureAwait(false);
         }
         catch (Exception ex)
         {

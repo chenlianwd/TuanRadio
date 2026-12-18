@@ -54,6 +54,19 @@ public sealed partial class AndroidRadioHost : IDisposable
     internal readonly ListeningProfileService ListeningProfile;
     internal readonly AudioService Audio;
     internal readonly Mock<IPlaybackEngine> Engine = new();
+    // 引擎的缓冲通知与取流回调都在测试编不到的主文件里：这两个口子替它们写入「忙」的记账
+    internal void SetEngineBuffering(bool buffering) => _engineBuffering = buffering;
+
+    internal IDisposable HoldPlaybackResolve()
+    {
+        BeginPlaybackResolve();
+        return new ReleaseOnDispose(EndPlaybackResolve);
+    }
+
+    private sealed class ReleaseOnDispose(Action action) : IDisposable
+    {
+        public void Dispose() => action();
+    }
     // DJ 与语音合成都是替身：主播分部要核对「让 DJ 怎么上岗」和「拿什么参数去合成」
     internal readonly Mock<IDJService> DjMock = new();
     internal IDJService Dj => DjMock.Object;

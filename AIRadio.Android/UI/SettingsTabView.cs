@@ -71,6 +71,7 @@ public sealed partial class SettingsTabView : UserControl
     private readonly TextBox _apiKeyBox;
     private readonly TextBlock _llmStatusText;
     private readonly Button _llmTestSaveBtn;
+    private readonly Button _llmSaveOnlyBtn;
     private readonly Button _fetchModelsBtn;
 
     private readonly Border _accountsCard;
@@ -86,6 +87,7 @@ public sealed partial class SettingsTabView : UserControl
     private readonly TextBox _neteaseCookieBox;
     private readonly Button _neteaseCookieSubmitBtn;
     private readonly TextBlock _kugouStatusText;
+    private readonly Border _kugouQrFrame;
     private readonly Image _kugouQrImage;
     private readonly Button _kugouLoginBtn;
     private readonly Button _kugouLogoutBtn;
@@ -287,17 +289,17 @@ public sealed partial class SettingsTabView : UserControl
         modelTools.Children.Add(MakeNote(() => AppLanguage.T("选择或填写模型名称", "Pick or enter a model name")));
         modelTools.Children.Add(_fetchModelsBtn);
         _llmTestSaveBtn = MakeButton(() => AppLanguage.T("测试并保存", "Test and save"), () => _ = OnSaveLlmAsync(testFirst: true));
-        var llmSaveOnlyBtn = MakeButton(() => AppLanguage.T("直接保存", "Save directly"), () => _ = OnSaveLlmAsync(testFirst: false));
-        _extraSecondaryButtons.Add(llmSaveOnlyBtn);
+        _llmSaveOnlyBtn = MakeButton(() => AppLanguage.T("直接保存", "Save directly"), () => _ = OnSaveLlmAsync(testFirst: false));
+        _extraSecondaryButtons.Add(_llmSaveOnlyBtn);
         _llmStatusText = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
         var llmBtnRow = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("*,*"),
             ColumnSpacing = 8,
-            Children = { _llmTestSaveBtn, llmSaveOnlyBtn }
+            Children = { _llmTestSaveBtn, _llmSaveOnlyBtn }
         };
         Grid.SetColumn(_llmTestSaveBtn, 0);
-        Grid.SetColumn(llmSaveOnlyBtn, 1);
+        Grid.SetColumn(_llmSaveOnlyBtn, 1);
 
         _llmAdvancedBody = new StackPanel
         {
@@ -323,7 +325,7 @@ public sealed partial class SettingsTabView : UserControl
             TextWrapping = TextWrapping.Wrap
         };
         _neteaseLoginBtn = MakeButton(() => AppLanguage.T("网易云扫码登录", "Sign in to NetEase with QR code"), () => _ = StartNeteaseQrLoginAsync());
-        _neteaseLogoutBtn = MakeButton(() => AppLanguage.T("退出网易云", "Sign out of NetEase"), () => _ = LogoutNeteaseAsync());
+        _neteaseLogoutBtn = MakeButton(() => AppLanguage.T("退出网易云", "Sign out of NetEase"), PromptLogoutNetease);
         _neteaseCookieBox = new TextBox { PasswordChar = '•' };
         _neteaseCookieSubmitBtn = MakeButton(() => AppLanguage.T("验证并保存 Cookie", "Verify and save cookie"), () => _ = SaveNeteaseCookieAsync());
         _extraSecondaryButtons.Add(_neteaseCookieSubmitBtn);
@@ -390,8 +392,17 @@ public sealed partial class SettingsTabView : UserControl
             Margin = new Thickness(0, 8, 0, 0)
         };
         _kugouLoginBtn = MakeButton(() => AppLanguage.T("酷狗扫码登录", "Sign in to Kugou with QR code"), () => _ = StartKugouQrLoginAsync());
-        _kugouLogoutBtn = MakeButton(() => AppLanguage.T("退出酷狗", "Sign out of Kugou"), () => _ = LogoutKugouAsync());
-        _kugouQrImage = new Image { Width = 176, Height = 176, IsVisible = false, HorizontalAlignment = HorizontalAlignment.Center };
+        _kugouLogoutBtn = MakeButton(() => AppLanguage.T("退出酷狗", "Sign out of Kugou"), PromptLogoutKugou);
+        _kugouQrImage = new Image { Width = 176, Height = 176 };
+        _kugouQrFrame = new Border
+        {
+            IsVisible = false,
+            Background = Brushes.White,
+            CornerRadius = new CornerRadius(16),
+            Padding = new Thickness(8),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Child = _kugouQrImage
+        };
         var kugouRow = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 6, Children = { _kugouLoginBtn, _kugouLogoutBtn } };
 
         _accountsCard = WrapCard(new StackPanel
@@ -408,7 +419,7 @@ public sealed partial class SettingsTabView : UserControl
                 _neteaseQrActions,
                 _kugouStatusText,
                 kugouRow,
-                _kugouQrImage
+                _kugouQrFrame
             }
         });
 
@@ -731,6 +742,13 @@ public sealed partial class SettingsTabView : UserControl
         _accountCookieSignature = null;
         UnlockPageScroll();
         CancelDiagnosisSafe();
+        CancelNeteaseQrPolling();
+        CancelKugouQrPolling();
+        SetNeteaseQrBitmap(null);
+        SetKugouQrBitmap(null);
+        _neteaseQrFrame.IsVisible = false;
+        _neteaseQrActions.IsVisible = false;
+        _kugouQrFrame.IsVisible = false;
     }
 
     public void ExpandFreeAiSetup()
@@ -1220,7 +1238,7 @@ public sealed partial class SettingsTabView : UserControl
     {
         _fetchedModels = null;
         _selectedPresetId = preset.Id;
-        var ep = preset.Endpoints.FirstOrDefault();
+        var ep = preset.Endpoints.FirstOrDefault(e => !string.Equals(e.Protocol, "local", StringComparison.OrdinalIgnoreCase));
         if (ep != null)
             SelectEndpoint(preset, ep);
         else
@@ -1317,6 +1335,7 @@ public sealed partial class SettingsTabView : UserControl
             return;
 
         _llmTestSaveBtn.IsEnabled = false;
+        _llmSaveOnlyBtn.IsEnabled = false;
         _llmStatusText.Text = testFirst
             ? AppLanguage.T("正在测试连接...", "Testing connection...")
             : AppLanguage.T("正在保存配置...", "Saving configuration...");
@@ -1343,7 +1362,11 @@ public sealed partial class SettingsTabView : UserControl
         }
         finally
         {
-            Dispatcher.UIThread.Post(() => _llmTestSaveBtn.IsEnabled = true);
+            Dispatcher.UIThread.Post(() =>
+            {
+                _llmTestSaveBtn.IsEnabled = true;
+                _llmSaveOnlyBtn.IsEnabled = true;
+            });
         }
     }
 
@@ -1474,18 +1497,25 @@ public sealed partial class SettingsTabView : UserControl
         {
             if (ReferenceEquals(_neteaseQrCts, cts))
             {
-                _neteaseQrHintText.Text = AppLanguage.T("登录已超时，请重新点击登录。", "Sign-in timed out. Tap sign-in again.");
-                _neteaseQrActions.IsVisible = false;
-                _neteaseQrFrame.IsVisible = false;
-                SetNeteaseQrBitmap(null);
+                Dispatcher.UIThread.Post(() =>
+                {
+                    _neteaseQrHintText.Text = AppLanguage.T("登录已超时，请重新点击登录。", "Sign-in timed out. Tap sign-in again.");
+                    _neteaseQrActions.IsVisible = false;
+                    _neteaseQrFrame.IsVisible = false;
+                    SetNeteaseQrBitmap(null);
+                });
             }
         }
         catch (Exception ex)
         {
+            // 原话不进界面，异常类型记进诊断日志
+            Serilog.Log.Warning("NetEase QR sign-in failed: {Error}", ex.GetType().Name);
             Dispatcher.UIThread.Post(() =>
             {
-                _neteaseQrHintText.Text = AppLanguage.T($"网易云登录异常：{ex.Message}", $"NetEase sign-in error: {ex.Message}");
+                _neteaseQrHintText.Text = AppLanguage.T("网易云登录异常，请检查网络后重试。", "NetEase sign-in failed. Check your network and try again.");
                 _neteaseQrActions.IsVisible = false;
+                _neteaseQrFrame.IsVisible = false;
+                SetNeteaseQrBitmap(null);
             });
         }
         finally
@@ -1543,6 +1573,20 @@ public sealed partial class SettingsTabView : UserControl
         }
     }
 
+    private void PromptLogoutNetease()
+    {
+        if (_overlay is null)
+        {
+            _ = LogoutNeteaseAsync();
+            return;
+        }
+        _overlay.ShowConfirm(
+            AppLanguage.T("退出网易云账号", "Sign out of NetEase"),
+            AppLanguage.T("退出后将清除本机保存的网易云登录凭据。", "This removes your saved NetEase session from this device."),
+            AppLanguage.T("退出登录", "Sign out"),
+            () => _ = LogoutNeteaseAsync());
+    }
+
     private async Task LogoutNeteaseAsync()
     {
         if (_host is not { } host)
@@ -1553,6 +1597,9 @@ public sealed partial class SettingsTabView : UserControl
         {
             _neteaseQrHintText.IsVisible = false;
             _neteaseQrActions.IsVisible = false;
+            _neteaseQrFrame.IsVisible = false;
+            SetNeteaseQrBitmap(null);
+            _overlay?.ShowToast(AppLanguage.T("已退出网易云账号", "Signed out of NetEase"));
             Refresh();
         });
         await RefreshAccountStatusAsync();
@@ -1565,7 +1612,7 @@ public sealed partial class SettingsTabView : UserControl
 
         CancelKugouQrPolling();
         using var cts = _kugouQrCts = new CancellationTokenSource(TimeSpan.FromMinutes(3));
-        _kugouQrImage.IsVisible = false;
+        _kugouQrFrame.IsVisible = false;
         SetKugouQrBitmap(null);
         _kugouStatusText.Text = AppLanguage.T("正在获取酷狗登录二维码...", "Fetching the Kugou sign-in QR code...");
 
@@ -1585,7 +1632,7 @@ public sealed partial class SettingsTabView : UserControl
             {
                 using var ms = new MemoryStream(session.QrPng);
                 SetKugouQrBitmap(new Bitmap(ms));
-                _kugouQrImage.IsVisible = true;
+                _kugouQrFrame.IsVisible = true;
                 _kugouStatusText.Text = AppLanguage.T("请使用酷狗音乐 App 扫描下方二维码登录...", "Scan the QR code below with the Kugou Music app to sign in...");
             });
 
@@ -1604,7 +1651,7 @@ public sealed partial class SettingsTabView : UserControl
                     await host.Accounts.SetKugouCookieAsync(poll.Cookie);
                     Dispatcher.UIThread.Post(() =>
                     {
-                        _kugouQrImage.IsVisible = false;
+                        _kugouQrFrame.IsVisible = false;
                         SetKugouQrBitmap(null);
                         _kugouStatusText.Text = AppLanguage.T("酷狗登录成功，完整会话已加密保存！", "Signed in to Kugou. The session is stored encrypted.");
                         Refresh();
@@ -1616,7 +1663,7 @@ public sealed partial class SettingsTabView : UserControl
                 {
                     Dispatcher.UIThread.Post(() =>
                     {
-                        _kugouQrImage.IsVisible = false;
+                        _kugouQrFrame.IsVisible = false;
                         SetKugouQrBitmap(null);
                         _kugouStatusText.Text = AppLanguage.T("酷狗二维码已过期或失败，请重试。", "The Kugou QR code expired or failed. Try again.");
                     });
@@ -1628,18 +1675,23 @@ public sealed partial class SettingsTabView : UserControl
         {
             if (ReferenceEquals(_kugouQrCts, cts))
             {
-                _kugouQrImage.IsVisible = false;
-                SetKugouQrBitmap(null);
-                _kugouStatusText.Text = AppLanguage.T("登录已超时，请重新点击登录。", "Sign-in timed out. Tap sign-in again.");
+                Dispatcher.UIThread.Post(() =>
+                {
+                    _kugouQrFrame.IsVisible = false;
+                    SetKugouQrBitmap(null);
+                    _kugouStatusText.Text = AppLanguage.T("登录已超时，请重新点击登录。", "Sign-in timed out. Tap sign-in again.");
+                });
             }
         }
         catch (Exception ex)
         {
+            // 原话不进界面，异常类型记进诊断日志
+            Serilog.Log.Warning("Kugou QR sign-in failed: {Error}", ex.GetType().Name);
             Dispatcher.UIThread.Post(() =>
             {
-                _kugouQrImage.IsVisible = false;
+                _kugouQrFrame.IsVisible = false;
                 SetKugouQrBitmap(null);
-                _kugouStatusText.Text = AppLanguage.T($"酷狗登录异常：{ex.Message}", $"Kugou sign-in error: {ex.Message}");
+                _kugouStatusText.Text = AppLanguage.T("酷狗登录异常，请检查网络后重试。", "Kugou sign-in failed. Check your network and try again.");
             });
         }
         finally
@@ -1647,6 +1699,20 @@ public sealed partial class SettingsTabView : UserControl
             if (ReferenceEquals(_kugouQrCts, cts))
                 _kugouQrCts = null;
         }
+    }
+
+    private void PromptLogoutKugou()
+    {
+        if (_overlay is null)
+        {
+            _ = LogoutKugouAsync();
+            return;
+        }
+        _overlay.ShowConfirm(
+            AppLanguage.T("退出酷狗账号", "Sign out of Kugou"),
+            AppLanguage.T("退出后将清除本机保存的酷狗登录会话与歌单缓存。", "This removes your saved Kugou session and playlist cache from this device."),
+            AppLanguage.T("退出登录", "Sign out"),
+            () => _ = LogoutKugouAsync());
     }
 
     private async Task LogoutKugouAsync()
@@ -1657,8 +1723,9 @@ public sealed partial class SettingsTabView : UserControl
         await host.Accounts.SetKugouCookieAsync(null);
         Dispatcher.UIThread.Post(() =>
         {
-            _kugouQrImage.IsVisible = false;
+            _kugouQrFrame.IsVisible = false;
             SetKugouQrBitmap(null);
+            _overlay?.ShowToast(AppLanguage.T("已退出酷狗账号", "Signed out of Kugou"));
             Refresh();
         });
         await RefreshAccountStatusAsync();

@@ -55,6 +55,7 @@ public sealed partial class AndroidRadioHost
             {
                 AppendLog($"Save online favorites failed: {ex.GetType().Name}");
             }
+            NotifyUpdated();
             return saved;
         }
         finally
@@ -68,5 +69,6 @@ public sealed partial class AndroidRadioHost
         var loaded = await AndroidOnlineFavoritesStore.LoadAsync(Paths).ConfigureAwait(false);
         lock (_onlineFavorites)
             _onlineFavorites = loaded;
+        NotifyUpdated();
     }
 }

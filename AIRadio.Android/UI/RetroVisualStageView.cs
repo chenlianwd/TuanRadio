@@ -57,6 +57,7 @@ public sealed class RetroVisualStageView : UserControl
     };
     private readonly Border _spectrumBackdrop;
     private readonly TextBlock _statePill;
+    private readonly Border _qualityBadgeFrame;
     private readonly TextBlock _qualityBadge;
 
     // 居中歌词 / 曲目展示层
@@ -79,6 +80,8 @@ public sealed class RetroVisualStageView : UserControl
     private string _trackArtist = string.Empty;
     private string _liveMeta = string.Empty;
     private bool _isPlaying;
+    private bool _isBuffering;
+    private bool _spectrumSettled;
     private bool _isWinterTheme;
     private bool _starfieldEnabled = true;
     private string _spectrumStyle = "bars";
@@ -119,12 +122,12 @@ public sealed class RetroVisualStageView : UserControl
             HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Stretch,
             Margin = new Thickness(4, 22, 4, 2),
-            Opacity = 0.48,
+            Opacity = 0.68,
             IsHitTestVisible = false,
             Child = _spectrum
         };
 
-        // 柔和护眼暗幕：保留底部频谱通透感，同时确保叠在上面的三行歌词清晰可读
+        // 柔和护眼暗幕：保留底部与中段频谱荧光通透感，同时确保叠在上面的三行歌词清晰可读
         var readabilityScrim = new Border
         {
             IsHitTestVisible = false,
@@ -134,10 +137,10 @@ public sealed class RetroVisualStageView : UserControl
                 EndPoint = new RelativePoint(0.5, 1, RelativeUnit.Relative),
                 GradientStops =
                 {
-                    new GradientStop(Color.FromArgb(0x52, 0x06, 0x0B, 0x16), 0.0),
-                    new GradientStop(Color.FromArgb(0x78, 0x06, 0x0B, 0x16), 0.45),
-                    new GradientStop(Color.FromArgb(0x58, 0x06, 0x0B, 0x16), 0.72),
-                    new GradientStop(Color.FromArgb(0x18, 0x06, 0x0B, 0x16), 1.0),
+                    new GradientStop(Color.FromArgb(0x46, 0x06, 0x0B, 0x16), 0.0),
+                    new GradientStop(Color.FromArgb(0x64, 0x06, 0x0B, 0x16), 0.45),
+                    new GradientStop(Color.FromArgb(0x42, 0x06, 0x0B, 0x16), 0.72),
+                    new GradientStop(Color.FromArgb(0x10, 0x06, 0x0B, 0x16), 1.0),
                 }
             }
         };
@@ -155,9 +158,21 @@ public sealed class RetroVisualStageView : UserControl
         {
             Text = string.Empty,
             FontSize = 10,
-            Foreground = new SolidColorBrush(Color.Parse("#93C5FD")),
+            FontWeight = FontWeight.SemiBold,
+            Foreground = new SolidColorBrush(Color.Parse("#E2E8F0")),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        _qualityBadgeFrame = new Border
+        {
+            CornerRadius = new CornerRadius(999),
+            Padding = new Thickness(7, 2),
+            Margin = new Thickness(8, 0, 0, 0),
+            Background = new SolidColorBrush(Color.FromArgb(0x36, 0xFF, 0xFF, 0xFF)),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(0x40, 0xFF, 0xFF, 0xFF)),
+            BorderThickness = new Thickness(1),
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(8, 0, 0, 0)
+            IsVisible = false,
+            Child = _qualityBadge
         };
 
         _topBar = new StackPanel
@@ -166,7 +181,7 @@ public sealed class RetroVisualStageView : UserControl
             Margin = new Thickness(14, 10, 14, 0),
             VerticalAlignment = VerticalAlignment.Top,
             IsHitTestVisible = false,
-            Children = { _statePill, _qualityBadge }
+            Children = { _statePill, _qualityBadgeFrame }
         };
 
         _lyricPrev = new TextBlock
@@ -219,12 +234,12 @@ public sealed class RetroVisualStageView : UserControl
         };
         _spectrumToast = new Border
         {
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Bottom,
-            Margin = new Thickness(0, 0, 0, 12),
-            Padding = new Thickness(12, 4),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(0, 10, 14, 0),
+            Padding = new Thickness(10, 3),
             CornerRadius = new CornerRadius(999),
-            Background = new SolidColorBrush(Color.FromArgb(0xC8, 0x0F, 0x17, 0x2A)),
+            Background = new SolidColorBrush(Color.FromArgb(0xCC, 0x0F, 0x17, 0x2A)),
             BorderBrush = new SolidColorBrush(Color.FromArgb(0x55, 0x94, 0xA3, 0xB8)),
             BorderThickness = new Thickness(1),
             IsHitTestVisible = false,
@@ -251,7 +266,7 @@ public sealed class RetroVisualStageView : UserControl
 
         var grid = new Grid
         {
-            Height = 220,
+            Height = 248,
             ClipToBounds = true,
             Children =
             {
@@ -321,6 +336,7 @@ public sealed class RetroVisualStageView : UserControl
 
     private static readonly SolidColorBrush ErrorStateBrush = new(Color.Parse("#F87171"));
     private static readonly SolidColorBrush IdleStateBrush = new(Color.Parse("#94A3B8"));
+    private static readonly SolidColorBrush BufferingStateBrush = new(Color.Parse("#FBBF24"));
     private IBrush _liveStateBrush = new SolidColorBrush(Color.Parse("#4ADE80"));
     private RadioState _lastRadioState = RadioState.Idle;
 
@@ -342,10 +358,13 @@ public sealed class RetroVisualStageView : UserControl
         _stageCard.BorderBrush = palette.BrushGlassBorder;
         _stageCard.BoxShadow = palette.GlassShadow;
         _starfield.SetBaseColor(palette.StarTint);
-        _topBar.Margin = _isWinterTheme ? new Thickness(14, 22, 14, 0) : new Thickness(14, 10, 14, 0);
-        _spectrum.PrimaryBrush = palette.BrushAccent;
-        _spectrum.SecondaryBrush = palette.BrushAccentSecondary;
-        _spectrum.PeakBrush = palette.BrushPeak;
+        var topMargin = _isWinterTheme ? 22 : 10;
+        _topBar.Margin = new Thickness(14, topMargin, 14, 0);
+        _spectrumToast.Margin = new Thickness(0, topMargin, 14, 0);
+        // 舞台始终为深色底，频谱一律采用高明度暗色系荧光色，浅色全局模式下也能清晰律动
+        _spectrum.PrimaryBrush = palette.BrushStageAccent;
+        _spectrum.SecondaryBrush = palette.BrushStageAccentSecondary;
+        _spectrum.PeakBrush = palette.BrushStagePeak;
         _spectrumToast.BorderBrush = palette.BrushAccentBorder;
         _liveStateBrush = palette.BrushLive;
         ApplyStatePillBrush(_lastRadioState);
@@ -356,6 +375,11 @@ public sealed class RetroVisualStageView : UserControl
 
     private void ApplyStatePillBrush(RadioState radioState)
     {
+        if (_isBuffering && radioState != RadioState.Error)
+        {
+            _statePill.Foreground = BufferingStateBrush;
+            return;
+        }
         _statePill.Foreground = radioState switch
         {
             RadioState.Error => ErrorStateBrush,
@@ -383,6 +407,7 @@ public sealed class RetroVisualStageView : UserControl
         var showSpectrum = !string.Equals(_spectrumStyle, "off", StringComparison.Ordinal);
         _spectrum.IsVisible = showSpectrum;
         _spectrumBackdrop.IsVisible = showSpectrum;
+        _spectrumSettled = false;
 
         SyncWinterVisuals();
         SyncTimers();
@@ -395,23 +420,29 @@ public sealed class RetroVisualStageView : UserControl
         string? qualityText,
         string? liveMeta,
         string? trackTitle = null,
-        string? trackArtist = null)
+        string? trackArtist = null,
+        bool isBuffering = false)
     {
+        if (isPlaying && !_isPlaying)
+            _spectrumSettled = false;
         _isPlaying = isPlaying;
+        _isBuffering = isBuffering;
         _lastRadioState = radioState;
         _trackTitle = trackTitle?.Trim() ?? string.Empty;
         _trackArtist = trackArtist?.Trim() ?? string.Empty;
         _liveMeta = liveMeta?.Trim() ?? string.Empty;
         ApplyStatePillBrush(radioState);
-        var stateLabel = radioState switch
-        {
-            RadioState.Playing => "ON AIR",
-            RadioState.Speaking => AppLanguage.T("主播播报", "DJ On Air"),
-            RadioState.Curating => AppLanguage.T("选歌中", "Curating"),
-            RadioState.Searching => AppLanguage.T("找歌中", "Tuning"),
-            RadioState.Error => AppLanguage.T("连接异常", "Offline"),
-            _ => AppLanguage.T("待机", "Standby")
-        };
+        var stateLabel = isBuffering && radioState != RadioState.Error
+            ? AppLanguage.T("缓冲中", "Buffering")
+            : radioState switch
+            {
+                RadioState.Playing => "ON AIR",
+                RadioState.Speaking => AppLanguage.T("主播播报", "DJ On Air"),
+                RadioState.Curating => AppLanguage.T("选歌中", "Curating"),
+                RadioState.Searching => AppLanguage.T("找歌中", "Tuning"),
+                RadioState.Error => AppLanguage.T("连接异常", "Offline"),
+                _ => AppLanguage.T("待机", "Standby")
+            };
         var sceneLabel = sceneMode switch
         {
             RadioSceneMode.Focus => AppLanguage.T("专注", "Focus"),
@@ -419,7 +450,9 @@ public sealed class RetroVisualStageView : UserControl
             _ => AppLanguage.T("日常", "Daily")
         };
         _statePill.Text = $"{stateLabel} · {sceneLabel}";
-        _qualityBadge.Text = string.IsNullOrWhiteSpace(qualityText) ? string.Empty : qualityText;
+        var hasQuality = !string.IsNullOrWhiteSpace(qualityText);
+        _qualityBadge.Text = hasQuality ? qualityText! : string.Empty;
+        _qualityBadgeFrame.IsVisible = hasQuality;
         _winterSnowfield.IsTrackPlaying = isPlaying;
         RenderLyricLines();
         SyncTimers();
@@ -605,9 +638,14 @@ public sealed class RetroVisualStageView : UserControl
             }
             else
             {
+                // 避免与下方播放卡机械复读相同的歌名与歌手，无同步歌词时展示柔和的电台氛围与手势提示
                 _lyricPrev.Text = string.Empty;
-                _lyricCurrent.Text = _trackTitle;
-                _lyricNext.Text = _trackArtist;
+                _lyricCurrent.Text = _isBuffering
+                    ? AppLanguage.T("正在调谐音频流…", "Tuning into the stream…")
+                    : _isPlaying
+                        ? AppLanguage.T("♪ 聆听此刻", "♪ Enjoy the moment")
+                        : AppLanguage.T("电台已就绪", "Station ready");
+                _lyricNext.Text = AppLanguage.T("左右滑切歌 · 轻点舞台换频谱", "Swipe to skip · Tap stage for spectrum");
             }
             return;
         }
@@ -618,10 +656,13 @@ public sealed class RetroVisualStageView : UserControl
     }
 
     private bool ShouldAnimate()
-        => _isAttached && _isForeground &&
-           (_starfield.ActiveStarCount > 0 ||
-            (_isWinterTheme && _winterSnowfield.IsVisible) ||
-            !string.Equals(_spectrum.StyleName, "off", StringComparison.Ordinal));
+    {
+        if (!_isAttached || !_isForeground)
+            return false;
+        if (_starfield.ActiveStarCount > 0 || (_isWinterTheme && _winterSnowfield.IsVisible))
+            return true;
+        return !string.Equals(_spectrum.StyleName, "off", StringComparison.Ordinal) && (_isPlaying || !_spectrumSettled);
+    }
 
     private void SyncTimers()
     {
@@ -703,16 +744,24 @@ public sealed class RetroVisualStageView : UserControl
 
         if (_isPlaying)
         {
+            _spectrumSettled = false;
             // 有最近算出来的真实频谱就用它；没有（缓冲、不认识的编码、总开关关着）照旧用模拟波形
             if (_spectrumSource is null || !_spectrumSource.TryCopyBands(_bands))
                 FillSimulatedSpectrum(_simTime, _bands);
         }
         else
         {
-            // 帧率无关阻尼，保证 120Hz 与 30Hz 下的频谱回落手感一致
+            // 帧率无关阻尼，保证 120Hz 与 30Hz 下的频谱回落手感一致；完全回落到底噪后停帧省电
             var decay = MathF.Exp((float)(-4.5 * dt));
+            var settled = true;
             for (var i = 0; i < _bands.Length; i++)
-                _bands[i] = Math.Max(0.02f, _bands[i] * decay);
+            {
+                var next = Math.Max(0.02f, _bands[i] * decay);
+                _bands[i] = next;
+                if (next > 0.022f)
+                    settled = false;
+            }
+            _spectrumSettled = settled;
         }
 
         if (_isWinterTheme && _winterSnowfield.IsVisible)

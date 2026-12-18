@@ -114,7 +114,7 @@ public sealed partial class SettingsTabView
             Padding = new Thickness(14, 10),
             FontSize = 13,
             Background = _palette.BrushGlassChip,
-            Foreground = new SolidColorBrush(Color.Parse("#F87171")),
+            Foreground = _palette.BrushDanger,
             BorderBrush = _palette.BrushGlassBorder,
             BorderThickness = new Thickness(1)
         };

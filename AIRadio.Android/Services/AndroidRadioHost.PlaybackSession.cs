@@ -41,6 +41,8 @@ public sealed partial class AndroidRadioHost
             {
                 HasFailure = false;
                 PlaybackSessionError = null;
+                // 已经出声，还在途的取流只是后台刷新
+                _resolveStartedBeforePlayback = false;
             }
         });
     }
@@ -58,22 +60,71 @@ public sealed partial class AndroidRadioHost
     // 与桌面端同一组档位
     public static readonly float[] PodcastPlaybackRates = [0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f];
 
+    // 「忙」= 正在等开播：引擎在缓冲且要出声，或者有一次取流在途、而它开始时还没出声。
+    // 带着旧直链边播边后台刷新地址也走取流回调，但那不挡播放：出声之后，在途的取流一律不算。
+    private int _activePlaybackResolveCount;
+    private volatile bool _resolveStartedBeforePlayback;
+    private volatile bool _engineBuffering;
+
+    public bool IsPlaybackBusy => _engineBuffering ||
+                                  (Volatile.Read(ref _activePlaybackResolveCount) > 0 && _resolveStartedBeforePlayback);
+
+    // 取流在途或引擎在缓冲时再点播放，核心库会重新取流或重头开播，把在途的那次打断：这时丢掉这一次
+    private void TryEnterPlaybackResolve(ref bool entered)
+    {
+        if (IsPlaybackBusy)
+        {
+            entered = false;
+            return;
+        }
+        BeginPlaybackResolve();
+        entered = true;
+    }
+
+    private void BeginPlaybackResolve()
+    {
+        if (!Audio.IsPlaying)
+            _resolveStartedBeforePlayback = true;
+        if (Interlocked.Increment(ref _activePlaybackResolveCount) == 1)
+            NotifyUpdated();
+    }
+
+    private void EndPlaybackResolve()
+    {
+        if (Interlocked.Decrement(ref _activePlaybackResolveCount) <= 0)
+        {
+            Volatile.Write(ref _activePlaybackResolveCount, 0);
+            NotifyUpdated();
+        }
+    }
+
     public async Task PlayAsync()
     {
-        long version = 0;
-        // 选曲版本与其他播控命令一起按到达顺序记下：之后的停止或切歌仍能让这次播放作废
-        RunTransportCommand(() => version = Audio.TrackSelectionVersion);
-        await _playbackSessionReady.ConfigureAwait(false);
-        await _storesReady.ConfigureAwait(false);
-        await Dispatcher.InvokeAsync(() =>
+        var entered = true;
+        TryEnterPlaybackResolve(ref entered);
+        if (!entered)
+            return;
+        try
         {
-            if (!Audio.IsCurrentTrackSelection(version))
-                return;
-            _lastPlaybackResolveFailure = PlaybackFailureKind.None;
-            PlaybackSessionError = null;
-            Audio.Play();
-            NotifyUpdated();
-        }).ConfigureAwait(false);
+            long version = 0;
+            // 选曲版本与其他播控命令一起按到达顺序记下：之后的停止或切歌仍能让这次播放作废
+            RunTransportCommand(() => version = Audio.TrackSelectionVersion);
+            await _playbackSessionReady.ConfigureAwait(false);
+            await _storesReady.ConfigureAwait(false);
+            await Dispatcher.InvokeAsync(() =>
+            {
+                if (!Audio.IsCurrentTrackSelection(version))
+                    return;
+                _lastPlaybackResolveFailure = PlaybackFailureKind.None;
+                PlaybackSessionError = null;
+                Audio.Play();
+                NotifyUpdated();
+            }).ConfigureAwait(false);
+        }
+        finally
+        {
+            EndPlaybackResolve();
+        }
     }
 
     public void Previous() => RunTransportCommand(Audio.Previous);
