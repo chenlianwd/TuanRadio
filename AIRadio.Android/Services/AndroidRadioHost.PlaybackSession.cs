@@ -194,6 +194,19 @@ public sealed partial class AndroidRadioHost
         });
     }
 
+    public void SetPlaybackRepeatMode(string mode)
+    {
+        var normalized = AudioService.NormalizeRepeatMode(mode);
+        RunTransportCommand(() =>
+        {
+            if (string.Equals(Audio.RepeatMode, normalized, StringComparison.Ordinal))
+                return;
+            Audio.SetRepeatMode(normalized);
+            CheckpointPlaybackSession();
+            NotifyUpdated();
+        });
+    }
+
     public static string NextRepeatMode(string current) => current switch
     {
         "radio" => "list",

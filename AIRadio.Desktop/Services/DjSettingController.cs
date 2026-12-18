@@ -1478,64 +1478,7 @@ public sealed class DjSettingController : IDjSettingController
         => Math.Clamp((int)Math.Round(volume * 100f), 0, 100);
 
     private static bool TryParseVolumeTarget(JsonElement raw, int currentPct, out int targetPct)
-    {
-        targetPct = currentPct;
-        if (raw.ValueKind == JsonValueKind.Number && raw.TryGetDouble(out var num) && double.IsFinite(num))
-        {
-            if (num > 0 && num < 1)
-                targetPct = Math.Clamp((int)Math.Round(num * 100), 0, 100);
-            else
-                targetPct = Math.Clamp((int)Math.Round(num), 0, 100);
-            return true;
-        }
-
-        if (raw.ValueKind != JsonValueKind.String)
-            return false;
-
-        var s = (raw.GetString() ?? string.Empty).Trim().ToLowerInvariant();
-        if (s.Length == 0)
-            return false;
-
-        if (s is "mute" or "muted" or "silent" or "静音")
-        {
-            targetPct = 0;
-            return true;
-        }
-        if (s is "max" or "full" or "最大")
-        {
-            targetPct = 100;
-            return true;
-        }
-        if (s is "up" or "louder" or "higher" or "increase" or "+")
-        {
-            targetPct = Math.Clamp(currentPct + 15, 0, 100);
-            return true;
-        }
-        if (s is "down" or "quieter" or "lower" or "softer" or "decrease" or "-")
-        {
-            targetPct = Math.Clamp(currentPct - 15, 0, 100);
-            return true;
-        }
-
-        var trimmedPct = s.EndsWith('%') ? s[..^1].Trim() : s;
-        if ((trimmedPct.StartsWith('+') || trimmedPct.StartsWith('-')) &&
-            int.TryParse(trimmedPct, NumberStyles.Integer, CultureInfo.InvariantCulture, out var delta))
-        {
-            targetPct = Math.Clamp(currentPct + delta, 0, 100);
-            return true;
-        }
-
-        if (double.TryParse(trimmedPct, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) &&
-            double.IsFinite(parsed))
-        {
-            targetPct = parsed > 0 && parsed < 1 && !s.EndsWith('%')
-                ? Math.Clamp((int)Math.Round(parsed * 100), 0, 100)
-                : Math.Clamp((int)Math.Round(parsed), 0, 100);
-            return true;
-        }
-
-        return false;
-    }
+        => DjSettingValues.TryParseVolumeTarget(raw, currentPct, out targetPct);
 
     private static bool TryParseBool(JsonElement raw, out bool value)
         => DjSettingValues.TryParseBool(raw, out value);
@@ -1562,25 +1505,7 @@ public sealed class DjSettingController : IDjSettingController
     }
 
     private static bool TryParseRepeatMode(JsonElement raw, out string mode)
-    {
-        mode = "radio";
-        if (raw.ValueKind != JsonValueKind.String)
-            return false;
-        var s = (raw.GetString() ?? string.Empty).Trim().ToLowerInvariant();
-        switch (s)
-        {
-            case "radio" or "dj" or "电台" or "电台模式":
-                mode = "radio"; return true;
-            case "list" or "all" or "loop" or "repeat_all" or "列表循环":
-                mode = "list"; return true;
-            case "single" or "one" or "repeat_one" or "单曲循环":
-                mode = "single"; return true;
-            case "none" or "off" or "order" or "sequential" or "关闭循环" or "顺序播放":
-                mode = "none"; return true;
-            default:
-                return false;
-        }
-    }
+        => DjSettingValues.TryParseRepeatMode(raw, out mode);
 
     private static bool TryParsePlaybackRate(JsonElement raw, out float rate)
     {

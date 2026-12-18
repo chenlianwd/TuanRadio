@@ -76,14 +76,16 @@ public sealed class RadioTabView : UserControl
     private readonly Button _queueQuickButton;
     private readonly Button _drawerToggleButton;
 
-    // 5 键单行图标播控：循环 / 上一首 / 播放暂停 / 下一首 / 随机
+    // 5 键单行图标播控：循环 / 上一首 / 播放暂停 / 下一首 / 随机（左右配极简微标签消除歧义）
     private readonly Button _repeatIconButton;
     private readonly TextBlock _repeatBadgeText;
+    private readonly TextBlock _repeatModeLabel;
     private readonly Button _prevButton;
     private readonly Button _playPauseButton;
     private readonly PathIcon _playPauseIcon;
     private readonly Button _nextButton;
     private readonly Button _shuffleIconButton;
+    private readonly TextBlock _shuffleModeLabel;
 
     // 播客单集才有的一行：快退 15 秒、倍速（六档循环）、快进 30 秒
     private readonly Grid _podcastRow;
@@ -348,11 +350,28 @@ public sealed class RadioTabView : UserControl
             Height = 40,
             CornerRadius = new CornerRadius(999),
             Padding = new Thickness(0),
+            HorizontalAlignment = HorizontalAlignment.Center,
             HorizontalContentAlignment = HorizontalAlignment.Center,
             VerticalContentAlignment = VerticalAlignment.Center,
             Content = repeatIconHost
         };
         _repeatIconButton.Click += (_, _) => CycleRepeat();
+        _repeatModeLabel = new TextBlock
+        {
+            FontSize = 9.5,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            TextAlignment = TextAlignment.Center,
+            MaxLines = 1
+        };
+        _repeatModeLabel.Tapped += (_, _) => CycleRepeat();
+        var repeatSlot = new StackPanel
+        {
+            Width = 56,
+            Spacing = 2,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { _repeatIconButton, _repeatModeLabel }
+        };
 
         _prevButton = MakeIconButton(PrevGeometry, 22, 48, () => _host?.Previous());
         _prevButton.HorizontalAlignment = HorizontalAlignment.Center;
@@ -391,18 +410,35 @@ public sealed class RadioTabView : UserControl
         _labels.Register(() => AutomationProperties.SetName(_nextButton, AppLanguage.T("下一首", "Next track")));
 
         _shuffleIconButton = MakeIconButton(ShuffleGeometry, 18, 40, ToggleShuffle);
+        _shuffleIconButton.HorizontalAlignment = HorizontalAlignment.Center;
+        _shuffleModeLabel = new TextBlock
+        {
+            FontSize = 9.5,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            TextAlignment = TextAlignment.Center,
+            MaxLines = 1
+        };
+        _shuffleModeLabel.Tapped += (_, _) => ToggleShuffle();
+        var shuffleSlot = new StackPanel
+        {
+            Width = 56,
+            Spacing = 2,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { _shuffleIconButton, _shuffleModeLabel }
+        };
 
         var transportGrid = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,*,Auto"),
-            Margin = new Thickness(2, 8, 2, 4),
-            Children = { _repeatIconButton, _prevButton, playPauseHalo, _nextButton, _shuffleIconButton }
+            Margin = new Thickness(0, 8, 0, 4),
+            Children = { repeatSlot, _prevButton, playPauseHalo, _nextButton, shuffleSlot }
         };
-        Grid.SetColumn(_repeatIconButton, 0);
+        Grid.SetColumn(repeatSlot, 0);
         Grid.SetColumn(_prevButton, 1);
         Grid.SetColumn(playPauseHalo, 2);
         Grid.SetColumn(_nextButton, 3);
-        Grid.SetColumn(_shuffleIconButton, 4);
+        Grid.SetColumn(shuffleSlot, 4);
 
         // 播客专属快退/倍速/快进
         _rewindButton = MakePillButton(() => "-15s", () => _host?.SeekPlaybackRelative(TimeSpan.FromSeconds(-15)));
@@ -700,6 +736,9 @@ public sealed class RadioTabView : UserControl
             ? AppLanguage.T("随机播放", "Shuffle: on")
             : AppLanguage.T("顺序播放", "Shuffle: off");
         AutomationProperties.SetName(_shuffleIconButton, shuffleText);
+        _shuffleModeLabel.Text = host.Audio.IsShuffled
+            ? AppLanguage.T("随机", "Shuffle")
+            : AppLanguage.T("顺序", "Order");
 
         var repeatText = host.Audio.RepeatMode switch
         {
@@ -709,6 +748,13 @@ public sealed class RadioTabView : UserControl
             _ => AppLanguage.T("循环：电台模式", "Repeat: DJ radio")
         };
         AutomationProperties.SetName(_repeatIconButton, repeatText);
+        _repeatModeLabel.Text = host.Audio.RepeatMode switch
+        {
+            "list" => AppLanguage.T("列表循环", "All"),
+            "single" => AppLanguage.T("单曲循环", "One"),
+            "none" => AppLanguage.T("播完停", "Off"),
+            _ => AppLanguage.T("AI电台", "AI Radio")
+        };
         _repeatBadgeText.Text = host.Audio.RepeatMode switch
         {
             "single" => "1",
@@ -777,10 +823,14 @@ public sealed class RadioTabView : UserControl
         var repeatMode = _host?.Audio.RepeatMode ?? "radio";
         var repeatActive = !string.Equals(repeatMode, "none", StringComparison.OrdinalIgnoreCase);
         StyleSubtleIconButton(_repeatIconButton, _palette, active: repeatActive);
+        _repeatIconButton.Opacity = repeatActive ? 1.0 : 0.55;
         _repeatBadgeText.Foreground = repeatActive ? _palette.BrushAccent : _palette.BrushTextMuted;
+        _repeatModeLabel.Foreground = repeatActive ? _palette.BrushAccent : _palette.BrushTextMuted;
 
         var shuffleActive = _host?.Audio.IsShuffled == true;
         StyleSubtleIconButton(_shuffleIconButton, _palette, active: shuffleActive);
+        _shuffleIconButton.Opacity = shuffleActive ? 1.0 : 0.68;
+        _shuffleModeLabel.Foreground = shuffleActive ? _palette.BrushAccent : _palette.BrushTextMuted;
     }
 
     private void ShowCover(byte[]? bytes)
@@ -1196,7 +1246,11 @@ public sealed class RadioTabView : UserControl
     {
         if (_host is not { } host)
             return;
+        var nextShuffled = !host.Audio.IsShuffled;
         host.TogglePlaybackShuffle();
+        _overlay?.ShowToast(nextShuffled
+            ? AppLanguage.T("已开启随机播放", "Shuffle on")
+            : AppLanguage.T("已切换顺序播放", "Shuffle off"));
         Refresh();
     }
 
@@ -1204,7 +1258,15 @@ public sealed class RadioTabView : UserControl
     {
         if (_host is not { } host)
             return;
+        var nextMode = AndroidRadioHost.NextRepeatMode(host.Audio.RepeatMode);
         host.CyclePlaybackRepeat();
+        _overlay?.ShowToast(nextMode switch
+        {
+            "list" => AppLanguage.T("列表循环", "Repeat all"),
+            "single" => AppLanguage.T("单曲循环", "Repeat one"),
+            "none" => AppLanguage.T("关闭循环 · 播完当前列表后停止", "Repeat off · stops at end of queue"),
+            _ => AppLanguage.T("AI 电台模式 · 播完由 DJ 自动选歌", "AI Radio · DJ picks what plays next")
+        });
         Refresh();
     }
 

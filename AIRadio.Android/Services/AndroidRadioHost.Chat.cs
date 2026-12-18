@@ -94,8 +94,8 @@ public sealed partial class AndroidRadioHost
 
             var reply = ReadDjReply(rawReply);
 
-            // 先落实对话里要改的设置，再决定这句回复读不读：「别说话了」当轮就静默
-            var settingNotice = await ApplyDjSettingChangesAsync(reply).ConfigureAwait(false);
+            // 先落实对话里要改的设置（含轻量模型漏发 set_pref 时的音量兜底），再决定这句回复读不读
+            var settingNotice = await ApplyDjSettingChangesAsync(reply, trimmed).ConfigureAwait(false);
 
             // 只含控制块的回复没有可显示的话（例如只回了一条暂停指令）
             var speech = Task.CompletedTask;

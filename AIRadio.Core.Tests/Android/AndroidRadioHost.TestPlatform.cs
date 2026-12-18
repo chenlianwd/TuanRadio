@@ -98,7 +98,7 @@ public sealed partial class AndroidRadioHost : IDisposable
         return Task.CompletedTask;
     }
 
-    private static Task<string?> ApplyDjSettingChangesAsync(DjChatReply reply) => Task.FromResult<string?>(null);
+    private static Task<string?> ApplyDjSettingChangesAsync(DjChatReply reply, string? userText = null) => Task.FromResult<string?>(null);
     private static string FormatLlmError(Exception ex) => ex.GetType().Name;
 
     public void Dispose()
