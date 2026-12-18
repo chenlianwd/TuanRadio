@@ -36,7 +36,7 @@ public sealed class AndroidAppSettings
     public bool RadioSoundFxEnabled { get; set; } = true;
     // 外部语音引擎连不上时退回内置音色
     public bool ExternalTtsFallbackToEdge { get; set; } = true;
-    public bool ChatLearningEnabled { get; set; }
+    public bool ChatLearningEnabled { get; set; } = true;
     // 关闭 = 停止记录收听习惯，DJ 与推荐暂不参考；已有的记录保留，重开即恢复
     public bool ListeningProfileEnabled { get; set; } = true;
     public bool AiSetupPromptDismissed { get; set; }

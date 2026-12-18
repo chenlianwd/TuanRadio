@@ -58,6 +58,24 @@ public class KugouMusicServiceTests
     }
 
     [Fact]
+    public async Task SearchAsync_PopulatesProviderMetadataForPlaybackResume()
+    {
+        var (client, _) = CreateClient(_ =>
+            "{\"status\":1,\"data\":{\"info\":[{\"FileHash\":\"HASH128\",\"HQFileHash\":\"HASHSTD\",\"OriSongName\":\"暗里着迷\",\"SingerName\":\"亮声open\",\"AlbumName\":\"测试专辑\",\"AlbumID\":12345,\"Audioid\":67890,\"Duration\":240}]}}");
+        var accounts = await CreateLoggedInStoreAsync();
+        var service = new KugouMusicService(client, accounts);
+
+        var results = await service.SearchAsync("暗里着迷", 5);
+
+        var track = Assert.Single(results);
+        Assert.Equal("kugou:HASH128", track.Id);
+        Assert.Equal("12345", track.ProviderMetadata["album_id"]);
+        Assert.Equal("67890", track.ProviderMetadata["album_audio_id"]);
+        Assert.Equal("HASHSTD", track.ProviderMetadata["hash_std"]);
+        Assert.Equal("HASH128", track.ProviderMetadata["hash_128"]);
+    }
+
+    [Fact]
     public async Task GetPlayUrlAsync_SendsCookieInAuthorizationHeaderNotQuery()
     {
         var (client, capture) = CreateClient(request =>
@@ -332,6 +350,68 @@ public class KugouMusicServiceTests
         var legacy = Assert.Single(capture.Requests, request =>
             request.RequestUri!.AbsolutePath == "/song/url");
         Assert.Contains("hash=PRIMARY", legacy.RequestUri!.Query, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task GetPlayUrlAsync_RefreshesExpiredAuthAndRetriesAuthRouteOnce()
+    {
+        var storage = new Mock<ISecureStorage>();
+        storage.Setup(x => x.SaveApiKeyAsync(It.IsAny<string>(), It.IsAny<string>()))
+            .Returns(Task.CompletedTask);
+        var accounts = new MusicAccountStore(storage.Object);
+        await accounts.SetKugouCookieAsync("token=SECRET;userid=42;t1=T1;vip_type=2;dfid=DF;auth=OLD_AUTH");
+
+        var authCalls = 0;
+        var (client, capture) = CreateClient(request =>
+        {
+            var authHeader = request.Headers.GetValues("Authorization").Single();
+            return request.RequestUri!.AbsolutePath switch
+            {
+                "/song/url/auth/merge" when authHeader.Contains("auth=OLD_AUTH", StringComparison.Ordinal) =>
+                    "{\"data\":\"authorization expired\",\"status\":0,\"error_code\":35007}",
+                "/song/url/auth/merge" when authHeader.Contains("auth=FRESH_AUTH", StringComparison.Ordinal) =>
+                    (++authCalls > 0)
+                        ? "{\"status\":1,\"url\":[\"https://fs.tx.kugou.com/fresh.mp3\"]}"
+                        : "{\"status\":0}",
+                "/login/token" =>
+                    "{\"status\":1,\"data\":{\"token\":\"SECRET\",\"userid\":42,\"t1\":\"T1_NEW\",\"vip_type\":2}}",
+                "/user/verify" =>
+                    "{\"status\":1,\"data\":{\"auth\":\"FRESH_AUTH\"}}",
+                _ => "{\"status\":0}"
+            };
+        });
+        var service = new KugouMusicService(client, accounts);
+
+        var url = await service.GetPlayUrlAsync("kugou:abc");
+
+        Assert.Equal("https://fs.tx.kugou.com/fresh.mp3", url);
+        Assert.Equal(1, authCalls);
+        Assert.Equal(
+            new[] { "/song/url/auth/merge", "/login/token", "/user/verify", "/song/url/auth/merge" },
+            capture.Requests.Select(request => request.RequestUri!.AbsolutePath));
+        Assert.Contains("auth=FRESH_AUTH", accounts.KugouCookie);
+    }
+
+    [Fact]
+    public async Task GetPlayUrlAsync_ExpiredAuthRefreshRespectsCooldownWhenRefreshFails()
+    {
+        var accounts = await CreateLoggedInStoreAsync();
+        await accounts.SetKugouCookieAsync("token=SECRET;userid=42;t1=T1;vip_type=2;dfid=DF;auth=STALE");
+
+        var verifyCalls = 0;
+        var (client, _) = CreateClient(request => request.RequestUri!.AbsolutePath switch
+        {
+            "/song/url/auth/merge" => "{\"data\":\"authorization expired\",\"status\":0,\"error_code\":35007}",
+            "/login/token" => "{\"status\":0,\"error_code\":20001}",
+            "/user/verify" => (++verifyCalls > 0) ? "{\"status\":0,\"error_code\":20001}" : "{\"status\":0}",
+            "/song/url" => "{\"status\":2}",
+            _ => "{\"status\":0}"
+        });
+        var service = new KugouMusicService(client, accounts);
+
+        Assert.Null(await service.GetPlayUrlAsync("kugou:track1"));
+        Assert.Null(await service.GetPlayUrlAsync("kugou:track2"));
+        Assert.Equal(1, verifyCalls);
     }
 
     [Fact]

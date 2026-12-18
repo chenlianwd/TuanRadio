@@ -1,18 +1,21 @@
 using AIRadio.Android.Services;
 using AIRadio.Desktop.Services;
+using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Layout;
+using Avalonia.Media;
 using Avalonia.Threading;
+using Button = Avalonia.Controls.Button;
 
 namespace AIRadio.Android.UI;
 
 /// <summary>
-/// 设置页里两件按需才跑的事：从所配的大模型服务拉取模型清单，以及逐个音源诊断连通性。
+/// 设置页按需动作：拉取大模型清单，以及底部抽屉式的音源连通性诊断。
 /// </summary>
 public sealed partial class SettingsTabView
 {
     private const int MaxFetchedModelChips = 30;
 
-    // 拉取到的模型清单。换预设、端点或改了服务地址就作废，回到预设的推荐型号
     private List<string>? _fetchedModels;
     private CancellationTokenSource? _diagnosisCts;
 
@@ -30,7 +33,6 @@ public sealed partial class SettingsTabView
             return;
         var preset = LlmProviderCatalog.FindPreset(_selectedPresetId);
         var endpoint = preset is null ? null : LlmProviderCatalog.FindEndpoint(preset, _selectedEndpointId);
-        // Key 先看输入框，留空再用这家服务已经保存的那把
         var apiKey = _apiKeyBox.Text?.Trim();
         if (string.IsNullOrEmpty(apiKey))
             apiKey = await host.LoadSavedLlmApiKeyAsync(_selectedPresetId, endpoint?.CredentialDomain ?? string.Empty);
@@ -43,10 +45,9 @@ public sealed partial class SettingsTabView
         }
 
         _fetchModelsBtn.IsEnabled = false;
-        _llmStatusText.Text = AppLanguage.T("正在拉取模型列表…", "Fetching the model list…");
+        _llmStatusText.Text = AppLanguage.T("正在获取模型列表…", "Fetching model list…");
         try
         {
-            // 服务对拉取失败一律回空清单，所以这里只分「拿到了」和「没拿到」
             var models = await host.Llm.ListModelsAsync(_selectedProtocol, _baseUrlBox.Text, apiKey, CancellationToken.None);
             var sorted = models
                 .Where(model => !string.IsNullOrWhiteSpace(model))
@@ -60,13 +61,13 @@ public sealed partial class SettingsTabView
                     return;
                 if (sorted.Count == 0)
                 {
-                    _llmStatusText.Text = AppLanguage.T("这个服务没有返回模型列表。可以点推荐的型号，或手填模型名。",
-                        "This service returned no model list. Pick a recommended model or type one.");
+                    _llmStatusText.Text = AppLanguage.T("该服务未返回模型列表，可直接点选推荐模型或手填。",
+                        "No model list returned. Pick a recommended model or type one.");
                     return;
                 }
                 _fetchedModels = sorted;
-                _llmStatusText.Text = AppLanguage.T($"已拉取到 {sorted.Count} 个模型，点一个即可填入。",
-                    $"Fetched {sorted.Count} models. Tap one to fill it in.");
+                _llmStatusText.Text = AppLanguage.T($"已获取到 {sorted.Count} 个模型，点击即可选用。",
+                    $"Fetched {sorted.Count} models. Tap one to select.");
                 RebuildPresetAndAccentChips();
             });
         }
@@ -76,25 +77,81 @@ public sealed partial class SettingsTabView
         }
     }
 
-    private string DiagnoseButtonText()
-        => _diagnosisCts is null
-            ? AppLanguage.T("诊断音源", "Diagnose sources")
-            : AppLanguage.T("停止诊断", "Stop diagnosing");
-
-    // 诊断要逐个音源各搜一次，可能等上几十秒；跑着的时候按钮变成「停止诊断」
-    private async Task ToggleDiagnoseAsync()
+    private void CancelDiagnosisSafe(CancellationTokenSource? expected = null)
     {
-        if (_diagnosisCts is { } running)
-        {
-            running.Cancel();
+        var active = expected is null
+            ? Interlocked.Exchange(ref _diagnosisCts, null)
+            : Interlocked.CompareExchange(ref _diagnosisCts, null, expected);
+        if (active is null || (expected is not null && !ReferenceEquals(active, expected)))
             return;
+        try
+        {
+            active.Cancel();
         }
-        if (_host is not { } host)
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    private void OpenDiagnoseSheet()
+    {
+        if (_host is not { } host || _overlay is null)
             return;
 
-        var cts = _diagnosisCts = new CancellationTokenSource();
-        _diagnoseBtn.Content = DiagnoseButtonText();
-        _diagnoseText.Text = AppLanguage.T("正在逐个音源诊断，每个音源最多等几秒…", "Checking each source; each one may take a few seconds…");
+        CancelDiagnosisSafe();
+        var cts = new CancellationTokenSource();
+        _diagnosisCts = cts;
+
+        var statusText = new TextBlock
+        {
+            Text = AppLanguage.T("正在依次检测各音源连通性，请稍候…", "Checking each music source…"),
+            FontSize = 12.5,
+            Foreground = _palette.BrushTextSecondary,
+            TextWrapping = TextWrapping.Wrap
+        };
+        var resultsPanel = new StackPanel { Spacing = 6 };
+        var actionBtn = new Button
+        {
+            Content = AppLanguage.T("停止检测", "Stop"),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            CornerRadius = new CornerRadius(14),
+            Padding = new Thickness(14, 10),
+            FontSize = 13,
+            Background = _palette.BrushGlassChip,
+            Foreground = _palette.BrushTextPrimary,
+            BorderBrush = _palette.BrushGlassBorder,
+            BorderThickness = new Thickness(1)
+        };
+        actionBtn.Click += (_, _) =>
+        {
+            if (ReferenceEquals(Volatile.Read(ref _diagnosisCts), cts))
+                CancelDiagnosisSafe(cts);
+            else
+                _overlay.CloseSheet();
+        };
+
+        var body = new StackPanel
+        {
+            Spacing = 10,
+            Children = { statusText, resultsPanel, actionBtn }
+        };
+
+        _overlay.ShowSheet(
+            AppLanguage.T("音源连通性检测", "Source connectivity check"),
+            body,
+            onClosed: () => CancelDiagnosisSafe(cts));
+
+        _ = RunDiagnoseIntoSheetAsync(host, cts, statusText, resultsPanel, actionBtn);
+    }
+
+    private async Task RunDiagnoseIntoSheetAsync(
+        AndroidRadioHost host,
+        CancellationTokenSource cts,
+        TextBlock statusText,
+        StackPanel resultsPanel,
+        Button actionBtn)
+    {
         IReadOnlyList<SourceSearchStatus> statuses = [];
         string? failure = null;
         var stopped = false;
@@ -112,21 +169,46 @@ public sealed partial class SettingsTabView
         }
         finally
         {
-            _diagnosisCts = null;
+            Interlocked.CompareExchange(ref _diagnosisCts, null, cts);
             cts.Dispose();
         }
+
         Dispatcher.UIThread.Post(() =>
         {
             if (!ReferenceEquals(_host, host))
                 return;
-            _diagnoseBtn.Content = DiagnoseButtonText();
-            _diagnoseText.Text = stopped
-                ? AppLanguage.T("诊断已停止。", "Diagnosis stopped.")
-                : statuses.Count == 0
-                    ? AppLanguage.T($"没有拿到诊断结果：{failure ?? "未知原因"}", $"No diagnosis result: {failure ?? "unknown reason"}")
-                    // 安卓设置页没有「滑块验证」入口，风控那条不给这个指路
-                    : string.Join(Environment.NewLine,
-                        statuses.Select(status => SourceStatusText.Format(status, hasCaptchaEntry: false)));
+            actionBtn.Content = AppLanguage.T("完成", "Done");
+            if (stopped)
+            {
+                statusText.Text = AppLanguage.T("已停止检测。", "Check stopped.");
+                return;
+            }
+            if (statuses.Count == 0)
+            {
+                statusText.Text = AppLanguage.T($"检测未返回结果：{failure ?? "未知原因"}", $"No results: {failure ?? "unknown reason"}");
+                return;
+            }
+
+            statusText.Text = AppLanguage.T("检测完成：", "Results:");
+            resultsPanel.Children.Clear();
+            foreach (var status in statuses)
+            {
+                resultsPanel.Children.Add(new Border
+                {
+                    Background = _palette.BrushGlassCard,
+                    BorderBrush = _palette.BrushGlassBorder,
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(12),
+                    Padding = new Thickness(12, 9),
+                    Child = new TextBlock
+                    {
+                        Text = SourceStatusText.Format(status, hasCaptchaEntry: false),
+                        FontSize = 12,
+                        Foreground = _palette.BrushTextPrimary,
+                        TextWrapping = TextWrapping.Wrap
+                    }
+                });
+            }
         });
     }
 }

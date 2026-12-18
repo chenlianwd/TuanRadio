@@ -77,13 +77,13 @@ public sealed class AndroidRadioHostTests : IDisposable
     }
 
     [Fact]
-    public async Task Startup_CorruptSettingsDoNotEnableChatLearning()
+    public async Task Startup_CorruptSettingsKeepDefaultProfileAndLocalLibrary()
     {
         await File.WriteAllTextAsync(Paths.GetAppDataPath("android-settings.json"), "{");
         using var host = Create();
         await host.Ready;
         Assert.True(host.LocalMusicEnabled);
-        Assert.False(host.ListeningProfile.ChatLearningEnabled);
+        Assert.True(host.ListeningProfile.ChatLearningEnabled);
     }
 
     [Fact]
@@ -602,13 +602,12 @@ public sealed class AndroidRadioHostTests : IDisposable
     }
 
     [Fact]
-    public async Task ChatLearning_OffErasesExcerptsAndSurvivesRestart()
+    public async Task ChatLearning_DefaultsOnAndOffErasesExcerptsAcrossRestart()
     {
         using (var host = Create())
         {
             await host.Ready;
-            Assert.False(host.ListeningProfile.ChatLearningEnabled);
-            await host.SetChatLearningAsync(true);
+            Assert.True(host.ListeningProfile.ChatLearningEnabled);
             await host.SendChatAsync("今天心情很好，想说说话。");
             await host.ListeningProfile.FlushAsync(default);
             Assert.Equal(1, await PendingCountAsync());
@@ -800,6 +799,44 @@ public sealed class AndroidRadioHostTests : IDisposable
         Assert.True(host.Audio.IsPlaying);
         Assert.Equal(RadioState.Playing, RadioOrchestrator.DeriveRadioState(
             host.HasFailure, false, false, false, host.Audio.IsPlaying));
+    }
+
+    [Fact]
+    public async Task StartOnlineTrackListContext_LoadsFullQueueContextAndPlaysSelectedIndex()
+    {
+        using var host = Create();
+        await host.Ready;
+
+        var opened = new TaskCompletionSource<PlaybackMediaRequest>(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.Engine.Setup(e => e.OpenAndPlay(It.IsAny<PlaybackMediaRequest>()))
+            .Callback<PlaybackMediaRequest>(req => opened.TrySetResult(req));
+
+        var list = new[]
+        {
+            new OnlineTrack { Id = "101", Title = "Track One", Artist = "Artist A", Source = "netease" },
+            new OnlineTrack { Id = "netease:202", Title = "Track Two", Artist = "Artist B", Source = "netease" },
+            new OnlineTrack { Id = "303", Title = "Track Three", Artist = "Artist C", Source = "kugou" }
+        };
+        var resolvedSecond = new Track
+        {
+            Id = "netease:202",
+            SourceId = "netease:202",
+            Title = "Track Two",
+            Artist = "Artist B",
+            FilePath = "https://music.example/202.mp3",
+            ResolvedAtUtc = DateTimeOffset.UtcNow
+        };
+
+        host.StartOnlineTrackListContext(list, startIndex: 1, resolvedSecond, contextName: "Test Playlist");
+        var req = await opened.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("https://music.example/202.mp3", req.Source);
+        Assert.Equal(3, host.Audio.PlaybackQueue.Count);
+        Assert.Equal(1, host.Audio.PlaybackQueueIndex);
+        Assert.Equal("Track Two", host.Audio.CurrentTrack?.Title);
+        Assert.Equal("netease:101", host.Audio.PlaybackQueue[0].SourceId);
+        Assert.Equal(string.Empty, host.Audio.PlaybackQueue[0].FilePath);
+        Assert.Equal("kugou:303", host.Audio.PlaybackQueue[2].SourceId);
+        Assert.Equal(string.Empty, host.Audio.PlaybackQueue[2].FilePath);
     }
 
     private sealed class Handler : HttpMessageHandler

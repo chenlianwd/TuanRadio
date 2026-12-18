@@ -16,6 +16,7 @@ public sealed partial class AndroidRadioHost
     private volatile bool _playbackSessionLoaded;
     private bool _restoringPlaybackSession;
     private long _nextPlaybackCheckpoint;
+    private volatile PlaybackFailureKind _lastPlaybackResolveFailure;
     private IDisposable? _trackFailureResetSub;
     private IDisposable? _stateFailureResetSub;
 
@@ -68,6 +69,7 @@ public sealed partial class AndroidRadioHost
         {
             if (!Audio.IsCurrentTrackSelection(version))
                 return;
+            _lastPlaybackResolveFailure = PlaybackFailureKind.None;
             PlaybackSessionError = null;
             Audio.Play();
             NotifyUpdated();
@@ -120,6 +122,43 @@ public sealed partial class AndroidRadioHost
             CheckpointPlaybackSession();
             NotifyUpdated();
         });
+    }
+
+    internal static Track CreateLazyOnlineTrack(OnlineTrack onlineTrack)
+    {
+        var sourceId = onlineTrack.Id.Contains(':') || string.IsNullOrWhiteSpace(onlineTrack.Source)
+            ? onlineTrack.Id
+            : $"{onlineTrack.Source}:{onlineTrack.Id}";
+        return new Track
+        {
+            Id = sourceId,
+            SourceId = sourceId,
+            Title = onlineTrack.Title,
+            Artist = onlineTrack.Artist,
+            Album = onlineTrack.Album,
+            Duration = TimeSpan.FromMilliseconds(Math.Max(0, onlineTrack.DurationMs)),
+            FilePath = string.Empty,
+            ProviderMetadata = onlineTrack.ProviderMetadata is null
+                ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, string>(onlineTrack.ProviderMetadata, StringComparer.OrdinalIgnoreCase)
+        };
+    }
+
+    internal void StartOnlineTrackListContext(
+        IReadOnlyList<OnlineTrack> onlineTracks,
+        int startIndex,
+        Track resolvedStartTrack,
+        string? contextName)
+    {
+        var contextTracks = new List<Track>(onlineTracks.Count);
+        for (var i = 0; i < onlineTracks.Count; i++)
+        {
+            contextTracks.Add(i == startIndex
+                ? resolvedStartTrack
+                : CreateLazyOnlineTrack(onlineTracks[i]));
+        }
+        Audio.StartPlaybackContext(contextTracks, startIndex, shuffle: false, contextName: contextName);
+        CheckpointPlaybackSession();
     }
 
     public void TogglePlaybackShuffle()
@@ -276,9 +315,24 @@ public sealed partial class AndroidRadioHost
                 ? AppLanguage.T(
                     "本地歌曲已移除或无法访问。重新授权后可重试，也可以切到下一首。",
                     "This local track is missing or inaccessible. Re-authorize access and retry, or skip to the next track.")
-                : AppLanguage.T(
-                    "上次的音源暂时无法播放。可以重试，或切到下一首。",
-                    "The previous source can't be played right now. Retry, or skip to the next track.");
+                : _lastPlaybackResolveFailure switch
+                {
+                    PlaybackFailureKind.AuthRequired => AppLanguage.T(
+                        "音源登录态可能已失效，请前往「设置 → 账号」重新登录，或切到下一首。",
+                        "Your music account session may have expired. Sign in again in Settings → Accounts, or skip to the next track."),
+                    PlaybackFailureKind.RiskVerificationRequired => AppLanguage.T(
+                        "音源暂时触发风控验证，请稍后重试，或切到下一首。",
+                        "This source triggered a security check. Try again later, or skip to the next track."),
+                    PlaybackFailureKind.Timeout => AppLanguage.T(
+                        "音源连接超时，请检查网络后重试，或切到下一首。",
+                        "The music source timed out. Check your connection and retry, or skip to the next track."),
+                    PlaybackFailureKind.RegionRestricted => AppLanguage.T(
+                        "当前网络地区暂时受限，无法播放该音源，可以切到下一首。",
+                        "This source isn't available in your current network region. Skip to the next track."),
+                    _ => AppLanguage.T(
+                        "上次的音源暂时无法播放。可以重试，或切到下一首。",
+                        "The previous source can't be played right now. Retry, or skip to the next track.")
+                };
             NotifyUpdated();
         });
     }

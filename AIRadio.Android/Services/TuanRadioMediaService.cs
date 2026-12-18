@@ -56,6 +56,31 @@ public sealed class TuanRadioMediaService : MediaSessionService
         }
     }
 
+    public override void OnTaskRemoved(Intent? rootIntent)
+    {
+        // 从系统多任务界面划掉 App 时立即保存断点、停止音乐与串场播报并退出前台服务；
+        // 切后台 / 按 Home / 锁屏不会触发 OnTaskRemoved，后台播放与锁屏播控不受影响。
+        var host = _sessionPlayer?.Host ?? _sharedSessionPlayer?.Host;
+        if (host is not null)
+        {
+            host.CheckpointPlaybackSession();
+            host.Audio.Stop();
+            host.Audio.StopTts();
+        }
+
+        try
+        {
+            StopForeground(StopForegroundFlags.Remove);
+        }
+        catch (Exception ex) when (ex is Java.Lang.RuntimeException or InvalidOperationException)
+        {
+            // Ignore if service was not in foreground.
+        }
+
+        ReleaseSession();
+        StopSelf();
+    }
+
     private MediaSession CreateSession()
     {
         var host = AndroidRadioHost.GetOrCreate(this);

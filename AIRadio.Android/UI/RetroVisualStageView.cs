@@ -403,13 +403,22 @@ public sealed class RetroVisualStageView : UserControl
         _trackArtist = trackArtist?.Trim() ?? string.Empty;
         _liveMeta = liveMeta?.Trim() ?? string.Empty;
         ApplyStatePillBrush(radioState);
+        var stateLabel = radioState switch
+        {
+            RadioState.Playing => "ON AIR",
+            RadioState.Speaking => AppLanguage.T("主播播报", "DJ On Air"),
+            RadioState.Curating => AppLanguage.T("选歌中", "Curating"),
+            RadioState.Searching => AppLanguage.T("找歌中", "Tuning"),
+            RadioState.Error => AppLanguage.T("连接异常", "Offline"),
+            _ => AppLanguage.T("待机", "Standby")
+        };
         var sceneLabel = sceneMode switch
         {
             RadioSceneMode.Focus => AppLanguage.T("专注", "Focus"),
             RadioSceneMode.Sleep => AppLanguage.T("伴眠", "Sleep"),
             _ => AppLanguage.T("日常", "Daily")
         };
-        _statePill.Text = $"{radioState.ToString().ToUpperInvariant()} · {sceneLabel}";
+        _statePill.Text = $"{stateLabel} · {sceneLabel}";
         _qualityBadge.Text = string.IsNullOrWhiteSpace(qualityText) ? string.Empty : qualityText;
         _winterSnowfield.IsTrackPlaying = isPlaying;
         RenderLyricLines();

@@ -2,8 +2,10 @@ using AIRadio.Android.Platform;
 using AIRadio.Android.Services;
 using AIRadio.Desktop.Services;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Shapes;
+using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -15,16 +17,46 @@ using Path = Avalonia.Controls.Shapes.Path;
 namespace AIRadio.Android.UI;
 
 /// <summary>
-/// Android 移动端复古电台主壳：顶部状态栏、4 页签切换（电台 / AI DJ / 发现 / 设置）、
-/// 跨页签迷你播控条与全局深浅色 + 5 套配色动态同步。
+/// Android 移动端复古电台主壳：顶部通透栏、4 页签切换（电台 / AI DJ / 发现 / 设置）、
+/// 可拖动液态玻璃（Liquid Glass）悬浮底栏、跨页签迷你播控条与全局深浅色 + 5 套配色动态同步。
 /// </summary>
 public sealed class RadioShellView : UserControl
 {
+    private static readonly Geometry RadioTabIcon = StreamGeometry.Parse(
+        "M12,10 C10.9,10 10,10.9 10,12 C10,13.1 10.9,14 12,14 C13.1,14 14,13.1 14,12 C14,10.9 13.1,10 12,10 Z " +
+        "M8.46,15.54 L7.05,16.95 C5.78,15.68 5,13.93 5,12 C5,10.07 5.78,8.32 7.05,7.05 L8.46,8.46 C7.56,9.37 7,10.62 7,12 C7,13.38 7.56,14.63 8.46,15.54 Z " +
+        "M15.54,8.46 L16.95,7.05 C18.22,8.32 19,10.07 19,12 C19,13.93 18.22,15.68 16.95,16.95 L15.54,15.54 C16.44,14.63 17,13.38 17,12 C17,10.62 16.44,9.37 15.54,8.46 Z " +
+        "M5.64,18.36 L4.22,19.78 C2.23,17.79 1,15.04 1,12 C1,8.96 2.23,6.21 4.22,4.22 L5.64,5.64 C4.01,7.27 3,9.52 3,12 C3,14.48 4.01,16.73 5.64,18.36 Z " +
+        "M18.36,5.64 L19.78,4.22 C21.77,6.21 23,8.96 23,12 C23,15.04 21.77,17.79 19.78,19.78 L18.36,18.36 C19.99,16.73 21,14.48 21,12 C21,9.52 19.99,7.27 18.36,5.64 Z");
+
+    private static readonly Geometry AiDjTabIcon = StreamGeometry.Parse(
+        "M10,2 L12.1,7.9 L18,10 L12.1,12.1 L10,18 L7.9,12.1 L2,10 L7.9,7.9 Z " +
+        "M18.5,14 L19.5,16.5 L22,17.5 L19.5,18.5 L18.5,21 L17.5,18.5 L15,17.5 L17.5,16.5 Z");
+
+    private static readonly Geometry DiscoverTabIcon = StreamGeometry.Parse(
+        "M12,2 C6.48,2 2,6.48 2,12 C2,17.52 6.48,22 12,22 C17.52,22 22,17.52 22,12 C22,6.48 17.52,2 12,2 Z " +
+        "M12,20 C7.59,20 4,16.41 4,12 C4,7.59 7.59,4 12,4 C16.41,4 20,7.59 20,12 C20,16.41 16.41,20 12,20 Z " +
+        "M16.24,7.76 L9.88,9.88 L7.76,16.24 L14.12,14.12 L16.24,7.76 Z " +
+        "M12,13.1 C11.39,13.1 10.9,12.61 10.9,12 C10.9,11.39 11.39,10.9 12,10.9 C12.61,10.9 13.1,11.39 13.1,12 C13.1,12.61 12.61,13.1 12,13.1 Z");
+
+    private static readonly Geometry SettingsTabIcon = StreamGeometry.Parse(
+        "M19.14,12.94 C19.18,12.64 19.2,12.33 19.2,12 C19.2,11.67 19.18,11.36 19.14,11.06 L21.16,9.48 C21.34,9.34 21.39,9.07 21.28,8.87 L19.36,5.55 C19.24,5.34 18.99,5.26 18.77,5.34 L16.38,6.3 C15.88,5.92 15.34,5.6 14.76,5.36 L14.4,2.82 C14.36,2.58 14.16,2.4 13.91,2.4 H10.09 C9.84,2.4 9.64,2.58 9.6,2.82 L9.24,5.36 C8.66,5.6 8.12,5.92 7.62,6.3 L5.23,5.34 C5.01,5.26 4.76,5.34 4.64,5.55 L2.72,8.87 C2.6,9.08 2.66,9.34 2.84,9.48 L4.86,11.06 C4.82,11.36 4.8,11.67 4.8,12 C4.8,12.33 4.82,12.64 4.86,12.94 L2.84,14.52 C2.66,14.66 2.61,14.93 2.72,15.13 L4.64,18.45 C4.76,18.66 5.01,18.74 5.23,18.66 L7.62,17.7 C8.12,18.08 8.66,18.4 9.24,18.64 L9.6,21.18 C9.64,21.42 9.84,21.6 10.09,21.6 H13.91 C14.16,21.6 14.36,21.42 14.4,21.18 L14.76,18.64 C15.34,18.4 15.88,18.08 16.38,17.7 L18.77,18.66 C18.99,18.74 19.24,18.66 19.36,18.45 L21.28,15.13 C21.4,14.92 21.34,14.66 21.16,14.52 L19.14,12.94 Z " +
+        "M12,15.6 C10.01,15.6 8.4,13.99 8.4,12 C8.4,10.01 10.01,8.4 12,8.4 C13.99,8.4 15.6,10.01 15.6,12 C15.6,13.99 13.99,15.6 12,15.6 Z");
+
+    private static readonly Geometry MiniNoteIcon = StreamGeometry.Parse(
+        "M12,3 V13.55 C11.41,13.21 10.73,13 10,13 C7.79,13 6,14.79 6,17 C6,19.21 7.79,21 10,21 C12.21,21 14,19.21 14,17 V7 H18 V3 H12 Z");
+    private static readonly Geometry MiniPlayIcon = StreamGeometry.Parse("M8,5.14 L19,12 L8,18.86 Z");
+    private static readonly Geometry MiniPauseIcon = StreamGeometry.Parse("M6.5,5 H10.5 V19 H6.5 Z M13.5,5 H17.5 V19 H13.5 Z");
+    private static readonly Geometry MiniNextIcon = StreamGeometry.Parse("M16,6 H18 V18 H16 Z M6,6 L14.5,12 L6,18 Z");
+
+    private static readonly Geometry[] NavIconGeometries = [RadioTabIcon, AiDjTabIcon, DiscoverTabIcon, SettingsTabIcon];
+
     private readonly Border _topBar;
     private readonly Path _winterSnowflakeIcon;
     private readonly Canvas _winterHollyEmblem;
     private readonly TextBlock _brandTitle;
     private readonly Border _aiStatusPill;
+    private readonly Ellipse _aiStatusDot;
     private readonly TextBlock _aiStatusBadge;
 
     private readonly RadioTabView _radioTab = new();
@@ -34,17 +66,39 @@ public sealed class RadioShellView : UserControl
     private readonly Control[] _tabs;
 
     private readonly Border _miniPlayer;
+    private readonly PathIcon _miniNotePath;
     private readonly TextBlock _miniTitle;
     private readonly Button _miniPlayPauseBtn;
+    private readonly PathIcon _miniPlayPauseIcon;
     private readonly Button _miniNextBtn;
+    private readonly PathIcon _miniNextIcon;
 
     private readonly Border _bottomNavBorder;
+    private readonly Grid _navTrack;
+    private readonly Border _navGlassLens;
+    private readonly Border _navLensHighlight;
+    private readonly TranslateTransform _lensTranslate = new();
+    private readonly ScaleTransform _lensScale = new(1, 1);
+    private readonly Border[] _navSlots = new Border[4];
+    private readonly PathIcon[] _navIcons = new PathIcon[4];
+    private readonly TextBlock[] _navTexts = new TextBlock[4];
+    private readonly DispatcherTimer _lensAnimTimer;
     private readonly Border _keyboardSpacer;
-    private readonly Button[] _navButtons = new Button[4];
+    private readonly MobileOverlayHost _overlay = new();
 
     private AndroidRadioHost? _host;
     private AndroidThemePalette _palette = AndroidThemePalette.Resolve(true, "blue");
     private int _activeTab;
+    private int? _previewTab;
+    private bool _pointerActive;
+    private bool _isDraggingDock;
+    private double _pointerDownX;
+    private double _lensX;
+    private double _lensTargetX;
+    private double _lensScaleX = 1.0;
+    private double _lensScaleY = 1.0;
+    private double _lensTargetScaleX = 1.0;
+    private double _lensTargetScaleY = 1.0;
     private bool _isForeground = true;
     private bool _keyboardVisible;
     private double _keyboardBottomDip;
@@ -53,18 +107,27 @@ public sealed class RadioShellView : UserControl
 
     internal event Action<bool>? CanHandleBackChanged;
     internal bool CanHandleBack =>
+        _overlay.IsSheetOpen ||
         (_activeTab == 0 && _radioTab.CanHandleBack) ||
+        (_activeTab == 2 && _discoverTab.CanHandleBack) ||
         (_activeTab == 3 && _settingsTab.CanHandleBack);
 
     public RadioShellView()
     {
         _tabs = [_radioTab, _chatTab, _discoverTab, _settingsTab];
+        _radioTab.SetOverlay(_overlay);
+        _chatTab.SetOverlay(_overlay);
+        _discoverTab.SetOverlay(_overlay);
+        _settingsTab.SetOverlay(_overlay);
+        _overlay.OpenStateChanged += NotifyCanHandleBack;
         _radioTab.OpenFreeAiSetupRequested += () =>
         {
             SwitchTab(3);
             _settingsTab.ExpandFreeAiSetup();
         };
+        _radioTab.OpenChatRequested += () => SwitchTab(1);
         _radioTab.BackStateChanged += NotifyCanHandleBack;
+        _discoverTab.BackStateChanged += NotifyCanHandleBack;
         _settingsTab.BackStateChanged += NotifyCanHandleBack;
 
         // 顶部通透液态玻璃栏（冬日圣诞显示桌面同款雪花与双叶冬青浆果徽标）
@@ -105,9 +168,17 @@ public sealed class RadioShellView : UserControl
         _brandTitle = new TextBlock
         {
             Text = "TuanRadio FM",
-            FontSize = 18,
+            FontSize = 19,
             FontWeight = FontWeight.Bold,
+            LetterSpacing = -0.3,
             VerticalAlignment = VerticalAlignment.Center
+        };
+        _aiStatusDot = new Ellipse
+        {
+            Width = 6,
+            Height = 6,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 5, 0)
         };
         _aiStatusBadge = new TextBlock
         {
@@ -118,18 +189,40 @@ public sealed class RadioShellView : UserControl
         _aiStatusPill = new Border
         {
             CornerRadius = new CornerRadius(999),
-            Padding = new Thickness(9, 3),
+            Padding = new Thickness(9, 4),
             BorderThickness = new Thickness(1),
-            Margin = new Thickness(8, 0, 0, 0),
+            Margin = new Thickness(10, 0, 0, 0),
             VerticalAlignment = VerticalAlignment.Center,
-            Child = _aiStatusBadge
+            Child = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center,
+                Children = { _aiStatusDot, _aiStatusBadge }
+            }
+        };
+        _aiStatusPill.Tapped += (_, _) =>
+        {
+            if (_host?.IsAiConfigured == true)
+            {
+                SwitchTab(1);
+            }
+            else
+            {
+                SwitchTab(3);
+                _settingsTab.ExpandFreeAiSetup();
+            }
         };
         var topGrid = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("*"),
             Children =
             {
-                new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Children = { _winterSnowflakeIcon, _brandTitle, _winterHollyEmblem, _aiStatusPill } }
+                new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Children = { _winterSnowflakeIcon, _brandTitle, _winterHollyEmblem, _aiStatusPill }
+                }
             }
         };
         Grid.SetColumn((Control)topGrid.Children[0], 0);
@@ -147,32 +240,59 @@ public sealed class RadioShellView : UserControl
         foreach (var tab in _tabs)
             contentHost.Children.Add(tab);
 
-        // 跨页签迷你播控条
+        // 跨页签悬浮玻璃迷你播控条（全矢量图标）
+        _miniNotePath = new PathIcon
+        {
+            Data = MiniNoteIcon,
+            Width = 14,
+            Height = 14,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 8, 0)
+        };
         _miniTitle = new TextBlock
         {
             Text = string.Empty,
-            FontSize = 12,
+            FontSize = 12.5,
             FontWeight = FontWeight.SemiBold,
             VerticalAlignment = VerticalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis
         };
+        var miniJumpRow = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,*"),
+            Children = { _miniNotePath, _miniTitle }
+        };
+        Grid.SetColumn(_miniNotePath, 0);
+        Grid.SetColumn(_miniTitle, 1);
+
         var miniJumpBtn = new Button
         {
-            Content = _miniTitle,
+            Content = miniJumpRow,
             Background = Brushes.Transparent,
             BorderThickness = new Thickness(0),
             HorizontalAlignment = HorizontalAlignment.Stretch,
-            HorizontalContentAlignment = HorizontalAlignment.Left,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
             Padding = new Thickness(4, 2)
         };
         miniJumpBtn.Click += (_, _) => SwitchTab(0);
 
+        _miniPlayPauseIcon = new PathIcon
+        {
+            Data = MiniPlayIcon,
+            Width = 14,
+            Height = 14,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
         _miniPlayPauseBtn = new Button
         {
-            Content = "▶",
+            Width = 34,
+            Height = 34,
             CornerRadius = new CornerRadius(999),
-            Padding = new Thickness(12, 6),
-            FontSize = 12
+            Padding = new Thickness(0),
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            Content = _miniPlayPauseIcon
         };
         _miniPlayPauseBtn.Click += async (_, _) =>
         {
@@ -180,12 +300,23 @@ public sealed class RadioShellView : UserControl
             if (h.Audio.IsPlaying) h.Pause(); else await h.PlayAsync();
         };
 
+        _miniNextIcon = new PathIcon
+        {
+            Data = MiniNextIcon,
+            Width = 14,
+            Height = 14,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
         _miniNextBtn = new Button
         {
-            Content = "⏭",
+            Width = 34,
+            Height = 34,
             CornerRadius = new CornerRadius(999),
-            Padding = new Thickness(11, 6),
-            FontSize = 12
+            Padding = new Thickness(0),
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            Content = _miniNextIcon
         };
         _miniNextBtn.Click += (_, _) => _host?.Next();
 
@@ -202,44 +333,98 @@ public sealed class RadioShellView : UserControl
         _miniPlayer = new Border
         {
             IsVisible = false,
-            CornerRadius = new CornerRadius(22),
+            CornerRadius = new CornerRadius(24),
             Margin = new Thickness(14, 4, 14, 4),
-            Padding = new Thickness(14, 7),
+            Padding = new Thickness(12, 6),
             BorderThickness = new Thickness(1),
             Child = miniGrid
         };
 
-        // 悬浮液态玻璃胶囊底部导航栏（iOS Liquid Glass Dock）
-        var navGrid = new Grid
+        // 可拖动液态玻璃（Liquid Glass）悬浮胶囊底栏：底层滑动玻璃透镜 + 4 枚矢量图标页签
+        _navLensHighlight = new Border
+        {
+            Height = 24,
+            VerticalAlignment = VerticalAlignment.Top,
+            CornerRadius = new CornerRadius(22, 22, 12, 12),
+            IsHitTestVisible = false
+        };
+        _navGlassLens = new Border
+        {
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Stretch,
+            CornerRadius = new CornerRadius(23),
+            BorderThickness = new Thickness(1),
+            ClipToBounds = true,
+            IsHitTestVisible = false,
+            RenderTransformOrigin = new RelativePoint(0.5, 0.5, RelativeUnit.Relative),
+            RenderTransform = new TransformGroup { Children = { _lensScale, _lensTranslate } },
+            Child = _navLensHighlight
+        };
+
+        var navItemsGrid = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("*,*,*,*"),
-            ColumnSpacing = 4
+            IsHitTestVisible = false
         };
         for (var i = 0; i < 4; i++)
         {
-            var idx = i;
-            var btn = new Button
+            var icon = new PathIcon
             {
-                CornerRadius = new CornerRadius(22),
-                Padding = new Thickness(6, 10),
-                FontSize = 12,
-                FontWeight = FontWeight.SemiBold,
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                HorizontalContentAlignment = HorizontalAlignment.Center
+                Data = NavIconGeometries[i],
+                Width = 19,
+                Height = 19,
+                HorizontalAlignment = HorizontalAlignment.Center
             };
-            btn.Click += (_, _) => SwitchTab(idx);
-            _navButtons[i] = btn;
-            Grid.SetColumn(btn, i);
-            navGrid.Children.Add(btn);
+            var label = new TextBlock
+            {
+                FontSize = 10.5,
+                FontWeight = FontWeight.SemiBold,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                TextAlignment = TextAlignment.Center,
+                MaxLines = 1,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            var slot = new Border
+            {
+                Background = Brushes.Transparent,
+                Padding = new Thickness(4, 7),
+                Child = new StackPanel
+                {
+                    Spacing = 3,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Children = { icon, label }
+                }
+            };
+            _navIcons[i] = icon;
+            _navTexts[i] = label;
+            _navSlots[i] = slot;
+            Grid.SetColumn(slot, i);
+            navItemsGrid.Children.Add(slot);
         }
+
+        _lensAnimTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(16), DispatcherPriority.Render, OnLensAnimTick);
+
+        _navTrack = new Grid
+        {
+            Background = Brushes.Transparent,
+            ClipToBounds = false,
+            Children = { _navGlassLens, navItemsGrid }
+        };
+        _navTrack.SizeChanged += (_, _) => UpdateLensGeometry(snapImmediately: !_isDraggingDock && !_lensAnimTimer.IsEnabled);
+        _navTrack.PointerPressed += OnDockPointerPressed;
+        _navTrack.PointerMoved += OnDockPointerMoved;
+        _navTrack.PointerReleased += OnDockPointerReleased;
+        _navTrack.PointerCaptureLost += OnDockPointerCaptureLost;
 
         _bottomNavBorder = new Border
         {
-            CornerRadius = new CornerRadius(28),
+            CornerRadius = new CornerRadius(29),
             Margin = new Thickness(14, 4, 14, 10),
-            Padding = new Thickness(6),
+            Padding = new Thickness(5),
             BorderThickness = new Thickness(1),
-            Child = navGrid
+            ClipToBounds = false,
+            Child = _navTrack
         };
 
         _keyboardSpacer = new Border { Height = 0, Background = Brushes.Transparent };
@@ -255,12 +440,165 @@ public sealed class RadioShellView : UserControl
         Grid.SetRow(_bottomNavBorder, 3);
         Grid.SetRow(_keyboardSpacer, 4);
 
-        Content = shell;
+        Content = new Grid { Children = { shell, _overlay } };
         AttachedToVisualTree += OnAttachedToVisualTree;
         DetachedFromVisualTree += OnDetachedFromVisualTree;
         ApplyLanguage();
         ApplyTheme(_palette);
         SwitchTab(0);
+    }
+
+    private double SlotWidth => _navTrack.Bounds.Width > 0 ? _navTrack.Bounds.Width / 4.0 : 0;
+
+    private int SlotFromX(double x)
+    {
+        var slotW = SlotWidth;
+        if (slotW <= 0)
+            return _activeTab;
+        return Math.Clamp((int)Math.Floor(x / slotW), 0, 3);
+    }
+
+    private void OnDockPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        var pos = e.GetPosition(_navTrack);
+        _pointerActive = true;
+        _isDraggingDock = false;
+        _pointerDownX = pos.X;
+        e.Pointer.Capture(_navTrack);
+        _previewTab = SlotFromX(pos.X);
+        _lensTargetScaleX = 1.03;
+        _lensTargetScaleY = 1.05;
+        UpdateNavStyles();
+        StartLensAnimation();
+        e.Handled = true;
+    }
+
+    private void OnDockPointerMoved(object? sender, PointerEventArgs e)
+    {
+        if (!_pointerActive)
+            return;
+
+        var pos = e.GetPosition(_navTrack);
+        if (!_isDraggingDock && Math.Abs(pos.X - _pointerDownX) >= 6)
+        {
+            _isDraggingDock = true;
+            _navGlassLens.BoxShadow = _palette.LensDragShadow;
+        }
+
+        if (_isDraggingDock)
+        {
+            var slotW = SlotWidth;
+            if (slotW > 0)
+                _lensTargetX = Math.Clamp(pos.X - slotW * 0.5, 0, slotW * 3.0);
+            _lensTargetScaleX = 1.08;
+            _lensTargetScaleY = 1.12;
+            var hovered = SlotFromX(pos.X);
+            if (hovered != _previewTab)
+            {
+                _previewTab = hovered;
+                UpdateNavStyles();
+            }
+            StartLensAnimation();
+            e.Handled = true;
+        }
+    }
+
+    private void OnDockPointerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (!_pointerActive)
+            return;
+
+        var pos = e.GetPosition(_navTrack);
+        var slotW = SlotWidth;
+        var target = _isDraggingDock && slotW > 0
+            ? Math.Clamp((int)Math.Round(_lensTargetX / slotW), 0, 3)
+            : SlotFromX(pos.X);
+
+        _pointerActive = false;
+        _isDraggingDock = false;
+        _previewTab = null;
+        _navGlassLens.BoxShadow = _palette.LensShadow;
+        _lensTargetScaleX = 1.0;
+        _lensTargetScaleY = 1.0;
+        if (Equals(e.Pointer.Captured, _navTrack))
+            e.Pointer.Capture(null);
+
+        SwitchTab(target);
+        e.Handled = true;
+    }
+
+    private void OnDockPointerCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+    {
+        if (!_pointerActive && !_isDraggingDock)
+            return;
+
+        _pointerActive = false;
+        _isDraggingDock = false;
+        _previewTab = null;
+        _navGlassLens.BoxShadow = _palette.LensShadow;
+        _lensTargetScaleX = 1.0;
+        _lensTargetScaleY = 1.0;
+        _lensTargetX = _activeTab * SlotWidth;
+        UpdateNavStyles();
+        StartLensAnimation();
+    }
+
+    private void UpdateLensGeometry(bool snapImmediately)
+    {
+        var slotW = SlotWidth;
+        if (slotW <= 0)
+            return;
+
+        _navGlassLens.Width = slotW;
+        if (!_isDraggingDock)
+            _lensTargetX = _activeTab * slotW;
+
+        if (snapImmediately)
+        {
+            _lensX = _lensTargetX;
+            _lensScaleX = _lensTargetScaleX;
+            _lensScaleY = _lensTargetScaleY;
+            ApplyLensTransform();
+        }
+        else
+        {
+            StartLensAnimation();
+        }
+    }
+
+    private void StartLensAnimation()
+    {
+        if (!_lensAnimTimer.IsEnabled)
+            _lensAnimTimer.Start();
+    }
+
+    private void OnLensAnimTick(object? sender, EventArgs e)
+    {
+        var posFactor = _isDraggingDock ? 0.48 : 0.30;
+        _lensX += (_lensTargetX - _lensX) * posFactor;
+        _lensScaleX += (_lensTargetScaleX - _lensScaleX) * 0.34;
+        _lensScaleY += (_lensTargetScaleY - _lensScaleY) * 0.34;
+
+        var settled = !_pointerActive &&
+                      Math.Abs(_lensTargetX - _lensX) < 0.25 &&
+                      Math.Abs(_lensTargetScaleX - _lensScaleX) < 0.004 &&
+                      Math.Abs(_lensTargetScaleY - _lensScaleY) < 0.004;
+        if (settled)
+        {
+            _lensX = _lensTargetX;
+            _lensScaleX = _lensTargetScaleX;
+            _lensScaleY = _lensTargetScaleY;
+            _lensAnimTimer.Stop();
+        }
+
+        ApplyLensTransform();
+    }
+
+    private void ApplyLensTransform()
+    {
+        _lensTranslate.X = _lensX;
+        _lensScale.ScaleX = _lensScaleX;
+        _lensScale.ScaleY = _lensScaleY;
     }
 
     private void OnAttachedToVisualTree(object? sender, VisualTreeAttachmentEventArgs e)
@@ -274,6 +612,7 @@ public sealed class RadioShellView : UserControl
 
     private void OnDetachedFromVisualTree(object? sender, VisualTreeAttachmentEventArgs e)
     {
+        _lensAnimTimer.Stop();
         if (_attachedTopLevel is not null)
         {
             _attachedTopLevel.BackRequested -= OnBackRequested;
@@ -283,7 +622,19 @@ public sealed class RadioShellView : UserControl
 
     internal bool TryHandleBack()
     {
+        if (_overlay.TryHandleBack())
+        {
+            NotifyCanHandleBack();
+            return true;
+        }
+
         if (_activeTab == 0 && _radioTab.TryHandleBack())
+        {
+            NotifyCanHandleBack();
+            return true;
+        }
+
+        if (_activeTab == 2 && _discoverTab.TryHandleBack())
         {
             NotifyCanHandleBack();
             return true;
@@ -354,6 +705,7 @@ public sealed class RadioShellView : UserControl
             _host = null;
         }
 
+        _overlay.CloseSheet();
         _radioTab.Detach();
         _chatTab.Detach();
         _discoverTab.Detach();
@@ -379,6 +731,7 @@ public sealed class RadioShellView : UserControl
             _keyboardBottomDip = clamped;
             _keyboardSpacer.Height = clamped;
             _bottomNavBorder.IsVisible = !visible;
+            _overlay.SetKeyboardInset(clamped);
             UpdateMiniPlayer();
             if (visible && _activeTab == 1)
                 _chatTab.ScrollToLatest();
@@ -391,6 +744,9 @@ public sealed class RadioShellView : UserControl
         if (target == 3 && _activeTab == 3)
         {
             _settingsTab.TryHandleBack();
+            _lensTargetX = _activeTab * SlotWidth;
+            StartLensAnimation();
+            UpdateNavStyles();
             return;
         }
 
@@ -401,6 +757,9 @@ public sealed class RadioShellView : UserControl
         _radioTab.SetForegroundActive(_isForeground && _activeTab == 0);
         _chatTab.SetForegroundActive(_isForeground && _activeTab == 1);
         _settingsTab.SetForegroundActive(_isForeground && _activeTab == 3);
+        _lensTargetX = _activeTab * SlotWidth;
+        if (SlotWidth > 0)
+            StartLensAnimation();
         UpdateNavStyles();
         UpdateMiniPlayer();
         NotifyCanHandleBack();
@@ -426,26 +785,21 @@ public sealed class RadioShellView : UserControl
         _appliedLanguage = AppLanguage.Current;
         var navLabels = new[]
         {
-            AppLanguage.T("📻 电台", "📻 Radio"),
-            AppLanguage.T("💬 AI DJ", "💬 AI DJ"),
-            AppLanguage.T("🔎 发现", "🔎 Discover"),
-            AppLanguage.T("⚙ 设置", "⚙ Settings")
+            AppLanguage.T("电台", "Radio"),
+            AppLanguage.T("AI DJ", "AI DJ"),
+            AppLanguage.T("发现", "Discover"),
+            AppLanguage.T("设置", "Settings")
         };
-        for (var i = 0; i < _navButtons.Length; i++)
-            _navButtons[i].Content = NavLabel(navLabels[i]);
+        for (var i = 0; i < _navTexts.Length; i++)
+        {
+            _navTexts[i].Text = navLabels[i];
+            AutomationProperties.SetName(_navSlots[i], navLabels[i]);
+        }
         _radioTab.ApplyLanguage();
         _chatTab.ApplyLanguage();
         _discoverTab.ApplyLanguage();
         _settingsTab.ApplyLanguage();
     }
-
-    // 英文标签比中文长：窄屏或大字号下放不下时换行显示，而不是被截掉；放得下时与纯文本一样
-    private static TextBlock NavLabel(string text) => new()
-    {
-        Text = text,
-        TextWrapping = TextWrapping.Wrap,
-        TextAlignment = TextAlignment.Center
-    };
 
     private void ApplySettingsTheme()
     {
@@ -472,17 +826,21 @@ public sealed class RadioShellView : UserControl
         _brandTitle.Foreground = palette.BrushTextPrimary;
         _aiStatusPill.Background = palette.BrushGlassChip;
         _aiStatusPill.BorderBrush = palette.BrushGlassBorder;
-        _aiStatusBadge.Foreground = palette.BrushAccent;
+        _aiStatusBadge.Foreground = palette.IsDark ? palette.BrushTextPrimary : palette.BrushTextSecondary;
+        UpdateAiStatusDot();
 
         _miniPlayer.Background = palette.BrushGlassDock;
         _miniPlayer.BorderBrush = palette.BrushGlassBorder;
         _miniPlayer.BoxShadow = palette.GlassShadow;
+        _miniNotePath.Foreground = palette.BrushAccent;
         _miniTitle.Foreground = palette.BrushTextPrimary;
         _miniPlayPauseBtn.Background = palette.BrushAccentGlass;
         _miniPlayPauseBtn.Foreground = palette.BrushAccentFg;
+        _miniPlayPauseIcon.Foreground = palette.BrushAccentFg;
         _miniPlayPauseBtn.BorderThickness = new Thickness(0);
         _miniNextBtn.Background = palette.BrushGlassChip;
         _miniNextBtn.Foreground = palette.BrushTextPrimary;
+        _miniNextIcon.Foreground = palette.BrushTextPrimary;
         _miniNextBtn.BorderBrush = palette.BrushGlassBorder;
         _miniNextBtn.BorderThickness = new Thickness(1);
 
@@ -490,21 +848,44 @@ public sealed class RadioShellView : UserControl
         _bottomNavBorder.BorderBrush = palette.BrushGlassBorder;
         _bottomNavBorder.BoxShadow = palette.DockShadow;
 
+        _navGlassLens.Background = palette.BrushGlassLens;
+        _navGlassLens.BorderBrush = palette.BrushGlassLensBorder;
+        _navGlassLens.BoxShadow = _isDraggingDock ? palette.LensDragShadow : palette.LensShadow;
+        _navLensHighlight.Background = palette.BrushGlassLensHighlight;
+
         _radioTab.ApplyTheme(palette);
         _chatTab.ApplyTheme(palette);
         _discoverTab.ApplyTheme(palette);
         _settingsTab.ApplyTheme(palette);
+        _overlay.ApplyTheme(palette);
         UpdateNavStyles();
+    }
+
+    private void UpdateAiStatusDot()
+    {
+        var active = _host?.IsAiConfigured == true;
+        _aiStatusDot.Fill = active ? _palette.BrushLive : _palette.BrushTextMuted;
     }
 
     private void UpdateNavStyles()
     {
-        for (var i = 0; i < _navButtons.Length; i++)
+        var highlighted = _previewTab ?? _activeTab;
+        var activeBrush = _palette.IsDark
+            ? new SolidColorBrush(Color.FromArgb(
+                0xFF,
+                (byte)Math.Min(255, _palette.Accent.R + (255 - _palette.Accent.R) * 32 / 100),
+                (byte)Math.Min(255, _palette.Accent.G + (255 - _palette.Accent.G) * 32 / 100),
+                (byte)Math.Min(255, _palette.Accent.B + (255 - _palette.Accent.B) * 32 / 100)))
+            : _palette.BrushAccent;
+        var inactiveBrush = _palette.BrushTextMuted;
+
+        for (var i = 0; i < _navSlots.Length; i++)
         {
-            var active = i == _activeTab;
-            _navButtons[i].Background = active ? _palette.BrushAccentGlass : Brushes.Transparent;
-            _navButtons[i].Foreground = active ? _palette.BrushAccentFg : _palette.BrushTextSecondary;
-            _navButtons[i].BorderThickness = new Thickness(0);
+            var isHighlighted = i == highlighted;
+            var fg = isHighlighted ? activeBrush : inactiveBrush;
+            _navIcons[i].Foreground = fg;
+            _navTexts[i].Foreground = fg;
+            _navTexts[i].FontWeight = isHighlighted ? FontWeight.Bold : FontWeight.Medium;
         }
     }
 
@@ -514,6 +895,7 @@ public sealed class RadioShellView : UserControl
             return;
 
         _aiStatusBadge.Text = host.IsAiConfigured ? $"AI · {host.Dj.DjName}" : AppLanguage.T("AI 待开启", "AI DJ off");
+        UpdateAiStatusDot();
         _radioTab.Refresh();
         _chatTab.Refresh();
         _discoverTab.Refresh();
@@ -531,7 +913,7 @@ public sealed class RadioShellView : UserControl
 
         var track = host.Audio.CurrentTrack;
         _miniPlayer.IsVisible = true;
-        _miniTitle.Text = $"♪ {track.Title} — {track.DisplayArtist}";
-        _miniPlayPauseBtn.Content = host.Audio.IsPlaying ? "❚❚" : "▶";
+        _miniTitle.Text = $"{track.Title} — {track.DisplayArtist}";
+        _miniPlayPauseIcon.Data = host.Audio.IsPlaying ? MiniPauseIcon : MiniPlayIcon;
     }
 }

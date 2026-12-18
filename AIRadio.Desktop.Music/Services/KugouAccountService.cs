@@ -356,9 +356,16 @@ public sealed class KugouAccountService
                     ct => _nativeClient.GetUserVerifyAuthAsync(cookie, ct), cancellationToken)
                 : await SendAuthorizedJsonAsync(
                     $"{_baseUrl}/user/verify?timestamp={ClockStamp()}", cookie, cancellationToken);
-            return doc.RootElement.TryGetProperty("data", out var data)
+            var authValue = doc.RootElement.TryGetProperty("data", out var data)
                 ? GetFlexibleString(data, "auth")
                 : null;
+            if (string.IsNullOrWhiteSpace(authValue))
+            {
+                var st = GetFlexibleInt32(doc.RootElement, "status");
+                var ec = GetFlexibleInt32(doc.RootElement, "error_code") ?? GetFlexibleInt32(doc.RootElement, "errcode");
+                Log.Information("Kugou user auth refresh returned no auth: status={Status} errcode={Errcode}", st, ec);
+            }
+            return authValue;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

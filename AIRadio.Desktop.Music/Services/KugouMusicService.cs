@@ -24,8 +24,10 @@ public class KugouMusicService : IMusicSearchService
     // 上限压到 5 次（累计约 7.5s），避免本地代理未启动时串行烧完 22.5s
     private const int MaxTransientRetries = 5;
     private static readonly TimeSpan CredentialRefreshFailureCooldown = TimeSpan.FromMinutes(10);
+    private static readonly TimeSpan AuthRefreshCooldown = TimeSpan.FromMinutes(1);
     private readonly SemaphoreSlim _credentialGate = new(1, 1);
     private long _credentialRefreshNotBeforeMs;
+    private long _authRefreshNotBeforeMs;
     private readonly HttpClient? _httpClient;
     private readonly IKugouApiClient? _nativeClient;
     private readonly StreamTransportPolicy? _streamPolicy;
@@ -63,8 +65,9 @@ public class KugouMusicService : IMusicSearchService
 
     private void OnKugouCredentialChanged(object? sender, EventArgs e)
     {
-        // 扫码、退出或手动刷新都代表一次新的账号意图，旧会话的十分钟退避不能继续阻挡它。
+        // 扫码、退出或手动刷新都代表一次新的账号意图，旧会话的退避不能继续阻挡它。
         Volatile.Write(ref _credentialRefreshNotBeforeMs, 0);
+        Volatile.Write(ref _authRefreshNotBeforeMs, 0);
     }
 
     public Task<List<OnlineTrack>> SearchAsync(string keyword, int limit = 20)
@@ -242,25 +245,21 @@ public class KugouMusicService : IMusicSearchService
 
             if (attemptAuth)
             {
-                string? playUrl;
-                if (_nativeClient != null)
-                {
-                    var albumId = ParsePositiveInt64(GetMetadata(providerMetadata, "album_id"));
-                    var albumAudioId = ParsePositiveInt64(GetMetadata(providerMetadata, "album_audio_id"));
-                    playUrl = await TryGetPlayUrlNativeAsync(
-                        () => _nativeClient.GetSongUrlAuthMergeAsync(hash, "128", albumId, albumAudioId, cookie, cancellationToken),
-                        hash,
-                        "auth",
-                        cancellationToken);
-                }
-                else
-                {
-                    var authUrl = BuildPlayUrl(hash, providerMetadata, useAuth: true);
-                    playUrl = await TryGetPlayUrlAsync(authUrl, cookie, hash, "auth", cancellationToken);
-                }
+                var authResult = await TryAuthRouteAsync(hash, providerMetadata, cookie, cancellationToken);
+                if (!string.IsNullOrWhiteSpace(authResult.Url))
+                    return authResult.Url;
 
-                if (!string.IsNullOrWhiteSpace(playUrl))
-                    return playUrl;
+                if (authResult.AuthExpired)
+                {
+                    var refreshed = await TryRefreshExpiredAuthAsync(cookie, cancellationToken);
+                    if (!string.IsNullOrWhiteSpace(refreshed))
+                    {
+                        cookie = refreshed;
+                        authResult = await TryAuthRouteAsync(hash, providerMetadata, cookie, cancellationToken);
+                        if (!string.IsNullOrWhiteSpace(authResult.Url))
+                            return authResult.Url;
+                    }
+                }
             }
 
             if (attemptLegacy)
@@ -269,15 +268,15 @@ public class KugouMusicService : IMusicSearchService
                 {
                     var albumId = ParsePositiveInt64(GetMetadata(providerMetadata, "album_id"));
                     var albumAudioId = ParsePositiveInt64(GetMetadata(providerMetadata, "album_audio_id"));
-                    return await TryGetPlayUrlNativeAsync(
+                    return (await TryGetPlayUrlNativeAsync(
                         () => _nativeClient.GetSongUrlAsync(hash, "128", albumId, albumAudioId, cookie, cancellationToken),
                         hash,
                         "legacy",
-                        cancellationToken);
+                        cancellationToken)).Url;
                 }
 
                 var legacyUrl = BuildPlayUrl(hash, providerMetadata, useAuth: false);
-                return await TryGetPlayUrlAsync(legacyUrl, cookie, hash, "legacy", cancellationToken);
+                return (await TryGetPlayUrlAsync(legacyUrl, cookie, hash, "legacy", cancellationToken)).Url;
             }
 
             return null;
@@ -294,7 +293,30 @@ public class KugouMusicService : IMusicSearchService
         }
     }
 
-    private async Task<string?> TryGetPlayUrlAsync(
+    private readonly record struct PlayUrlAttemptResult(string? Url, bool AuthExpired);
+
+    private Task<PlayUrlAttemptResult> TryAuthRouteAsync(
+        string hash,
+        IReadOnlyDictionary<string, string>? providerMetadata,
+        string cookie,
+        CancellationToken cancellationToken)
+    {
+        if (_nativeClient != null)
+        {
+            var albumId = ParsePositiveInt64(GetMetadata(providerMetadata, "album_id"));
+            var albumAudioId = ParsePositiveInt64(GetMetadata(providerMetadata, "album_audio_id"));
+            return TryGetPlayUrlNativeAsync(
+                () => _nativeClient.GetSongUrlAuthMergeAsync(hash, "128", albumId, albumAudioId, cookie, cancellationToken),
+                hash,
+                "auth",
+                cancellationToken);
+        }
+
+        var authUrl = BuildPlayUrl(hash, providerMetadata, useAuth: true);
+        return TryGetPlayUrlAsync(authUrl, cookie, hash, "auth", cancellationToken);
+    }
+
+    private async Task<PlayUrlAttemptResult> TryGetPlayUrlAsync(
         string url,
         string cookie,
         string hash,
@@ -307,7 +329,7 @@ public class KugouMusicService : IMusicSearchService
         return ProcessPlayUrlResponse(response.StatusCode, body, headerSsaCode: null, hash, route);
     }
 
-    private async Task<string?> TryGetPlayUrlNativeAsync(
+    private async Task<PlayUrlAttemptResult> TryGetPlayUrlNativeAsync(
         Func<Task<KugouApiResponse>> call,
         string hash,
         string route,
@@ -317,7 +339,7 @@ public class KugouMusicService : IMusicSearchService
         return ProcessPlayUrlResponse(response.StatusCode, response.BodyJson, response.SsaCode, hash, route);
     }
 
-    private string? ProcessPlayUrlResponse(
+    private PlayUrlAttemptResult ProcessPlayUrlResponse(
         HttpStatusCode httpStatusCode,
         string body,
         string? headerSsaCode,
@@ -351,6 +373,10 @@ public class KugouMusicService : IMusicSearchService
 
         if (status != 1)
         {
+            var dataText = root.TryGetProperty("data", out var errData) && errData.ValueKind == JsonValueKind.String
+                ? errData.GetString()
+                : null;
+            var displayError = error ?? dataText;
             Log.Information(
                 "Kugou {Route} play URL rejected for {Hash}: http={HttpStatus} status={Status} errorCode={ErrorCode} error={Error} data={Data}",
                 route,
@@ -358,9 +384,15 @@ public class KugouMusicService : IMusicSearchService
                 (int)httpStatusCode,
                 status,
                 errorCode ?? -1,
-                SensitiveDataSanitizer.Sanitize(error) ?? error,
+                SensitiveDataSanitizer.Sanitize(displayError) ?? displayError,
                 DescribeData(root));
-            return null;
+            var authExpired = string.Equals(route, "auth", StringComparison.Ordinal) &&
+                (errorCode == 35007 ||
+                 (!string.IsNullOrEmpty(dataText) && dataText.Contains("authorization expired", StringComparison.OrdinalIgnoreCase)) ||
+                 (!string.IsNullOrEmpty(error) &&
+                  (error.Contains("authorization expired", StringComparison.OrdinalIgnoreCase) ||
+                   error.Contains("获取 auth 和 open_time 失败", StringComparison.Ordinal))));
+            return new PlayUrlAttemptResult(null, authExpired);
         }
 
         if (root.TryGetProperty("data", out var data))
@@ -371,25 +403,25 @@ public class KugouMusicService : IMusicSearchService
                 {
                     var playUrl = ExtractPlayUrl(item, _streamPolicy);
                     if (playUrl != null)
-                        return playUrl;
+                        return new PlayUrlAttemptResult(playUrl, false);
                 }
             }
             else if (data.ValueKind == JsonValueKind.Object)
             {
                 var playUrl = ExtractPlayUrl(data, _streamPolicy);
                 if (playUrl != null)
-                    return playUrl;
+                    return new PlayUrlAttemptResult(playUrl, false);
             }
         }
 
         // Auth 链（/tracker/v5/url）成功时把直链放在根级 url[]/backupUrl[]，没有 data 包装。
         var rootPlayUrl = ExtractPlayUrl(root, _streamPolicy);
         if (rootPlayUrl != null)
-            return rootPlayUrl;
+            return new PlayUrlAttemptResult(rootPlayUrl, false);
 
         Log.Information("Kugou {Route} play URL response contains no usable URL for {Hash}: data={Data}",
             route, hash, DescribeData(root));
-        return null;
+        return new PlayUrlAttemptResult(null, false);
     }
 
     private static string BuildPlayUrl(
@@ -504,6 +536,78 @@ public class KugouMusicService : IMusicSearchService
            Environment.TickCount64 >= Volatile.Read(ref _credentialRefreshNotBeforeMs) &&
            (KugouCookieCodec.NeedsSessionRefresh(cookie) ||
             string.IsNullOrWhiteSpace(KugouCookieCodec.Get(cookie, "auth")));
+
+    private async Task<string?> TryRefreshExpiredAuthAsync(
+        string failedCookie,
+        CancellationToken cancellationToken)
+    {
+        if (_accounts == null)
+            return null;
+
+        await _credentialGate.WaitAsync(cancellationToken);
+        try
+        {
+            var baseline = _accounts.KugouCookie;
+            var current = baseline ?? failedCookie;
+            if (string.IsNullOrWhiteSpace(current))
+                return null;
+
+            var failedAuth = KugouCookieCodec.Get(failedCookie, "auth");
+            var currentAuth = KugouCookieCodec.Get(current, "auth");
+            if (!string.IsNullOrWhiteSpace(currentAuth) &&
+                !string.Equals(currentAuth, failedAuth, StringComparison.Ordinal))
+            {
+                return current;
+            }
+
+            var nowMs = Environment.TickCount64;
+            if (nowMs < Volatile.Read(ref _authRefreshNotBeforeMs))
+                return null;
+
+            var cooldownUntil = nowMs + (long)AuthRefreshCooldown.TotalMilliseconds;
+            Volatile.Write(ref _authRefreshNotBeforeMs, cooldownUntil);
+
+            var refreshed = await _accountService.RefreshCredentialAsync(
+                current,
+                forceDeviceRegistration: false,
+                forceSessionRefresh: true,
+                cancellationToken);
+            if (string.IsNullOrWhiteSpace(refreshed))
+                return null;
+
+            var refreshedAuth = KugouCookieCodec.Get(refreshed, "auth");
+            if (string.IsNullOrWhiteSpace(refreshedAuth) ||
+                string.Equals(refreshedAuth, failedAuth, StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            var latest = _accounts.KugouCookie;
+            if (!string.Equals(latest, baseline, StringComparison.Ordinal))
+            {
+                Log.Information("Kugou credential changed during expired-auth refresh; keeping the newer stored value");
+                return latest;
+            }
+
+            try
+            {
+                await _accounts.SetKugouCookieAsync(refreshed);
+            }
+            catch (Exception ex)
+            {
+                Log.Warning(ex, "Failed to persist refreshed Kugou auth credential");
+            }
+
+            // 自身保存触发的 KugouCredentialChanged 会清零冷却；回填短冷却，防止上游异常时连续重试风暴。
+            Volatile.Write(ref _authRefreshNotBeforeMs, cooldownUntil);
+            Log.Information("Kugou expired auth refreshed; retrying play URL");
+            return refreshed;
+        }
+        finally
+        {
+            _credentialGate.Release();
+        }
+    }
 
     private void DeferCompleteSessionRefresh()
         => Volatile.Write(
@@ -623,6 +727,14 @@ public class KugouMusicService : IMusicSearchService
         var album = GetString(item, "AlbumName", "album_name") ?? "";
         var durationSec = GetInt32(item, "Duration", "duration");
 
+        // 同步保存专辑/音频标识与备用音质哈希（对齐 KugouPlaylistService 与 PlaybackSessionStore），
+        // 避免冷启恢复续播或主哈希风控时缺少 album_audio_id / hash_128 导致无法取流
+        var metadata = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        AddMetadata(metadata, "album_id", GetFlexibleText(item, "AlbumID", "album_id", "albumid", "AlbumId"));
+        AddMetadata(metadata, "album_audio_id", GetFlexibleText(item, "Audioid", "album_audio_id", "album_audioid", "MixSongID", "MixSongId", "mixsongid"));
+        AddMetadata(metadata, "hash_std", GetString(item, "HQFileHash", "SQFileHash", "hash_std", "HashStd"));
+        AddMetadata(metadata, "hash_128", GetString(item, "FileHash", "hash_128", "Hash128"));
+
         return new OnlineTrack
         {
             Id = "kugou:" + hash,
@@ -630,8 +742,15 @@ public class KugouMusicService : IMusicSearchService
             Artist = singer,
             Album = album,
             DurationMs = durationSec * 1000L,
-            Source = "酷狗"
+            Source = "酷狗",
+            ProviderMetadata = metadata
         };
+    }
+
+    private static void AddMetadata(Dictionary<string, string> target, string key, string? value)
+    {
+        if (!string.IsNullOrWhiteSpace(value))
+            target[key] = value.Trim();
     }
 
     private static string? ParseTitleFromFileName(string? fileName)
@@ -758,9 +877,12 @@ public class KugouMusicService : IMusicSearchService
             return null;
 
         var decision = policy.Evaluate(uri);
-        return decision.IsAllowed && decision.EffectiveUri != null
-            ? decision.EffectiveUri.AbsoluteUri
-            : null;
+        if (decision.IsAllowed && decision.EffectiveUri != null)
+            return decision.EffectiveUri.AbsoluteUri;
+
+        Log.Warning("Kugou play URL rejected by transport policy: scheme={Scheme} host={Host} decision={Decision}",
+            uri.Scheme, uri.Host, decision.Kind);
+        return null;
     }
 
     private static bool IsHttpUrl(string? url)

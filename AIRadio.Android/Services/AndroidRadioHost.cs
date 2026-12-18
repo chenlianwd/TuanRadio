@@ -79,6 +79,8 @@ public sealed partial class AndroidRadioHost : IDisposable
     public NeteaseAccountService NeteaseAccount { get; }
     public KugouAccountService KugouAccount { get; }
     public KugouPlaylistService KugouPlaylists { get; }
+    public KugouPlaylistCacheStore KugouPlaylistCache { get; }
+    public string? KugouAccountUserId => KugouCookieCodec.Get(Accounts.KugouCookie, "userid");
     public MusicSourceBroker MusicBroker { get; }
     public CustomRadioStorage CustomRadio { get; }
     public RadioBrowserClient RadioBrowser { get; }
@@ -184,6 +186,8 @@ public sealed partial class AndroidRadioHost : IDisposable
         NeteaseAccount = new NeteaseAccountService(NeteaseApiClient);
         KugouAccount = new KugouAccountService(KugouApiClient);
         KugouPlaylists = new KugouPlaylistService(Accounts, KugouApiClient);
+        KugouPlaylistCache = new KugouPlaylistCacheStore(Paths);
+        Accounts.KugouCredentialChanged += OnKugouCredentialChangedForCache;
 
         MusicBroker = CreateMusicBroker(Accounts, NeteaseApiClient, KugouApiClient, null, StreamPolicy);
         ApplyMusicSources();
@@ -745,6 +749,77 @@ public sealed partial class AndroidRadioHost : IDisposable
     internal async Task<TrackSelectionResult> PlayOnlineTrackAsync(
         OnlineTrack onlineTrack, CancellationToken cancellationToken = default)
         => (await ResolveAndPlayOnlineTrackAsync(onlineTrack, cancellationToken).ConfigureAwait(false)).Result;
+
+    /// <summary>
+    /// 从歌单、收藏或本地曲库点播其中一首时，解析当前曲目立即起播，并把整份列表载入播放队列，
+    /// 其余曲目保持懒解析，切到它们时由播放服务的地址解析器按需拉取直链。
+    /// </summary>
+    internal async Task<TrackSelectionResult> PlayOnlineTrackListAsync(
+        IReadOnlyList<OnlineTrack> onlineTracks,
+        int startIndex,
+        string? contextName = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (onlineTracks is null || onlineTracks.Count == 0)
+            return TrackSelectionResult.Unavailable;
+        startIndex = Math.Clamp(startIndex, 0, onlineTracks.Count - 1);
+        if (onlineTracks.Count == 1)
+            return await PlayOnlineTrackAsync(onlineTracks[0], cancellationToken).ConfigureAwait(false);
+        if (cancellationToken.IsCancellationRequested)
+            return TrackSelectionResult.Superseded;
+
+        long? version = null;
+        await AndroidUiDispatcher.Instance.InvokeAsync(() =>
+        {
+            version = _trackSelectionVersion = Audio.BeginTrackSelection();
+            IsProcessing = true;
+            HasFailure = false;
+            NotifyUpdated();
+        }).ConfigureAwait(false);
+        if (version is not { } activeVersion)
+            return TrackSelectionResult.Superseded;
+
+        var selectedOnline = onlineTracks[startIndex];
+        Track? resolvedTrack = null;
+        Exception? error = null;
+        try
+        {
+            resolvedTrack = await ResolveOnlineTrackToTrackAsync(selectedOnline, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            error = ex;
+        }
+
+        var result = TrackSelectionResult.Superseded;
+        await AndroidUiDispatcher.Instance.InvokeAsync(() =>
+        {
+            if (activeVersion != _trackSelectionVersion)
+                return;
+
+            IsProcessing = false;
+            if (!cancellationToken.IsCancellationRequested && Audio.IsCurrentTrackSelection(activeVersion))
+            {
+                if (resolvedTrack is null)
+                {
+                    if (!Audio.IsPlaying)
+                        HasFailure = true;
+                    AppendLog(error is null
+                        ? $"Resolve URL failed: {selectedOnline.Title}"
+                        : $"Play online error: {error.GetType().Name}");
+                    result = TrackSelectionResult.Unavailable;
+                }
+                else
+                {
+                    StartOnlineTrackListContext(onlineTracks, startIndex, resolvedTrack, contextName);
+                    AppendLog($"Play list: {resolvedTrack.Title} ({onlineTracks.Count} tracks)");
+                    result = TrackSelectionResult.Submitted;
+                }
+            }
+            NotifyUpdated();
+        }).ConfigureAwait(false);
+        return result;
+    }
 
     private async Task<(TrackSelectionResult Result, AudioService.QueueAppendGuard? QueueGuard)> ResolveAndPlayOnlineTrackAsync(
         OnlineTrack onlineTrack, CancellationToken cancellationToken, long? reservedSelection = null)
@@ -1385,9 +1460,19 @@ public sealed partial class AndroidRadioHost : IDisposable
             ProviderMetadata = track.ProviderMetadata
         };
 
-        var resolved = requireAlternative
-            ? await MusicBroker.ResolveAlternativeTrackAsync(online, cancellationToken).ConfigureAwait(false)
-            : await MusicBroker.ResolveTrackAsync(online, forceRefresh: true, cancellationToken).ConfigureAwait(false);
+        ResolveTrackResult? resolved;
+        if (requireAlternative)
+        {
+            resolved = await MusicBroker.ResolveAlternativeTrackAsync(online, cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            var outcome = await MusicBroker.ResolveTrackDetailedAsync(online, forceRefresh: true, cancellationToken).ConfigureAwait(false);
+            resolved = outcome.Track;
+            _lastPlaybackResolveFailure = outcome.Failure;
+            if (resolved is null || string.IsNullOrWhiteSpace(resolved.Url))
+                AppendLog($"Resolve failed ({online.Id}): {outcome.Failure}");
+        }
 
         if (resolved == null || string.IsNullOrWhiteSpace(resolved.Url))
             return null;
@@ -1451,6 +1536,9 @@ public sealed partial class AndroidRadioHost : IDisposable
             }
 
             await Accounts.LoadAsync().ConfigureAwait(false);
+            // 若酷狗已登录，启动后在后台刷新登录态与 auth 授权（与桌面端口径一致，避免跨天 auth 过期）
+            if (!string.IsNullOrEmpty(Accounts.KugouCookie))
+                _ = WarmupKugouSessionAsync(Accounts.KugouCookie);
             await LocalLibrary.LoadAsync().ConfigureAwait(false);
             MigrateLocalTrackPreferences();
             await ResumeLocalFolderImportAsync().ConfigureAwait(false);
@@ -1460,6 +1548,111 @@ public sealed partial class AndroidRadioHost : IDisposable
         catch (Exception ex)
         {
             AppendLog($"Store init warning: {ex.GetType().Name}");
+        }
+    }
+
+    private string? _lastCachedKugouUserId;
+
+    private void OnKugouCredentialChangedForCache(object? sender, EventArgs e)
+    {
+        var currentUserId = KugouAccountUserId;
+        if (string.IsNullOrWhiteSpace(currentUserId) ||
+            (!string.IsNullOrWhiteSpace(_lastCachedKugouUserId) &&
+             !string.Equals(_lastCachedKugouUserId, currentUserId, StringComparison.Ordinal)))
+        {
+            _lastCachedKugouUserId = currentUserId;
+            _ = KugouPlaylistCache.ClearAsync();
+        }
+        else if (!string.IsNullOrWhiteSpace(currentUserId))
+        {
+            _lastCachedKugouUserId = currentUserId;
+        }
+    }
+
+    public async Task<(IReadOnlyList<KugouPlaylistInfo> Playlists, bool FromCache)> GetKugouPlaylistsAsync(
+        bool forceRefresh = false,
+        CancellationToken cancellationToken = default)
+    {
+        var userId = KugouAccountUserId;
+        if (!string.IsNullOrWhiteSpace(userId))
+            _lastCachedKugouUserId = userId;
+
+        if (!forceRefresh && !string.IsNullOrWhiteSpace(userId))
+        {
+            var cached = await KugouPlaylistCache.LoadPlaylistsAsync(userId, cancellationToken).ConfigureAwait(false);
+            if (cached is { Count: > 0 })
+                return (cached, true);
+        }
+
+        var playlists = await KugouPlaylists.GetUserPlaylistsAsync(cancellationToken).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(userId))
+        {
+            try
+            {
+                await KugouPlaylistCache.SavePlaylistsAsync(
+                    userId, playlists, clearTrackCache: forceRefresh, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                Log.Debug(ex, "Failed to persist Kugou playlist list cache");
+            }
+        }
+
+        return (playlists, false);
+    }
+
+    public async Task<(IReadOnlyList<OnlineTrack> Tracks, bool FromCache)> GetKugouPlaylistTracksAsync(
+        string playlistId,
+        int expectedTrackCount,
+        bool forceRefresh = false,
+        CancellationToken cancellationToken = default)
+    {
+        var userId = KugouAccountUserId;
+        if (!forceRefresh && !string.IsNullOrWhiteSpace(userId))
+        {
+            var cached = await KugouPlaylistCache.LoadPlaylistTracksAsync(userId, playlistId, cancellationToken).ConfigureAwait(false);
+            if (cached is not null)
+                return (cached, true);
+        }
+
+        var tracks = await KugouPlaylists.GetPlaylistTracksAsync(playlistId, expectedTrackCount, cancellationToken).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(userId))
+        {
+            try
+            {
+                await KugouPlaylistCache.SavePlaylistTracksAsync(
+                    userId, playlistId, tracks, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                Log.Debug(ex, "Failed to persist Kugou playlist tracks cache");
+            }
+        }
+
+        return (tracks, false);
+    }
+
+    private async Task WarmupKugouSessionAsync(string baselineCookie)
+    {
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var refreshed = await KugouAccount.RefreshCredentialAsync(
+                baselineCookie,
+                forceDeviceRegistration: false,
+                forceSessionRefresh: true,
+                cts.Token).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(refreshed) &&
+                !string.Equals(refreshed, baselineCookie, StringComparison.Ordinal) &&
+                string.Equals(Accounts.KugouCookie, baselineCookie, StringComparison.Ordinal))
+            {
+                await Accounts.SetKugouCookieAsync(refreshed).ConfigureAwait(false);
+                AppendLog("Kugou session refreshed in background");
+            }
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"Kugou warmup skipped: {ex.GetType().Name}");
         }
     }
 
@@ -1495,6 +1688,8 @@ public sealed partial class AndroidRadioHost : IDisposable
         Podcasts.Dispose();
         RadioBrowser.Dispose();
         CustomRadio.Dispose();
+        Accounts.KugouCredentialChanged -= OnKugouCredentialChangedForCache;
+        KugouPlaylistCache.Dispose();
         ListeningProfile.Dispose();
         _llmHttpClient.Dispose();
         _httpClient.Dispose();

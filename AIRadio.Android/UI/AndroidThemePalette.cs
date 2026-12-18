@@ -41,20 +41,21 @@ public sealed record AndroidThemePalette(
         "violet" => (Color.Parse("#8B5CF6"), Color.Parse("#EC4899")),
         "emerald" => (Color.Parse("#10B981"), Color.Parse("#06B6D4")),
         "amber" => (Color.Parse("#EAB308"), Color.Parse("#F59E0B")),
-        "winter" => (Color.Parse("#EF4444"), Color.Parse("#16A34A")),
+        "winter" => (Color.Parse("#EBC474"), Color.Parse("#1B6B46")),
         _ => (Color.Parse("#38BDF8"), Color.Parse("#6366F1")),
     };
 
     public static AndroidThemePalette Resolve(bool isDark, string? accentKey)
     {
         var key = (accentKey ?? "blue").Trim().ToLowerInvariant();
-        var (name, accentDark, secondaryDark, peakDark, accentLight, secondaryLight, starDark, starLight) = key switch
+        var (name, accentDark, secondaryDark, peakDark, accentLight, secondaryLight, peakLight, starDark) = key switch
         {
-            "emerald" => ("翡翠黑胶", "#10B981", "#06B6D4", "#34D399", "#059669", "#0891B2", "#A7F3D0", "#065F46"),
-            "violet" => ("星云霓虹", "#8B5CF6", "#D946EF", "#F472B6", "#7C3AED", "#C026D3", "#E9D5FF", "#581C87"),
-            "amber" => ("暖金黑胶", "#EAB308", "#F59E0B", "#FEF08A", "#B45309", "#D97706", "#FDE68A", "#92400E"),
-            "winter" => ("冬日圣诞", "#EF4444", "#16A34A", "#FACC15", "#DC2626", "#15803D", "#F2F8FF", "#991B1B"),
-            _ => ("极光午夜", "#3B82F6", "#6366F1", "#38BDF8", "#2563EB", "#4F46E5", "#BAE6FD", "#1E40AF"),
+            "emerald" => ("翡翠黑胶", "#10B981", "#06B6D4", "#34D399", "#059669", "#0891B2", "#0D9488", "#A7F3D0"),
+            "violet" => ("星云霓虹", "#8B5CF6", "#D946EF", "#F472B6", "#7C3AED", "#C026D3", "#D946EF", "#E9D5FF"),
+            "amber" => ("暖金黑胶", "#EAB308", "#F59E0B", "#FEF08A", "#B45309", "#D97706", "#D97706", "#FDE68A"),
+            // 冬日圣诞：深色走壁炉暖香槟金、浅色走冷杉松绿，纯同类色层次，彻底告别红配绿按钮冲突
+            "winter" => ("冬日圣诞", "#F0C674", "#D3943E", "#FFE7B3", "#1B6B46", "#278259", "#C43043", "#F4F9FF"),
+            _ => ("极光午夜", "#3B82F6", "#6366F1", "#38BDF8", "#2563EB", "#4F46E5", "#0284C7", "#BAE6FD"),
         };
 
         if (isDark)
@@ -74,7 +75,7 @@ public sealed record AndroidThemePalette(
                 TextMuted: Color.Parse("#94A3B8"),
                 Accent: Color.Parse(accentDark),
                 AccentSecondary: Color.Parse(secondaryDark),
-                AccentForeground: key is "amber" or "emerald" ? Color.Parse("#080D14") : Colors.White,
+                AccentForeground: key is "amber" or "emerald" or "winter" ? Color.Parse("#141008") : Colors.White,
                 Peak: Color.Parse(peakDark),
                 StarTint: Color.Parse(starDark),
                 LiveBadge: Color.Parse("#4ADE80"));
@@ -95,7 +96,7 @@ public sealed record AndroidThemePalette(
             Accent: Color.Parse(accentLight),
             AccentSecondary: Color.Parse(secondaryLight),
             AccentForeground: Colors.White,
-            Peak: Color.Parse("#38BDF8"),
+            Peak: Color.Parse(peakLight),
             StarTint: Color.Parse(starDark),
             LiveBadge: Color.Parse("#16A34A"));
     }
@@ -122,10 +123,10 @@ public sealed record AndroidThemePalette(
             EndPoint = new RelativePoint(1, 1, RelativeUnit.Relative),
             GradientStops =
             {
-                new GradientStop(Blend(Color.Parse("#090F1E"), Accent, 0.14), 0.0),
-                new GradientStop(Color.Parse("#0B1120"), 0.42),
-                new GradientStop(Blend(Color.Parse("#080D1A"), AccentSecondary, 0.11), 0.78),
-                new GradientStop(Color.Parse("#060912"), 1.0)
+                new GradientStop(Blend(Color.Parse("#091020"), Accent, 0.17), 0.0),
+                new GradientStop(Color.Parse("#0A101E"), 0.44),
+                new GradientStop(Blend(Color.Parse("#070C18"), AccentSecondary, 0.13), 0.80),
+                new GradientStop(Color.Parse("#050811"), 1.0)
             }
         }
         : new LinearGradientBrush
@@ -134,9 +135,9 @@ public sealed record AndroidThemePalette(
             EndPoint = new RelativePoint(1, 1, RelativeUnit.Relative),
             GradientStops =
             {
-                new GradientStop(Blend(Color.Parse("#E9F1FC"), Accent, 0.07), 0.0),
-                new GradientStop(Color.Parse("#F5F8FD"), 0.48),
-                new GradientStop(Blend(Color.Parse("#E6EEF9"), AccentSecondary, 0.09), 1.0)
+                new GradientStop(Blend(Color.Parse("#EAF1FC"), Accent, 0.08), 0.0),
+                new GradientStop(Color.Parse("#F6F9FE"), 0.48),
+                new GradientStop(Blend(Color.Parse("#E5EDF9"), AccentSecondary, 0.10), 1.0)
             }
         };
 
@@ -148,9 +149,9 @@ public sealed record AndroidThemePalette(
             EndPoint = new RelativePoint(0.2, 1, RelativeUnit.Relative),
             GradientStops =
             {
-                new GradientStop(Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF), 0.0),
-                new GradientStop(Color.FromArgb(0x14, 0xE2, 0xEC, 0xFF), 0.45),
-                new GradientStop(Color.FromArgb(0x0E, 0xC8, 0xDA, 0xFF), 1.0)
+                new GradientStop(Color.FromArgb(0x2A, 0xFF, 0xFF, 0xFF), 0.0),
+                new GradientStop(Color.FromArgb(0x16, 0xE2, 0xEC, 0xFF), 0.45),
+                new GradientStop(Color.FromArgb(0x10, 0xC8, 0xDA, 0xFF), 1.0)
             }
         }
         : new LinearGradientBrush
@@ -159,9 +160,9 @@ public sealed record AndroidThemePalette(
             EndPoint = new RelativePoint(0.2, 1, RelativeUnit.Relative),
             GradientStops =
             {
-                new GradientStop(Color.FromArgb(0xE8, 0xFF, 0xFF, 0xFF), 0.0),
-                new GradientStop(Color.FromArgb(0xBE, 0xF8, 0xFB, 0xFF), 0.55),
-                new GradientStop(Color.FromArgb(0xAE, 0xEE, 0xF4, 0xFD), 1.0)
+                new GradientStop(Color.FromArgb(0xF0, 0xFF, 0xFF, 0xFF), 0.0),
+                new GradientStop(Color.FromArgb(0xC8, 0xF8, 0xFB, 0xFF), 0.55),
+                new GradientStop(Color.FromArgb(0xB8, 0xEE, 0xF4, 0xFD), 1.0)
             }
         };
 
@@ -170,7 +171,7 @@ public sealed record AndroidThemePalette(
         ? new SolidColorBrush(Color.FromArgb(0x12, 0xFF, 0xFF, 0xFF))
         : new SolidColorBrush(Color.FromArgb(0x88, 0xFF, 0xFF, 0xFF));
 
-    /// <summary>悬浮底栏与迷你播放器专用高密度玻璃面，保证滚过内容时依然清晰易读。</summary>
+    /// <summary>悬浮底栏与迷你播放器专用高通透玻璃面，兼顾折射通透感与文字可读性。</summary>
     public IBrush BrushGlassDock => IsDark
         ? new LinearGradientBrush
         {
@@ -178,8 +179,8 @@ public sealed record AndroidThemePalette(
             EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
             GradientStops =
             {
-                new GradientStop(Color.FromArgb(0xDC, 0x1E, 0x29, 0x3D), 0.0),
-                new GradientStop(Color.FromArgb(0xEA, 0x10, 0x17, 0x26), 1.0)
+                new GradientStop(Blend(Color.FromArgb(0xCC, 0x1D, 0x28, 0x3D), Accent, 0.07), 0.0),
+                new GradientStop(Color.FromArgb(0xDD, 0x0E, 0x15, 0x24), 1.0)
             }
         }
         : new LinearGradientBrush
@@ -188,8 +189,81 @@ public sealed record AndroidThemePalette(
             EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
             GradientStops =
             {
-                new GradientStop(Color.FromArgb(0xF2, 0xFF, 0xFF, 0xFF), 0.0),
-                new GradientStop(Color.FromArgb(0xE0, 0xEE, 0xF4, 0xFC), 1.0)
+                new GradientStop(Color.FromArgb(0xDE, 0xFF, 0xFF, 0xFF), 0.0),
+                new GradientStop(Color.FromArgb(0xCC, 0xEB, 0xF2, 0xFC), 1.0)
+            }
+        };
+
+    /// <summary>可拖动液态玻璃滑块胶囊底面（模拟 iOS Liquid Glass 折射透镜）。</summary>
+    public IBrush BrushGlassLens => IsDark
+        ? new LinearGradientBrush
+        {
+            StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
+            EndPoint = new RelativePoint(0.85, 1, RelativeUnit.Relative),
+            GradientStops =
+            {
+                new GradientStop(Blend(Color.FromArgb(0x4A, 0xFF, 0xFF, 0xFF), Accent, 0.28), 0.0),
+                new GradientStop(Blend(Color.FromArgb(0x2C, 0xD8, 0xE6, 0xFF), Accent, 0.24), 0.52),
+                new GradientStop(Blend(Color.FromArgb(0x36, 0xC6, 0xDC, 0xFF), AccentSecondary, 0.22), 1.0)
+            }
+        }
+        : new LinearGradientBrush
+        {
+            StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
+            EndPoint = new RelativePoint(0.85, 1, RelativeUnit.Relative),
+            GradientStops =
+            {
+                new GradientStop(Color.FromArgb(0xF8, 0xFF, 0xFF, 0xFF), 0.0),
+                new GradientStop(Blend(Color.FromArgb(0xDC, 0xFF, 0xFF, 0xFF), Accent, 0.06), 0.55),
+                new GradientStop(Blend(Color.FromArgb(0xE8, 0xF2, 0xF7, 0xFF), Accent, 0.12), 1.0)
+            }
+        };
+
+    /// <summary>液态玻璃透镜的 Fresnel 高光折射边沿。</summary>
+    public IBrush BrushGlassLensBorder => IsDark
+        ? new LinearGradientBrush
+        {
+            StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
+            EndPoint = new RelativePoint(1, 1, RelativeUnit.Relative),
+            GradientStops =
+            {
+                new GradientStop(Color.FromArgb(0xA8, 0xFF, 0xFF, 0xFF), 0.0),
+                new GradientStop(Color.FromArgb(0x52, Accent.R, Accent.G, Accent.B), 0.5),
+                new GradientStop(Color.FromArgb(0x42, 0xFF, 0xFF, 0xFF), 1.0)
+            }
+        }
+        : new LinearGradientBrush
+        {
+            StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
+            EndPoint = new RelativePoint(1, 1, RelativeUnit.Relative),
+            GradientStops =
+            {
+                new GradientStop(Color.FromArgb(0xFF, 0xFF, 0xFF, 0xFF), 0.0),
+                new GradientStop(Color.FromArgb(0x48, Accent.R, Accent.G, Accent.B), 0.55),
+                new GradientStop(Color.FromArgb(0x90, 0xFF, 0xFF, 0xFF), 1.0)
+            }
+        };
+
+    /// <summary>液态玻璃透镜顶部的弧面镜面反光层。</summary>
+    public IBrush BrushGlassLensHighlight => IsDark
+        ? new LinearGradientBrush
+        {
+            StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
+            EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
+            GradientStops =
+            {
+                new GradientStop(Color.FromArgb(0x48, 0xFF, 0xFF, 0xFF), 0.0),
+                new GradientStop(Color.FromArgb(0x00, 0xFF, 0xFF, 0xFF), 0.62)
+            }
+        }
+        : new LinearGradientBrush
+        {
+            StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
+            EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
+            GradientStops =
+            {
+                new GradientStop(Color.FromArgb(0xCC, 0xFF, 0xFF, 0xFF), 0.0),
+                new GradientStop(Color.FromArgb(0x00, 0xFF, 0xFF, 0xFF), 0.58)
             }
         };
 
@@ -299,8 +373,23 @@ public sealed record AndroidThemePalette(
 
     /// <summary>悬浮底部 Dock 的立体投影。</summary>
     public BoxShadows DockShadow => IsDark
-        ? new BoxShadows(new BoxShadow { OffsetX = 0, OffsetY = 8, Blur = 18, Spread = -3, Color = Color.FromArgb(0x66, 0x00, 0x00, 0x00) })
-        : new BoxShadows(new BoxShadow { OffsetX = 0, OffsetY = 8, Blur = 18, Spread = -3, Color = Color.FromArgb(0x22, 0x0F, 0x17, 0x2A) });
+        ? new BoxShadows(new BoxShadow { OffsetX = 0, OffsetY = 8, Blur = 20, Spread = -3, Color = Color.FromArgb(0x6E, 0x00, 0x00, 0x00) })
+        : new BoxShadows(new BoxShadow { OffsetX = 0, OffsetY = 8, Blur = 20, Spread = -3, Color = Color.FromArgb(0x24, 0x0F, 0x17, 0x2A) });
+
+    /// <summary>液态玻璃滑块静止时的轻悬浮阴影。</summary>
+    public BoxShadows LensShadow => IsDark
+        ? new BoxShadows(new BoxShadow { OffsetX = 0, OffsetY = 3, Blur = 10, Spread = -1, Color = Color.FromArgb(0x48, 0x00, 0x00, 0x00) })
+        : new BoxShadows(new BoxShadow { OffsetX = 0, OffsetY = 3, Blur = 10, Spread = -1, Color = Color.FromArgb(0x22, 0x0F, 0x17, 0x2A) });
+
+    /// <summary>手指拖动液态玻璃滑块时的抬升立体阴影。</summary>
+    public BoxShadows LensDragShadow => IsDark
+        ? new BoxShadows(new BoxShadow { OffsetX = 0, OffsetY = 6, Blur = 16, Spread = 0, Color = Color.FromArgb(0x60, Accent.R, Accent.G, Accent.B) })
+        : new BoxShadows(new BoxShadow { OffsetX = 0, OffsetY = 6, Blur = 16, Spread = -1, Color = Color.FromArgb(0x36, Accent.R, Accent.G, Accent.B) });
+
+    /// <summary>主播放按钮的柔和主题光晕阴影。</summary>
+    public BoxShadows AccentGlowShadow => IsDark
+        ? new BoxShadows(new BoxShadow { OffsetX = 0, OffsetY = 6, Blur = 18, Spread = -2, Color = Color.FromArgb(0x66, Accent.R, Accent.G, Accent.B) })
+        : new BoxShadows(new BoxShadow { OffsetX = 0, OffsetY = 6, Blur = 16, Spread = -2, Color = Color.FromArgb(0x48, Accent.R, Accent.G, Accent.B) });
 
     private static Color Blend(Color baseColor, Color tint, double amount)
     {

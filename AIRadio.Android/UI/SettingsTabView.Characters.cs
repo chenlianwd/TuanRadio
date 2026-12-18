@@ -135,7 +135,7 @@ public sealed partial class SettingsTabView
             Spacing = 8,
             Children =
             {
-                MakeSectionTitle(() => AppLanguage.T("主播与语音", "Host and voice")),
+                MakeSectionTitle(() => AppLanguage.T("主播音色", "Host voice")),
                 ttsRow,
                 MakeDivider(),
                 _hostChipWrap,
@@ -319,8 +319,8 @@ public sealed partial class SettingsTabView
     {
         _charNameBox.Watermark = AppLanguage.T("名称", "Name");
         _charDescBox.Watermark = AppLanguage.T("简介", "Short description");
-        _charPersonaBox.Watermark = AppLanguage.T("人设：性格、说话口癖、喜欢聊什么", "Persona: character, catchphrases, favorite topics");
-        _charKeyBox.Watermark = AppLanguage.T("语音服务的 API Key（加密存入 Android Keystore）", "Speech service API key (stored encrypted in Android Keystore)");
+        _charPersonaBox.Watermark = AppLanguage.T("人设：性格、说话风格、喜欢聊的话题", "Persona: personality, speaking style, favorite topics");
+        _charKeyBox.Watermark = AppLanguage.T("语音服务 API Key（本机加密保存）", "Speech service API key (stored encrypted)");
     }
 
     // 应用退到后台、或这一页不在前台时，编辑器里的预览头像不再动
@@ -444,9 +444,8 @@ public sealed partial class SettingsTabView
                 return;
             }
 
-            _hostStatusText.Text = AppLanguage.T(
-                "已新建。改好名称、人设与音色后点「保存」，再点上面的芯片让它上岗。",
-                "Created. Edit the name, persona and voice, tap Save, then tap its chip above to make it the host.");
+            _hostStatusText.Text = string.Empty;
+            _overlay?.ShowToast(AppLanguage.T("已新建自定义主播，编辑并保存即可使用", "New custom host created — edit and save to use"));
             OpenEditor(CloneProfile(profile));
             Refresh();
         }
@@ -832,31 +831,44 @@ public sealed partial class SettingsTabView
         }
     }
 
-    // 两步删除：第一下只把按钮换成确认，第二下才真删。删掉后正在用的是它的话，宿主会换回第一位内置主播
-    private async Task DeleteDraftAsync()
+    private Task DeleteDraftAsync()
     {
         if (_host is not { } host || _draft is not { } draft)
-            return;
+            return Task.CompletedTask;
+
+        if (_overlay is not null)
+        {
+            _overlay.ShowConfirm(
+                AppLanguage.T("删除自定义主播", "Delete custom host"),
+                AppLanguage.T($"确定删除「{draft.DisplayName}」吗？删除后无法恢复。", $"Delete “{draft.DisplayName}”? This can't be undone."),
+                AppLanguage.T("删除", "Delete"),
+                () => _ = ExecuteDeleteDraftAsync(host, draft));
+            return Task.CompletedTask;
+        }
+
         if (!_deleteConfirmed)
         {
             _deleteConfirmed = true;
             RefreshEditor();
-            return;
+            return Task.CompletedTask;
         }
+        return ExecuteDeleteDraftAsync(host, draft);
+    }
 
+    private async Task ExecuteDeleteDraftAsync(AndroidRadioHost host, CharacterProfile draft)
+    {
         var deleted = await host.DeleteCustomCharacterAsync(draft.Id);
         if (!ReferenceEquals(_host, host) || !ReferenceEquals(_draft, draft))
             return;
         if (!deleted)
         {
             _deleteConfirmed = false;
-            _charStatusText.Text = AppLanguage.T("没删掉，请稍后再试。", "Couldn't delete it. Try again later.");
+            _overlay?.ShowToast(AppLanguage.T("删除失败，请稍后重试", "Couldn't delete host"));
             RefreshEditor();
             return;
         }
 
-        _hostStatusText.Text = AppLanguage.T($"已删除「{draft.DisplayName}」。", $"Deleted “{draft.DisplayName}”.");
-        // 这位的目录整个删掉了，草稿里的头像帧也用不上了
+        _overlay?.ShowToast(AppLanguage.T($"已删除「{draft.DisplayName}」", $"Deleted “{draft.DisplayName}”"));
         host.DiscardAvatarDraft(draft);
         _draft = null;
         Refresh();

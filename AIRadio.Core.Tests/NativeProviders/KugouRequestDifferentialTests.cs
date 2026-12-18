@@ -362,9 +362,9 @@ public sealed class KugouRequestDifferentialTests
                 actualDoc.RootElement.GetProperty("data").GetProperty("dfid").GetString());
         }
 
-        // 5. Auth merge stops cleanly when song_auth returns no auth/open_time
+        // 5. Auth merge stops cleanly and preserves upstream error details when song_auth fails
         var failAuthHandler = new RecordingHttpMessageHandler((_, _) =>
-            RecordingHttpMessageHandler.JsonResponse("""{"status":0,"error":"denied"}"""));
+            RecordingHttpMessageHandler.JsonResponse("""{"data":"authorization expired","status":0,"error_code":35007}"""));
         using var failAuthHttp = new HttpClient(failAuthHandler);
         var failAuthClient = new NativeKugouApiClient(failAuthHttp, device);
         var failMergeRes = await failAuthClient.GetSongUrlAuthMergeAsync("AABBCC", "128", 0, 0, cookie);
@@ -372,6 +372,8 @@ public sealed class KugouRequestDifferentialTests
         using (var failDoc = JsonDocument.Parse(failMergeRes.BodyJson))
         {
             Assert.Equal(0, failDoc.RootElement.GetProperty("status").GetInt32());
+            Assert.Equal(35007, failDoc.RootElement.GetProperty("error_code").GetInt32());
+            Assert.Equal("authorization expired", failDoc.RootElement.GetProperty("data").GetString());
         }
 
         // 6. register_dev falls back to raw text when upstream returns non-200 or unencrypted error

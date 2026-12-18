@@ -16,7 +16,7 @@ using Orientation = Avalonia.Layout.Orientation;
 namespace AIRadio.Android.UI;
 
 /// <summary>
-/// AI DJ 对话页签：主播切换（六位内置加自定义）、快捷点歌提示与聊天气泡。
+/// AI DJ 对话页签：顶部单行当前主播栏（点击弹出卡片式选人抽屉）、空对话欢迎引导与带像素头像的聊天气泡。
 /// </summary>
 public sealed class ChatTabView : UserControl
 {
@@ -28,8 +28,13 @@ public sealed class ChatTabView : UserControl
         ("聊聊天吧", "Let's just chat")
     ];
 
-    private readonly StackPanel _personaRow;
-    private readonly WrapPanel _promptsWrap;
+    private readonly Border _hostHeaderCard;
+    private readonly DjAvatarView _hostAvatar = new() { Width = 40, Height = 40, CornerRadius = new CornerRadius(11) };
+    private readonly TextBlock _hostNameText;
+    private readonly TextBlock _hostDescText;
+    private readonly Border _switchBadge;
+    private readonly TextBlock _switchBadgeText;
+
     private readonly StackPanel _messagesPanel;
     private readonly ScrollViewer _messagesScroll;
     private readonly Border _inputDock;
@@ -45,25 +50,71 @@ public sealed class ChatTabView : UserControl
     private readonly UiLabels _labels = new();
 
     private AndroidRadioHost? _host;
+    private MobileOverlayHost? _overlay;
     private bool _isForeground = true;
     private bool _suppressSnowTextSplash;
+    private string? _messagesSignature;
     private AndroidThemePalette _palette = AndroidThemePalette.Resolve(true, "blue");
 
     public ChatTabView()
     {
-        _personaRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        var personaScroller = new ScrollViewer
+        _hostNameText = new TextBlock
         {
-            HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Hidden,
-            VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
-            Content = _personaRow
+            Text = "Lumen",
+            FontSize = 14.5,
+            FontWeight = FontWeight.Bold,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            MaxLines = 1
+        };
+        _hostDescText = new TextBlock
+        {
+            FontSize = 11.5,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            MaxLines = 1
+        };
+        var hostMeta = new StackPanel
+        {
+            Spacing = 2,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { _hostNameText, _hostDescText }
         };
 
-        // 快捷提问 chips 随界面语言重建：英文界面下发给 DJ 的也是英文
-        _promptsWrap = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 6, LineSpacing = 6 };
-        RebuildPromptChips();
+        _switchBadgeText = new TextBlock
+        {
+            FontSize = 11.5,
+            FontWeight = FontWeight.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        _labels.Register(() => _switchBadgeText.Text = AppLanguage.T("切换主播 ▾", "Switch ▾"));
+        _switchBadge = new Border
+        {
+            CornerRadius = new CornerRadius(999),
+            Padding = new Thickness(11, 5),
+            BorderThickness = new Thickness(1),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = _switchBadgeText
+        };
 
-        _messagesPanel = new StackPanel { Spacing = 8, Margin = new Thickness(0, 4) };
+        var headerGrid = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"),
+            ColumnSpacing = 11,
+            Children = { _hostAvatar, hostMeta, _switchBadge }
+        };
+        Grid.SetColumn(_hostAvatar, 0);
+        Grid.SetColumn(hostMeta, 1);
+        Grid.SetColumn(_switchBadge, 2);
+
+        _hostHeaderCard = new Border
+        {
+            CornerRadius = new CornerRadius(20),
+            Padding = new Thickness(12, 9),
+            BorderThickness = new Thickness(1),
+            Child = headerGrid
+        };
+        _hostHeaderCard.Tapped += (_, _) => OpenHostPickerSheet();
+
+        _messagesPanel = new StackPanel { Spacing = 10, Margin = new Thickness(0, 4) };
         _messagesScroll = new ScrollViewer { Content = _messagesPanel };
 
         _inputBox = new TextBox { MinHeight = 40, CornerRadius = new CornerRadius(18) };
@@ -118,45 +169,24 @@ public sealed class ChatTabView : UserControl
 
         var root = new Grid
         {
-            RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto"),
+            RowDefinitions = new RowDefinitions("Auto,*,Auto"),
             RowSpacing = 8,
-            Margin = new Thickness(14, 10, 14, 12),
-            Children = { personaScroller, _promptsWrap, _messagesScroll, inputDockHost }
+            Margin = new Thickness(14, 8, 14, 12),
+            Children = { _hostHeaderCard, _messagesScroll, inputDockHost }
         };
-        Grid.SetRow(personaScroller, 0);
-        Grid.SetRow(_promptsWrap, 1);
-        Grid.SetRow(_messagesScroll, 2);
-        Grid.SetRow(inputDockHost, 3);
+        Grid.SetRow(_hostHeaderCard, 0);
+        Grid.SetRow(_messagesScroll, 1);
+        Grid.SetRow(inputDockHost, 2);
 
         Content = root;
     }
 
+    internal void SetOverlay(MobileOverlayHost overlay) => _overlay = overlay;
+
     internal void ApplyLanguage()
     {
         _labels.Apply();
-        RebuildPromptChips();
         Refresh();
-    }
-
-    private void RebuildPromptChips()
-    {
-        _promptsWrap.Children.Clear();
-        foreach (var (zh, en) in QuickPrompts)
-        {
-            var chip = new Button
-            {
-                Content = AppLanguage.T(zh, en),
-                FontSize = 11,
-                CornerRadius = new CornerRadius(999),
-                Padding = new Thickness(11, 5),
-                Background = _palette.BrushGlassChip,
-                Foreground = _palette.BrushTextSecondary,
-                BorderBrush = _palette.BrushGlassBorder,
-                BorderThickness = new Thickness(1)
-            };
-            chip.Click += (_, _) => _ = SendTextAsync(AppLanguage.T(zh, en));
-            _promptsWrap.Children.Add(chip);
-        }
     }
 
     internal void ScrollToLatest() => _messagesScroll.ScrollToEnd();
@@ -170,12 +200,14 @@ public sealed class ChatTabView : UserControl
     public void Detach()
     {
         _inputSnowLine.ResetMotion();
+        _messagesSignature = null;
         _host = null;
     }
 
     public void SetForegroundActive(bool active)
     {
         _isForeground = active;
+        _hostAvatar.SetForegroundActive(active);
         if (!active)
             _inputSnowLine.ResetMotion();
         SyncWinterSnowLine();
@@ -184,6 +216,15 @@ public sealed class ChatTabView : UserControl
     public void ApplyTheme(AndroidThemePalette palette)
     {
         _palette = palette;
+        _hostHeaderCard.Background = palette.BrushGlassCard;
+        _hostHeaderCard.BorderBrush = palette.BrushGlassBorder;
+        _hostHeaderCard.BoxShadow = palette.GlassShadow;
+        _hostNameText.Foreground = palette.BrushTextPrimary;
+        _hostDescText.Foreground = palette.BrushTextMuted;
+        _switchBadge.Background = palette.BrushGlassChip;
+        _switchBadge.BorderBrush = palette.BrushGlassBorder;
+        _switchBadgeText.Foreground = palette.BrushTextSecondary;
+
         _inputDock.Background = palette.BrushGlassDock;
         _inputDock.BorderBrush = palette.BrushGlassBorder;
         _inputDock.BoxShadow = palette.GlassShadow;
@@ -193,8 +234,6 @@ public sealed class ChatTabView : UserControl
         _sendButton.BorderThickness = new Thickness(0);
 
         SyncWinterSnowLine();
-
-        RebuildPromptChips();
         Refresh();
     }
 
@@ -230,67 +269,227 @@ public sealed class ChatTabView : UserControl
         if (_host is not { } host)
             return;
 
-        RebuildPersonaChips(host);
+        RefreshHostHeader(host);
         RebuildMessages(host);
         SyncWinterSnowLine();
         _sendButton.IsEnabled = !host.IsChatBusy;
-        _promptsWrap.IsEnabled = !host.IsChatBusy;
         _sendButton.Content = host.IsChatBusy ? "..." : AppLanguage.T("发送", "Send");
     }
 
-    private void RebuildPersonaChips(AndroidRadioHost host)
+    private void RefreshHostHeader(AndroidRadioHost host)
     {
-        _personaRow.Children.Clear();
+        var characters = host.GetCharacters();
         var activeId = host.CurrentCharacterId;
+        var current = characters.FirstOrDefault(c => string.Equals(c.Id, activeId, StringComparison.OrdinalIgnoreCase))
+            ?? characters.FirstOrDefault();
+
+        _hostAvatar.CharacterId = activeId;
+        _hostAvatar.Emotion = host.DjEmotion;
+        _hostAvatar.IsSpeaking = host.IsTtsSpeaking;
+        _hostNameText.Text = host.IsTtsSpeaking
+            ? AppLanguage.T($"{host.Dj.DjName} · 播报中", $"{host.Dj.DjName} · On air")
+            : host.Dj.DjName;
+        var desc = current?.Description;
+        _hostDescText.Text = string.IsNullOrWhiteSpace(desc)
+            ? AppLanguage.T("点击切换电台主播", "Tap to switch AI host")
+            : desc;
+    }
+
+    private void OpenHostPickerSheet()
+    {
+        if (_host is not { } host || _overlay is null)
+            return;
+
+        var activeId = host.CurrentCharacterId;
+        var stack = new StackPanel { Spacing = 8 };
         foreach (var character in host.GetCharacters())
         {
-            var isSelected = string.Equals(character.Id, activeId, StringComparison.OrdinalIgnoreCase);
-            var capturedId = character.Id;
-            var btn = new Button
+            var captured = character;
+            var isSelected = string.Equals(captured.Id, activeId, StringComparison.OrdinalIgnoreCase);
+
+            var avatarFrame = new Border
             {
-                Content = isSelected ? $"● {character.DisplayName}" : character.DisplayName,
-                CornerRadius = new CornerRadius(999),
-                Padding = new Thickness(13, 6),
-                FontSize = 12,
-                Background = isSelected ? _palette.BrushAccentGlass : _palette.BrushGlassChip,
-                Foreground = isSelected ? _palette.BrushAccentFg : _palette.BrushTextPrimary,
+                Width = 42,
+                Height = 42,
+                CornerRadius = new CornerRadius(11),
+                ClipToBounds = true,
                 BorderBrush = isSelected ? _palette.BrushAccent : _palette.BrushGlassBorder,
-                BorderThickness = new Thickness(1)
+                BorderThickness = new Thickness(1),
+                Child = new DjPixelAvatarView { CharacterId = captured.Id }
             };
-            btn.Click += (_, _) => _ = host.SelectCharacterAsync(capturedId);
-            _personaRow.Children.Add(btn);
+
+            var nameBlock = new TextBlock
+            {
+                Text = captured.DisplayName,
+                FontSize = 14,
+                FontWeight = FontWeight.Bold,
+                Foreground = isSelected ? _palette.BrushAccent : _palette.BrushTextPrimary,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                MaxLines = 1
+            };
+            var descBlock = new TextBlock
+            {
+                Text = string.IsNullOrWhiteSpace(captured.Description)
+                    ? AppLanguage.T("自定义 AI 主播", "Custom AI host")
+                    : captured.Description,
+                FontSize = 11.5,
+                Foreground = _palette.BrushTextMuted,
+                TextWrapping = TextWrapping.Wrap,
+                MaxLines = 2
+            };
+            var meta = new StackPanel
+            {
+                Spacing = 2,
+                VerticalAlignment = VerticalAlignment.Center,
+                Children = { nameBlock, descBlock }
+            };
+
+            var indicator = new TextBlock
+            {
+                Text = isSelected ? "●" : string.Empty,
+                FontSize = 11,
+                Foreground = _palette.BrushAccent,
+                VerticalAlignment = VerticalAlignment.Center,
+                IsVisible = isSelected
+            };
+
+            var row = new Grid
+            {
+                ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"),
+                ColumnSpacing = 12,
+                Children = { avatarFrame, meta, indicator }
+            };
+            Grid.SetColumn(avatarFrame, 0);
+            Grid.SetColumn(meta, 1);
+            Grid.SetColumn(indicator, 2);
+
+            var card = new Border
+            {
+                Background = isSelected ? _palette.BrushWarningTint : _palette.BrushGlassCard,
+                BorderBrush = isSelected ? _palette.BrushAccent : _palette.BrushGlassBorder,
+                BorderThickness = new Thickness(isSelected ? 1.5 : 1),
+                CornerRadius = new CornerRadius(18),
+                Padding = new Thickness(12, 10),
+                Child = row
+            };
+            card.Tapped += (_, _) =>
+            {
+                _overlay.CloseSheet();
+                if (!isSelected)
+                {
+                    _ = host.SelectCharacterAsync(captured.Id);
+                    _overlay.ShowToast(AppLanguage.T($"已切换主播：{captured.DisplayName}", $"Switched host to {captured.DisplayName}"));
+                }
+            };
+            stack.Children.Add(card);
         }
+
+        _overlay.ShowSheet(AppLanguage.T("选择 AI 主播", "Choose an AI Host"), stack);
     }
 
     private void RebuildMessages(AndroidRadioHost host)
     {
-        _messagesPanel.Children.Clear();
         var list = host.GetChatMessagesSnapshot();
+        var last = list.Count > 0 ? list[^1] : null;
+        var signature = string.Join('\u0001',
+            list.Count,
+            last?.Timestamp.Ticks ?? 0,
+            last?.Role ?? MessageRole.System,
+            last?.Content?.Length ?? 0,
+            last?.AuthorId ?? string.Empty,
+            list.Count == 0 ? host.Dj.DjName : string.Empty,
+            list.Count == 0 ? host.IsChatBusy.ToString() : string.Empty,
+            AppLanguage.Current,
+            _palette.Key,
+            _palette.IsDark);
+        if (signature == _messagesSignature)
+            return;
+        _messagesSignature = signature;
+
+        _messagesPanel.Children.Clear();
         if (list.Count == 0)
         {
-            _messagesPanel.Children.Add(new Border
+            // 仅在对话为空时展示开场问候与快捷引导，聊起来后把屏幕全部还给对话内容
+            var promptsWrap = new WrapPanel
+            {
+                Orientation = Orientation.Horizontal,
+                ItemSpacing = 8,
+                LineSpacing = 8,
+                IsEnabled = !host.IsChatBusy
+            };
+            foreach (var (zh, en) in QuickPrompts)
+            {
+                var capturedZh = zh;
+                var capturedEn = en;
+                var chip = new Button
+                {
+                    Content = AppLanguage.T(capturedZh, capturedEn),
+                    FontSize = 12,
+                    CornerRadius = new CornerRadius(999),
+                    Padding = new Thickness(13, 7),
+                    Background = _palette.BrushGlassChip,
+                    Foreground = _palette.BrushTextPrimary,
+                    BorderBrush = _palette.BrushGlassBorder,
+                    BorderThickness = new Thickness(1)
+                };
+                chip.Click += (_, _) => _ = SendTextAsync(AppLanguage.T(capturedZh, capturedEn));
+                promptsWrap.Children.Add(chip);
+            }
+
+            var welcomeCard = new Border
             {
                 Background = _palette.BrushGlassCard,
                 BorderBrush = _palette.BrushGlassBorder,
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(20),
+                CornerRadius = new CornerRadius(22),
                 BoxShadow = _palette.GlassShadow,
                 Padding = new Thickness(16),
-                Child = new TextBlock
+                Child = new StackPanel
                 {
-                    Text = AppLanguage.T(
-                        $"你好，我是 {host.Dj.DjName}。你可以输入想听的歌，或聊聊心情。",
-                        $"Hi, I'm {host.Dj.DjName}. Type a song you'd like to hear, or just talk about how you feel."),
-                    Foreground = _palette.BrushTextSecondary,
-                    FontSize = 13,
-                    TextWrapping = TextWrapping.Wrap
+                    Spacing = 12,
+                    Children =
+                    {
+                        new TextBlock
+                        {
+                            Text = AppLanguage.T(
+                                $"你好，我是 {host.Dj.DjName}。想听什么歌、或者聊聊此刻的心情，都可以直接告诉我。",
+                                $"Hi, I'm {host.Dj.DjName}. Ask for a song or tell me how your day is going."),
+                            Foreground = _palette.BrushTextPrimary,
+                            FontSize = 13.5,
+                            LineHeight = 20,
+                            TextWrapping = TextWrapping.Wrap
+                        },
+                        promptsWrap
+                    }
                 }
-            });
+            };
+            _messagesPanel.Children.Add(welcomeCard);
             return;
         }
 
         foreach (var msg in list)
         {
+            if (msg.Role == MessageRole.System)
+            {
+                _messagesPanel.Children.Add(new Border
+                {
+                    Background = _palette.BrushGlassSubtle,
+                    CornerRadius = new CornerRadius(12),
+                    Padding = new Thickness(12, 6),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    MaxWidth = 300,
+                    Child = new TextBlock
+                    {
+                        Text = msg.Content,
+                        FontSize = 11.5,
+                        Foreground = _palette.BrushTextMuted,
+                        TextAlignment = TextAlignment.Center,
+                        TextWrapping = TextWrapping.Wrap
+                    }
+                });
+                continue;
+            }
+
             var isUser = msg.Role == MessageRole.User;
             var header = new TextBlock
             {
@@ -301,7 +500,8 @@ public sealed class ChatTabView : UserControl
             var body = new TextBlock
             {
                 Text = msg.Content,
-                FontSize = 13,
+                FontSize = 13.5,
+                LineHeight = 20,
                 TextWrapping = TextWrapping.Wrap,
                 Foreground = isUser ? _palette.BrushAccentFg : _palette.BrushTextPrimary
             };
@@ -314,11 +514,40 @@ public sealed class ChatTabView : UserControl
                 CornerRadius = new CornerRadius(20),
                 BoxShadow = _palette.GlassShadow,
                 Padding = new Thickness(14, 10),
-                MaxWidth = 310,
+                MaxWidth = isUser ? 290 : 276,
                 HorizontalAlignment = isUser ? HorizontalAlignment.Right : HorizontalAlignment.Left,
                 Child = new StackPanel { Spacing = 3, Children = { header, body } }
             };
-            _messagesPanel.Children.Add(bubble);
+
+            if (isUser)
+            {
+                _messagesPanel.Children.Add(bubble);
+            }
+            else
+            {
+                var miniAvatar = new Border
+                {
+                    Width = 28,
+                    Height = 28,
+                    CornerRadius = new CornerRadius(8),
+                    ClipToBounds = true,
+                    BorderBrush = _palette.BrushGlassBorder,
+                    BorderThickness = new Thickness(1),
+                    VerticalAlignment = VerticalAlignment.Top,
+                    Margin = new Thickness(0, 4, 0, 0),
+                    Child = new DjPixelAvatarView { CharacterId = msg.ResolvedAuthorId }
+                };
+                var row = new Grid
+                {
+                    ColumnDefinitions = new ColumnDefinitions("Auto,*"),
+                    ColumnSpacing = 8,
+                    HorizontalAlignment = HorizontalAlignment.Left,
+                    Children = { miniAvatar, bubble }
+                };
+                Grid.SetColumn(miniAvatar, 0);
+                Grid.SetColumn(bubble, 1);
+                _messagesPanel.Children.Add(row);
+            }
         }
 
         _messagesScroll.ScrollToEnd();

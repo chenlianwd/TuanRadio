@@ -82,20 +82,32 @@ public sealed partial class NativeKugouApiClient : IKugouApiClient
 
         string? trackAuth = null;
         long openTime = 0;
+        var hasUpstreamFailure = !IsSuccessStatusCode(authRes.StatusCode);
         try
         {
             using var doc = JsonDocument.Parse(authRes.BodyJson);
-            if (doc.RootElement.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object)
+            if (doc.RootElement.ValueKind == JsonValueKind.Object)
             {
-                if (data.TryGetProperty("auth", out var authEl) && authEl.ValueKind == JsonValueKind.String)
-                    trackAuth = authEl.GetString();
-                if (data.TryGetProperty("open_time", out var openEl))
+                if (doc.RootElement.TryGetProperty("status", out var statusEl) &&
+                    statusEl.ValueKind == JsonValueKind.Number &&
+                    statusEl.TryGetInt32(out var status) &&
+                    status != 1)
                 {
-                    if (openEl.ValueKind == JsonValueKind.Number && openEl.TryGetInt64(out var num))
-                        openTime = num;
-                    else if (openEl.ValueKind == JsonValueKind.String &&
-                             long.TryParse(openEl.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out num))
-                        openTime = num;
+                    hasUpstreamFailure = true;
+                }
+
+                if (doc.RootElement.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object)
+                {
+                    if (data.TryGetProperty("auth", out var authEl) && authEl.ValueKind == JsonValueKind.String)
+                        trackAuth = authEl.GetString();
+                    if (data.TryGetProperty("open_time", out var openEl))
+                    {
+                        if (openEl.ValueKind == JsonValueKind.Number && openEl.TryGetInt64(out var num))
+                            openTime = num;
+                        else if (openEl.ValueKind == JsonValueKind.String &&
+                                 long.TryParse(openEl.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out num))
+                            openTime = num;
+                    }
                 }
             }
         }
@@ -106,6 +118,11 @@ public sealed partial class NativeKugouApiClient : IKugouApiClient
 
         if (string.IsNullOrEmpty(trackAuth) || openTime <= 0)
         {
+            // 上游返回明确失败（如 error_code=35007 authorization expired 或风控挑战）时保留原响应，
+            // 供调用方触发 auth 刷新或风控分类，不再抹成通用错误。
+            if (hasUpstreamFailure)
+                return authRes;
+
             return new KugouApiResponse(
                 HttpStatusCode.OK,
                 """{"error":"获取 auth 和 open_time 失败","status":0}""",
@@ -337,6 +354,9 @@ public sealed partial class NativeKugouApiClient : IKugouApiClient
             return bodyJson;
         }
     }
+
+    private static bool IsSuccessStatusCode(HttpStatusCode statusCode)
+        => (int)statusCode is >= 200 and < 300;
 
     private static string? ExtractSsaCode(HttpResponseMessage response)
     {

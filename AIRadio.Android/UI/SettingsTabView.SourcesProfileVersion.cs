@@ -11,13 +11,11 @@ using Avalonia.Media;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Button = Avalonia.Controls.Button;
-using Orientation = Avalonia.Layout.Orientation;
 
 namespace AIRadio.Android.UI;
 
 /// <summary>
 /// 设置页里音源、收听画像与版本三张卡片的刷新与操作。
-/// 音源的行和画像的各段每次刷新都要现算，只在内容真的变了时才重建控件。
 /// </summary>
 public sealed partial class SettingsTabView
 {
@@ -55,7 +53,11 @@ public sealed partial class SettingsTabView
     {
         var sources = host.GetMusicSources();
         var policy = host.SourcePolicy;
-        var signature = policy + "#" + string.Join("|", sources.Select(item => $"{item.Descriptor.Id}:{item.Enabled}"));
+        var credSig = string.Join(",",
+            host.SourceCredentials.IsConfigured(CredentialSource.OpenSubsonic),
+            host.SourceCredentials.IsConfigured(CredentialSource.Jamendo),
+            host.SourceCredentials.IsConfigured(CredentialSource.SoundCloud));
+        var signature = policy + "#" + credSig + "#" + string.Join("|", sources.Select(item => $"{item.Descriptor.Id}:{item.Enabled}"));
         if (signature == _sourcesSignature)
             return;
         _sourcesSignature = signature;
@@ -108,15 +110,42 @@ public sealed partial class SettingsTabView
                     _ = ToggleMusicSourceAsync(captured.Descriptor.Id, wantEnabled);
             };
 
+            var trailing = new StackPanel
+            {
+                Orientation = Avalonia.Layout.Orientation.Horizontal,
+                Spacing = 8,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            if (TryMapCredentialSource(captured.Descriptor.Id, out var credSource))
+            {
+                var configured = host.SourceCredentials.IsConfigured(credSource);
+                var capturedCred = credSource;
+                var cfgBtn = new Button
+                {
+                    Content = configured ? AppLanguage.T("已配置", "Configured") : AppLanguage.T("配置", "Set up"),
+                    FontSize = 11,
+                    Padding = new Thickness(10, 5),
+                    CornerRadius = new CornerRadius(999),
+                    Background = configured ? _palette.BrushWarningTint : _palette.BrushGlassChip,
+                    Foreground = configured ? _palette.BrushAccent : _palette.BrushTextSecondary,
+                    BorderBrush = configured ? _palette.BrushAccentBorder : _palette.BrushGlassBorder,
+                    BorderThickness = new Thickness(1),
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                cfgBtn.Click += (_, _) => _ = OpenCredentialSheetAsync(capturedCred);
+                trailing.Children.Add(cfgBtn);
+            }
+            trailing.Children.Add(toggle);
+
             var rowGrid = new Grid
             {
                 ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"),
                 ColumnSpacing = 6,
-                Children = { handle, name, toggle }
+                Children = { handle, name, trailing }
             };
             Grid.SetColumn(handle, 0);
             Grid.SetColumn(name, 1);
-            Grid.SetColumn(toggle, 2);
+            Grid.SetColumn(trailing, 2);
 
             var rowBorder = new Border
             {
@@ -129,7 +158,6 @@ public sealed partial class SettingsTabView
             };
             rowBorders.Add(rowBorder);
 
-            // 按住左侧 ☰ 拖拽手柄上下拖动排序，捕获指针避免父 ScrollViewer 抢走手势
             IPointer? dragPointer = null;
             double startY = 0;
             int currentTarget = startIndex;
@@ -150,7 +178,6 @@ public sealed partial class SettingsTabView
                 dragPointer = e.Pointer;
                 startY = e.GetPosition(_sourcesList).Y;
                 currentTarget = startIndex;
-                // 拖动期间锁住整页竖向滑动：直接记录被锁识别器，防止重建或离树后漏解锁
                 LockPageScroll(handle);
                 e.Pointer.Capture(handle);
                 rowBorder.Opacity = 0.88;
@@ -206,8 +233,8 @@ public sealed partial class SettingsTabView
 
         PopulateSegmentedBar(_sourcePolicyBar,
         [
-            (AppLanguage.T("覆盖优先", "Coverage"), policy == MusicSourcePolicy.Coverage, () => { if (_host is { } h) _ = h.SetMusicSourcePolicyAsync(MusicSourcePolicy.Coverage); }),
-            (AppLanguage.T("稳定优先", "Stability"), policy == MusicSourcePolicy.Stability, () => { if (_host is { } h) _ = h.SetMusicSourcePolicyAsync(MusicSourcePolicy.Stability); }),
+            (AppLanguage.T("曲库最全", "Coverage"), policy == MusicSourcePolicy.Coverage, () => { if (_host is { } h) _ = h.SetMusicSourcePolicyAsync(MusicSourcePolicy.Coverage); }),
+            (AppLanguage.T("播放最稳", "Stability"), policy == MusicSourcePolicy.Stability, () => { if (_host is { } h) _ = h.SetMusicSourcePolicyAsync(MusicSourcePolicy.Stability); }),
             (AppLanguage.T("音质优先", "Quality"), policy == MusicSourcePolicy.Quality, () => { if (_host is { } h) _ = h.SetMusicSourcePolicyAsync(MusicSourcePolicy.Quality); })
         ]);
     }
@@ -217,20 +244,21 @@ public sealed partial class SettingsTabView
         if (_host is not { } host)
             return;
 
-        // 最后一个启用的音源关不掉：宿主回一句说明，留在这里并把开关弹回开启状态
         var error = await host.SetMusicSourceEnabledAsync(id, enabled);
         Dispatcher.UIThread.Post(() =>
         {
-            _sourcesStatusText.Text = error ?? string.Empty;
-            if (!string.IsNullOrEmpty(error) && _host is { } currentHost)
+            if (!string.IsNullOrEmpty(error))
             {
-                _sourcesSignature = null;
-                RefreshMusicSources(currentHost);
+                _overlay?.ShowToast(error);
+                if (_host is { } currentHost)
+                {
+                    _sourcesSignature = null;
+                    RefreshMusicSources(currentHost);
+                }
             }
         });
     }
 
-    // 这两张卡片里的行每次刷新都会重建，所以不走登记取词，文字在建的时候取
     private Button MakeRowButton(string text, Action onClick)
     {
         var button = new Button
@@ -263,18 +291,17 @@ public sealed partial class SettingsTabView
         if (!host.ListeningProfile.Enabled)
         {
             lines.Add((AppLanguage.T(
-                "口味学习已关闭：DJ 暂时不参考你的收听习惯，已有的记录保留。",
-                "Taste learning is off: the DJ isn't using your listening habits for now. What it learned is kept."), false));
+                "口味学习已关闭：DJ 暂时不参考你的收听习惯，已有记录仍会保留。",
+                "Taste learning is off: the DJ won't use your listening habits for now. Saved history is kept."), false));
         }
         else if (!hasCard)
         {
             lines.Add((AppLanguage.T(
-                "多听几首歌，DJ 会慢慢了解你的口味。",
-                "Keep listening so the DJ can learn your music taste."), false));
+                "多听几首歌，DJ 会慢慢摸清你的口味。",
+                "Keep listening so the DJ can learn your taste."), false));
         }
         else
         {
-            // 口味与性格印象是两处独立的水位，各缺各的，缺的那一段给一句占位
             lines.Add(hasDigest
                 ? (Label("S_ProfileDigestLabel") + snapshot.Digest!.Text, false)
                 : (Label("S_ProfileDigestLabel") + AppLanguage.Get("S_ProfileDigestPending"), true));
@@ -331,7 +358,6 @@ public sealed partial class SettingsTabView
         _profileSections.Children.Add(blacklistHeader);
         foreach (var item in snapshot.DislikeBlacklist)
         {
-            // 条目必有非空歌手（构建条件），空标题时显示歌手即可
             var display = string.IsNullOrWhiteSpace(item.Title) ? item.Artist : $"{item.Title} - {item.Artist}";
             var row = new Grid
             {
@@ -366,14 +392,11 @@ public sealed partial class SettingsTabView
         if (_host is not { } host)
             return;
 
-        // 两处都没有匹配（陈旧条目）时只刷新，不发「已移除」的假确认
         var removed = host.RemoveProfileBlacklist(item.Title, item.Artist);
-        _profileStatusText.Text = removed
-            ? AppLanguage.T("已移除，DJ 不再回避它", "Removed — the DJ won't avoid it anymore")
-            : string.Empty;
+        if (removed)
+            _overlay?.ShowToast(AppLanguage.T("已移除，DJ 将不再回避这首歌", "Removed from avoid list"));
     }
 
-    // 「不爱听的歌」整份移除：长期画像与本次会话两处一起撤
     private void ClearBlacklist()
     {
         if (_host is not { } host)
@@ -381,7 +404,7 @@ public sealed partial class SettingsTabView
 
         foreach (var item in host.ListeningProfile.GetSnapshot().DislikeBlacklist)
             host.RemoveProfileBlacklist(item.Title, item.Artist);
-        _profileStatusText.Text = AppLanguage.T("已全部移除，DJ 不再回避这些歌", "Removed — the DJ won't avoid these anymore");
+        _overlay?.ShowToast(AppLanguage.T("已清空回避列表", "Cleared avoid list"));
     }
 
     private async Task RegenerateProfileDigestAsync()
@@ -390,11 +413,11 @@ public sealed partial class SettingsTabView
             return;
 
         _regenerateProfileBtn.IsEnabled = false;
-        _profileStatusText.Text = AppLanguage.T("正在归纳…", "Summarizing…");
+        _overlay?.ShowToast(AppLanguage.T("正在重新归纳口味…", "Updating taste summary…"));
         try
         {
             var message = await host.RegenerateProfileDigestAsync();
-            Dispatcher.UIThread.Post(() => _profileStatusText.Text = message);
+            Dispatcher.UIThread.Post(() => _overlay?.ShowToast(message));
         }
         finally
         {
@@ -402,7 +425,6 @@ public sealed partial class SettingsTabView
         }
     }
 
-    // 状态行在 Refresh 里跟着宿主的状态取词（按下后先是「正在检查」，查完换成结果），这里只管按钮
     private async Task CheckForUpdateNowAsync()
     {
         if (_host is not { } host)

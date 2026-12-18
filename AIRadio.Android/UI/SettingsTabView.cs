@@ -5,6 +5,7 @@ using AIRadio.Desktop.Services;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
@@ -16,18 +17,19 @@ using Orientation = Avalonia.Layout.Orientation;
 namespace AIRadio.Android.UI;
 
 /// <summary>
-/// 设置页签：采用移动端「一级分组目录 + 二级详情页」导航结构，按 6 大分组收纳所有设置项，
-/// 支持顶部返回箭头与系统返回键退回目录，并保留「免费开启 AI DJ」快捷入口。
+/// 设置页签：采用移动端「一级分组目录 + 二级详情页」导航结构，按单主题清晰收纳设置项
+/// （音源 / 账号 / AI 主播 / 外观 / 画像 / 关于），支持顶部返回箭头与系统返回键退回目录。
 /// </summary>
 public sealed partial class SettingsTabView : UserControl
 {
     private static readonly Geometry BackArrowGeometry = StreamGeometry.Parse("M15.41,7.41 L14,6 L8,12 L14,18 L15.41,16.59 L10.83,12 Z");
     private static readonly Geometry ChevronRightGeometry = StreamGeometry.Parse("M9.29,6.71 L14.59,12 L9.29,17.29 L10.71,18.71 L17.41,12 L10.71,5.29 Z");
     private static readonly Geometry MusicSourcesIcon = StreamGeometry.Parse("M12,3 V13.55 C11.41,13.21 10.73,13 10,13 C7.79,13 6,14.79 6,17 C6,19.21 7.79,21 10,21 C12.21,21 14,19.21 14,17 V7 H18 V3 H12 Z");
-    private static readonly Geometry AiVoiceIcon = StreamGeometry.Parse("M12,2 L14.4,9.6 L22,12 L14.4,14.4 L12,22 L9.6,14.4 L2,12 L9.6,9.6 Z");
+    private static readonly Geometry AccountsIcon = StreamGeometry.Parse("M12,12 C14.76,12 17,9.76 17,7 C17,4.24 14.76,2 12,2 C9.24,2 7,4.24 7,7 C7,9.76 9.24,12 12,12 Z M12,14 C8.67,14 2,15.67 2,19 V21 H22 V19 C22,15.67 15.33,14 12,14 Z");
+    private static readonly Geometry AiVoiceIcon = StreamGeometry.Parse("M12,14 C13.66,14 15,12.66 15,11 V5 C15,3.34 13.66,2 12,2 C10.34,2 9,3.34 9,5 V11 C9,12.66 10.34,14 12,14 Z M17,11 C17,13.76 14.76,16 12,16 C9.24,16 7,13.76 7,11 H5 C5,14.53 7.61,17.43 11,17.92 V21 H13 V17.92 C16.39,17.43 19,14.53 19,11 H17 Z");
+    private static readonly Geometry AiModelIcon = StreamGeometry.Parse("M12,2 L14.4,9.6 L22,12 L14.4,14.4 L12,22 L9.6,14.4 L2,12 L9.6,9.6 Z");
     private static readonly Geometry AppearanceIcon = StreamGeometry.Parse("M12,3 C7.03,3 3,7.03 3,12 C3,16.97 7.03,21 12,21 C12.83,21 13.5,20.33 13.5,19.5 C13.5,19.11 13.35,18.76 13.11,18.49 C12.88,18.23 12.73,17.88 12.73,17.5 C12.73,16.67 13.4,16 14.23,16 H16 C18.76,16 21,13.76 21,11 C21,6.58 16.97,3 12,3 Z M6.5,12 C5.67,12 5,11.33 5,10.5 C5,9.67 5.67,9 6.5,9 C7.33,9 8,9.67 8,10.5 C8,11.33 7.33,12 6.5,12 Z M9.5,8 C8.67,8 8,7.33 8,6.5 C8,5.67 8.67,5 9.5,5 C10.33,5 11,5.67 11,6.5 C11,7.33 10.33,8 9.5,8 Z M14.5,8 C13.67,8 13,7.33 13,6.5 C13,5.67 13.67,5 14.5,5 C15.33,5 16,5.67 16,6.5 C16,7.33 15.33,8 14.5,8 Z M17.5,12 C16.67,12 16,11.33 16,10.5 C16,9.67 16.67,9 17.5,9 C18.33,9 19,9.67 19,10.5 C19,11.33 18.33,12 17.5,12 Z");
-    private static readonly Geometry WeatherProfileIcon = StreamGeometry.Parse("M12,7 C9.24,7 7,9.24 7,12 C7,14.76 9.24,17 12,17 C14.76,17 17,14.76 17,12 C17,9.24 14.76,7 12,7 Z M11,1 H13 V4 H11 V1 Z M11,20 H13 V23 H11 V20 Z M4.22,5.64 L5.64,4.22 L7.76,6.34 L6.34,7.76 L4.22,5.64 Z M16.24,17.66 L17.66,16.24 L19.78,18.36 L18.36,19.78 L16.24,17.66 Z M1,11 H4 V13 H1 V11 Z M20,11 H23 V13 H20 V11 Z M4.22,18.36 L6.34,16.24 L7.76,17.66 L5.64,19.78 L4.22,18.36 Z M16.24,6.34 L18.36,4.22 L19.78,5.64 L17.66,7.76 L16.24,6.34 Z");
-    private static readonly Geometry BatteryIcon = StreamGeometry.Parse("M15.67,4 H14 V2 H10 V4 H8.33 C7.6,4 7,4.6 7,5.33 V20.67 C7,21.4 7.6,22 8.33,22 H15.67 C16.4,22 17,21.4 17,20.67 V5.33 C17,4.6 16.4,4 15.67,4 Z M11,20 V14.5 H9 L13,7 V12.5 H15 L11,20 Z");
+    private static readonly Geometry ProfileIcon = StreamGeometry.Parse("M12,21.35 L10.55,20.03 C5.4,15.36 2,12.28 2,8.5 C2,5.42 4.42,3 7.5,3 C9.24,3 10.91,3.81 12,5.09 C13.09,3.81 14.76,3 16.5,3 C19.58,3 22,5.42 22,8.5 C22,12.28 18.6,15.36 13.45,20.04 L12,21.35 Z");
     private static readonly Geometry AboutIcon = StreamGeometry.Parse("M12,2 C6.48,2 2,6.48 2,12 C2,17.52 6.48,22 12,22 C17.52,22 22,17.52 22,12 C22,6.48 17.52,2 12,2 Z M13,17 H11 V11 H13 V17 Z M13,9 H11 V7 H13 V9 Z");
 
     private readonly ScrollViewer _homeScroll;
@@ -56,9 +58,14 @@ public sealed partial class SettingsTabView : UserControl
     private readonly Button _freeVerifyBtn;
 
     private readonly Border _llmCard;
-    private readonly WrapPanel _presetWrap;
-    private readonly WrapPanel _endpointWrap;
-    private readonly WrapPanel _modelWrap;
+    private readonly TextBlock _llmHeaderSummary;
+    private readonly TextBlock _llmHeaderChevron;
+    private readonly StackPanel _llmAdvancedBody;
+    private bool _llmAdvancedExpanded;
+    private bool _llmUserToggled;
+    private readonly StackPanel _presetRow;
+    private readonly StackPanel _endpointRow;
+    private readonly StackPanel _modelRow;
     private readonly TextBox _baseUrlBox;
     private readonly TextBox _modelBox;
     private readonly TextBox _apiKeyBox;
@@ -89,26 +96,20 @@ public sealed partial class SettingsTabView : UserControl
     private readonly TextBlock _accentCaption;
     private readonly Grid _accentGrid;
     private readonly TextBlock _spectrumStyleCaption;
-    private readonly WrapPanel _spectrumStyleWrap;
+    private readonly StackPanel _spectrumStyleRow;
     private readonly ToggleSwitch _starfieldSwitch;
-    private readonly ToggleSwitch _realSpectrumSwitch;
     private readonly ToggleSwitch _ttsSwitch;
     private readonly TextBlock _languageCaption;
     private readonly Border _languageBar;
 
-    private readonly Border _logCard;
-    private readonly TextBlock _logText;
     private readonly Button _shareLogBtn;
 
     private readonly Border _sourcesCard;
     private readonly StackPanel _sourcesList;
-    private readonly TextBlock _sourcesStatusText;
     private readonly Button _diagnoseBtn;
-    private readonly TextBlock _diagnoseText;
     private readonly Border _sourcePolicyBar;
     private readonly Border _profileCard;
     private readonly StackPanel _profileSections;
-    private readonly TextBlock _profileStatusText;
     private readonly Button _regenerateProfileBtn;
     private readonly ToggleSwitch _tasteLearningSwitch;
     private readonly ToggleSwitch _chatLearningSwitch;
@@ -124,16 +125,18 @@ public sealed partial class SettingsTabView : UserControl
     private readonly List<TextBlock> _rowTitles = [];
     private readonly List<TextBlock> _rowSubtitles = [];
     private readonly List<SettingsPage> _pages = [];
-    private SettingsPage _musicSourcesPage = null!;
-    private SettingsPage _aiVoicePage = null!;
+    private SettingsPage _sourcesPage = null!;
+    private SettingsPage _accountsPage = null!;
+    private SettingsPage _aiHostPage = null!;
+    private SettingsPage _aiModelPage = null!;
     private SettingsPage _appearancePage = null!;
-    private SettingsPage _weatherProfilePage = null!;
-    private SettingsPage _batteryPage = null!;
-    private SettingsPage _diagnosticsPage = null!;
+    private SettingsPage _profilePage = null!;
+    private SettingsPage _aboutPage = null!;
     private SettingsPage? _activePage;
     private bool _isSettingsForeground;
 
     private AndroidRadioHost? _host;
+    private MobileOverlayHost? _overlay;
     private AndroidThemePalette _palette = AndroidThemePalette.Resolve(true, "blue");
     private bool _syncingSwitches;
     private string? _llmChipsSignature;
@@ -219,24 +222,72 @@ public sealed partial class SettingsTabView : UserControl
             Child = new StackPanel { Children = { freeHeaderBtn, _freeBody } }
         };
 
-        // 2. 多服务商多端点大模型配置
-        var llmHeader = MakeSectionTitle(() => AppLanguage.T("大模型服务配置（云端预设 / 自定义）", "AI model service (cloud presets / custom)"));
-        _presetWrap = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 6, LineSpacing = 6 };
-        _endpointWrap = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 6, LineSpacing = 6 };
-        _modelWrap = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 6, LineSpacing = 6 };
+        // 2. 多服务商多端点大模型配置（已配好时默认收起详细表单，保持页面清爽）
+        var llmHeaderTitle = MakeSectionTitle(() => AppLanguage.T("自定义模型服务", "Custom AI service"));
+        _llmHeaderSummary = new TextBlock { FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis };
+        _llmHeaderChevron = new TextBlock
+        {
+            Text = "›",
+            FontSize = 18,
+            FontWeight = FontWeight.Medium,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(8, 0, 2, 0)
+        };
+        var llmHeaderGrid = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            Children = { new StackPanel { Spacing = 2, Children = { llmHeaderTitle, _llmHeaderSummary } }, _llmHeaderChevron }
+        };
+        Grid.SetColumn(_llmHeaderChevron, 1);
+        var llmHeaderBtn = new Button
+        {
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            CornerRadius = new CornerRadius(18),
+            Padding = new Thickness(14, 12),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Content = llmHeaderGrid
+        };
+        llmHeaderBtn.Click += (_, _) =>
+        {
+            _llmUserToggled = true;
+            SetLlmAdvancedExpanded(!_llmAdvancedExpanded);
+        };
+
+        _presetRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        _endpointRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        _modelRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        var presetScroller = new ScrollViewer
+        {
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Content = _presetRow
+        };
+        var endpointScroller = new ScrollViewer
+        {
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Content = _endpointRow
+        };
+        var modelScroller = new ScrollViewer
+        {
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Content = _modelRow
+        };
+
         _baseUrlBox = new TextBox();
         _modelBox = new TextBox();
         _apiKeyBox = new TextBox { PasswordChar = '•' };
-        // 拉到的清单只对当时那个服务地址有效
-        _fetchModelsBtn = MakeButton(() => AppLanguage.T("拉取模型列表", "Fetch model list"), () => _ = FetchLlmModelsAsync());
+        _fetchModelsBtn = MakeButton(() => AppLanguage.T("拉取模型列表", "Fetch models"), () => _ = FetchLlmModelsAsync());
         _baseUrlBox.TextChanged += (_, _) => DropFetchedModels();
         var modelTools = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
         Grid.SetColumn(_fetchModelsBtn, 1);
-        modelTools.Children.Add(MakeNote(() => AppLanguage.T(
-            "模型：点下面的型号，或先拉取清单。也可以直接手填", "Model: tap one below, or fetch the list first. Typing one also works")));
+        modelTools.Children.Add(MakeNote(() => AppLanguage.T("选择或填写模型名称", "Pick or enter a model name")));
         modelTools.Children.Add(_fetchModelsBtn);
-        _llmTestSaveBtn = MakeButton(() => AppLanguage.T("测试连接并保存", "Test connection and save"), () => _ = OnSaveLlmAsync(testFirst: true));
-        var llmSaveOnlyBtn = MakeButton(() => AppLanguage.T("直接保存配置", "Save without testing"), () => _ = OnSaveLlmAsync(testFirst: false));
+        _llmTestSaveBtn = MakeButton(() => AppLanguage.T("测试并保存", "Test and save"), () => _ = OnSaveLlmAsync(testFirst: true));
+        var llmSaveOnlyBtn = MakeButton(() => AppLanguage.T("直接保存", "Save directly"), () => _ = OnSaveLlmAsync(testFirst: false));
         _extraSecondaryButtons.Add(llmSaveOnlyBtn);
         _llmStatusText = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
         var llmBtnRow = new Grid
@@ -248,14 +299,22 @@ public sealed partial class SettingsTabView : UserControl
         Grid.SetColumn(_llmTestSaveBtn, 0);
         Grid.SetColumn(llmSaveOnlyBtn, 1);
 
-        _llmCard = WrapCard(new StackPanel
+        _llmAdvancedBody = new StackPanel
         {
             Spacing = 8,
-            Children = { llmHeader, _presetWrap, _endpointWrap, modelTools, _modelWrap, _baseUrlBox, _modelBox, _apiKeyBox, llmBtnRow, _llmStatusText }
-        });
+            Margin = new Thickness(14, 0, 14, 14),
+            IsVisible = false,
+            Children = { presetScroller, endpointScroller, modelTools, modelScroller, _baseUrlBox, _modelBox, _apiKeyBox, llmBtnRow, _llmStatusText }
+        };
+        _llmCard = new Border
+        {
+            CornerRadius = new CornerRadius(22),
+            BorderThickness = new Thickness(1),
+            Child = new StackPanel { Children = { llmHeaderBtn, _llmAdvancedBody } }
+        };
 
-        // 3. 音源账号管理（网易云 + 酷狗原生扫码）
-        var accountsHeader = MakeSectionTitle(() => AppLanguage.T("音源账号管理（纯原生直连，无需代理）", "Music source accounts (native direct connection, no proxy needed)"));
+        // 3. 音乐账号（网易云 + 酷狗原生扫码）
+        var accountsHeader = MakeSectionTitle(() => AppLanguage.T("音乐账号", "Music accounts"));
         // 账号状态行的初值：挂载后由 RefreshAccountStatusAsync 按实际登录状态改写
         _neteaseStatusText = new TextBlock
         {
@@ -353,36 +412,30 @@ public sealed partial class SettingsTabView : UserControl
             }
         });
 
-        // 4. 音源顺序与启停。行与策略芯片在 RefreshMusicSources 里按当前设置重建
+        // 4. 音源顺序、凭据入口与偏好。凭据配置并入对应音源行，连通性诊断收进底部抽屉
         _sourcesList = new StackPanel { Spacing = 6 };
-        _sourcesStatusText = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
-        // 诊断的结果是当时取的词，换语言后保留，再点一次才换
-        _diagnoseBtn = MakeButton(DiagnoseButtonText, () => _ = ToggleDiagnoseAsync());
-        _diagnoseText = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
+        _diagnoseBtn = MakeButton(() => AppLanguage.T("检测音源连通性", "Check source connectivity"), OpenDiagnoseSheet);
+        _diagnoseBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
         _sourcePolicyBar = new Border { CornerRadius = new CornerRadius(12), Padding = new Thickness(3) };
         _sourcesCard = WrapCard(new StackPanel
         {
-            Spacing = 8,
+            Spacing = 10,
             Children =
             {
-                MakeSectionTitle(() => AppLanguage.T("音源顺序与启停", "Music sources")),
+                MakeSectionTitle(() => AppLanguage.T("音源优先级", "Music sources")),
                 MakeNote(() => AppLanguage.T(
-                    "按住每行左侧 ☰ 上下拖动即可调整优先级；关闭开关后不再搜索该音源，至少保留一个。",
-                    "Drag the ☰ handle on the left to reorder priority. Turning a source off stops new searches from it. Keep at least one source on.")),
+                    "拖动左侧 ☰ 调整搜索顺序；关闭开关则不再使用该音源。",
+                    "Drag ☰ to reorder priority. Turn off sources you don't want to search.")),
                 _sourcesList,
-                _sourcesStatusText,
-                MakeNote(() => AppLanguage.T(
-                    "逐个音源搜一次，看哪个连不上。要等几秒到几十秒，会走一点流量。",
-                    "Searches once per source to see which ones are unreachable. Takes a few seconds to a minute and uses a little data.")),
-                _diagnoseBtn,
-                _diagnoseText,
-                MakeNote(() => AppLanguage.T("换源回退策略", "Fallback strategy")),
+                MakeDivider(),
+                MakeNote(() => AppLanguage.T("选歌偏好", "Selection preference")),
                 _sourcePolicyBar,
-                BuildCredentialEditor()
+                MakeDivider(),
+                _diagnoseBtn
             }
         });
 
-        // 5. 外观、视觉性能与播报（分段控制器 + 圆形色板 + 标准开关行，告别按钮墙）
+        // 5. 外观与动效（移除「真实音频频谱」工程开关，频谱样式改为单行横滑）
         _themeModeCaption = new TextBlock { FontSize = 12, FontWeight = FontWeight.Medium };
         _labels.Register(() => _themeModeCaption.Text = AppLanguage.T("深浅色模式", "Appearance"));
         _themeModeBar = new Border { CornerRadius = new CornerRadius(12), Padding = new Thickness(3) };
@@ -393,10 +446,16 @@ public sealed partial class SettingsTabView : UserControl
 
         _spectrumStyleCaption = new TextBlock { FontSize = 12, FontWeight = FontWeight.Medium, Margin = new Thickness(0, 4, 0, 0) };
         _labels.Register(() => _spectrumStyleCaption.Text = AppLanguage.T("舞台频谱样式", "Stage spectrum style"));
-        _spectrumStyleWrap = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 6, LineSpacing = 6 };
+        _spectrumStyleRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        var spectrumScroller = new ScrollViewer
+        {
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Content = _spectrumStyleRow
+        };
 
         _languageCaption = new TextBlock { FontSize = 12, FontWeight = FontWeight.Medium, Margin = new Thickness(0, 4, 0, 0) };
-        _labels.Register(() => _languageCaption.Text = AppLanguage.T("界面与 DJ 语言", "UI & DJ language"));
+        _labels.Register(() => _languageCaption.Text = AppLanguage.T("语言", "Language"));
         _languageBar = new Border { CornerRadius = new CornerRadius(12), Padding = new Thickness(3) };
 
         var starfieldRow = MakeSwitchRow(
@@ -404,11 +463,6 @@ public sealed partial class SettingsTabView : UserControl
             () => AppLanguage.T("随节拍流动的微光粒子", "Beat-reactive star particles"),
             enabled => { if (_host is { } h) _ = h.UpdateAppearanceAsync(starfieldEnabled: enabled); },
             out _starfieldSwitch);
-        var realSpectrumRow = MakeSwitchRow(
-            () => AppLanguage.T("真实音频频谱", "Live PCM spectrum"),
-            () => AppLanguage.T("实时解析播放器音频流", "Analyzed from live decoded audio"),
-            enabled => { if (_host is { } h) _ = h.SetRealSpectrumEnabledAsync(enabled); },
-            out _realSpectrumSwitch);
         var ttsRow = MakeSwitchRow(
             () => AppLanguage.T("AI DJ 语音播报", "AI DJ voice announcements"),
             () => AppLanguage.T("开台与换歌时语音串场", "Spoken interludes between songs"),
@@ -422,50 +476,26 @@ public sealed partial class SettingsTabView : UserControl
             {
                 _themeModeCaption, _themeModeBar,
                 _accentCaption, _accentGrid,
-                _spectrumStyleCaption, _spectrumStyleWrap,
+                _spectrumStyleCaption, spectrumScroller,
                 _languageCaption, _languageBar,
                 MakeDivider(),
-                starfieldRow,
-                MakeDivider(),
-                realSpectrumRow
+                starfieldRow
             }
         });
 
-        // 6. 运行日志
-        var logHeader = MakeSectionTitle(() => AppLanguage.T("运行诊断日志", "Diagnostics log"));
-        logHeader.VerticalAlignment = VerticalAlignment.Center;
-        // 这里只显示最近十几行；完整的日志已落盘，可以分享出去
-        _shareLogBtn = MakeButton(
-            () => AppLanguage.T("分享诊断日志", "Share diagnostics log"),
-            () => _host?.ShareDiagnosticsLog());
-        var logHeaderRow = new Grid
-        {
-            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
-            Children = { logHeader, _shareLogBtn }
-        };
-        Grid.SetColumn(_shareLogBtn, 1);
-        _logText = new TextBlock
-        {
-            FontSize = 11,
-            FontFamily = FontFamily.Parse("monospace"),
-            TextWrapping = TextWrapping.Wrap
-        };
-        _logCard = WrapCard(new StackPanel { Spacing = 6, Children = { logHeaderRow, _logText } });
-
-        // 7. 收听画像。各段在 RefreshProfile 里按画像现状重建
+        // 7. 收听画像（天气背景自动静默定位，不再在画像页展示手动城市表单）
         _regenerateProfileBtn = MakeButton(() => AppLanguage.Get("S_ProfileRegenerateDigest"), () => _ = RegenerateProfileDigestAsync());
         var profileHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Children = { MakeSectionTitle(() => AppLanguage.Get("S_ProfileCardTitle")), _regenerateProfileBtn } };
         Grid.SetColumn(_regenerateProfileBtn, 1);
         _profileSections = new StackPanel { Spacing = 6 };
-        _profileStatusText = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
         var tasteLearningRow = MakeSwitchRow(
             () => AppLanguage.T("学习我的听歌口味", "Learn my music taste"),
             () => AppLanguage.T("本地记录偏好用于 DJ 推荐", "Saved locally for DJ recommendations"),
             enabled => { if (_host is { } h) _ = h.SetListeningProfileEnabledAsync(enabled); },
             out _tasteLearningSwitch);
         var chatLearningRow = MakeSwitchRow(
-            () => AppLanguage.T("从聊天归纳性格印象", "Learn from chats"),
-            () => AppLanguage.T("暂存最多 20 条片段交由 AI 归纳", "Uses up to 20 chat excerpts locally"),
+            () => AppLanguage.T("从聊天了解我的偏好", "Learn from chats"),
+            () => AppLanguage.T("结合近期聊天让 DJ 更懂你", "Helps the DJ remember your vibe"),
             enabled => { if (_host is { } h) _ = h.SetChatLearningAsync(enabled); },
             out _chatLearningSwitch);
         _profileCard = WrapCard(new StackPanel
@@ -473,39 +503,46 @@ public sealed partial class SettingsTabView : UserControl
             Spacing = 8,
             Children =
             {
-                profileHeader, _profileSections, _profileStatusText,
+                profileHeader, _profileSections,
                 MakeDivider(),
                 tasteLearningRow,
                 MakeDivider(),
                 chatLearningRow,
                 MakeNote(() => AppLanguage.T(
-                    "关闭聊天归纳会清除画像中的聊天片段与印象，保留听歌偏好。",
-                    "Turning chat learning off clears chat excerpts and personality impressions while keeping your music preferences."))
+                    "关闭后将清除聊天印象，保留听歌偏好。",
+                    "Turning this off clears chat impressions while keeping music preferences."))
             }
         });
 
-        // 8. 天气城市，放在收听画像前面：都是 DJ 了解听众的背景
-        _weatherCard = BuildWeatherCard();
-
-        // 9. 版本与更新
-        _versionText = new TextBlock { FontSize = 12, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
+        // 9. 版本与关于（移除裸露的 12 行英文诊断日志，保留「分享诊断日志」按需出口）
+        _versionText = new TextBlock { FontSize = 13, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
         _updateStatusText = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
         _checkUpdateBtn = MakeButton(() => AppLanguage.T("检查更新", "Check for updates"), () => _ = CheckForUpdateNowAsync());
         _openUpdatePageBtn = MakeButton(() => AppLanguage.T("去下载", "Get it"), () => _host?.OpenUpdatePage());
         var versionRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), ColumnSpacing = 8, Children = { _versionText, _checkUpdateBtn, _openUpdatePageBtn } };
         Grid.SetColumn(_checkUpdateBtn, 1);
         Grid.SetColumn(_openUpdatePageBtn, 2);
+        _shareLogBtn = MakeButton(
+            () => AppLanguage.T("导出诊断日志", "Share diagnostics log"),
+            () => _host?.ShareDiagnosticsLog());
+        _shareLogBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
         _versionCard = WrapCard(new StackPanel
         {
-            Spacing = 8,
-            Children = { MakeSectionTitle(() => AppLanguage.T("版本与更新", "Version and updates")), versionRow, _updateStatusText }
+            Spacing = 10,
+            Children =
+            {
+                MakeSectionTitle(() => AppLanguage.T("TuanRadio FM", "TuanRadio FM")),
+                versionRow,
+                _updateStatusText,
+                MakeDivider(),
+                _shareLogBtn
+            }
         });
 
-        // 主播与语音（包含 AI DJ 语音播报开关）及自定义主播编辑器；后台播放与省电
+        // AI 主播与自定义主播编辑器
         (_characterCard, _characterEditorCard) = BuildCharacterCards(ttsRow);
-        _playbackCard = BuildPlaybackCard();
 
-        // 一级页顶部的「免费开启 AI DJ」快捷入口条：点按进入「AI 与语音」二级页并自动展开向导
+        // 一级页顶部的「免费开启 AI DJ」快捷入口条：点按进入「AI 主播」二级页并自动展开向导
         _freeQuickTitle = new TextBlock { FontSize = 15, FontWeight = FontWeight.SemiBold };
         _labels.Register(() => _freeQuickTitle.Text = AppLanguage.T("✦ 免费开启 AI DJ", "✦ Set up AI DJ for free"));
         _freeQuickSummary = new TextBlock { FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis };
@@ -541,34 +578,38 @@ public sealed partial class SettingsTabView : UserControl
             Child = freeQuickBtn
         };
 
-        // 6 大设置分组（一级目录列表 + 独立二级详情页）
-        _musicSourcesPage = CreateSettingsPage(
-            () => AppLanguage.T("音乐与音源", "Music & Sources"),
+        // 7 个职责单一的清晰设置页（将「主播与声音」和「AI 模型」拆开，告别超长混合页）
+        _sourcesPage = CreateSettingsPage(
+            () => AppLanguage.T("音源", "Sources"),
             MusicSourcesIcon, Color.Parse("#38BDF8"),
-            _sourcesCard, _accountsCard);
-        _aiVoicePage = CreateSettingsPage(
-            () => AppLanguage.T("AI 与语音", "AI & Voice"),
+            _sourcesCard);
+        _accountsPage = CreateSettingsPage(
+            () => AppLanguage.T("账号", "Accounts"),
+            AccountsIcon, Color.Parse("#10B981"),
+            _accountsCard);
+        _aiHostPage = CreateSettingsPage(
+            () => AppLanguage.T("主播与声音", "Host & Voice"),
             AiVoiceIcon, Color.Parse("#A855F7"),
-            _freeCard, _llmCard, _characterCard, _characterEditorCard);
+            _characterCard, _characterEditorCard);
+        _aiModelPage = CreateSettingsPage(
+            () => AppLanguage.T("AI 模型", "AI Model"),
+            AiModelIcon, Color.Parse("#6366F1"),
+            _freeCard, _llmCard);
         _appearancePage = CreateSettingsPage(
-            () => AppLanguage.T("外观与界面", "Appearance & Display"),
+            () => AppLanguage.T("外观", "Appearance"),
             AppearanceIcon, Color.Parse("#EC4899"),
             _themeCard);
-        _weatherProfilePage = CreateSettingsPage(
-            () => AppLanguage.T("天气与画像", "Weather & Profile"),
-            WeatherProfileIcon, Color.Parse("#F59E0B"),
-            _weatherCard, _profileCard);
-        _batteryPage = CreateSettingsPage(
-            () => AppLanguage.T("电池与后台", "Battery & Background"),
-            BatteryIcon, Color.Parse("#10B981"),
-            _playbackCard);
-        _diagnosticsPage = CreateSettingsPage(
-            () => AppLanguage.T("诊断与关于", "Diagnostics & About"),
+        _profilePage = CreateSettingsPage(
+            () => AppLanguage.T("画像", "Profile"),
+            ProfileIcon, Color.Parse("#F59E0B"),
+            _profileCard);
+        _aboutPage = CreateSettingsPage(
+            () => AppLanguage.T("关于", "About"),
             AboutIcon, Color.Parse("#64748B"),
-            _versionCard, _logCard);
+            _versionCard);
 
-        _primaryGroupCard = WrapDirectoryCard([_musicSourcesPage, _aiVoicePage, _appearancePage, _weatherProfilePage]);
-        _systemGroupCard = WrapDirectoryCard([_batteryPage, _diagnosticsPage]);
+        _primaryGroupCard = WrapDirectoryCard([_sourcesPage, _accountsPage, _aiHostPage, _aiModelPage, _appearancePage]);
+        _systemGroupCard = WrapDirectoryCard([_profilePage, _aboutPage]);
 
         _homeScroll = new ScrollViewer
         {
@@ -643,16 +684,43 @@ public sealed partial class SettingsTabView : UserControl
         ApplyLanguage();
     }
 
+    internal void SetOverlay(MobileOverlayHost overlay) => _overlay = overlay;
+
     public void Attach(AndroidRadioHost host)
     {
         if (_host != null)
             _host.WindowResumed -= OnWindowResumed;
         _host = host;
         _host.WindowResumed += OnWindowResumed;
-        ResetCredentialEditor();
+        _llmUserToggled = false;
+        SetLlmAdvancedExpanded(false);
         SyncFormFromSettings(host);
         Refresh();
         _ = RefreshAccountStatusAsync();
+        _ = RefreshWhenHostReadyAsync(host);
+    }
+
+    private async Task RefreshWhenHostReadyAsync(AndroidRadioHost host)
+    {
+        try
+        {
+            await host.SourceCredentials.Ready;
+        }
+        catch
+        {
+            return;
+        }
+        if (ReferenceEquals(_host, host))
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (!ReferenceEquals(_host, host))
+                    return;
+                if (!_llmUserToggled && host.IsAiConfigured)
+                    SetLlmAdvancedExpanded(false);
+                Refresh();
+            });
+        }
     }
 
     public void Detach()
@@ -662,14 +730,12 @@ public sealed partial class SettingsTabView : UserControl
         _host = null;
         _accountCookieSignature = null;
         UnlockPageScroll();
-        // 诊断还在跑的话收掉，别让它对着已经离开的页面写结果
-        _diagnosisCts?.Cancel();
-        ResetCredentialEditor();
+        CancelDiagnosisSafe();
     }
 
     public void ExpandFreeAiSetup()
     {
-        OpenSubpage(_aiVoicePage);
+        OpenSubpage(_aiModelPage);
         SetFreeAiExpanded(true);
     }
 
@@ -687,7 +753,7 @@ public sealed partial class SettingsTabView : UserControl
     internal void SetForegroundActive(bool active)
     {
         _isSettingsForeground = active;
-        SetCharacterPreviewForegroundActive(_isSettingsForeground && ReferenceEquals(_activePage, _aiVoicePage));
+        SetCharacterPreviewForegroundActive(_isSettingsForeground && ReferenceEquals(_activePage, _aiHostPage));
     }
 
     private void OpenSubpage(SettingsPage page)
@@ -699,7 +765,7 @@ public sealed partial class SettingsTabView : UserControl
         _homeScroll.IsVisible = false;
         _subpageView.IsVisible = true;
         _subpageScroll.Offset = new Vector(0, 0);
-        SetCharacterPreviewForegroundActive(_isSettingsForeground && ReferenceEquals(_activePage, _aiVoicePage));
+        SetCharacterPreviewForegroundActive(_isSettingsForeground && ReferenceEquals(_activePage, _aiHostPage));
         BackStateChanged?.Invoke();
         Refresh();
     }
@@ -724,6 +790,13 @@ public sealed partial class SettingsTabView : UserControl
         _freeExpanded = expanded;
         _freeBody.IsVisible = expanded;
         _freeHeaderChevron.Text = expanded ? "⌄" : "›";
+    }
+
+    private void SetLlmAdvancedExpanded(bool expanded)
+    {
+        _llmAdvancedExpanded = expanded;
+        _llmAdvancedBody.IsVisible = expanded;
+        _llmHeaderChevron.Text = expanded ? "⌄" : "›";
     }
 
     public void ApplyTheme(AndroidThemePalette palette)
@@ -767,13 +840,15 @@ public sealed partial class SettingsTabView : UserControl
             page.Icon.Foreground = new SolidColorBrush(tint);
         }
 
-        foreach (var card in new[] { _llmCard, _accountsCard, _themeCard, _characterCard, _characterEditorCard, _playbackCard, _logCard, _sourcesCard, _weatherCard, _profileCard, _versionCard })
+        foreach (var card in new[] { _llmCard, _accountsCard, _themeCard, _characterCard, _characterEditorCard, _sourcesCard, _profileCard, _versionCard })
         {
             card.Background = palette.BrushGlassCard;
             card.BorderBrush = palette.BrushGlassBorder;
-            card.CornerRadius = new CornerRadius(20);
+            card.CornerRadius = new CornerRadius(22);
             card.BoxShadow = palette.GlassShadow;
         }
+        _llmHeaderSummary.Foreground = palette.BrushTextSecondary;
+        _llmHeaderChevron.Foreground = palette.BrushTextMuted;
         foreach (var divider in _dividers)
             divider.Background = palette.BrushDivider;
         foreach (var title in _rowTitles)
@@ -782,24 +857,17 @@ public sealed partial class SettingsTabView : UserControl
             subtitle.Foreground = palette.BrushTextMuted;
 
         ApplyCharacterTheme(palette);
-        ApplyPlaybackTheme(palette);
 
         StylePrimary(_freeVerifyBtn, palette);
         StylePrimary(_llmTestSaveBtn, palette);
         StyleSecondary(_fetchModelsBtn, palette);
         StyleSecondary(_diagnoseBtn, palette);
-        _diagnoseText.Foreground = palette.BrushTextPrimary;
-        StylePrimary(_credentialSave, palette);
-        StyleSecondary(_credentialClear, palette);
-        _credentialStatus.Foreground = palette.BrushAccent;
-        RefreshCredentialEditor();
         StyleSecondary(_freeGetKeyBtn, palette);
         StyleSecondary(_neteaseLoginBtn, palette);
         StyleSecondary(_neteaseLogoutBtn, palette);
         StyleSecondary(_kugouLoginBtn, palette);
         StyleSecondary(_kugouLogoutBtn, palette);
         StyleSecondary(_shareLogBtn, palette);
-        StyleSecondary(_weatherAutoBtn, palette);
         StyleSecondary(_regenerateProfileBtn, palette);
         StyleSecondary(_checkUpdateBtn, palette);
         StyleSecondary(_openUpdatePageBtn, palette);
@@ -808,11 +876,8 @@ public sealed partial class SettingsTabView : UserControl
 
         _freeStatusText.Foreground = palette.BrushAccent;
         _llmStatusText.Foreground = palette.BrushAccent;
-        _sourcesStatusText.Foreground = palette.BrushAccent;
-        _profileStatusText.Foreground = palette.BrushAccent;
         _updateStatusText.Foreground = palette.BrushAccent;
         _versionText.Foreground = palette.BrushTextPrimary;
-        // 音源行与画像各段是按建出来时的颜色画的，换主题后重建
         _sourcesSignature = _profileSignature = _llmChipsSignature = _appearanceControlsSignature = null;
         _neteaseStatusText.Foreground = palette.BrushTextPrimary;
         _neteaseQrHintText.Foreground = palette.BrushTextSecondary;
@@ -821,9 +886,6 @@ public sealed partial class SettingsTabView : UserControl
         _themeModeCaption.Foreground = palette.BrushTextSecondary;
         _accentCaption.Foreground = palette.BrushTextSecondary;
         _spectrumStyleCaption.Foreground = palette.BrushTextSecondary;
-        _weatherPlaceText.Foreground = palette.BrushTextPrimary;
-        _weatherStatusText.Foreground = palette.BrushTextMuted;
-        _logText.Foreground = palette.BrushTextMuted;
 
         RebuildPresetAndAccentChips();
     }
@@ -834,18 +896,15 @@ public sealed partial class SettingsTabView : UserControl
         _labels.Apply();
         if (_activePage is not null)
             _subpageTitleText.Text = _activePage.TitleFactory();
-        RefreshCredentialEditor();
         ApplyCharacterLanguage();
         _freeKeyBox.Watermark = AppLanguage.T(
-            "2. 粘贴智谱 API Key（返回应用自动检测剪贴板）",
-            "2. Paste your Zhipu API key (detected from the clipboard when you return)");
+            "2. 粘贴智谱 API Key（切回应用自动识别）",
+            "2. Paste your Zhipu API key (auto-detected on return)");
         _baseUrlBox.Watermark = AppLanguage.T(
             "API Base URL（如 https://api.openai.com/v1）", "API base URL (e.g. https://api.openai.com/v1)");
         _modelBox.Watermark = AppLanguage.T("模型名称", "Model name");
-        _apiKeyBox.Watermark = AppLanguage.T("API Key（加密存入 Android Keystore）", "API key (stored encrypted in Android Keystore)");
-        _weatherSearchBox.Watermark = AppLanguage.T("输入城市名", "Enter a city name");
+        _apiKeyBox.Watermark = AppLanguage.T("API Key（本机加密保存）", "API key (stored encrypted)");
         _neteaseCookieBox.Watermark = AppLanguage.T("粘贴 MUSIC_U 值或完整 Cookie", "Paste MUSIC_U value or full cookie");
-        // 音源行、画像各段与版本行里的字是建的时候取的词，换语言后重建
         _sourcesSignature = _profileSignature = _llmChipsSignature = _appearanceControlsSignature = null;
         Refresh();
         _ = RefreshAccountStatusAsync();
@@ -869,7 +928,6 @@ public sealed partial class SettingsTabView : UserControl
         try
         {
             _starfieldSwitch.IsChecked = s.StarfieldEnabled;
-            _realSpectrumSwitch.IsChecked = s.RealSpectrumEnabled;
             _ttsSwitch.IsChecked = s.TtsEnabled;
             _tasteLearningSwitch.IsChecked = host.ListeningProfile.Enabled;
             _chatLearningSwitch.IsChecked = host.ListeningProfile.ChatLearningEnabled;
@@ -892,17 +950,12 @@ public sealed partial class SettingsTabView : UserControl
             _ = RefreshAccountStatusAsync();
         }
 
-        var logs = host.GetEventLogSnapshot();
-        _logText.Text = string.Join(Environment.NewLine, logs.Reverse().Take(12));
         _versionText.Text = AppLanguage.T($"当前版本 {host.AppVersion}", $"Version {host.AppVersion}");
         _updateStatusText.Text = host.UpdateStatusText;
         _openUpdatePageBtn.IsVisible = host.PendingUpdate is not null;
-        _weatherPlaceText.Text = host.WeatherPlaceText;
-        _weatherAutoBtn.IsVisible = s.WeatherCity is not null;
         RefreshMusicSources(host);
         RefreshProfile(host);
         RefreshCharacters(host);
-        RefreshPlayback(host);
         RefreshGroupSummaries(host);
         RebuildPresetAndAccentChips();
     }
@@ -912,22 +965,30 @@ public sealed partial class SettingsTabView : UserControl
         var s = host.SettingsStore.Current;
 
         var enabledSources = host.GetMusicSources().Count(item => item.Enabled);
+        _sourcesPage.RowSummary.Text = AppLanguage.T(
+            $"已开启 {enabledSources} 个音源",
+            $"{enabledSources} active sources");
+
         var accounts = new List<string>();
         if (!string.IsNullOrEmpty(host.Accounts.NeteaseCookie))
-            accounts.Add(AppLanguage.T("网易云已登录", "NetEase signed in"));
+            accounts.Add(AppLanguage.T("网易云", "NetEase"));
         if (!string.IsNullOrEmpty(host.Accounts.KugouCookie))
-            accounts.Add(AppLanguage.T("酷狗已登录", "Kugou signed in"));
-        var accountSummary = accounts.Count > 0 ? string.Join(" / ", accounts) : AppLanguage.T("未登录账号", "No account signed in");
-        _musicSourcesPage.RowSummary.Text = AppLanguage.T(
-            $"{accountSummary} · {enabledSources} 个音源开启",
-            $"{accountSummary} · {enabledSources} sources on");
+            accounts.Add(AppLanguage.T("酷狗", "Kugou"));
+        _accountsPage.RowSummary.Text = accounts.Count > 0
+            ? AppLanguage.T($"{string.Join(" / ", accounts)}已登录", $"{string.Join(" / ", accounts)} signed in")
+            : AppLanguage.T("未登录音乐账号", "Not signed in");
 
         var preset = LlmProviderCatalog.FindPreset(s.LlmPresetId);
         var modelLabel = string.IsNullOrWhiteSpace(s.LlmModel)
             ? AppLanguage.T("未配置模型", "Not configured")
             : $"{preset?.DisplayName ?? s.LlmPresetId} · {s.LlmModel}";
-        var ttsLabel = s.TtsEnabled ? AppLanguage.T("语音开", "Voice on") : AppLanguage.T("语音关", "Voice off");
-        _aiVoicePage.RowSummary.Text = $"{modelLabel} · {host.Dj.DjName} · {ttsLabel}";
+        _aiHostPage.RowSummary.Text = s.TtsEnabled
+            ? AppLanguage.T($"{host.Dj.DjName} · 语音播报开", $"{host.Dj.DjName} · Voice on")
+            : AppLanguage.T($"{host.Dj.DjName} · 静音文字", $"{host.Dj.DjName} · Text only");
+        _aiModelPage.RowSummary.Text = modelLabel;
+        _llmHeaderSummary.Text = host.IsAiConfigured
+            ? AppLanguage.T($"当前：{modelLabel} · 点击更换或调整", $"Active: {modelLabel} · tap to change")
+            : AppLanguage.T("支持 OpenAI、DeepSeek、Claude、Gemini 等主流服务", "Supports OpenAI, DeepSeek, Claude, Gemini and more");
 
         var themeMode = host.ThemeMode switch
         {
@@ -939,18 +1000,14 @@ public sealed partial class SettingsTabView : UserControl
         var accentName = string.IsNullOrEmpty(accentPreset.Key)
             ? _palette.DisplayName
             : AppLanguage.T(accentPreset.NameZh, accentPreset.NameEn);
-        var spectrumLabel = RetroVisualStageView.GetSpectrumStyleLabel(s.SpectrumStyle);
-        _appearancePage.RowSummary.Text = $"{themeMode} · {accentName} · {spectrumLabel}";
+        _appearancePage.RowSummary.Text = $"{themeMode} · {accentName}";
 
-        var tasteLabel = host.ListeningProfile.Enabled ? AppLanguage.T("口味学习开", "Taste learning on") : AppLanguage.T("口味学习关", "Taste learning off");
-        _weatherProfilePage.RowSummary.Text = $"{host.WeatherPlaceText} · {tasteLabel}";
+        _profilePage.RowSummary.Text = host.ListeningProfile.Enabled
+            ? AppLanguage.T("口味学习已开启", "Taste learning on")
+            : AppLanguage.T("口味学习已关闭", "Taste learning off");
 
-        _batteryPage.RowSummary.Text = host.ShowBackgroundPlaybackBanner
-            ? AppLanguage.T("建议放开省电限制", "Battery restriction detected")
-            : AppLanguage.T("后台权限正常", "Background ready");
-
-        _diagnosticsPage.RowSummary.Text = host.PendingUpdate is { } pending
-            ? AppLanguage.T($"v{host.AppVersion} · 发现新版本 {pending.LatestVersion}", $"v{host.AppVersion} · Update {pending.LatestVersion}")
+        _aboutPage.RowSummary.Text = host.PendingUpdate is { } pending
+            ? AppLanguage.T($"v{host.AppVersion} · 新版本 {pending.LatestVersion}", $"v{host.AppVersion} · Update {pending.LatestVersion}")
             : $"v{host.AppVersion}";
     }
 
@@ -999,8 +1056,7 @@ public sealed partial class SettingsTabView : UserControl
         if (llmSig != _llmChipsSignature)
         {
             _llmChipsSignature = llmSig;
-            _presetWrap.Children.Clear();
-            // 安卓端不提供本机 Ollama / LM Studio 且禁止明文 HTTP，仅展示云端 HTTPS 预设
+            _presetRow.Children.Clear();
             foreach (var preset in LlmProviderCatalog.All.Where(IsAndroidSupportedLlmPreset))
             {
                 var captured = preset;
@@ -1009,11 +1065,11 @@ public sealed partial class SettingsTabView : UserControl
                     ? AppLanguage.T($"{captured.DisplayName} · 免费", $"{captured.DisplayName} · Free")
                     : captured.DisplayName;
                 var btn = MakeChip(label, isSelected, () => SelectPreset(captured));
-                _presetWrap.Children.Add(btn);
+                _presetRow.Children.Add(btn);
             }
 
-            _endpointWrap.Children.Clear();
-            _modelWrap.Children.Clear();
+            _endpointRow.Children.Clear();
+            _modelRow.Children.Clear();
             var activePreset = LlmProviderCatalog.FindPreset(_selectedPresetId);
             if (activePreset != null && IsAndroidSupportedLlmPreset(activePreset))
             {
@@ -1024,14 +1080,13 @@ public sealed partial class SettingsTabView : UserControl
                 {
                     var capturedEp = ep;
                     var isSelected = string.Equals(capturedEp.Id, _selectedEndpointId, StringComparison.OrdinalIgnoreCase);
-                    _endpointWrap.Children.Add(MakeChip(capturedEp.DisplayName, isSelected, () => SelectEndpoint(activePreset, capturedEp)));
+                    _endpointRow.Children.Add(MakeChip(capturedEp.DisplayName, isSelected, () => SelectEndpoint(activePreset, capturedEp)));
                 }
 
                 var activeEndpoint = cloudEndpoints.FirstOrDefault(ep => string.Equals(ep.Id, _selectedEndpointId, StringComparison.OrdinalIgnoreCase))
                                      ?? cloudEndpoints.FirstOrDefault();
                 if (activeEndpoint != null)
                 {
-                    // 拉取过清单就用清单（手填的模型不在清单里也放在最前），否则用预设的推荐型号
                     IReadOnlyList<string> models = _fetchedModels is { } fetched && typedModel.Length > 0 && !fetched.Contains(typedModel, StringComparer.OrdinalIgnoreCase)
                         ? [typedModel, .. fetched]
                         : _fetchedModels ?? activeEndpoint.Models;
@@ -1040,7 +1095,7 @@ public sealed partial class SettingsTabView : UserControl
                         var capturedModel = model;
                         var isFree = activeEndpoint.IsFreeModel(capturedModel);
                         var isSelected = string.Equals(typedModel, capturedModel, StringComparison.OrdinalIgnoreCase);
-                        _modelWrap.Children.Add(MakeChip(
+                        _modelRow.Children.Add(MakeChip(
                             isFree ? AppLanguage.T($"{capturedModel} · 免费", $"{capturedModel} · Free") : capturedModel,
                             isSelected, () =>
                         {
@@ -1067,12 +1122,12 @@ public sealed partial class SettingsTabView : UserControl
             return;
         _appearanceControlsSignature = appearanceSig;
 
-        _spectrumStyleWrap.Children.Clear();
+        _spectrumStyleRow.Children.Clear();
         foreach (var style in RetroVisualStageView.SpectrumStyles)
         {
             var capturedStyle = style;
             var selected = string.Equals(capturedStyle, activeSpectrumStyle, StringComparison.OrdinalIgnoreCase);
-            _spectrumStyleWrap.Children.Add(MakeChip(
+            _spectrumStyleRow.Children.Add(MakeChip(
                 RetroVisualStageView.GetSpectrumStyleLabel(capturedStyle),
                 selected,
                 () =>
@@ -1237,8 +1292,11 @@ public sealed partial class SettingsTabView : UserControl
                     _freeKeyBox.Text = string.Empty;
                     _freeStatusText.Text = string.Empty;
                     _freeStatusText.IsVisible = false;
+                    SetFreeAiExpanded(false);
+                    SetLlmAdvancedExpanded(false);
                     SyncFormFromSettings(host);
                     Refresh();
+                    _overlay?.ShowToast(AppLanguage.T("AI DJ 已开启", "AI DJ enabled"));
                 }
                 else
                 {
@@ -1276,7 +1334,11 @@ public sealed partial class SettingsTabView : UserControl
             {
                 _llmStatusText.Text = msg;
                 if (ok)
+                {
+                    SetLlmAdvancedExpanded(false);
                     Refresh();
+                    _overlay?.ShowToast(AppLanguage.T("AI 模型配置已保存", "AI model saved"));
+                }
             });
         }
         finally

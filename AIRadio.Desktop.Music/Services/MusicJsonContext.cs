@@ -20,6 +20,7 @@ internal sealed partial class MusicCompactJsonContext : JsonSerializerContext
 [JsonSourceGenerationOptions(WriteIndented = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(PodcastStorage.PodcastStoreSnapshot))]
 [JsonSerializable(typeof(List<CustomRadioStorage.CustomStationRecord>))]
+[JsonSerializable(typeof(KugouPlaylistCacheStore.KugouPlaylistCacheSnapshot))]
 internal sealed partial class MusicIndentedCamelJsonContext : JsonSerializerContext
 {
 }
