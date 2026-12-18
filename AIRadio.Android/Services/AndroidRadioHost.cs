@@ -983,12 +983,13 @@ public sealed partial class AndroidRadioHost : IDisposable
             }
         }
 
-        // 轻量模型常口头答应「已调好音量」却漏发 set_pref（或发了非标准值）：从听众原话补执行系统媒体音量调整
+        // 轻量模型常口头答应「已调好音量」却漏发 set_pref（或发了非标准值）：DJ 回复里声称调过了，才从听众原话补执行系统媒体音量调整。
+        // 没声称的不补——听众聊歌时的「声音大一点」「声音小一点」不是指令
         var appliedVolumeFromFallback = false;
-        if (!appliedVolumeFromPref && !string.IsNullOrWhiteSpace(userText))
+        if (!appliedVolumeFromPref)
         {
             var currentPct = GetSystemMediaVolumePercent();
-            if (DjSettingValues.TryInferVolumeChange(userText, currentPct, out var inferredPct))
+            if (DjSettingValues.ShouldInferVolumeFallback(reply.DisplayText, userText, currentPct, out var inferredPct))
                 appliedVolumeFromFallback = TrySetSystemMediaVolumePercent(currentPct, inferredPct);
         }
 

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -208,10 +209,16 @@ public static class DjSettingValues
             return false;
 
         var lower = text.ToLowerInvariant();
-        if (lower.Contains("不要") || lower.Contains("别") || lower.Contains("不用") || lower.Contains("不必")
-            || lower.Contains("don't") || lower.Contains("do not"))
+        if (NegationWordRegex.IsMatch(lower))
             return false;
         if (lower.Contains("多少") || lower.Contains("多大") || lower.Contains("what is") || lower.Contains("what's") || lower.Contains("how loud"))
+            return false;
+        // 「音量怎么突然调大了」是在问原因，不是要调：疑问词 + 以「调大/小…了」收尾
+        if ((lower.Contains("怎么") || lower.Contains("为什么") || lower.Contains("为啥")) &&
+            Regex.IsMatch(lower, @"(?:调大|调小|调高|调低|变大|变小|大了|小了|高了|低了)(?:了|啦|呀|啊|呢)?[。！!，,]?$"))
+            return false;
+        // 「音量调大了吗」「音量是不是变大了」是在问现在的状态，不是要调
+        if (IsAskingVolumeState(text, lower))
             return false;
 
         var hasVolumeWord = lower.Contains("音量") || lower.Contains("声音") || lower.Contains("volume") || lower.Contains("vol ");
@@ -225,6 +232,12 @@ public static class DjSettingValues
             || lower.StartsWith("我想听", StringComparison.Ordinal)
             || lower.StartsWith("play ", StringComparison.Ordinal)))
             return false;
+
+        // 方向词后面紧跟「的」或「的话」，是在形容、假设某个东西（「声音高一点的部分」「音量调小的话会听不清」），不是在提要求：
+        // 把这样的片段去掉以后还认得出指令才算（「音量调小的话我会听不清，大一点」里剩下的「大一点」照旧算）
+        var withoutAttributive = AttributiveOrHypotheticalRegex.Replace(text, " ");
+        if (withoutAttributive != text)
+            return TryInferVolumeChange(withoutAttributive, currentPct, out targetPct);
 
         if (lower is "静音" or "mute"
             || (hasVolumeWord && (lower.Contains("静音") || lower.Contains("关掉") || lower.Contains("归零") || lower.Contains("mute"))))
@@ -300,6 +313,142 @@ public static class DjSettingValues
         {
             targetPct = Math.Clamp(currentPct - 15, 0, 100);
             return true;
+        }
+
+        return false;
+    }
+
+    // 否定词按词认，不按字面认：「别」单独作否定词才算，「特别、分别、区别」这类词里的不算
+    private static readonly Regex NegationWordRegex = new(
+        @"不要|不用|不必|(?<![特分区差类性告识辨甄判离派级国])别|don't|do not",
+        RegexOptions.IgnoreCase);
+
+    // 方向词后面紧跟的「的」「的话」：在形容或假设别的东西，不是在提要求。「声音大一点的」这种「的」后面什么都没有的，是在省着说要求
+    private static readonly Regex AttributiveOrHypotheticalRegex = new(
+        @"(?:大一点|小一点|高一点|低一点|大点|小点|高点|低点|大声|小声|太大|太小|调大|调小|调高|调低)(?:的(?=[^。.!！，,\s])|的话(?=[^。.!！，,\s]))");
+
+    // 「音量调大了吗」「音量是不是变大了」是在问现在的状态；「可以把音量调小一点吗」「是不是可以再大一点」带着商量口气，仍是请求
+    private static bool IsAskingVolumeState(string text, string lower)
+    {
+        if (lower.Contains("是不是") && !Regex.IsMatch(lower, @"是不是(?:可以|能|可不可以|能不能|要|得|应该)"))
+            return true;
+        var trimmed = text.TrimEnd();
+        if (Regex.IsMatch(trimmed, @"(?:了|过)(?:吗|嘛|没|没有)[？?。.!！]*$"))
+            return true;
+        return Regex.IsMatch(trimmed, @"(?:吗|嘛)[？?。.!！]*$") &&
+               !Regex.IsMatch(lower, @"能不能|可不可以|能否|可以|好吗|行吗|请|麻烦|帮|能");
+    }
+
+    // DJ 口头声称调了音量的几种说法，按分句匹配（哪些分句不算，见 ReplyClaimsVolumeChange）：
+    // 「音量已经调大了」「这就帮你调音量」「调高了音量」「调好了」「好的，调大一点」「volume set to…」。
+    // 带段首锚定的几条只认 DJ 在说自己调了的说法；描述歌曲的句子（「人声调高了一点」「副歌那里调大了一点」）不算。
+    // 段首可以带一句应声（「好的，」）或主语「我」（「我给你调小了」）
+    private const string ClaimClauseLead = @"^(?:好的|好嘞|好哒|收到|没问题|嗯|行|OK)?[，,\s]*(?:我|咱们)?";
+    private const string ClaimChangeTrigger = @"(?:已经?|已|这就|马上|正在|稍等|帮你|帮您|给您|给你|为你|为您|替你|替您)";
+    private const string ClaimBridge = @"(?:来|去|帮你|帮您|给您|给你|为你|为您|替你|替您)?";
+    // 收尾的语气词（「调好啦」「调大了哦」「调好了呢」）
+    private const string ClaimMoodTail = @"(?:哦|啦|呀|啊|呢|哈|咯|喽|嘞|哟|呦|哒|喔|呐|哩|～|~)*";
+    private const string ClaimTail = @"(?:了|好|完|哦|啦|呀|啊|呢|哈|咯|喽|嘞|哟|呦|哒|喔|呐|哩|～|~)*";
+    private static readonly Regex VolumeClaimRegex = new(
+        // 宾语在前：「音量已经调大了」「音量加好了」「音量已更新」
+        @"(?:音量|声音)(?:已经?|已|这就|马上|正在|现在)?" + ClaimBridge + @"(?:把)?[^，,]{0,6}?(?:调好|调到|调为|调成|调至|调了|调过|调大|调小|调高|调低|调整|调一下|调上去|调下来|开大|开小|开到|开好|开了|设为|设好|设到|设了|设置好|设置成|改成|改好|改到|改了|更新|搞定|弄好|降了|降低|降到|升了|提高|升到|加了|减了|加好|减好|加到|减到|压低|压小|推高|推大|推上去|拉满)"
+        + @"|^(?:音量|声音)" + ClaimChangeTrigger + ClaimBridge + @"调" + ClaimTail + @"$"
+        + @"|^(?:音量|声音)(?:已经?|已|现在)?(?:小了|大了|大了一点|小了一点|小下去了|大起来了|下去了|上来了|上去了|降低了|提高了|轻了|响了)"
+        // 动词在前：「调低了音量」「马上调整音量」「正在为您调音量」
+        + @"|(?:调大|调小|调高|调低|调到|调至|调好|调成|调整|调了|调过|调一下|调下|开大|开小|开到|开好|降低|提高|放大|降到|升到|设为|设到|设好|设了|设置成|改成|改到|改了|加大|减小)(?:了|到|过|好|至|成)?(?:的|一下|下)?(?:音量|声音)"
+        + @"|" + ClaimChangeTrigger + @"[^，,]{0,6}?调(?:了|过|好|整|一下|下|到|至)?[^，,]{0,6}?(?:音量|声音)"
+        // 整个分句就是在说这件事：「调好了」「马上去调」「我去调」「调了」「搞定」「设置好了」
+        + @"|" + ClaimClauseLead + ClaimChangeTrigger + @"?" + ClaimBridge + @"(?:调|设(?:置)?|改)(?:整|好|完)?" + ClaimTail + @"$"
+        + @"|" + ClaimClauseLead + @"(?:已经?|已|这就|马上)?" + ClaimBridge + @"(?:调(?:整)?(?:好|完|完毕|到|至)|设(?:置)?(?:好|完成|完毕)|改好|改到|搞定|弄好)" + ClaimTail + @"$"
+        // 到头了：「调到最大了」「音量拉满了」
+        + @"|" + ClaimClauseLead + ClaimChangeTrigger + @"?" + ClaimBridge + @"(?:(?:调|开|设)(?:到|至)?(?:最大|最小|顶|满)|拉满)" + ClaimTail + @"$"
+        // 带着数值的：「调到70%了」「已调至70%」「这就给你调到60%」「加到六成了」；建议、让听众自己调、在问的另有规则挡着（「建议调到60%」）
+        + @"|" + ClaimClauseLead + ClaimChangeTrigger + @"?" + ClaimBridge + @"(?:调|加|减|设|开|改)(?:到|至|成|为|在)?[^，,]{0,4}?(?:\d{1,3}\s*%|百分之[零一二三四五六七八九十百两\d]+|[一二三四五六七八九十]成)(?:了)?" + ClaimMoodTail + @"$"
+        // 顺着听众的要求说一遍：「好的，调大一点，享受音乐吧」「这就帮你调大」「已经大了一格」
+        + @"|" + ClaimClauseLead + ClaimChangeTrigger + @"?" + ClaimBridge + @"(?:调|开)?(?:大|小|高|低|轻|响)(?:了|一点|一点点|点|一些|些|上去|下来)*(?:一格|两格|三格|几格|一档|两档|几档|\d{1,3}\s*%)?" + ClaimMoodTail + @"$"
+        // 英文：「volume set to 70%」「volume turned up」只认 volume 作主语的（Turn the volume up… 是在嘱咐别人，不算）；
+        // 「I'll turn it up」要有第一人称；说的是别人调的（They / We turned the volume up）不算；「I can turn it up」是在提议，由「can」那一条挡着
+        + @"|^(?:(?:the|a|an|audio|system|media|music|current|your)\s+)?\bvolume\b.{0,16}(?:\bup\b|\bdown\b|\bset\b|adjust|increas|decreas|rais|lower|turn|chang|louder|quieter|mut|\bmax\b)"
+        + @"|(?<!\b(?:they|he|she|it|we)\s)\b(?:turned|set|adjusted|lowered|raised|changed|increased|decreased)\b.{0,12}\bvolume\b"
+        + @"|\b(?:i|ive|i have|i'm|i am|i'll|i will|let me)\b[^.;!?]{0,24}\bturn(?:s|ing)?\s+(?:it\s+|the\s+(?:volume|sound|music)\s+)?(?:up|down|louder|quieter)\b"
+        + @"|^(?:i(?:'ve| have) )?turned\b.{0,24}\b(?:up|down|louder|quieter)\b"
+        + @"|^(?:(?:it|that|this)(?:'s| is) )?(?:a bit |much |a little )?(?:louder|quieter|softer)(?: now)?[.!]*$",
+        RegexOptions.IgnoreCase);
+
+    // 分句本身是在问听众、只是条件、提议或建议（「是不是更合适」「要不要我再调低一点」「需要调大音量的话告诉我」「调到60%就更好了」
+    // 「I can turn it up if you like」「I'd turn it up」）；「调好了呢」的「呢」是语气，不是在问
+    private static readonly Regex ClaimQuestionClauseRegex = new(
+        @"是不是|会不会|要不要|需不需要|能不能|可不可以|可以|该如何|怎么调|多少|更好|的话|\b(?:if|can|could|would)\b|'d\b|(?:吗|嘛|么|(?<![了好完])呢)\s*[~～]*$|^(?:还是|或是|如果|若|要是|假如|一旦|需要)");
+
+    // 分句是在教听众自己去调、或者只是给个建议（「你可以把音量调大一点」「你把音量调到60%」「建议加到60%」「按手机音量键就行」），不是 DJ 声称自己调了
+    private static readonly Regex DelegatingClauseRegex = new(
+        @"^(?:你|您)(?:可以|能|去|自己|试试|不妨|直接|按|需要|想要|把)|^(?:建议|推荐|不妨|不如|把|将)|音量键|侧键|(?:按|用)(?:手机|电脑|设备|系统)");
+
+    // DJ 只是报了一个数（「音量是60%」「Volume is now 60%」）：说的是现在的状态，不一定是刚调过
+    private static readonly Regex ReportedVolumeRegex = new(
+        @"(?:音量|声音)(?:已经?|已|现在)?(?:是|在|到|为)?\s*(\d{1,3})\s*%|\bvolume\b[^%\n]{0,12}?(\d{1,3})\s*%",
+        RegexOptions.IgnoreCase);
+
+    // 把回复拆成分句，去掉在问听众、只是条件提议、教听众自己调的，剩下的才是 DJ 在陈述自己做了什么
+    private static IEnumerable<string> StatementClauses(string text)
+    {
+        foreach (Match sentence in Regex.Matches(text, @"(?<body>[^。！!？?\n….]+)(?<end>[。！!？?\n….]|$)"))
+        {
+            var clauses = Regex.Split(sentence.Groups["body"].Value, @"[，,；;：:]+");
+            for (var i = 0; i < clauses.Length; i++)
+            {
+                var clause = clauses[i].Trim();
+                if (clause.Length == 0)
+                    continue;
+                var isQuestionTail = i == clauses.Length - 1 && sentence.Groups["end"].Value is "？" or "?";
+                if (isQuestionTail || clause.Contains('?') || clause.Contains('？') || ClaimQuestionClauseRegex.IsMatch(clause)
+                    || DelegatingClauseRegex.IsMatch(clause))
+                    continue;
+                yield return clause;
+            }
+        }
+    }
+
+    /// <summary>
+    /// DJ 的回复文字里有没有声称已经（或这就）调了音量。只有声称了、却没发设置控制块时，才值得从听众原话补执行；
+    /// DJ 没提调音量的（比如在顺着聊这首歌），听众话里的「声音大一点」「声音小一点」不是指令。
+    /// 按分句看：在问听众的分句不算声称，同一份回复里别的分句照看（「音量已经调大了。还要再来点别的吗？」算声称）。
+    /// </summary>
+    public static bool ReplyClaimsVolumeChange(string? replyText)
+    {
+        var text = (replyText ?? string.Empty).Trim();
+        if (text.Length == 0)
+            return false;
+        foreach (var clause in StatementClauses(text))
+        {
+            if (VolumeClaimRegex.IsMatch(clause))
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// DJ 没发（或没发对）音量设置时，要不要从听众原话补执行系统音量：DJ 回复里声称调过了，且原话认得出明确的音量指令。
+    /// DJ 只报了一个数的（「音量是60%」）不算声称调过，除非听众要的正是这个数（「调到60%」）——那说明它以为自己已经设好了。
+    /// </summary>
+    public static bool ShouldInferVolumeFallback(string? replyText, string? userText, int currentPct, out int targetPct)
+    {
+        targetPct = Math.Clamp(currentPct, 0, 100);
+        if (!TryInferVolumeChange(userText, currentPct, out targetPct))
+            return false;
+        if (ReplyClaimsVolumeChange(replyText))
+            return true;
+
+        var text = (replyText ?? string.Empty).Trim();
+        if (text.Length == 0)
+            return false;
+        foreach (var clause in StatementClauses(text))
+        {
+            var match = ReportedVolumeRegex.Match(clause);
+            var number = match.Groups[1].Success ? match.Groups[1].Value : match.Groups[2].Value;
+            if (match.Success && int.TryParse(number, NumberStyles.Integer, CultureInfo.InvariantCulture, out var reported))
+                return reported == targetPct;
         }
 
         return false;
