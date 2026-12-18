@@ -17,20 +17,9 @@ public sealed partial class AndroidRadioHost
         ApplyMusicSources();
         ApplySpeechPreferences();
         Spectrum.Enabled = SettingsStore.Current.RealSpectrumEnabled;
-        RefreshBackgroundPlaybackState();
         ListeningProfile.ChatLearningEnabled = SettingsStore.Current.ChatLearningEnabled;
         ListeningProfile.Enabled = SettingsStore.Current.ListeningProfileEnabled;
         await ListeningProfile.LoadAsync(CancellationToken.None).ConfigureAwait(false);
-    }
-
-    // 「真实频谱」开关：关掉后播放线程不再为频谱做计算，舞台回到模拟波形
-    public async Task SetRealSpectrumEnabledAsync(bool enabled)
-    {
-        Spectrum.Enabled = enabled;
-        SettingsStore.Current.RealSpectrumEnabled = enabled;
-        await SettingsStore.SaveAsync().ConfigureAwait(false);
-        SettingsUpdated?.Invoke();
-        NotifyUpdated();
     }
 
     // 「学习我的口味」开关：关闭后停止记录收听习惯，DJ 与推荐暂不参考；已有的记录保留，重开即恢复

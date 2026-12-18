@@ -5,7 +5,7 @@ using AIRadio.Desktop.Services;
 
 namespace AIRadio.Core.Tests.Android;
 
-// 设置页「真实频谱」开关背后的宿主入口：启动时按设置落到频谱源上，切换后立即生效并记住
+// 真实频谱的设置项：启动时按设置落到频谱源上；关着的时候频谱源不提供数据（设置页已没有改它的开关，旧版本留下的设置照旧生效）
 public sealed class AndroidRadioHostVisualsTests : IDisposable
 {
     private readonly DirectoryInfo _dir = Directory.CreateTempSubdirectory("TuanRadio-Visuals-");
@@ -20,24 +20,6 @@ public sealed class AndroidRadioHostVisualsTests : IDisposable
     private AndroidRadioHost Create() => new(new FixedAppPaths(_dir.FullName), new MemoryStorage(), _client);
 
     private static string SettingsFile(string dir) => Path.Combine(dir, "android-settings.json");
-
-    [Fact]
-    public async Task RealSpectrum_OnByDefault_ToggleAppliesAtOnceAndPersists()
-    {
-        using (var host = Create())
-        {
-            await host.Ready;
-            Assert.True(host.Spectrum.Enabled);
-
-            await host.SetRealSpectrumEnabledAsync(false);
-            Assert.False(host.Spectrum.Enabled);
-            Assert.False(host.SettingsStore.Current.RealSpectrumEnabled);
-        }
-
-        using var again = Create();
-        await again.Ready;
-        Assert.False(again.Spectrum.Enabled);
-    }
 
     [Fact]
     public async Task RealSpectrum_SavedAsOff_IsOffRightAfterStartup()
@@ -64,7 +46,7 @@ public sealed class AndroidRadioHostVisualsTests : IDisposable
         input.Push(new byte[SpectrumFft.FftSize * 2], 1, PcmSampleFormat.Int16Bit);
         Assert.True(host.Spectrum.TryCopyBands(bands));
 
-        await host.SetRealSpectrumEnabledAsync(false);
+        host.Spectrum.Enabled = false;
         Assert.False(host.Spectrum.TryCopyBands(bands));
     }
 

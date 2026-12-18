@@ -380,13 +380,4 @@ public sealed class AndroidPlatformBridge
             return false;
         }
     }
-
-    // 后台播放引导要打开的系统设置页。有界面在时从界面上开；哪一页都打不开时返回 false
-    public bool TryOpenBackgroundPlaybackPage(Context appContext, BackgroundPlaybackPage page)
-    {
-        Activity? activity;
-        lock (_gate)
-            activity = _activityRef is not null && _activityRef.TryGetTarget(out var target) ? target : null;
-        return AndroidBatteryPages.TryOpen(activity, appContext, page);
-    }
 }

@@ -295,67 +295,67 @@ public sealed class AndroidRadioHostTests : IDisposable
         Assert.Equal("netease:1", Assert.Single(host.GetOnlineFavorites()).Id);
     }
 
-    // DJ 聊天气用的城市：没选时按网络位置取；选了城市带着坐标取并交给 DJ，记进设置，重启后仍是这个城市；
-    // 恢复自动定位后不再带城市
+    // 天气没选城市时按网络位置取，结果交给 DJ；设置里留有城市（旧版本选的）就带着坐标取
     [Fact]
-    public async Task Weather_UsesSelectedPlaceUntilResetToAuto()
+    public async Task Weather_FollowsNetworkLocationOrTheStoredCity()
     {
-        var place = new GeoPlace("杭州", "浙江", "中国", 30.27, 120.16);
-        var sunny = new WeatherInfo(WeatherKind.Sunny, 22, "杭州");
         using (var host = Create())
         {
             await host.Ready;
             host.WeatherService.Setup(w => w.GetWeatherAsync(null, null, null, It.IsAny<CancellationToken>()))
                 .ReturnsAsync(new WeatherInfo(WeatherKind.Rain, 18, "当前位置"));
-            host.WeatherService.Setup(w => w.GetWeatherAsync("杭州", 30.27, 120.16, It.IsAny<CancellationToken>()))
-                .ReturnsAsync(sunny);
 
             await host.RefreshWeatherAsync();
-            Assert.Equal(WeatherKind.Rain, host.CurrentWeather?.Kind);
-            host.WeatherService.Verify(w => w.GetWeatherAsync("杭州", 30.27, 120.16, It.IsAny<CancellationToken>()), Times.Never);
 
-            await host.SetWeatherPlaceAsync(place);
-            Assert.Equal(sunny, host.CurrentWeather);
-            Assert.Equal("杭州", host.WeatherPlaceText);
-            Mock.Get(host.Dj).Verify(dj => dj.UpdateWeatherSnapshot(sunny), Times.Once);
+            Assert.Equal(WeatherKind.Rain, host.CurrentWeather?.Kind);
+            Mock.Get(host.Dj).Verify(
+                dj => dj.UpdateWeatherSnapshot(It.Is<WeatherInfo>(weather => weather.Kind == WeatherKind.Rain)),
+                Times.Once);
         }
 
-        using (var reloaded = Create())
+        await File.WriteAllTextAsync(
+            Paths.GetAppDataPath("android-settings.json"),
+            """{"weatherCity":"杭州","weatherLatitude":30.27,"weatherLongitude":120.16}""");
+        using (var located = Create())
         {
-            await reloaded.Ready;
-            reloaded.WeatherService.Setup(w => w.GetWeatherAsync("杭州", 30.27, 120.16, It.IsAny<CancellationToken>()))
-                .ReturnsAsync(sunny);
-            await reloaded.RefreshWeatherAsync();
-            reloaded.WeatherService.Verify(w => w.GetWeatherAsync("杭州", 30.27, 120.16, It.IsAny<CancellationToken>()), Times.Once);
-            Assert.Equal(sunny, reloaded.CurrentWeather);
+            await located.Ready;
+            located.WeatherService.Setup(w => w.GetWeatherAsync("杭州", 30.27, 120.16, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new WeatherInfo(WeatherKind.Sunny, 22, "杭州"));
 
-            await reloaded.SetWeatherPlaceAsync(null);
-            reloaded.WeatherService.Verify(w => w.GetWeatherAsync(null, null, null, It.IsAny<CancellationToken>()), Times.Once);
+            await located.RefreshWeatherAsync();
+
+            Assert.Equal(WeatherKind.Sunny, located.CurrentWeather?.Kind);
+            located.WeatherService.Verify(
+                w => w.GetWeatherAsync("杭州", 30.27, 120.16, It.IsAny<CancellationToken>()), Times.Once);
         }
     }
 
-    // 选城市时若有一次刷新还在跑，等它结束再按新城市刷；否则新城市要等下一次例行刷新才生效
+    // 上一次刷新还没跑完时，这一次不排队、直接跳过
     [Fact]
-    public async Task Weather_PlaceChangeWaitsForRunningRefresh()
+    public async Task Weather_SkipsRefreshWhileOneIsStillRunning()
     {
         using var host = Create();
         await host.Ready;
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
         host.WeatherService.Setup(w => w.GetWeatherAsync(null, null, null, It.IsAny<CancellationToken>()))
             .Returns(async () =>
             {
+                Interlocked.Increment(ref calls);
                 await release.Task;
                 return new WeatherInfo(WeatherKind.Rain, 18, "当前位置");
             });
 
         var running = host.RefreshWeatherAsync();
-        var pending = host.SetWeatherPlaceAsync(new GeoPlace("杭州", "浙江", "中国", 30.27, 120.16));
-        Assert.False(pending.IsCompleted);
+        Assert.False(running.IsCompleted);
+
+        var skipped = host.RefreshWeatherAsync();
+        Assert.True(skipped.IsCompletedSuccessfully);
+        Assert.Equal(1, Volatile.Read(ref calls));
 
         release.SetResult();
-        await pending.WaitAsync(TimeSpan.FromSeconds(5));
-        host.WeatherService.Verify(w => w.GetWeatherAsync("杭州", 30.27, 120.16, It.IsAny<CancellationToken>()), Times.Once);
-        await running;
+        await running.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(WeatherKind.Rain, host.CurrentWeather?.Kind);
     }
 
     // 深浅色三态：跟随系统时按系统的深浅色显示，系统变了就换肤并通知界面；固定的一档不受系统影响。

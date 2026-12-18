@@ -23,8 +23,6 @@ public sealed class AndroidAppSettings
     public bool StarfieldEnabled { get; set; } = true;
     // 舞台的频谱用播放器解码出的 PCM 来算；关掉后回到模拟波形
     public bool RealSpectrumEnabled { get; set; } = true;
-    // 关掉了「后台播放可能被省电打断」的提醒后，电台页不再为它亮横幅
-    public bool BackgroundPlaybackNoticeDismissed { get; set; }
     public string LanguageMode { get; set; } = LanguageModes.System;
     public string CharacterId { get; set; } = "haru";
     public bool TtsEnabled { get; set; } = true;
