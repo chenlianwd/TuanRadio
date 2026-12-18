@@ -1745,11 +1745,13 @@ public class DJServiceTests
         var system = captured[^1][0];
         Assert.Equal(MessageRole.System, system.Role);
         var playSetIdx = system.Content.IndexOf("\"action\":\"play_set\"", StringComparison.Ordinal);
+        var recommendSetIdx = system.Content.IndexOf("recommend multiple songs", StringComparison.Ordinal);
         var honestyIdx = system.Content.IndexOf("Never claim you queued multiple songs", StringComparison.Ordinal);
         var langRule = language == "zh" ? "必须只用中文回复。" : "Always respond in English only.";
         var langIdx = system.Content.LastIndexOf(langRule, StringComparison.Ordinal);
         Assert.True(playSetIdx >= 0);
-        Assert.True(honestyIdx > playSetIdx);
+        Assert.True(recommendSetIdx > playSetIdx);
+        Assert.True(honestyIdx > recommendSetIdx);
         // 语言强约束必须位于英文 commandRules 之后，避免小模型语言漂移
         Assert.True(langIdx > honestyIdx);
     }

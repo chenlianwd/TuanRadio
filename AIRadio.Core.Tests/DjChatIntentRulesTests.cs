@@ -88,8 +88,20 @@ public sealed class DjChatIntentRulesTests
     [InlineData("来三首毛不易的歌", "毛不易", 3, true)]
     [InlineData("来个坂井泉水专场", "坂井泉水", 5, false)]
     [InlineData("放一组深夜爵士", "深夜爵士", 5, false)]
+    [InlineData("推荐一些李荣浩的歌", "李荣浩", 5, true)]
+    [InlineData("给我推荐一些李荣浩的歌", "李荣浩", 5, true)]
+    [InlineData("能不能推荐一些李荣浩的歌", "李荣浩", 5, true)]
+    [InlineData("可以推荐一些李荣浩的歌吗", "李荣浩", 5, true)]
+    [InlineData("别放周杰伦了，给我推荐一些李荣浩的歌", "李荣浩", 5, true)]
+    [InlineData("帮我推荐几首周杰伦的歌", "周杰伦", 5, true)]
+    [InlineData("推荐三首毛不易的歌", "毛不易", 3, true)]
+    [InlineData("推荐点轻音乐", "轻音乐", 5, false)]
+    [InlineData("来点爵士音乐", "爵士音乐", 5, false)]
+    [InlineData("推荐一个李荣浩歌单", "李荣浩", 5, false)]
     [InlineData("queue 4 songs by ZARD", "ZARD", 4, true)]
     [InlineData("queue 15 songs by ZARD", "ZARD", 10, true)]
+    [InlineData("recommend some songs by Li Ronghao", "Li Ronghao", 5, true)]
+    [InlineData("can you recommend a playlist of jazz", "jazz", 5, false)]
     public void TryParseSetRequest_MatchesMultiTrackCuratePhrasings(
         string input,
         string expectedQuery,
@@ -110,6 +122,24 @@ public sealed class DjChatIntentRulesTests
     [InlineData("播放周杰伦的晴天")]
     [InlineData("放点轻松的")]
     [InlineData("帮我推荐几首歌")]
+    [InlineData("再推荐点同类型的歌")]
+    [InlineData("不要推荐一些李荣浩的歌")]
+    [InlineData("我给你推荐几首李荣浩的歌")]
+    [InlineData("给你推荐一些李荣浩的歌")]
+    [InlineData("我推荐一些李荣浩的歌")]
+    [InlineData("朋友推荐一些李荣浩的歌")]
+    [InlineData("有人推荐几首周杰伦的歌")]
+    [InlineData("你之前推荐几首李荣浩的歌")]
+    [InlineData("谢谢推荐这些李荣浩的歌")]
+    [InlineData("为什么推荐几首李荣浩的歌")]
+    [InlineData("你推荐的几首李荣浩的歌")]
+    [InlineData("推荐一些好用的软件")]
+    [InlineData("来点评一下周杰伦的歌")]
+    [InlineData("播放点赞最高的歌")]
+    [InlineData("听点播的歌")]
+    [InlineData("推荐点歌软件")]
+    [InlineData("I recommend some songs by Jay Chou")]
+    [InlineData("my friend recommend some songs by Jay Chou")]
     [InlineData("编排几首歌")]
     [InlineData("不要编排坂井泉水的歌")]
     [InlineData("坂井泉水有几首歌？")]
@@ -160,6 +190,21 @@ public sealed class DjChatIntentRulesTests
         var request = DjChatIntentRules.TryParseSongRequest("播放李荣浩的歌");
 
         Assert.Equal(new DjSongRequest("李荣浩", false, true, "李荣浩", null), request);
+    }
+
+    [Fact]
+    public void TryParseSongRequest_RecommendSingleArtistSong_IsArtistRequest()
+    {
+        var expected = new DjSongRequest("李荣浩", false, true, "李荣浩", null);
+        Assert.Equal(expected, DjChatIntentRules.TryParseSongRequest("给我推荐一首李荣浩的歌"));
+        Assert.Equal(expected, DjChatIntentRules.TryParseSongRequest("推荐一首李荣浩的歌吧"));
+        Assert.Equal(expected, DjChatIntentRules.TryParseSongRequest("能不能推荐一首李荣浩的歌吗"));
+        Assert.Null(DjChatIntentRules.TryParseSongRequest("推荐一首歌"));
+        Assert.Null(DjChatIntentRules.TryParseSongRequest("我给你推荐一首李荣浩的歌"));
+        Assert.Null(DjChatIntentRules.TryParseSongRequest("朋友推荐一首李荣浩的歌"));
+        Assert.Null(DjChatIntentRules.TryParseSongRequest("有人推荐一首李荣浩的歌"));
+        Assert.Null(DjChatIntentRules.TryParseSongRequest("谁推荐一首李荣浩的歌？"));
+        Assert.Null(DjChatIntentRules.TryParseSongRequest("不要推荐一首李荣浩的歌"));
     }
 
     [Fact]
@@ -248,6 +293,17 @@ public sealed class DjChatIntentRulesTests
             "帮我编排一组坂井泉水的歌", "好呀，马上安排", command: null, hasSettingChanges: false);
 
         AssertCommand(DjPlaybackAction.PlaySet, "坂井泉水", [], 5, patch?.Command);
+        Assert.Equal(DjSetFallbackKind.Artist, patch!.Command.FallbackKind);
+        Assert.False(patch.PreferArtistMatch);
+    }
+
+    [Fact]
+    public void PatchOmittedCommand_RecommendSomeArtistSongs_CuratesArtistSet()
+    {
+        var patch = DjChatIntentRules.PatchOmittedCommand(
+            "推荐一些李荣浩的歌", "李荣浩的《模特》《李白》《年少有为》都很经典呀！", command: null, hasSettingChanges: false);
+
+        AssertCommand(DjPlaybackAction.PlaySet, "李荣浩", [], 5, patch?.Command);
         Assert.Equal(DjSetFallbackKind.Artist, patch!.Command.FallbackKind);
         Assert.False(patch.PreferArtistMatch);
     }

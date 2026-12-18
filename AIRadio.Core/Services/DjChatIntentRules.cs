@@ -101,12 +101,13 @@ public static class DjChatIntentRules
 
     // 强音乐量词（几首/N首/歌单/专场等）：本身即明确指向多曲点播
     private static readonly Regex StrongSetQuantifierRequestRegex = new(
-        @"(?:编排|排|安排|整理|挑选|挑|选|来|放|播放|播|听|点|连播|连放)\s*(?:一下|下)?\s*(?<quant>几首|几支|多首|(?:一个|个|一份|张|套|场)?(?:歌单|专场|合集|串烧)|(?<num>[2-9]\d*|1\d+|[两二三四五六七八九十])首)\s*(?:的)?\s*(?<subject>.+)$",
+        @"(?<verb>编排|排|安排|整理|挑选|挑|选|来|放|播放|播|听|点|连播|连放|推荐|推)\s*(?:一下|下)?\s*(?<quant>几首|几支|多首|(?:一个|个|一份|张|套|场)?(?:歌单|专场|合集|串烧)|(?<num>[2-9]\d*|1\d+|[两二三四五六七八九十])首)\s*(?:的)?\s*(?<subject>.+)$",
         RegexOptions.IgnoreCase);
 
-    // 弱量词（一组/一批/一些等）：仅在 subject 含音乐名词或曲风词时生效，防误劫持"安排一些学习计划/挑一组配色"类闲聊
+    // 弱量词（一组/一批/一些/点等）：仅在 subject 含音乐名词或曲风词时生效，防误劫持"安排一些学习计划/挑一组配色/推荐一些软件"类闲聊；
+    // 单字"点"排除"点评/点赞/点播/点歌"等常见固定词，避免把复合词拦腰劈成量词
     private static readonly Regex WeakSetQuantifierRequestRegex = new(
-        @"(?:编排|排|安排|整理|挑选|挑|选|来|放|播放|播|听|点|连播|连放)\s*(?:一下|下)?\s*(?:一组|一串|一批|一轮|一些)\s*(?:的)?\s*(?<subject>.+)$",
+        @"(?<verb>编排|排|安排|整理|挑选|挑|选|来|放|播放|播|听|点|连播|连放|推荐|推)\s*(?:一下|下)?\s*(?:一组|一串|一批|一轮|一些|一点|点(?![评赞播歌击名题拨亮头心燃缀滴钟半分位]))\s*(?:的)?\s*(?<subject>.+)$",
         RegexOptions.IgnoreCase);
 
     private static readonly Regex StrongSetVerbRequestRegex = new(
@@ -118,11 +119,11 @@ public static class DjChatIntentRules
         RegexOptions.IgnoreCase);
 
     private static readonly Regex SetSuffixRequestRegex = new(
-        @"(?:编排|排|安排|整理|来|放|播放|播|听|点)\s*(?:一下|下|一个|个|一份|一场|场|一张|张)?\s*(?<subject>.+?)\s*(?:的)?\s*(?:专场|合集|串烧|歌单)\s*(?:吧|啊|呀|哦|呗|嘛|呢|好吗|行吗|可以吗)?$",
+        @"(?<verb>编排|排|安排|整理|来|放|播放|播|听|点|推荐|推)\s*(?:一下|下|一个|个|一份|一场|场|一张|张)?\s*(?<subject>.+?)\s*(?:的)?\s*(?:专场|合集|串烧|歌单)\s*(?:吧|啊|呀|哦|呗|嘛|呢|好吗|行吗|可以吗)?$",
         RegexOptions.IgnoreCase);
 
     private static readonly Regex EnglishSetRequestRegex = new(
-        @"\b(?:(?:queue|curate|play)\s+a\s+(?:set|playlist|mix|queue|marathon)\s+(?:of|by|for)|(?:make|create)\s+a\s+(?:playlist|mix)\s+(?:of|by|for)|(?:queue|curate|make|create|play)\s+(?<num>[2-9]\d*|1\d+|some|several|a\s+few)\s+(?:songs?|tracks?)\s+(?:by|from|of))\s+(?<subject>.+)$",
+        @"\b(?:(?<verb>queue|curate|play|recommend)\s+a\s+(?:set|playlist|mix|queue|marathon)\s+(?:of|by|for)|(?<verb>make|create)\s+a\s+(?:playlist|mix)\s+(?:of|by|for)|(?<verb>queue|curate|make|create|play|recommend)\s+(?<num>[2-9]\d*|1\d+|some|several|a\s+few)\s+(?:songs?|tracks?)\s+(?:by|from|of))\s+(?<subject>.+)$",
         RegexOptions.IgnoreCase);
 
     private static readonly Regex SetMusicCueRegex = new(
@@ -130,7 +131,7 @@ public static class DjChatIntentRules
         RegexOptions.IgnoreCase);
 
     private static readonly Regex SetTrailingParticleRegex = new(
-        @"(?:吧|啊|呀|哦|呗|嘛|呢|好吗|行吗|可以吗|please)+$",
+        @"(?:好吗|行吗|可以吗|吧|啊|呀|哦|呗|嘛|吗|呢|please)+$",
         RegexOptions.IgnoreCase);
 
     private static readonly Regex SetArtistQualifierRegex = new(
@@ -179,6 +180,10 @@ public static class DjChatIntentRules
         var lead = normalized[..match.Index];
         if (IsNegatedIntent(lead) ||
             (isEnglish && Regex.IsMatch(lead, @"\b(?:don't|do\s+not|never|stop|no)\s*$", RegexOptions.IgnoreCase)))
+            return null;
+
+        var verb = match.Groups["verb"].Value;
+        if (IsRecommendVerb(verb) && !IsValidRecommendLead(lead, isEnglish))
             return null;
 
         var rawSubject = match.Groups["subject"].Value.Trim();
@@ -254,7 +259,7 @@ public static class DjChatIntentRules
 
         var explicitMatch = Regex.Match(
             normalized,
-            @"^(?:请|麻烦|帮我|给我)?\s*再?\s*(?:帮我|给我)?\s*(?:播放|放一下|放下|放|听一下|听下|听|来一首|来首|换一首|换首|点一首|点首|我想听|想听)\s*(?:一首|首)?\s*(?<query>.+)$",
+            @"^(?:请|麻烦|帮我|给我|你帮我|你给我)?\s*再?\s*(?:帮我|给我)?\s*(?<verb>播放|放一下|放下|放|听一下|听下|听|来一首|来首|换一首|换首|点一首|点首|我想听|想听|推荐一首|推荐首|推一首|推首)\s*(?:一首|首)?\s*(?<query>.+)$",
             RegexOptions.IgnoreCase);
         if (!explicitMatch.Success)
         {
@@ -263,15 +268,28 @@ public static class DjChatIntentRules
             // 判定否定意图不解析，防从否定词后截取出播放指令
             explicitMatch = Regex.Match(
                 normalized,
-                @"(播放|放一下|放下|放|听一下|听下|听|来一首|来首|换一首|换首|点一首|点首|我想听|想听)\s+(?:一首|首)?\s*(?<query>.+)$",
+                @"(?:(?<verb>播放|放一下|放下|放|听一下|听下|听|来一首|来首|换一首|换首|点一首|点首|我想听|想听)\s+|(?<verb>推荐一首|推荐首|推一首|推首)\s*)(?:一首|首)?\s*(?<query>.+)$",
                 RegexOptions.IgnoreCase);
-            if (explicitMatch.Success && IsNegatedIntent(normalized[..explicitMatch.Index]))
-                return null;
+            if (explicitMatch.Success)
+            {
+                var lead = normalized[..explicitMatch.Index];
+                if (IsNegatedIntent(lead) ||
+                    (IsRecommendVerb(explicitMatch.Groups["verb"].Value) && !IsValidRecommendLead(lead, isEnglish: false)))
+                    return null;
+            }
         }
 
         if (explicitMatch.Success)
         {
-            var search = NormalizeSearchQuery(explicitMatch.Groups["query"].Value);
+            var rawQuery = explicitMatch.Groups["query"].Value;
+            if (IsRecommendVerb(explicitMatch.Groups["verb"].Value))
+            {
+                if (normalized.Contains('?') || normalized.Contains('？'))
+                    return null;
+                rawQuery = SetTrailingParticleRegex.Replace(rawQuery.Trim(), string.Empty).Trim();
+            }
+
+            var search = NormalizeSearchQuery(rawQuery);
             return !string.IsNullOrWhiteSpace(search.Query) && !IsGenericMusicRequest(search.Query)
                 ? new DjSongRequest(search.Query, RequiresConfidentMatch: false, search.IsArtistRequest, search.Artist, search.Title)
                 : null;
@@ -523,8 +541,49 @@ public static class DjChatIntentRules
     {
         if (string.IsNullOrEmpty(lead))
             return false;
+        // "能不能/会不会/要不要/想不想/可不可以"是 A-不-A 委婉请求句式，不是否定；
+        // 只有其后再出现真正的否定词（如"能不能不放"）才算否定意图
+        var strippedPolite = Regex.Replace(
+            lead,
+            @"(?:能不能|会不会|要不要|想不想|可不可以|行不行|好不好)\s*(?:再|帮|给|我|你|您|一下|点)*$",
+            "");
+        if (strippedPolite.Length != lead.Length)
+            return false;
         var trimmed = Regex.Replace(lead, @"(再|想|要|一下|点|了|会|能|得|给|我|你|您)+$", "");
         return Regex.IsMatch(trimmed, @"(不|别|莫|勿|没|停止)$");
+    }
+
+    private static bool IsRecommendVerb(string? verb)
+        => !string.IsNullOrEmpty(verb) &&
+           (verb.StartsWith("推", StringComparison.Ordinal) ||
+            verb.Equals("recommend", StringComparison.OrdinalIgnoreCase));
+
+    private static readonly Regex ChineseRecommendLeadWhitelistRegex = new(
+        @"^(?:(?:请问|请|麻烦|拜托|你|您|帮我|给我|为我|能不能|能否|能|可以|可不可以|我想让你|我要你|我想请你|麻烦你|想请|想让|再|还|就|那就|顺便|也|随便|快|先|继续)\s*)*$",
+        RegexOptions.IgnoreCase);
+
+    private static readonly Regex EnglishRecommendLeadWhitelistRegex = new(
+        @"^(?:(?:please|can\s+you|could\s+you|would\s+you|will\s+you|help\s+me|go\s+ahead\s+and|maybe|just|also|then)\s*)*$",
+        RegexOptions.IgnoreCase);
+
+    /// <summary>
+    /// 仅在「推荐」所在分句的前导词属于向 DJ 请求的礼貌/祈使前缀时放行；
+    /// 拦截反向推荐（"我给你推荐…"、"给你推荐…"、"I recommend…"）、第三人称陈述（"朋友推荐…"、"有人推荐…"）
+    /// 以及感谢/回顾/追问（"谢谢推荐…"、"你之前推荐…"、"为什么推荐…"）。
+    /// </summary>
+    private static bool IsValidRecommendLead(string lead, bool isEnglish)
+    {
+        if (string.IsNullOrWhiteSpace(lead))
+            return true;
+
+        var sep = lead.LastIndexOfAny(['，', ',', '。', '；', ';', '！', '!', '\r', '\n']);
+        var clauseLead = (sep >= 0 ? lead[(sep + 1)..] : lead).Trim();
+        if (clauseLead.Length == 0)
+            return true;
+
+        return isEnglish
+            ? EnglishRecommendLeadWhitelistRegex.IsMatch(clauseLead)
+            : ChineseRecommendLeadWhitelistRegex.IsMatch(clauseLead);
     }
 
     /// <summary>

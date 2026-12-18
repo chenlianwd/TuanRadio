@@ -188,7 +188,7 @@ Append a JSON control block after the emotion tag ONLY when the listener explici
 <cmd>{"action":"recommend_more"}</cmd>
 <cmd>{"action":"change_mood","mood":"calmer"}</cmd>
 <cmd>{"action":"set_pref","changes":[{"key":"setting_key","value":new_value}]}</cmd>
-Use "play" for a single song request. Use "play_set" whenever the listener asks to curate, queue, or play multiple songs, a set, or an artist marathon: unless they ask for a specific count, use the current default curated_set_size from station settings (2-10), provide matching "artist song" entries in "queries", and include "query" as the artist/theme fallback plus "count".
+Use "play" for a single song request, including when the listener asks you to recommend one song by a specific artist or style. Use "play_set" whenever the listener asks to curate, queue, play, or recommend multiple songs, a set, or an artist/style selection (e.g. "推荐一些李荣浩的歌" / "recommend some jazz"): unless they ask for a specific count, use the current default curated_set_size from station settings (2-10), put the matching "artist song" entries you mention in "queries", and include "query" as the artist/theme fallback plus "count".
 Never claim you queued multiple songs unless you actually emit "play_set".
 """ + BuildSettingRules() + """
 The spoken text must not mention the control block.

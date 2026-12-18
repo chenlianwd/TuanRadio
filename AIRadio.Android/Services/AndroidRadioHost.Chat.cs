@@ -131,7 +131,14 @@ public sealed partial class AndroidRadioHost
                 var patch = DjChatIntentRules.PatchOmittedCommand(
                     trimmed, reply.DisplayText, command, reply.HasSettingChanges);
                 if (patch is not null)
-                    command = patch.Command;
+                {
+                    command = patch.PreferArtistMatch && patch.Command.Action == DjPlaybackAction.Play
+                        ? new DjPlaybackCommand(DjPlaybackAction.PlaySet, patch.Command.Query, Array.Empty<string>(), 1)
+                        {
+                            FallbackKind = DjSetFallbackKind.Artist,
+                        }
+                        : patch.Command;
+                }
             }
 
             // 听众明明在拒绝某首歌（"别放晴天了"），模型点的却正是被拒的那一首：不执行，在回复下面说明。
