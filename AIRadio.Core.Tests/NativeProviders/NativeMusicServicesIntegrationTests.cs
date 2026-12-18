@@ -143,6 +143,46 @@ public sealed class NativeMusicServicesIntegrationTests
         Assert.Equal("RISK", capturedChallenge.Hash);
     }
 
+    // 原生链路：授权这一步被上游拒绝（风控 403、临时 5xx，回的可能是 HTML 错误页）时不直接抛出，照旧去试旧接口
+    [Theory]
+    [InlineData(HttpStatusCode.Forbidden, "{\"status\":0,\"error\":\"denied\"}")]
+    [InlineData(HttpStatusCode.ServiceUnavailable, "{\"status\":0,\"error\":\"denied\"}")]
+    [InlineData(HttpStatusCode.Forbidden, "<html><body>403 Forbidden</body></html>")]
+    [InlineData(HttpStatusCode.BadGateway, "<html><body>502 Bad Gateway</body></html>")]
+    public async Task KugouMusicService_NativeAuthRouteHttpError_FallsBackToLegacyRoute(HttpStatusCode authStatus, string authBody)
+    {
+        var storage = new InMemorySecureStorage();
+        var accounts = new MusicAccountStore(storage);
+        await accounts.LoadAsync();
+        await accounts.SetKugouCookieAsync("token=tk1;userid=1001;dfid=valid_dfid;t1=t1val;vip_type=6;auth=authval");
+
+        var mockClient = new Mock<IKugouApiClient>(MockBehavior.Strict);
+        mockClient.Setup(c => c.GetSongUrlAuthMergeAsync("ABCD", "128", 12, 34, It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new KugouApiResponse(authStatus, authBody, Array.Empty<string>()));
+        mockClient.Setup(c => c.GetSongUrlAsync("ABCD", "128", 12, 34, It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new KugouApiResponse(
+                HttpStatusCode.OK,
+                """{"status":1,"url":["https://fs.tx.kugou.com/stream/123.mp3"]}""",
+                Array.Empty<string>()));
+        var service = new KugouMusicService(mockClient.Object, accounts, null, new StreamTransportPolicy());
+        var track = new OnlineTrack
+        {
+            Id = "kugou:ABCD",
+            ProviderMetadata = new Dictionary<string, string>
+            {
+                ["album_id"] = "12",
+                ["album_audio_id"] = "34"
+            }
+        };
+
+        var playUrl = await service.GetPlayUrlAsync(track, CancellationToken.None);
+
+        Assert.Equal("https://fs.tx.kugou.com/stream/123.mp3", playUrl);
+        mockClient.Verify(
+            c => c.GetSongUrlAsync("ABCD", "128", 12, 34, It.IsAny<string?>(), It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
     [Fact]
     public async Task NeteaseAndKugouAccountAndPlaylistServices_WorkNativelyWithoutProxy()
     {

@@ -414,6 +414,59 @@ public class KugouMusicServiceTests
         Assert.Equal(1, verifyCalls);
     }
 
+    // 授权这一步被上游拒绝不代表旧接口也取不到：照旧去试旧接口，不直接抛出。
+    // 上游这时回的多半是网关或风控的 HTML 错误页（连 JSON 都解析不了），带 JSON 正文的 403 / 5xx 也一样
+    [Theory]
+    [InlineData(HttpStatusCode.Forbidden, "<html><body>403 Forbidden</body></html>")]
+    [InlineData(HttpStatusCode.BadGateway, "<html><body>502 Bad Gateway</body></html>")]
+    [InlineData(HttpStatusCode.Forbidden, "{\"status\":0,\"error\":\"denied\"}")]
+    [InlineData(HttpStatusCode.ServiceUnavailable, "{\"status\":0,\"error\":\"denied\"}")]
+    public async Task GetPlayUrlAsync_AuthRouteHttpError_FallsBackToLegacyRoute(HttpStatusCode authStatus, string authBody)
+    {
+        var storage = new Mock<ISecureStorage>();
+        var accounts = new MusicAccountStore(storage.Object);
+        await accounts.SetKugouCookieAsync("token=SECRET;userid=42;t1=T1;vip_type=2;dfid=DF;auth=AUTH");
+        var capture = new RequestCapture();
+        var handler = new DelegateHandler((request, _) =>
+        {
+            capture.Record(request);
+            var isAuthRoute = request.RequestUri!.AbsolutePath == "/song/url/auth/merge";
+            return Task.FromResult(isAuthRoute
+                ? new HttpResponseMessage(authStatus) { Content = new StringContent(authBody) }
+                : new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("{\"status\":1,\"url\":[\"https://fs.tx.kugou.com/legacy.mp3\"]}")
+                });
+        });
+        var service = new KugouMusicService(new HttpClient(handler), accounts);
+
+        var url = await service.GetPlayUrlAsync("kugou:abc");
+
+        Assert.Equal("https://fs.tx.kugou.com/legacy.mp3", url);
+        Assert.Equal(
+            new[] { "/song/url/auth/merge", "/song/url" },
+            capture.Requests.Select(request => request.RequestUri!.AbsolutePath));
+    }
+
+    // 旧接口也被拒时异常照常往上抛，交给聚合层计入音源健康状态
+    [Fact]
+    public async Task GetPlayUrlAsync_AuthAndLegacyRoutesBothRejected_Throws()
+    {
+        var storage = new Mock<ISecureStorage>();
+        var accounts = new MusicAccountStore(storage.Object);
+        await accounts.SetKugouCookieAsync("token=SECRET;userid=42;t1=T1;vip_type=2;dfid=DF;auth=AUTH");
+        var handler = new DelegateHandler((request, _) => Task.FromResult(
+            new HttpResponseMessage(request.RequestUri!.AbsolutePath == "/song/url/auth/merge"
+                ? HttpStatusCode.Forbidden
+                : HttpStatusCode.ServiceUnavailable)
+            {
+                Content = new StringContent("{\"status\":0,\"error\":\"denied\"}")
+            }));
+        var service = new KugouMusicService(new HttpClient(handler), accounts);
+
+        await Assert.ThrowsAsync<HttpRequestException>(() => service.GetPlayUrlAsync("kugou:abc"));
+    }
+
     [Fact]
     public async Task QrConfirmation_RefreshesCompleteSessionBeforeReturningCookie()
     {

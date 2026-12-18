@@ -295,25 +295,38 @@ public class KugouMusicService : IMusicSearchService
 
     private readonly record struct PlayUrlAttemptResult(string? Url, bool AuthExpired);
 
-    private Task<PlayUrlAttemptResult> TryAuthRouteAsync(
+    private async Task<PlayUrlAttemptResult> TryAuthRouteAsync(
         string hash,
         IReadOnlyDictionary<string, string>? providerMetadata,
         string cookie,
         CancellationToken cancellationToken)
     {
-        if (_nativeClient != null)
+        try
         {
-            var albumId = ParsePositiveInt64(GetMetadata(providerMetadata, "album_id"));
-            var albumAudioId = ParsePositiveInt64(GetMetadata(providerMetadata, "album_audio_id"));
-            return TryGetPlayUrlNativeAsync(
-                () => _nativeClient.GetSongUrlAuthMergeAsync(hash, "128", albumId, albumAudioId, cookie, cancellationToken),
-                hash,
-                "auth",
-                cancellationToken);
-        }
+            if (_nativeClient != null)
+            {
+                var albumId = ParsePositiveInt64(GetMetadata(providerMetadata, "album_id"));
+                var albumAudioId = ParsePositiveInt64(GetMetadata(providerMetadata, "album_audio_id"));
+                return await TryGetPlayUrlNativeAsync(
+                    () => _nativeClient.GetSongUrlAuthMergeAsync(hash, "128", albumId, albumAudioId, cookie, cancellationToken),
+                    hash,
+                    "auth",
+                    cancellationToken);
+            }
 
-        var authUrl = BuildPlayUrl(hash, providerMetadata, useAuth: true);
-        return TryGetPlayUrlAsync(authUrl, cookie, hash, "auth", cancellationToken);
+            var authUrl = BuildPlayUrl(hash, providerMetadata, useAuth: true);
+            return await TryGetPlayUrlAsync(authUrl, cookie, hash, "auth", cancellationToken);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException && !cancellationToken.IsCancellationRequested)
+        {
+            // 授权这一步只是新链路的入口：上游偶发的 403、5xx（多半回的是 HTML 错误页，连 JSON 都解析不了）不代表旧接口也取不到。
+            // 记一笔后当作这条路没走通，由调用方照旧去试旧接口；旧接口也失败时异常照常往上抛
+            if (ex is JsonException)
+                Log.Information("Kugou auth route returned a non-JSON body for {Hash}", hash);
+            else if (ex is HttpRequestException http)
+                Log.Information("Kugou auth route unavailable for {Hash}: {Status}", hash, http.StatusCode);
+            return new PlayUrlAttemptResult(null, false);
+        }
     }
 
     private async Task<PlayUrlAttemptResult> TryGetPlayUrlAsync(
