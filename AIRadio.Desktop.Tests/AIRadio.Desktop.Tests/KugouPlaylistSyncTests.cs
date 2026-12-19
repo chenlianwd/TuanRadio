@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Reactive.Concurrency;
 using System.Reactive.Linq;
 using System.Reactive.Threading.Tasks;
 using System.Text.Json;
@@ -12,7 +13,9 @@ using System.Threading.Tasks;
 using AIRadio.Desktop.Models;
 using AIRadio.Desktop.Services;
 using AIRadio.Desktop.ViewModels;
+using Avalonia.Headless.XUnit;
 using Moq;
+using ReactiveUI;
 using Xunit;
 
 namespace AIRadio.Desktop.Tests;
@@ -694,6 +697,404 @@ public class KugouPlaylistViewModelTests
             0,
             false,
             "酷狗 · 排序连播"), Times.Once);
+    }
+
+    // ==== 「正在播放」提示随切歌同步（2026-12-19 验收：随机模式下一首后，提示停在起播那一首） ====
+
+    private static readonly (string Id, string Name, string[] Titles) AnnualPlaylist =
+        ("21", "我的2023年度歌单", new[] { "小邋遢", "勇气大爆发（幼儿版）", "孤勇者" });
+    private static readonly (string Id, string Name, string[] Titles) CommutePlaylist =
+        ("22", "通勤", new[] { "起风了", "晚风" });
+
+    [Fact]
+    public async Task NowPlayingHint_FollowsNextAndPreviousTrack_InsteadOfStayingOnStartTrack()
+    {
+        AppLanguage.Apply("zh");
+        var originalScheduler = RxApp.MainThreadScheduler;
+        RxApp.MainThreadScheduler = CurrentThreadScheduler.Instance;
+        try
+        {
+            var playback = new SessionPlaybackFake { IsShuffled = true };
+            using var vm = CreateViewModel(playback, CreateLoggedInKugou(AnnualPlaylist));
+            await vm.LoadKugouPlaylistsAsync();
+            await WaitUntilAsync(() => vm.KugouPlaylistTracks.Count == 3);
+
+            // 验收场景：随机模式下直接播放首曲《小邋遢》
+            vm.PlayKugouTrackCommand.Execute(vm.KugouPlaylistTracks[0]).Subscribe();
+            playback.DeliverStartNotification();
+            Assert.Equal("正在播放《小邋遢》，后续将随机播放歌单。", vm.KugouStatusMessage);
+
+            // 主播放器「下一首」：随机抽到另一首，提示要跟着换，不能停在上一首
+            playback.AdvanceTo(playback.Queue[1]);
+            await WaitUntilAsync(() => vm.KugouStatusMessage == "正在播放《勇气大爆发（幼儿版）》，后续将随机播放歌单。");
+
+            // 「上一首」同理
+            playback.AdvanceTo(playback.Queue[0]);
+            await WaitUntilAsync(() => vm.KugouStatusMessage == "正在播放《小邋遢》，后续将随机播放歌单。");
+
+            // 切语言按新语言重算，点名的仍是当前曲
+            AppLanguage.Apply("en");
+            Assert.Equal("Playing \"小邋遢\" and continuing in shuffle order.", vm.KugouStatusMessage);
+        }
+        finally
+        {
+            AppLanguage.Apply("zh");
+            RxApp.MainThreadScheduler = originalScheduler;
+        }
+    }
+
+    [Fact]
+    public async Task NowPlayingHint_FollowsShuffleSwitch_AndClearsOnceThePlaylistIsNoLongerPlaying()
+    {
+        AppLanguage.Apply("zh");
+        var originalScheduler = RxApp.MainThreadScheduler;
+        RxApp.MainThreadScheduler = CurrentThreadScheduler.Instance;
+        try
+        {
+            var playback = new SessionPlaybackFake();
+            using var vm = CreateViewModel(playback, CreateLoggedInKugou(AnnualPlaylist));
+            await vm.LoadKugouPlaylistsAsync();
+            await WaitUntilAsync(() => vm.KugouPlaylistTracks.Count == 3);
+
+            vm.PlayKugouTrackCommand.Execute(vm.KugouPlaylistTracks[0]).Subscribe();
+            playback.DeliverStartNotification();
+            Assert.Equal("正在播放《小邋遢》，后续按歌单顺序播放。", vm.KugouStatusMessage);
+
+            // 播放途中在主播放器打开随机：提示的后半句跟着变
+            playback.IsShuffled = true;
+            vm.RefreshKugouNowPlayingHint();
+            Assert.Equal("正在播放《小邋遢》，后续将随机播放歌单。", vm.KugouStatusMessage);
+
+            // 换成主歌单 / DJ 点歌等别的来源：歌单已不在播，提示退回曲目汇总
+            playback.PlayOutsidePlaylist(new Track { Title = "主歌单曲", SourceId = "local:1" });
+            await WaitUntilAsync(() => !vm.KugouStatusMessage.Contains("正在播放"));
+            Assert.Equal("《我的2023年度歌单》共读取 3 首，其中 0 首已导入。", vm.KugouStatusMessage);
+        }
+        finally
+        {
+            RxApp.MainThreadScheduler = originalScheduler;
+        }
+    }
+
+    [Fact]
+    public async Task NowPlayingHint_DoesNotOverride_TheSummaryOfAnotherPlaylist()
+    {
+        AppLanguage.Apply("zh");
+        var originalScheduler = RxApp.MainThreadScheduler;
+        RxApp.MainThreadScheduler = CurrentThreadScheduler.Instance;
+        try
+        {
+            var playback = new SessionPlaybackFake();
+            using var vm = CreateViewModel(playback, CreateLoggedInKugou(AnnualPlaylist, CommutePlaylist));
+            await vm.LoadKugouPlaylistsAsync();
+            await WaitUntilAsync(() => vm.KugouPlaylistTracks.Count == 3);
+
+            vm.PlayKugouTrackCommand.Execute(vm.KugouPlaylistTracks[0]).Subscribe();
+            playback.DeliverStartNotification();
+
+            // 切到另一张歌单看曲目：状态行显示的是它的汇总
+            vm.SelectedKugouPlaylist = vm.KugouPlaylists[1];
+            await WaitUntilAsync(() => vm.KugouStatusMessage.Contains("《通勤》共读取 2 首"));
+            var summary = vm.KugouStatusMessage;
+
+            // 原歌单还在播、曲子换了：不得把正在看的这张歌单的汇总顶掉
+            playback.AdvanceTo(playback.Queue[1]);
+            await Task.Delay(50);
+            Assert.Equal(summary, vm.KugouStatusMessage);
+        }
+        finally
+        {
+            RxApp.MainThreadScheduler = originalScheduler;
+        }
+    }
+
+    [Fact]
+    public async Task NowPlayingHint_Resumes_WhenThePlayingPlaylistIsSelectedAgain()
+    {
+        AppLanguage.Apply("zh");
+        var originalScheduler = RxApp.MainThreadScheduler;
+        RxApp.MainThreadScheduler = CurrentThreadScheduler.Instance;
+        try
+        {
+            var playback = new SessionPlaybackFake { IsShuffled = true };
+            using var vm = CreateViewModel(playback, CreateLoggedInKugou(AnnualPlaylist, CommutePlaylist));
+            await vm.LoadKugouPlaylistsAsync();
+            await WaitUntilAsync(() => vm.KugouPlaylistTracks.Count == 3);
+
+            vm.PlayKugouTrackCommand.Execute(vm.KugouPlaylistTracks[0]).Subscribe();
+            playback.DeliverStartNotification();
+            playback.AdvanceTo(playback.Queue[1]);
+            await WaitUntilAsync(() => vm.KugouStatusMessage.Contains("勇气大爆发"));
+
+            // 切走看另一张歌单，再切回正在播的这张：重新读取完成后接着报当前曲
+            vm.SelectedKugouPlaylist = vm.KugouPlaylists[1];
+            await WaitUntilAsync(() => vm.KugouStatusMessage.Contains("《通勤》共读取 2 首"));
+            vm.SelectedKugouPlaylist = vm.KugouPlaylists[0];
+            await WaitUntilAsync(() => vm.KugouStatusMessage.StartsWith("正在播放"));
+            Assert.Equal("正在播放《勇气大爆发（幼儿版）》，后续将随机播放歌单。", vm.KugouStatusMessage);
+        }
+        finally
+        {
+            RxApp.MainThreadScheduler = originalScheduler;
+        }
+    }
+
+    [Fact]
+    public async Task ShufflePlaybackHint_NamesTheTrack_AndSaysTheOrderIsShuffled()
+    {
+        AppLanguage.Apply("zh");
+        var originalScheduler = RxApp.MainThreadScheduler;
+        RxApp.MainThreadScheduler = CurrentThreadScheduler.Instance;
+        try
+        {
+            var playback = new SessionPlaybackFake();
+            using var vm = CreateViewModel(playback, CreateLoggedInKugou(AnnualPlaylist, CommutePlaylist));
+            await vm.LoadKugouPlaylistsAsync();
+            await WaitUntilAsync(() => vm.KugouPlaylistTracks.Count == 3);
+
+            // 点「随机播放」：第一首由播放核抽，提示先报「随机播放」
+            vm.ShuffleKugouPlaylistCommand.Execute().Subscribe();
+            Assert.Equal("正在随机播放《我的2023年度歌单》。", vm.KugouStatusMessage);
+
+            // 起播通知到达后改点名抽到的那一首。全局随机没开：后面按打乱后的顺序走，不是按歌单原序
+            playback.DeliverStartNotification();
+            await WaitUntilAsync(() => vm.KugouStatusMessage == "正在播放《孤勇者》，后续按打乱后的顺序播放。");
+            playback.AdvanceTo(playback.Queue[1]);
+            await WaitUntilAsync(() => vm.KugouStatusMessage == "正在播放《勇气大爆发（幼儿版）》，后续按打乱后的顺序播放。");
+
+            // 中途打开全局随机：后面的选曲变成随机抽取
+            playback.IsShuffled = true;
+            vm.RefreshKugouNowPlayingHint();
+            Assert.Equal("正在播放《勇气大爆发（幼儿版）》，后续将随机播放歌单。", vm.KugouStatusMessage);
+
+            // 关回去，切走再切回这张歌单：重新读取完成后仍按「打乱后的顺序」报
+            playback.IsShuffled = false;
+            vm.SelectedKugouPlaylist = vm.KugouPlaylists[1];
+            await WaitUntilAsync(() => vm.KugouStatusMessage.Contains("《通勤》共读取 2 首"));
+            vm.SelectedKugouPlaylist = vm.KugouPlaylists[0];
+            await WaitUntilAsync(() => vm.KugouStatusMessage.StartsWith("正在播放"));
+            Assert.Equal("正在播放《勇气大爆发（幼儿版）》，后续按打乱后的顺序播放。", vm.KugouStatusMessage);
+        }
+        finally
+        {
+            RxApp.MainThreadScheduler = originalScheduler;
+        }
+    }
+
+    [Fact]
+    public async Task NowPlayingHint_IsNotForcedOver_QueueFeedback()
+    {
+        AppLanguage.Apply("zh");
+        var originalScheduler = RxApp.MainThreadScheduler;
+        RxApp.MainThreadScheduler = CurrentThreadScheduler.Instance;
+        try
+        {
+            var playback = new SessionPlaybackFake();
+            using var vm = CreateViewModel(playback, CreateLoggedInKugou(AnnualPlaylist));
+            await vm.LoadKugouPlaylistsAsync();
+            await WaitUntilAsync(() => vm.KugouPlaylistTracks.Count == 3);
+
+            vm.PlayKugouTrackCommand.Execute(vm.KugouPlaylistTracks[0]).Subscribe();
+            playback.DeliverStartNotification();
+
+            // 行内「下一首播放」的回执要留给用户看：之后歌单里换曲，也不把它顶回「正在播放」
+            vm.PlayKugouNextCommand.Execute(vm.KugouPlaylistTracks[2]).Subscribe();
+            Assert.Equal("《孤勇者》将在下一首播放。", vm.KugouStatusMessage);
+
+            playback.AdvanceTo(playback.Queue[1]);
+            await Task.Delay(50);
+            Assert.Equal("《孤勇者》将在下一首播放。", vm.KugouStatusMessage);
+        }
+        finally
+        {
+            RxApp.MainThreadScheduler = originalScheduler;
+        }
+    }
+
+    [Fact]
+    public async Task NowPlayingHint_FollowsRealPlaybackServiceAcrossNextPreviousAndRadioMode()
+    {
+        AppLanguage.Apply("zh");
+        var originalScheduler = RxApp.MainThreadScheduler;
+        RxApp.MainThreadScheduler = CurrentThreadScheduler.Instance;
+        try
+        {
+            // 真实播放核 + 空引擎。酷狗曲目的地址是懒解析的，走的是线上同一条
+            // 「先停、通知新曲、取流、开播」路径，切歌通知由服务自己发出
+            using var audio = new AudioService(new NullPlaybackEngine(), new NullTtsOutput());
+            audio.SetUrlResolver(_ => Task.FromResult<string?>("http://example.com/song.mp3"));
+            using var vm = new PlaylistViewModel(audio, new Mock<IMusicSearchService>().Object,
+                CreateTempPlaylistFile(), kugouPlaylistService: CreateLoggedInKugou(AnnualPlaylist).Object);
+            await vm.LoadKugouPlaylistsAsync();
+            await WaitUntilAsync(() => vm.KugouPlaylistTracks.Count == 3);
+
+            vm.PlayKugouTrackCommand.Execute(vm.KugouPlaylistTracks[0]).Subscribe();
+            Assert.Equal("正在播放《小邋遢》，后续按歌单顺序播放。", vm.KugouStatusMessage);
+
+            audio.Next();
+            await WaitUntilAsync(() => vm.KugouStatusMessage == "正在播放《勇气大爆发（幼儿版）》，后续按歌单顺序播放。");
+
+            audio.Previous();
+            await WaitUntilAsync(() => vm.KugouStatusMessage == "正在播放《小邋遢》，后续按歌单顺序播放。");
+
+            // 随机模式下的下一首：抽到哪首就报哪首
+            audio.SetShuffle(true);
+            audio.Next();
+            await WaitUntilAsync(() => vm.KugouStatusMessage.Contains("后续将随机播放歌单"));
+            Assert.StartsWith("正在播放《", vm.KugouStatusMessage);
+            Assert.Contains(audio.CurrentTrack!.Title, vm.KugouStatusMessage);
+
+            // 切入电台模式即由 DJ 接管：歌单上下文被清掉，提示退回曲目汇总
+            audio.SetRepeatMode("list");
+            audio.SetRepeatMode("radio");
+            Assert.Equal(string.Empty, audio.PlaybackContextName);
+            vm.RefreshKugouNowPlayingHint();
+            Assert.Equal("《我的2023年度歌单》共读取 3 首，其中 0 首已导入。", vm.KugouStatusMessage);
+        }
+        finally
+        {
+            RxApp.MainThreadScheduler = originalScheduler;
+        }
+    }
+
+    [AvaloniaFact]
+    public void ShuffleAndRepeatModeChanges_RefreshKugouNowPlayingHint()
+    {
+        AppLanguage.Apply("zh");
+        var originalScheduler = RxApp.MainThreadScheduler;
+        RxApp.MainThreadScheduler = CurrentThreadScheduler.Instance;
+        var vm = ChatAreaMicButtonTests.CreateViewModel(out var audio);
+        // 主窗口没接酷狗服务：直接摆出一张歌单。播放核替身按线上的先后顺序回报现况
+        // （随机开关、循环模式都是播放核先变，设置随后跟上）
+        Track? current = null;
+        var contextName = string.Empty;
+        var shuffled = false;
+        audio.SetupGet(x => x.CurrentTrack).Returns(() => current);
+        audio.SetupGet(x => x.PlaybackContextName).Returns(() => contextName);
+        audio.SetupGet(x => x.IsShuffled).Returns(() => shuffled);
+        try
+        {
+            var playlist = new KugouPlaylistInfo { Id = "21", Name = "我的2023年度歌单", TrackCount = 2 };
+            var tracks = new[]
+            {
+                new OnlineTrack { Id = "kugou:1", Title = "小邋遢", Artist = "歌手" },
+                new OnlineTrack { Id = "kugou:2", Title = "勇气大爆发（幼儿版）", Artist = "歌手" }
+            };
+            foreach (var track in tracks)
+                vm.PlaylistVM.KugouPlaylistTracks.Add(track);
+            vm.PlaylistVM.SelectedKugouPlaylist = playlist;
+            vm.PlaylistVM.PlayKugouTrackCommand.Execute(tracks[0]).Subscribe();
+            contextName = "酷狗 · 我的2023年度歌单";
+            current = new Track { Title = "勇气大爆发（幼儿版）" };
+            Assert.Equal("正在播放《小邋遢》，后续按歌单顺序播放。", vm.PlaylistVM.KugouStatusMessage);
+
+            // 主播放器打开随机：提示的后半句跟着变
+            shuffled = true;
+            vm.SettingsVM.IsShuffled = true;
+            Assert.Equal("正在播放《勇气大爆发（幼儿版）》，后续将随机播放歌单。", vm.PlaylistVM.KugouStatusMessage);
+
+            // 切到电台模式清掉了歌单上下文：提示退回曲目汇总
+            vm.SettingsVM.RepeatMode = "list";
+            contextName = string.Empty;
+            vm.SettingsVM.RepeatMode = "radio";
+            Assert.Equal("《我的2023年度歌单》共读取 2 首，其中 0 首已导入。", vm.PlaylistVM.KugouStatusMessage);
+        }
+        finally
+        {
+            vm.Dispose();
+            RxApp.MainThreadScheduler = originalScheduler;
+        }
+    }
+
+    private static PlaylistViewModel CreateViewModel(SessionPlaybackFake playback, Mock<IKugouPlaylistService> kugou)
+        => new(playback.Audio.Object, new Mock<IMusicSearchService>().Object,
+            CreateTempPlaylistFile(), kugouPlaylistService: kugou.Object);
+
+    private static Mock<IKugouPlaylistService> CreateLoggedInKugou(
+        params (string Id, string Name, string[] Titles)[] playlists)
+    {
+        var kugou = new Mock<IKugouPlaylistService>();
+        kugou.SetupGet(x => x.IsLoggedIn).Returns(true);
+        kugou.Setup(x => x.GetUserPlaylistsAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(playlists
+                .Select(p => new KugouPlaylistInfo { Id = p.Id, Name = p.Name, TrackCount = p.Titles.Length })
+                .ToArray());
+        foreach (var (id, _, titles) in playlists)
+        {
+            kugou.Setup(x => x.GetPlaylistTracksAsync(id, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(titles.Select((title, index) => new OnlineTrack
+                {
+                    Id = $"kugou:{id}-{index + 1}",
+                    Title = title,
+                    Artist = "歌手",
+                    Source = "酷狗"
+                }).ToArray());
+        }
+        return kugou;
+    }
+
+    /// <summary>
+    /// 播放核替身，按真实服务的会话上下文契约行事：点播即记下上下文名并定下当前曲。
+    /// 此后无论是主播放器的上一首 / 下一首、随机抽取还是曲终续播，对界面都只表现为
+    /// 「当前曲换了 + 一次 TrackChanged」，所以切歌统一用 AdvanceTo 模拟。
+    /// </summary>
+    private sealed class SessionPlaybackFake
+    {
+        private readonly System.Reactive.Subjects.Subject<Track?> _trackChanged = new();
+        private Track? _undeliveredStartTrack;
+
+        public Mock<IAudioService> Audio { get; } = new();
+        public List<Track> Queue { get; } = new();
+        public Track? CurrentTrack { get; private set; }
+        public string ContextName { get; private set; } = string.Empty;
+        public bool IsShuffled { get; set; }
+
+        public SessionPlaybackFake()
+        {
+            Audio.Setup(x => x.TrackChanged).Returns(_trackChanged);
+            Audio.Setup(x => x.TrackEnded).Returns(new System.Reactive.Subjects.Subject<Track?>());
+            Audio.Setup(x => x.StateChanged).Returns(new System.Reactive.Subjects.Subject<PlaybackState>());
+            Audio.Setup(x => x.Playlist).Returns(new List<Track>().AsReadOnly());
+            Audio.SetupGet(x => x.CurrentTrack).Returns(() => CurrentTrack);
+            Audio.SetupGet(x => x.PlaybackContextName).Returns(() => ContextName);
+            Audio.SetupGet(x => x.IsShuffled).Returns(() => IsShuffled);
+            Audio.Setup(x => x.StartPlaybackContext(
+                    It.IsAny<IEnumerable<Track>>(), It.IsAny<int>(), It.IsAny<bool>(), It.IsAny<string?>()))
+                .Callback((IEnumerable<Track> tracks, int startIndex, bool shuffle, string? contextName) =>
+                {
+                    // 「随机播放」时真实服务自己打乱顺序后从 0 起播：替身用倒序代替，不引入随机性
+                    Queue.Clear();
+                    Queue.AddRange(shuffle ? tracks.Reverse() : tracks);
+                    ContextName = contextName ?? string.Empty;
+                    // 真实服务在点播调用里就通知首曲，但界面经主线程调度器晚一步才收到：
+                    // 替身把这一回通知压后，由用例在命令返回后显式送达
+                    CurrentTrack = Queue[shuffle ? 0 : Math.Clamp(startIndex, 0, Queue.Count - 1)];
+                    _undeliveredStartTrack = CurrentTrack;
+                });
+        }
+
+        /// <summary>送达点播那一下的首曲通知（真实界面在点播命令返回之后才收到它）。</summary>
+        public void DeliverStartNotification()
+        {
+            var track = _undeliveredStartTrack;
+            _undeliveredStartTrack = null;
+            if (track != null)
+                AdvanceTo(track);
+        }
+
+        /// <summary>切到歌单里的另一首（下一首 / 上一首 / 随机抽取 / 曲终续播）。</summary>
+        public void AdvanceTo(Track track)
+        {
+            CurrentTrack = track;
+            _trackChanged.OnNext(track);
+        }
+
+        /// <summary>换了别的来源播放（主歌单、DJ 点歌等）：真实服务会清掉或替换歌单上下文。</summary>
+        public void PlayOutsidePlaylist(Track track)
+        {
+            ContextName = string.Empty;
+            AdvanceTo(track);
+        }
     }
 
     private static string CreateTempPlaylistFile()

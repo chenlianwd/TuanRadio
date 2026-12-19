@@ -58,6 +58,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     private readonly IDisposable _ttsEnabledSub;
     private readonly IDisposable _speechMixSub;
     private readonly IDisposable _spectrumStyleSub;
+    private readonly IDisposable _playbackModeSub;
     private IDisposable? _studioLiveSub;
     private readonly ISleepTimerService _sleepTimerService;
     private readonly IDisposable _sleepTimerSub;
@@ -636,6 +637,11 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             }
         };
         PlayerVM.ShuffleChanged += _onShuffleChanged;
+
+        // 随机开关与循环模式一变，酷狗歌单的「正在播放」提示里「后续随机还是按顺序」跟着改；
+        // 切到电台模式会清掉歌单上下文，同一条订阅也让那条提示退回曲目汇总
+        _playbackModeSub = SettingsVM.WhenAnyValue(x => x.IsShuffled, x => x.RepeatMode)
+            .Subscribe(_ => PlaylistVM.RefreshKugouNowPlayingHint());
 
         // 同步拦截任意模式/上下文下的自然播完自动续播，使「播完当前曲后停止」在单曲/列表/歌单下均可靠生效
         _audioService.SetBeforeAutoAdvanceCallback(_ => _sleepTimerService.CheckAndConsumeEndOfTrack());
@@ -2729,6 +2735,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         _ttsEnabledSub?.Dispose();
         _speechMixSub?.Dispose();
         _spectrumStyleSub?.Dispose();
+        _playbackModeSub.Dispose();
         _studioLiveSub?.Dispose();
         _winterThemeSub?.Dispose();
         _stageDarkSub?.Dispose();

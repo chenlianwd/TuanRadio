@@ -62,6 +62,12 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
     private long _searchGeneration;
     private Func<string>? _searchStatusFactory;
     private Func<string>? _kugouStatusFactory;
+    // 酷狗状态行当前是不是「正在播放」提示：是才跟着切歌 / 随机开关重算；
+    // 其余提示（读取结果、插播回执、失败）保持不动
+    private bool _kugouStatusIsNowPlaying;
+    // 在播的酷狗歌单是不是用「随机播放」起的播：队列已被播放核打乱，
+    // 全局随机关着时后面按打乱后的顺序走，不是按歌单原序
+    private bool _kugouNowPlayingContextShuffled;
     private Func<string>? _localLibraryStatusFactory;
     private Func<string>? _radioStatusFactory;
     private readonly IDisposable _selectedKugouPlaylistSub;
@@ -554,7 +560,11 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
         // 在播标记：TrackChanged 可能从 LibVLC 事件线程触发，必须编组回 UI 线程再改 UI 态
         _nowPlayingSub = _audioService.TrackChanged
             .ObserveOn(RxApp.MainThreadScheduler)
-            .Subscribe(UpdateNowPlayingMarker);
+            .Subscribe(track =>
+            {
+                UpdateNowPlayingMarker(track);
+                RefreshKugouNowPlayingHint();
+            });
 
         _libraryFilterSub = this.WhenAnyValue(x => x.LibraryFilterText)
             .Throttle(TimeSpan.FromMilliseconds(120), RxApp.MainThreadScheduler)
@@ -1346,16 +1356,11 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
             ApplyKugouFilterAndSort();
             RefreshKugouImportedCount();
             HasKugouPlaylistTracks = KugouPlaylistTracks.Count > 0;
-            var unavailable = Math.Max(0, playlist.TrackCount - KugouPlaylistTracks.Count);
-            SetKugouStatus(() => KugouPlaylistTracks.Count == 0
-                ? AppLanguage.T("这个歌单里没有可导入的歌曲。", "This playlist has no importable tracks.")
-                : AppLanguage.T(
-                    unavailable == 0
-                        ? $"《{playlist.Name}》共读取 {KugouPlaylistTracks.Count} 首，其中 {KugouImportedCount} 首已导入。"
-                        : $"《{playlist.Name}》读取 {KugouPlaylistTracks.Count}/{playlist.TrackCount} 首，{unavailable} 首暂不可用，其中 {KugouImportedCount} 首已导入。",
-                    unavailable == 0
-                        ? $"Loaded {KugouPlaylistTracks.Count} track(s) from \"{playlist.Name}\"; {KugouImportedCount} already imported."
-                        : $"Loaded {KugouPlaylistTracks.Count}/{playlist.TrackCount} from \"{playlist.Name}\"; {unavailable} unavailable, {KugouImportedCount} already imported."));
+            // 重新选中正在播的这张歌单（刷新歌单、切走再切回）：接着报当前曲，不停在曲目汇总
+            if (KugouPlaylistTracks.Count > 0 && IsKugouPlaylistPlaying(playlist) && _audioService.CurrentTrack is { } current)
+                ShowKugouNowPlaying(current);
+            else
+                ShowKugouTracksSummary(playlist);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -1490,14 +1495,55 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
         if (playlist == null || orderedTracks.Count == 0) return;
 
         var tracks = orderedTracks.Select(track => track.ToTrack(string.Empty)).ToList();
-        _audioService.StartPlaybackContext(tracks, startIndex, shuffle, $"酷狗 · {playlist.Name}");
-        var current = shuffle ? null : orderedTracks[Math.Clamp(startIndex, 0, orderedTracks.Count - 1)];
-        var continueShuffled = !shuffle && _audioService.IsShuffled;
-        SetKugouStatus(() => shuffle
-            ? AppLanguage.T($"正在随机播放《{playlist.Name}》。", $"Shuffling \"{playlist.Name}\".")
-            : continueShuffled
-                ? AppLanguage.T($"正在播放《{current!.Title}》，后续将随机播放歌单。", $"Playing \"{current!.Title}\" and continuing in shuffle order.")
-                : AppLanguage.T($"正在播放《{current!.Title}》，后续按歌单顺序播放。", $"Playing \"{current!.Title}\" and continuing in playlist order."));
+        _audioService.StartPlaybackContext(tracks, startIndex, shuffle, KugouContextName(playlist));
+        _kugouNowPlayingContextShuffled = shuffle;
+        if (shuffle)
+        {
+            // 随机起播的第一首由播放核抽取，这里先不点名；起播通知一到就换成点名当前曲的提示
+            SetKugouStatus(() => AppLanguage.T($"正在随机播放《{playlist.Name}》。", $"Shuffling \"{playlist.Name}\"."));
+            _kugouStatusIsNowPlaying = true;
+        }
+        else
+        {
+            ShowKugouNowPlaying(tracks[Math.Clamp(startIndex, 0, tracks.Count - 1)]);
+        }
+    }
+
+    /// <summary>酷狗歌单播放上下文的名字：播放核靠它认出「在播的是不是这张歌单」。</summary>
+    private static string KugouContextName(KugouPlaylistInfo playlist) => $"酷狗 · {playlist.Name}";
+
+    private bool IsKugouPlaylistPlaying(KugouPlaylistInfo? playlist)
+        => playlist != null &&
+           string.Equals(_audioService.PlaybackContextName, KugouContextName(playlist), StringComparison.Ordinal);
+
+    /// <summary>
+    /// 酷狗歌单的「正在播放」提示：点名当前曲，后续顺序读播放核的随机开关现况
+    /// （语言切换重算时也读现况，不停在起播那一刻的模式）。全局随机关着时再分两种：
+    /// 用「随机播放」起的播，后面按打乱后的顺序走；否则按歌单原序。
+    /// </summary>
+    private void ShowKugouNowPlaying(Track track)
+    {
+        SetKugouStatus(() => _audioService.IsShuffled
+            ? AppLanguage.T($"正在播放《{track.Title}》，后续将随机播放歌单。", $"Playing \"{track.Title}\" and continuing in shuffle order.")
+            : _kugouNowPlayingContextShuffled
+                ? AppLanguage.T($"正在播放《{track.Title}》，后续按打乱后的顺序播放。", $"Playing \"{track.Title}\" and continuing in shuffled order.")
+                : AppLanguage.T($"正在播放《{track.Title}》，后续按歌单顺序播放。", $"Playing \"{track.Title}\" and continuing in playlist order."));
+        _kugouStatusIsNowPlaying = true;
+    }
+
+    /// <summary>
+    /// 按播放核的现况重算酷狗歌单的「正在播放」提示：切歌（下一首 / 上一首 / 随机抽取 / 曲终续播）、
+    /// 随机开关与循环模式变化后各调一次。歌单还在播就换成当前曲，已换别的来源（主歌单、DJ 接管、
+    /// 切到电台模式）就回落成曲目汇总。状态行当前不是这类提示（读取结果、插播回执、失败）时什么都不动。
+    /// </summary>
+    public void RefreshKugouNowPlayingHint()
+    {
+        if (!_kugouStatusIsNowPlaying) return;
+
+        if (_audioService.CurrentTrack is { } current && IsKugouPlaylistPlaying(SelectedKugouPlaylist))
+            ShowKugouNowPlaying(current);
+        else if (SelectedKugouPlaylist is { } playlist)
+            ShowKugouTracksSummary(playlist);
     }
 
     private void RefreshKugouImportedCount()
@@ -1880,6 +1926,22 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
         _kugouStatusFactory = messageFactory;
         KugouStatusMessage = messageFactory();
         HasKugouStatus = !string.IsNullOrWhiteSpace(KugouStatusMessage);
+        _kugouStatusIsNowPlaying = false;
+    }
+
+    /// <summary>所选歌单曲目的读取结果汇总：歌单不在播时的常态提示，「正在播放」提示退出时也回落到这里。</summary>
+    private void ShowKugouTracksSummary(KugouPlaylistInfo playlist)
+    {
+        var unavailable = Math.Max(0, playlist.TrackCount - KugouPlaylistTracks.Count);
+        SetKugouStatus(() => KugouPlaylistTracks.Count == 0
+            ? AppLanguage.T("这个歌单里没有可导入的歌曲。", "This playlist has no importable tracks.")
+            : AppLanguage.T(
+                unavailable == 0
+                    ? $"《{playlist.Name}》共读取 {KugouPlaylistTracks.Count} 首，其中 {KugouImportedCount} 首已导入。"
+                    : $"《{playlist.Name}》读取 {KugouPlaylistTracks.Count}/{playlist.TrackCount} 首，{unavailable} 首暂不可用，其中 {KugouImportedCount} 首已导入。",
+                unavailable == 0
+                    ? $"Loaded {KugouPlaylistTracks.Count} track(s) from \"{playlist.Name}\"; {KugouImportedCount} already imported."
+                    : $"Loaded {KugouPlaylistTracks.Count}/{playlist.TrackCount} from \"{playlist.Name}\"; {unavailable} unavailable, {KugouImportedCount} already imported."));
     }
 
     public void AddExternalTrack(Track track)
