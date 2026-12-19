@@ -88,7 +88,7 @@ internal static class TestTempRoot
         }
     }
 
-    internal static void DeleteAbandonedRuns(string root)
+    internal static void DeleteAbandonedRuns(string root, Action? beforeRetry = null)
     {
         // 靠独占打开 in-use 判断对应测试进程是否已退出：Windows 上强制执行文件共享语义，
         // 类 Unix 下 FileShare.None 依赖文件系统对 flock 的支持，且打开中的文件不阻止目录删除；
@@ -108,7 +108,7 @@ internal static class TestTempRoot
                 // 没有占用文件：要么是刚建好、还没来得及写的，要么是上次删到一半的残留（占用文件是最后删的）。
                 // 前者只占一眨眼，所以刚建的那一小会儿不碰，过了就清
                 if (IsPastGrace(directory))
-                    TryDelete(directory, DateTime.UtcNow + DeleteBudget);
+                    TryDelete(directory, DateTime.UtcNow + DeleteBudget, beforeRetry);
                 continue;
             }
             catch (Exception)
@@ -116,7 +116,7 @@ internal static class TestTempRoot
                 // 还被占用着：那个测试进程还在，不碰
                 continue;
             }
-            TryDelete(directory, DateTime.UtcNow + DeleteBudget);
+            TryDelete(directory, DateTime.UtcNow + DeleteBudget, beforeRetry);
         }
     }
 
@@ -128,7 +128,7 @@ internal static class TestTempRoot
 
     // 删不掉多半是有谁刚写完还占着（杀软扫描、后台的落盘），一瞬间就放手：稍等再试。
     // 试够了、或者这一轮清理的时间用完，就不等了，留给下次启动。返回有没有删掉
-    private static bool TryDelete(string path, DateTime deadline)
+    private static bool TryDelete(string path, DateTime deadline, Action? beforeRetry = null)
     {
         for (var attempt = 1; ; attempt++)
         {
@@ -136,6 +136,7 @@ internal static class TestTempRoot
                 return true;
             if (attempt >= DeleteAttempts || DateTime.UtcNow >= deadline)
                 return false;
+            beforeRetry?.Invoke();
             Thread.Sleep(DeleteRetryDelayMs);
         }
     }
@@ -211,41 +212,25 @@ public sealed class TestTempRootTests
     }
 
     [WindowsFact]
-    public async Task Deletion_WaitsForAFileThatIsHeldOnlyBriefly()
+    public void Deletion_WaitsForAFileThatIsHeldOnlyBriefly()
     {
-        // 残留里有个文件正被别处占着，一眨眼就放手：这时候不能就此放弃。
-        // 删除放到后台线程，由测试线程控锁并等待，避免高负载下线程池计时器晚于重试预算才放锁
+        // 第一次删除确实因文件占用而失败后才放锁，不依赖线程池何时调度测试续体。
         var fakeRoot = NewIsolatedRoot();
-        var abandoned = NewRunDirectory(fakeRoot, "in-use", "held.txt");
-        var held = new FileStream(Path.Combine(abandoned, "held.txt"), FileMode.Open, FileAccess.Read, FileShare.None);
-        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        Task? delete = null;
         try
         {
-            try
+            var abandoned = NewRunDirectory(fakeRoot, "in-use", "held.txt");
+            using var held = new FileStream(Path.Combine(abandoned, "held.txt"), FileMode.Open, FileAccess.Read, FileShare.None);
+            var retried = false;
+            TestTempRoot.DeleteAbandonedRuns(fakeRoot, () =>
             {
-                delete = Task.Run(() =>
-                {
-                    started.TrySetResult();
-                    TestTempRoot.DeleteAbandonedRuns(fakeRoot);
-                });
-                await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                Thread.Sleep(40);
-                // 文件还被占着：这时候不能已经放弃
-                Assert.False(delete.IsCompleted);
-            }
-            finally
-            {
+                retried = true;
                 held.Dispose();
-            }
-
-            await delete;
+            });
+            Assert.True(retried);
             Assert.False(Directory.Exists(abandoned));
         }
         finally
         {
-            if (delete is not null)
-                await delete;
             if (Directory.Exists(fakeRoot))
                 Directory.Delete(fakeRoot, recursive: true);
         }
