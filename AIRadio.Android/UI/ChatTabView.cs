@@ -343,7 +343,7 @@ public sealed class ChatTabView : UserControl
         _hostNameText.Text = host.IsTtsSpeaking
             ? AppLanguage.T($"{host.Dj.DjName} · 播报中", $"{host.Dj.DjName} · On air")
             : host.Dj.DjName;
-        var desc = current?.Description;
+        var desc = AndroidRadioHost.GetCharacterDescription(current);
         _hostDescText.Text = string.IsNullOrWhiteSpace(desc)
             ? AppLanguage.T("点击切换电台主播", "Tap to switch AI host")
             : desc;
@@ -359,6 +359,7 @@ public sealed class ChatTabView : UserControl
         foreach (var character in host.GetCharacters())
         {
             var captured = character;
+            var capturedDescription = AndroidRadioHost.GetCharacterDescription(captured);
             var isSelected = string.Equals(captured.Id, activeId, StringComparison.OrdinalIgnoreCase);
 
             var avatarFrame = new Border
@@ -383,9 +384,9 @@ public sealed class ChatTabView : UserControl
             };
             var descBlock = new TextBlock
             {
-                Text = string.IsNullOrWhiteSpace(captured.Description)
+                Text = string.IsNullOrWhiteSpace(capturedDescription)
                     ? AppLanguage.T("自定义 AI 主播", "Custom AI host")
-                    : captured.Description,
+                    : capturedDescription,
                 FontSize = 11.5,
                 Foreground = _palette.BrushTextMuted,
                 TextWrapping = TextWrapping.Wrap,

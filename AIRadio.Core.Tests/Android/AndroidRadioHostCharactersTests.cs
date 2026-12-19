@@ -800,6 +800,44 @@ public sealed class AndroidRadioHostCharactersTests : IDisposable
         TtsConfig = source.TtsConfig?.Clone()
     };
 
+    // 内置主播的简介跟着界面语言走。系统语言本来就是英文的手机首次启动不经过「语言变化」那一步，
+    // 资料对象上的缓存字段一直是中文，所以要按双语字段现取
+    [Fact]
+    public void GetCharacterDescription_FollowsTheUiLanguageForBuiltInHosts()
+    {
+        var lumen = CharacterProfile.Presets[0];
+
+        AppLanguage.Apply("en");
+        Assert.Equal(lumen.DescriptionEn, AndroidRadioHost.GetCharacterDescription(lumen));
+
+        AppLanguage.Apply("zh");
+        Assert.Equal(lumen.DescriptionZh, AndroidRadioHost.GetCharacterDescription(lumen));
+
+        // 缓存字段没被顺手改掉
+        Assert.Equal("明亮轻快的晨间 DJ", lumen.Description);
+    }
+
+    // 自定义主播的简介是自己写的，只有一种语言
+    [Fact]
+    public void GetCharacterDescription_LeavesCustomHostsAlone()
+    {
+        var custom = new CharacterProfile
+        {
+            Id = "custom-ming",
+            DisplayName = "阿明",
+            Description = "我自己的简介",
+            IsCustom = true
+        };
+
+        AppLanguage.Apply("en");
+
+        Assert.Equal("我自己的简介", AndroidRadioHost.GetCharacterDescription(custom));
+    }
+
+    [Fact]
+    public void GetCharacterDescription_OfNothing_IsEmpty()
+        => Assert.Equal(string.Empty, AndroidRadioHost.GetCharacterDescription(null));
+
     private sealed class NotFoundHandler : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)

@@ -52,6 +52,15 @@ public sealed partial class AndroidRadioHost
             return [.. CharacterProfile.Presets, .. _customCharacters];
     }
 
+    // 主播简介按当前界面语言取。内置主播的双语字段要现取：资料对象上的缓存字段是中文，
+    // 只有显式重排才跟着语言变，而系统语言本来就是英文的手机首次启动不经过「语言变化」那一步
+    public static string GetCharacterDescription(CharacterProfile? character)
+        => character is null
+            ? string.Empty
+            : character.IsCustom
+                ? character.Description
+                : AppLanguage.T(character.DescriptionZh, character.DescriptionEn);
+
     private CharacterProfile? FindCharacter(string? characterId)
         => GetCharacters().FirstOrDefault(character =>
             string.Equals(character.Id, characterId, StringComparison.OrdinalIgnoreCase));
