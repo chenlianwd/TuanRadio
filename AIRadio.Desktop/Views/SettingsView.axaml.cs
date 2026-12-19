@@ -9,6 +9,7 @@ using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.VisualTree;
 using AIRadio.Desktop.ViewModels;
+using ReactiveUI;
 
 namespace AIRadio.Desktop.Views;
 
@@ -24,6 +25,7 @@ public partial class SettingsView : UserControl
     private bool _providerDragStarted;
     private int _providerDragOldIndex = -1;
     private Border? _providerDragRow;
+    private IDisposable? _tabIndexSub;
 
     public SettingsView()
     {
@@ -35,6 +37,21 @@ public partial class SettingsView : UserControl
         DragDrop.AddDragOverHandler(MusicProvidersHost, OnMusicProviderDragOver);
         DragDrop.AddDragLeaveHandler(MusicProvidersHost, OnMusicProviderDragLeave);
         DragDrop.AddDropHandler(MusicProvidersHost, OnMusicProviderDrop);
+
+        DataContextChanged += (_, _) => BindPageIndexSubscription();
+    }
+
+    /// <summary>五页共用一个滚动容器：切页就滚回顶部，不把前一页的滚动位置带给下一页。</summary>
+    private void BindPageIndexSubscription()
+    {
+        _tabIndexSub?.Dispose();
+        _tabIndexSub = null;
+
+        if (DataContext is not SettingsViewModel vm)
+            return;
+
+        _tabIndexSub = vm.WhenAnyValue(x => x.TabIndex)
+            .Subscribe(_ => PagesScroller.Offset = default);
     }
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
