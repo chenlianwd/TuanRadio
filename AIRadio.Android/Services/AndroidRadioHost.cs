@@ -30,17 +30,6 @@ public sealed partial class AndroidRadioHost : IDisposable
     private static readonly object SingletonGate = new();
     private static AndroidRadioHost? _instance;
 
-    /// <summary>经 HTTPS 实测验证的全链路 HTTPS 精选电台（零明文降级）。</summary>
-    public static readonly IReadOnlyList<(string Name, string Genre, string StreamUrl)> VerifiedHttpsStations =
-    [
-        ("Radio Swiss Jazz", "Jazz", "https://stream.srg-ssr.ch/srgssr/rsj/mp3/128"),
-        ("Radio Swiss Classic", "Classical", "https://stream.srg-ssr.ch/srgssr/rsc_de/mp3/128"),
-        ("Radio Swiss Pop", "Pop", "https://stream.srg-ssr.ch/srgssr/rsp/mp3/128"),
-        ("SomaFM Groove Salad", "Ambient", "https://ice1.somafm.com/groovesalad-128-mp3"),
-        ("SomaFM Beat Blender", "Lofi", "https://ice2.somafm.com/beatblender-128-mp3"),
-        ("SomaFM Secret Agent", "Lounge", "https://ice2.somafm.com/secretagent-128-mp3"),
-    ];
-
     private readonly Context _appContext;
     private static IUiDispatcher Dispatcher => AndroidUiDispatcher.Instance;
     private readonly CompositeDisposable _subscriptions = new();
@@ -82,7 +71,6 @@ public sealed partial class AndroidRadioHost : IDisposable
     public KugouAccountService KugouAccount { get; }
     public KugouPlaylistService KugouPlaylists { get; }
     public KugouPlaylistCacheStore KugouPlaylistCache { get; }
-    public string? KugouAccountUserId => KugouCookieCodec.Get(Accounts.KugouCookie, "userid");
     public MusicSourceBroker MusicBroker { get; }
     public CustomRadioStorage CustomRadio { get; }
     public RadioBrowserClient RadioBrowser { get; }
@@ -1826,87 +1814,6 @@ public sealed partial class AndroidRadioHost : IDisposable
         }
     }
 
-    private string? _lastCachedKugouUserId;
-
-    private void OnKugouCredentialChangedForCache(object? sender, EventArgs e)
-    {
-        var currentUserId = KugouAccountUserId;
-        if (string.IsNullOrWhiteSpace(currentUserId) ||
-            (!string.IsNullOrWhiteSpace(_lastCachedKugouUserId) &&
-             !string.Equals(_lastCachedKugouUserId, currentUserId, StringComparison.Ordinal)))
-        {
-            _lastCachedKugouUserId = currentUserId;
-            _ = KugouPlaylistCache.ClearAsync();
-        }
-        else if (!string.IsNullOrWhiteSpace(currentUserId))
-        {
-            _lastCachedKugouUserId = currentUserId;
-        }
-    }
-
-    public async Task<(IReadOnlyList<KugouPlaylistInfo> Playlists, bool FromCache)> GetKugouPlaylistsAsync(
-        bool forceRefresh = false,
-        CancellationToken cancellationToken = default)
-    {
-        var userId = KugouAccountUserId;
-        if (!string.IsNullOrWhiteSpace(userId))
-            _lastCachedKugouUserId = userId;
-
-        if (!forceRefresh && !string.IsNullOrWhiteSpace(userId))
-        {
-            var cached = await KugouPlaylistCache.LoadPlaylistsAsync(userId, cancellationToken).ConfigureAwait(false);
-            if (cached is { Count: > 0 })
-                return (cached, true);
-        }
-
-        var playlists = await KugouPlaylists.GetUserPlaylistsAsync(cancellationToken).ConfigureAwait(false);
-        if (!string.IsNullOrWhiteSpace(userId))
-        {
-            try
-            {
-                await KugouPlaylistCache.SavePlaylistsAsync(
-                    userId, playlists, clearTrackCache: forceRefresh, cancellationToken).ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                Log.Debug(ex, "Failed to persist Kugou playlist list cache");
-            }
-        }
-
-        return (playlists, false);
-    }
-
-    public async Task<(IReadOnlyList<OnlineTrack> Tracks, bool FromCache)> GetKugouPlaylistTracksAsync(
-        string playlistId,
-        int expectedTrackCount,
-        bool forceRefresh = false,
-        CancellationToken cancellationToken = default)
-    {
-        var userId = KugouAccountUserId;
-        if (!forceRefresh && !string.IsNullOrWhiteSpace(userId))
-        {
-            var cached = await KugouPlaylistCache.LoadPlaylistTracksAsync(userId, playlistId, cancellationToken).ConfigureAwait(false);
-            if (cached is not null)
-                return (cached, true);
-        }
-
-        var tracks = await KugouPlaylists.GetPlaylistTracksAsync(playlistId, expectedTrackCount, cancellationToken).ConfigureAwait(false);
-        if (!string.IsNullOrWhiteSpace(userId))
-        {
-            try
-            {
-                await KugouPlaylistCache.SavePlaylistTracksAsync(
-                    userId, playlistId, tracks, cancellationToken).ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                Log.Debug(ex, "Failed to persist Kugou playlist tracks cache");
-            }
-        }
-
-        return (tracks, false);
-    }
-
     private async Task WarmupKugouSessionAsync(string baselineCookie)
     {
         try
@@ -1943,6 +1850,13 @@ public sealed partial class AndroidRadioHost : IDisposable
     }
 
     private void NotifyUpdated() => StateUpdated?.Invoke();
+
+    // 给测试工程编得到的分部留的接缝：只进系统日志的调试行，与「让编排器朗读」这件事，
+    // 设备侧的实现只在主文件里出现这一次
+    private static void Trace(string message) => global::Android.Util.Log.Debug("TuanRadioAndroid", message);
+
+    private Task SpeakDjTextAsync(string text, CancellationToken cancellationToken)
+        => Orchestrator.SpeakDjTextAsync(text, cancellationToken);
 
     public void Dispose()
     {

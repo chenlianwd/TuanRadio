@@ -134,7 +134,7 @@ public sealed partial class AndroidRadioHost
         LastDjLine = text;
         AppendLog("Song story ready");
         NotifyUpdated();
-        await Orchestrator.SpeakDjTextAsync(text, cancellationToken).ConfigureAwait(false);
+        await SpeakDjTextAsync(text, cancellationToken).ConfigureAwait(false);
     }
 
     // 把一首歌从「不爱听的歌」里移除：长期画像与本次会话两处都撤。
@@ -198,7 +198,7 @@ public sealed partial class AndroidRadioHost
         AppendLog("Podcast digest ready");
         NotifyUpdated();
         // 朗读交给编排器（先后两段它会排队），不等它念完：调用方拿到正文就该更新界面
-        _ = Orchestrator.SpeakDjTextAsync(script.Text, CancellationToken.None);
+        _ = SpeakDjTextAsync(script.Text, CancellationToken.None);
         return (true, AppLanguage.T(
             "速读已生成，DJ 正在念，对话页可以回看。",
             "Digest ready — the DJ is reading it out. Find it again in Chat."));

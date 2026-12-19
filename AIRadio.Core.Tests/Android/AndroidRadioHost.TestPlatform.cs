@@ -22,7 +22,11 @@ public sealed partial class AndroidRadioHost : IDisposable
         LocalLibrary = new LocalLibraryProvider(paths);
         SourceCredentials = new AndroidSourceCredentials(storage, client);
         Audius = new AudiusProvider(client, storage);
-        MusicBroker = CreateMusicBroker(new MusicAccountStore(storage), netease ?? Mock.Of<INeteaseApiClient>(),
+        Accounts = new MusicAccountStore(storage);
+        KugouPlaylists = new KugouPlaylistService(Accounts, KugouPlaylistsClient.Object);
+        KugouPlaylistCache = new KugouPlaylistCacheStore(paths);
+        Accounts.KugouCredentialChanged += OnKugouCredentialChangedForCache;
+        MusicBroker = CreateMusicBroker(Accounts, netease ?? Mock.Of<INeteaseApiClient>(),
             Mock.Of<IKugouApiClient>(), null, new StreamTransportPolicy());
         ListeningProfile = new ListeningProfileService(Mock.Of<ILLMService>(), paths);
         // 与真实宿主同样的先后：设置加载时会把音效与回退两个开关落到 Audio 上
@@ -37,7 +41,19 @@ public sealed partial class AndroidRadioHost : IDisposable
         _charactersReady = LoadCustomCharactersAsync();
         CustomRadio = new CustomRadioStorage(paths);
         Podcasts = new PodcastStorage(paths);
+        PodcastRss = new PodcastRssService(client, (_, _) => Task.FromResult(true));
+        Recommendation = new RecommendationService(Mock.Of<ILLMService>(), MusicBroker, ListeningProfile);
     }
+
+    // 反馈行分部把「让编排器朗读」交到这里，测试里只记下念了什么
+    internal readonly RecommendationService Recommendation;
+    internal readonly List<string> SpokenForTest = [];
+    private Task SpeakDjTextAsync(string text, CancellationToken cancellationToken)
+    {
+        SpokenForTest.Add(text);
+        return Task.CompletedTask;
+    }
+    private void Trace(string message) => Logs.Add(message);
 
     internal Task Ready => Task.WhenAll(_storesReady, _playbackSessionReady, _charactersReady);
     internal bool IsRestoring => _restoringPlaybackSession;
@@ -95,7 +111,15 @@ public sealed partial class AndroidRadioHost : IDisposable
     internal readonly CustomRadioStorage CustomRadio;
     internal readonly PodcastStorage Podcasts;
     internal readonly PodcastOpmlService PodcastOpml = new();
+    // 抓播客节目单也走同一个联网替身
+    internal readonly PodcastRssService PodcastRss;
     internal readonly PlaylistFileParser PlaylistParser = new();
+    // 酷狗账号在内存安全存储里，歌单缓存在临时目录；与真实宿主一样，音源代理与歌单缓存共用同一个账号存储。
+    // 歌单服务接的是严格替身：问到它就会抛，用例靠它分清「读了缓存」和「去问了网络」
+    internal readonly MusicAccountStore Accounts;
+    internal readonly Mock<IKugouApiClient> KugouPlaylistsClient = new(MockBehavior.Strict);
+    internal readonly KugouPlaylistService KugouPlaylists;
+    internal readonly KugouPlaylistCacheStore KugouPlaylistCache;
     internal readonly StreamTransportPolicy StreamPolicy = new();
     internal readonly Mock<IRadioStreamProbeService> StationProbeMock = new();
     private IRadioStreamProbeService StationProbe => StationProbeMock.Object;
@@ -118,8 +142,11 @@ public sealed partial class AndroidRadioHost : IDisposable
     {
         Interlocked.Exchange(ref _disposed, 1);
         _playbackSessionChanges.Writer.TryComplete();
+        Accounts.KugouCredentialChanged -= OnKugouCredentialChangedForCache;
+        KugouPlaylistCache.Dispose();
         UnbindPlaybackSession();
         Audio.Dispose();
+        PodcastRss.Dispose();
         ListeningProfile.Dispose();
         Podcasts.Dispose();
         CustomRadio.Dispose();
