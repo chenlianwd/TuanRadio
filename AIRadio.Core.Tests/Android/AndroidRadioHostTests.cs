@@ -29,6 +29,33 @@ public sealed class AndroidRadioHostTests : IDisposable
     private AndroidRadioHost Create(INeteaseApiClient? netease = null, IUiDispatcher? dispatcher = null, bool preload = true)
         => new(Paths, _storage, _client, netease, dispatcher, preload);
 
+    [Fact]
+    public async Task PausingPodcast_PersistsLatestSeekEvenWithinWriteThrottle()
+    {
+        using var host = Create();
+        await host.Ready;
+        var opened = new TaskCompletionSource<PlaybackMediaRequest>(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.Engine.Setup(e => e.OpenAndPlay(It.IsAny<PlaybackMediaRequest>()))
+            .Callback<PlaybackMediaRequest>(r => opened.TrySetResult(r));
+        var episode = new PodcastEpisode
+        {
+            EpisodeKey = "pause-test", Title = "访谈", FeedUrl = "https://example.com/rss",
+            AudioUrl = "https://example.com/episode.mp3"
+        };
+        host.Audio.PlayTrack(episode.ToTrack());
+        var request = await opened.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        host.Engine.Raise(e => e.Playing += null, request.Generation);
+        host.Audio.Seek(TimeSpan.FromSeconds(40));
+        Assert.Equal(40_000, (await host.Podcasts.GetEpisodeProgressAsync(episode.EpisodeKey))?.PositionMs);
+        host.Audio.Seek(TimeSpan.FromSeconds(62));
+        host.Engine.Raise(e => e.Paused += null, request.Generation);
+
+        // 同一存储的读操作等在写锁后面，再用新实例验证磁盘内容，不靠 Dispose 刷盘。
+        Assert.Equal(62_000, (await host.Podcasts.GetEpisodeProgressAsync(episode.EpisodeKey))?.PositionMs);
+        using var reopened = new PodcastStorage(Paths);
+        Assert.Equal(62_000, (await reopened.GetEpisodeProgressAsync(episode.EpisodeKey))?.PositionMs);
+    }
+
     private static async Task DisableOtherCatalogsAsync(AndroidRadioHost host)
     {
         foreach (var id in new[] { "netease", "kugou", "audius" })

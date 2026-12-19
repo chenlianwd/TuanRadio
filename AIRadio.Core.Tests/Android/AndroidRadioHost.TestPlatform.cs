@@ -35,6 +35,7 @@ public sealed partial class AndroidRadioHost : IDisposable
         SleepTimer = new SleepTimerService(Audio, uiScheduler: ImmediateUiDispatcher.Instance.Scheduler);
         _profileReady = LoadSettingsAndProfileAsync(preload && SettingsStore.TryPreload());
         _playbackSessionStore = new PlaybackSessionStore(paths.GetAppDataPath("playback-session.json"));
+        Podcasts = new PodcastStorage(paths);
         BindPlaybackSession();
         _playbackSessionReady = LoadPlaybackSessionAsync();
         _storesReady = Task.WhenAll(_profileReady, SourceCredentials.Ready);
@@ -42,7 +43,6 @@ public sealed partial class AndroidRadioHost : IDisposable
         _stationFavoritesReady = LoadStationFavoritesAsync();
         _charactersReady = LoadCustomCharactersAsync();
         CustomRadio = new CustomRadioStorage(paths);
-        Podcasts = new PodcastStorage(paths);
         PodcastRss = new PodcastRssService(client, (_, _) => Task.FromResult(true));
         _httpClient = client;
         Recommendation = new RecommendationService(Mock.Of<ILLMService>(), MusicBroker, ListeningProfile);

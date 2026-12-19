@@ -19,6 +19,7 @@ public sealed partial class AndroidRadioHost
     private volatile PlaybackFailureKind _lastPlaybackResolveFailure;
     private IDisposable? _trackFailureResetSub;
     private IDisposable? _stateFailureResetSub;
+    private IDisposable? _podcastPositionSub;
 
     public bool CanResumePlaybackSession => Audio.HasRestoredPlayback;
     public string? PlaybackSessionError { get; private set; }
@@ -35,8 +36,15 @@ public sealed partial class AndroidRadioHost
             if (track is not null)
                 HasFailure = false;
         });
+        _podcastPositionSub = Audio.PositionChanged.Subscribe(pos =>
+        {
+            if (!_restoringPlaybackSession)
+                _ = SavePodcastProgressAsync(pos);
+        });
         _stateFailureResetSub = Audio.StateChanged.Subscribe(state =>
         {
+            if (state == PlaybackState.Paused && !_restoringPlaybackSession)
+                _ = SavePodcastProgressAsync(Audio.CurrentPosition, flush: true);
             if (state == PlaybackState.Playing)
             {
                 HasFailure = false;
@@ -51,6 +59,8 @@ public sealed partial class AndroidRadioHost
     {
         _trackFailureResetSub?.Dispose();
         _trackFailureResetSub = null;
+        _podcastPositionSub?.Dispose();
+        _podcastPositionSub = null;
         _stateFailureResetSub?.Dispose();
         _stateFailureResetSub = null;
         Audio.PlaybackQueueChanged -= CheckpointPlaybackSession;

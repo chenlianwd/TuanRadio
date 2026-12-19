@@ -8,6 +8,33 @@ internal sealed record PodcastOpmlImportResult(int Imported, int Duplicates, int
 
 public sealed partial class AndroidRadioHost
 {
+    private long _lastPodcastProgressTickMs;
+
+    private async Task SavePodcastProgressAsync(TimeSpan position, bool flush = false)
+    {
+        try
+        {
+            var track = Audio.CurrentTrack;
+            if (track is not { IsPodcastEpisode: true } || position.TotalMilliseconds <= 3000 ||
+                !track.ProviderMetadata.TryGetValue("episode_key", out var key) || string.IsNullOrWhiteSpace(key))
+                return;
+
+            // 暂停时绕过宿主的五秒节流和存储层的批量写入，保留最后一次拖动的位置。
+            var now = Environment.TickCount64;
+            if (!flush && now - Volatile.Read(ref _lastPodcastProgressTickMs) < 5000)
+                return;
+            Volatile.Write(ref _lastPodcastProgressTickMs, now);
+            var posMs = (long)position.TotalMilliseconds;
+            var durMs = (long)Math.Max(0, track.Duration.TotalMilliseconds);
+            await Podcasts.UpdateEpisodeProgressAsync(key, posMs, durMs,
+                durMs > 0 && posMs >= durMs - 15_000, flushImmediately: flush).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"Podcast progress update failed: {ex.GetType().Name}");
+        }
+    }
+
     // 退订：只删订阅，重启后不再出现
     public Task<bool> UnsubscribePodcastAsync(string rssUrl, CancellationToken cancellationToken = default)
         => Podcasts.RemoveFeedAsync(rssUrl, cancellationToken);

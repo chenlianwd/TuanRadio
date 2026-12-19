@@ -44,7 +44,6 @@ public sealed partial class AndroidRadioHost : IDisposable
     private readonly SemaphoreSlim _updateGate = new(1, 1);
     private long _lastUpdateCheckMs;
     private int _updateCheckState; // 0 = 还没查过，1 = 查成了，2 = 没查成
-    private long _lastPodcastProgressTickMs;
     private long _trackSelectionVersion;
     private int _disposed;
 
@@ -308,8 +307,6 @@ public sealed partial class AndroidRadioHost : IDisposable
         _subscriptions.Add(Audio.PositionChanged.Subscribe(pos =>
         {
             PositionUpdated?.Invoke();
-            if (!_restoringPlaybackSession)
-                TrackPodcastProgressIfApplicable(pos);
             CheckpointPlaybackPosition();
         }));
         _subscriptions.Add(Audio.TtsStateChanged.Subscribe(speaking =>
@@ -1401,28 +1398,6 @@ public sealed partial class AndroidRadioHost : IDisposable
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             global::Android.Util.Log.Debug("TuanRadioAndroid", $"Lyrics fetch skipped: {ex.GetType().Name}");
-        }
-    }
-
-    private void TrackPodcastProgressIfApplicable(TimeSpan position)
-    {
-        var track = Audio.CurrentTrack;
-        if (track is null || !track.IsPodcastEpisode)
-            return;
-        if (!track.ProviderMetadata.TryGetValue("episode_key", out var key) || string.IsNullOrWhiteSpace(key))
-            return;
-        var posMs = (long)Math.Max(0, position.TotalMilliseconds);
-        var durMs = (long)Math.Max(0, Audio.Duration.TotalMilliseconds);
-        if (posMs > 3000)
-        {
-            var nowMs = Environment.TickCount64;
-            var prevMs = Volatile.Read(ref _lastPodcastProgressTickMs);
-            if (nowMs - prevMs < 5000)
-                return;
-            Volatile.Write(ref _lastPodcastProgressTickMs, nowMs);
-
-            var isCompleted = durMs > 0 && posMs >= durMs - 15_000;
-            _ = Podcasts.UpdateEpisodeProgressAsync(key, posMs, durMs, isCompleted);
         }
     }
 
