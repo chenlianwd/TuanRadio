@@ -249,14 +249,19 @@ public sealed partial class AndroidRadioHost
 
     private void ReleaseLibraryGrant(string folder)
     {
-        using var uri = Uri.Parse(folder)!;
         try
         {
+            using var uri = Uri.Parse(folder)!;
             _appContext.ContentResolver?.ReleasePersistableUriPermission(uri, ActivityFlags.GrantReadUriPermission);
         }
         catch (Java.Lang.SecurityException)
         {
             // The user or the document provider may already have revoked it.
+        }
+        catch (Exception ex)
+        {
+            // 旧授权清理失败不改变已经提交的目录，也不能覆盖导入失败的原始异常。
+            AppendLog($"Local folder permission cleanup failed: {ex.GetType().Name}");
         }
     }
 }
