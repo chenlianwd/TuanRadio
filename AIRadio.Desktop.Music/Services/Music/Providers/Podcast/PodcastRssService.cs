@@ -19,7 +19,7 @@ namespace AIRadio.Desktop.Services.Music;
 
 /// <summary>
 /// 播客 RSS / Atom 安全抓取与解析实现：
-/// 禁止 DTD/XXE、限制 5MB 响应体积、逐跳校验重定向防 SSRF、支持 10 分钟内存缓存。
+/// 禁止 DTD/XXE、限读 5 MiB，收齐 50 集即停、逐跳校验重定向防 SSRF、支持 10 分钟内存缓存。
 /// </summary>
 public sealed class PodcastRssService : IPodcastRssService, IDisposable
 {
@@ -103,15 +103,7 @@ public sealed class PodcastRssService : IPodcastRssService, IDisposable
 
         try
         {
-            var xml = await DownloadWithSafeRedirectsAsync(initialUri, timeoutCts.Token).ConfigureAwait(false);
-            if (xml == null)
-            {
-                return new PodcastFeedParseResult(
-                    false, null, Array.Empty<PodcastEpisode>(),
-                    AppLanguage.T("RSS 下载失败或响应异常", "Failed to download RSS feed"));
-            }
-
-            var parsed = ParseFeedXml(xml, normalizedKey);
+            var parsed = await DownloadWithSafeRedirectsAsync(initialUri, timeoutCts.Token).ConfigureAwait(false);
             if (parsed.IsSuccess)
             {
                 _cache[normalizedKey] = new CacheEntry(parsed, DateTimeOffset.UtcNow + CacheTtl);
@@ -135,7 +127,7 @@ public sealed class PodcastRssService : IPodcastRssService, IDisposable
         }
     }
 
-    private async Task<string?> DownloadWithSafeRedirectsAsync(Uri initialUri, CancellationToken ct)
+    private async Task<PodcastFeedParseResult> DownloadWithSafeRedirectsAsync(Uri initialUri, CancellationToken ct)
     {
         var current = initialUri;
         for (var hop = 0; hop <= MaxRedirectHops; hop++)
@@ -168,40 +160,72 @@ public sealed class PodcastRssService : IPodcastRssService, IDisposable
                     AppLanguage.T($"服务器返回状态 {statusCode}", $"Server returned status {statusCode}"));
             }
 
-            if (response.Content.Headers.ContentLength is > MaxFeedBytes)
-            {
-                throw new InvalidOperationException(
-                    AppLanguage.T("播客 RSS 文件超过 5 MB 上限", "Podcast RSS feed exceeds 5 MB limit"));
-            }
-
-            return await ReadBoundedStringAsync(response.Content, ct).ConfigureAwait(false);
+            return await ReadFeedAsync(response.Content, initialUri.AbsoluteUri, ct).ConfigureAwait(false);
         }
 
         throw new InvalidOperationException(
             AppLanguage.T("播客 RSS 重定向次数过多", "Too many RSS redirects"));
     }
 
-    private static async Task<string> ReadBoundedStringAsync(HttpContent content, CancellationToken ct)
+    // XmlReader 的异步读取不接受调用方令牌，在解压后的内容流上统一执行超时与字节预算。
+    private sealed class FeedStream(Stream source, CancellationToken ct) : Stream
     {
-        await using var stream = await content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-        using var buffer = new MemoryStream();
-        var chunk = new byte[16 * 1024];
-        var total = 0;
-        while (true)
-        {
-            var read = await stream.ReadAsync(chunk, ct).ConfigureAwait(false);
-            if (read == 0)
-                break;
+        private int _remaining = MaxFeedBytes;
 
-            total += read;
-            if (total > MaxFeedBytes)
-            {
-                throw new InvalidOperationException(
-                    AppLanguage.T("播客 RSS 文件超过 5 MB 上限", "Podcast RSS feed exceeds 5 MB limit"));
-            }
-            buffer.Write(chunk, 0, read);
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            ct.ThrowIfCancellationRequested();
+            // 多探测一个字节，区分恰好到达上限的 EOF 与仍有数据。
+            var n = await source.ReadAsync(buffer[..Math.Min(buffer.Length, Math.Max(1, _remaining))], ct).ConfigureAwait(false);
+            if (n > _remaining)
+                throw new InvalidOperationException(AppLanguage.T(
+                    "在 5 MiB 内未能读完节目单或收齐 50 集", "Feed exceeds 5 MiB before 50 episodes were found"));
+            _remaining -= n;
+            return n;
         }
 
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+            => ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+        public override bool CanRead => true;
+        public override bool CanWrite => false;
+        public override bool CanSeek => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override void Flush() { }
+    }
+
+    // 部分节目源在 XML 声明前带空白或额外的 BOM。沿用原解析器的 TrimStart 语义，
+    // 只处理文档开头，且这些字符仍计入下载上限。
+    private sealed class FeedTextReader(StreamReader input, CancellationToken ct) : TextReader
+    {
+        private bool _atStart = true;
+
+        public override Task<int> ReadAsync(char[] buffer, int index, int count)
+            => ReadAsync(buffer.AsMemory(index, count), ct).AsTask();
+
+        public override async ValueTask<int> ReadAsync(Memory<char> buffer, CancellationToken cancellationToken = default)
+        {
+            while (true)
+            {
+                var count = await input.ReadAsync(buffer, ct).ConfigureAwait(false);
+                if (!_atStart || count == 0)
+                    return count;
+                var offset = buffer.Span[..count].IndexOfAnyExcept("\uFEFF \t\r\n");
+                if (offset < 0)
+                    continue;
+                _atStart = false;
+                buffer.Span[offset..count].CopyTo(buffer.Span);
+                return count - offset;
+            }
+        }
+    }
+
+    private static async Task<PodcastFeedParseResult> ReadFeedAsync(HttpContent content, string feedUrl, CancellationToken ct)
+    {
         var encoding = Encoding.UTF8;
         var charset = content.Headers.ContentType?.CharSet;
         if (!string.IsNullOrWhiteSpace(charset))
@@ -215,55 +239,59 @@ public sealed class PodcastRssService : IPodcastRssService, IDisposable
                 encoding = Encoding.UTF8;
             }
         }
-        return encoding.GetString(buffer.ToArray());
-    }
 
-    /// <summary>
-    /// 安全解析 RSS 2.0 或 Atom XML 文档（禁用 DTD 防 XXE）。供测试直接驱动。
-    /// </summary>
-    internal static PodcastFeedParseResult ParseFeedXml(string xmlContent, string feedUrl)
-    {
-        if (string.IsNullOrWhiteSpace(xmlContent))
+        await using var stream = await content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        using var input = new StreamReader(new FeedStream(stream, ct), encoding);
+        using var text = new FeedTextReader(input, ct);
+        using var reader = XmlReader.Create(text, new XmlReaderSettings
         {
-            return new PodcastFeedParseResult(
-                false, null, Array.Empty<PodcastEpisode>(),
-                AppLanguage.T("播客 RSS 内容为空", "Podcast RSS content is empty"));
-        }
-
+            Async = true,
+            DtdProcessing = DtdProcessing.Prohibit,
+            XmlResolver = null,
+            IgnoreComments = true,
+            IgnoreProcessingInstructions = true,
+            MaxCharactersFromEntities = 1024
+        });
         try
         {
-            var settings = new XmlReaderSettings
+            await reader.MoveToContentAsync().ConfigureAwait(false);
+            var atom = reader.LocalName.Equals("feed", StringComparison.OrdinalIgnoreCase);
+            if (!atom)
             {
-                DtdProcessing = DtdProcessing.Prohibit,
-                XmlResolver = null,
-                IgnoreComments = true,
-                IgnoreProcessingInstructions = true,
-                MaxCharactersFromEntities = 1024
-            };
-
-            using var stringReader = new StringReader(xmlContent.TrimStart('\uFEFF', ' ', '\t', '\r', '\n'));
-            using var xmlReader = XmlReader.Create(stringReader, settings);
-            var doc = XDocument.Load(xmlReader, LoadOptions.None);
-            var root = doc.Root;
-            if (root == null)
-            {
-                return new PodcastFeedParseResult(
-                    false, null, Array.Empty<PodcastEpisode>(),
-                    AppLanguage.T("无效的 XML 根节点", "Invalid XML root element"));
+                while (await reader.ReadAsync().ConfigureAwait(false))
+                    if (reader.Depth == 1 && reader.NodeType == XmlNodeType.Element && reader.LocalName == "channel")
+                        break;
+                if (reader.EOF)
+                    return new(false, null, [], AppLanguage.T("缺少 channel 节点", "Missing channel element"));
             }
 
-            if (string.Equals(root.Name.LocalName, "feed", StringComparison.OrdinalIgnoreCase))
-                return ParseAtomFeed(root, feedUrl);
-
-            var channel = root.Element("channel") ?? root.Elements().FirstOrDefault(e => e.Name.LocalName == "channel");
-            if (channel == null)
+            var container = new XElement(XName.Get(reader.LocalName, reader.NamespaceURI));
+            if (reader.XmlLang.Length > 0)
+                container.SetAttributeValue(XNamespace.Xml + "lang", reader.XmlLang);
+            var depth = reader.Depth;
+            var entryName = atom ? container.Name.Namespace + "entry" : XName.Get("item");
+            var items = new List<EpisodeHeader>();
+            var closed = reader.IsEmptyElement;
+            // 只消费当前 channel/feed 的直接子元素，跳过无效单集。未满一页时读到 EOF 以校验闭合。
+            while (await reader.ReadAsync().ConfigureAwait(false))
             {
-                return new PodcastFeedParseResult(
-                    false, null, Array.Empty<PodcastEpisode>(),
-                    AppLanguage.T("未识别的播客 RSS 格式（缺少 channel 节点）", "Unrecognized podcast RSS format (missing channel element)"));
+                ct.ThrowIfCancellationRequested();
+                if (reader.Depth == depth && reader.NodeType == XmlNodeType.EndElement)
+                    closed = true;
+                if (closed || reader.Depth != depth + 1 || reader.NodeType != XmlNodeType.Element)
+                    continue;
+                using var subtree = reader.ReadSubtree();
+                var child = await XElement.LoadAsync(subtree, LoadOptions.None, ct).ConfigureAwait(false);
+                if (child.Name != entryName)
+                    container.Add(child);
+                else if (ReadEpisodeHeader(child, atom) is { } episode)
+                {
+                    items.Add(episode);
+                    if (items.Count == MaxEpisodesPerFeed)
+                        break;
+                }
             }
-
-            return ParseRssChannel(channel, feedUrl);
+            return atom ? ParseAtomFeed(container, items, feedUrl) : ParseRssChannel(container, items, feedUrl);
         }
         catch (XmlException ex)
         {
@@ -274,7 +302,23 @@ public sealed class PodcastRssService : IPodcastRssService, IDisposable
         }
     }
 
-    private static PodcastFeedParseResult ParseRssChannel(XElement channel, string feedUrl)
+    private sealed record EpisodeHeader(XElement Element, string Title, string Url, string? MimeType);
+
+    private static EpisodeHeader? ReadEpisodeHeader(XElement item, bool atom)
+    {
+        var ns = item.Name.Namespace;
+        var address = atom ? "href" : "url";
+        var link = item.Elements(ns + (atom ? "link" : "enclosure")).FirstOrDefault(e =>
+            (!atom || string.Equals(e.Attribute("rel")?.Value, "enclosure", StringComparison.OrdinalIgnoreCase)) &&
+            IsAudioEnclosure(e.Attribute(address)?.Value, e.Attribute("type")?.Value));
+        var url = link?.Attribute(address)?.Value?.Trim() ?? string.Empty;
+        if (!IsSafeBasicAudioUrl(url))
+            return null;
+        var title = StripHtml(item.Element(ns + "title")?.Value);
+        return string.IsNullOrWhiteSpace(title) ? null : new(item, title, url, link?.Attribute("type")?.Value);
+    }
+
+    private static PodcastFeedParseResult ParseRssChannel(XElement channel, List<EpisodeHeader> items, string feedUrl)
     {
         var feedTitle = StripHtml(channel.Element("title")?.Value);
         if (string.IsNullOrWhiteSpace(feedTitle))
@@ -316,21 +360,8 @@ public sealed class PodcastRssService : IPodcastRssService, IDisposable
         };
 
         var episodes = new List<PodcastEpisode>();
-        foreach (var item in channel.Elements("item"))
+        foreach (var (item, title, audioUrl, mimeType) in items)
         {
-            if (episodes.Count >= MaxEpisodesPerFeed)
-                break;
-
-            var enclosure = item.Elements("enclosure").FirstOrDefault(e =>
-                IsAudioEnclosure(e.Attribute("url")?.Value, e.Attribute("type")?.Value));
-            var audioUrl = enclosure?.Attribute("url")?.Value?.Trim();
-            if (string.IsNullOrWhiteSpace(audioUrl) || !IsSafeBasicAudioUrl(audioUrl))
-                continue;
-
-            var title = StripHtml(item.Element("title")?.Value);
-            if (string.IsNullOrWhiteSpace(title))
-                continue;
-
             var guid = item.Element("guid")?.Value?.Trim();
             var summaryRaw = item.Element(ContentNs + "encoded")?.Value
                              ?? item.Element(ItunesNs + "summary")?.Value
@@ -343,7 +374,7 @@ public sealed class PodcastRssService : IPodcastRssService, IDisposable
 
             var duration = ParseDuration(item.Element(ItunesNs + "duration")?.Value);
             var pubDate = ParseDate(item.Element("pubDate")?.Value);
-            var codec = InferCodec(audioUrl, enclosure?.Attribute("type")?.Value);
+            var codec = InferCodec(audioUrl, mimeType);
 
             episodes.Add(new PodcastEpisode
             {
@@ -363,7 +394,7 @@ public sealed class PodcastRssService : IPodcastRssService, IDisposable
         return new PodcastFeedParseResult(true, feed, episodes);
     }
 
-    private static PodcastFeedParseResult ParseAtomFeed(XElement root, string feedUrl)
+    private static PodcastFeedParseResult ParseAtomFeed(XElement root, List<EpisodeHeader> items, string feedUrl)
     {
         var ns = root.Name.Namespace == XNamespace.None ? AtomNs : root.Name.Namespace;
         var feedTitle = StripHtml(root.Element(ns + "title")?.Value);
@@ -394,22 +425,8 @@ public sealed class PodcastRssService : IPodcastRssService, IDisposable
         };
 
         var episodes = new List<PodcastEpisode>();
-        foreach (var entry in root.Elements(ns + "entry"))
+        foreach (var (entry, title, audioUrl, mimeType) in items)
         {
-            if (episodes.Count >= MaxEpisodesPerFeed)
-                break;
-
-            var link = entry.Elements(ns + "link").FirstOrDefault(l =>
-                string.Equals(l.Attribute("rel")?.Value, "enclosure", StringComparison.OrdinalIgnoreCase) &&
-                IsAudioEnclosure(l.Attribute("href")?.Value, l.Attribute("type")?.Value));
-            var audioUrl = link?.Attribute("href")?.Value?.Trim();
-            if (string.IsNullOrWhiteSpace(audioUrl) || !IsSafeBasicAudioUrl(audioUrl))
-                continue;
-
-            var title = StripHtml(entry.Element(ns + "title")?.Value);
-            if (string.IsNullOrWhiteSpace(title))
-                continue;
-
             var id = entry.Element(ns + "id")?.Value?.Trim();
             var summaryRaw = entry.Element(ns + "content")?.Value
                              ?? entry.Element(ns + "summary")?.Value
@@ -420,7 +437,7 @@ public sealed class PodcastRssService : IPodcastRssService, IDisposable
                 author = feedAuthor;
             var pubDate = ParseDate(entry.Element(ns + "published")?.Value ?? entry.Element(ns + "updated")?.Value);
             var duration = ParseDuration(entry.Element(ItunesNs + "duration")?.Value);
-            var codec = InferCodec(audioUrl, link?.Attribute("type")?.Value);
+            var codec = InferCodec(audioUrl, mimeType);
 
             episodes.Add(new PodcastEpisode
             {

@@ -28,8 +28,27 @@ public class PodcastRssServiceTests
         }
     }
 
+    private static async Task<PodcastFeedParseResult> FetchXmlAsync(string xml, string url)
+    {
+        using var client = new HttpClient(new StubHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(xml, Encoding.UTF8, "application/xml")
+        }));
+        using var service = new PodcastRssService(client, (_, _) => Task.FromResult(true));
+        return await service.FetchFeedAsync(url);
+    }
+
     [Fact]
-    public void ParseFeedXml_ParsesRss20_StripsHtmlAndParsesDurations()
+    public async Task Feed_WithWhitespaceBeforeXmlDeclaration_RemainsReadable()
+    {
+        var result = await FetchXmlAsync("\r\n \t\uFEFF<?xml version='1.0'?><rss><channel><title>Test</title></channel></rss>",
+            "https://example.com/rss");
+        Assert.True(result.IsSuccess, result.ErrorMessage);
+        Assert.Equal("Test", result.Feed?.Title);
+    }
+
+    [Fact]
+    public async Task ParseFeedXml_ParsesRss20_StripsHtmlAndParsesDurations()
     {
         var xml = """
             <?xml version="1.0" encoding="UTF-8"?>
@@ -62,7 +81,7 @@ public class PodcastRssServiceTests
             </rss>
             """;
 
-        var result = PodcastRssService.ParseFeedXml(xml, "https://example.com/rss.xml");
+        var result = await FetchXmlAsync(xml, "https://example.com/rss.xml");
 
         Assert.True(result.IsSuccess);
         Assert.NotNull(result.Feed);
@@ -88,7 +107,7 @@ public class PodcastRssServiceTests
     }
 
     [Fact]
-    public void ParseFeedXml_ParsesAtomFeed()
+    public async Task ParseFeedXml_ParsesAtomFeed()
     {
         var xml = """
             <?xml version="1.0" encoding="utf-8"?>
@@ -105,7 +124,7 @@ public class PodcastRssServiceTests
             </feed>
             """;
 
-        var result = PodcastRssService.ParseFeedXml(xml, "https://example.com/atom.xml");
+        var result = await FetchXmlAsync(xml, "https://example.com/atom.xml");
 
         Assert.True(result.IsSuccess);
         Assert.Equal("Atom Tech Talk", result.Feed!.Title);
@@ -116,7 +135,7 @@ public class PodcastRssServiceTests
     }
 
     [Fact]
-    public void ParseFeedXml_RejectsDtdXxePayload()
+    public async Task ParseFeedXml_RejectsDtdXxePayload()
     {
         var xxe = """
             <?xml version="1.0"?>
@@ -126,7 +145,7 @@ public class PodcastRssServiceTests
             <rss version="2.0"><channel><title>&xxe;</title></channel></rss>
             """;
 
-        var result = PodcastRssService.ParseFeedXml(xxe, "https://example.com/xxe.xml");
+        var result = await FetchXmlAsync(xxe, "https://example.com/xxe.xml");
 
         Assert.False(result.IsSuccess);
         Assert.Empty(result.Episodes);
@@ -203,6 +222,78 @@ public class PodcastRssServiceTests
         Assert.True(second.IsSuccess);
         Assert.True(forced.IsSuccess);
         Assert.Equal(2, handler.RequestCount);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task LargeFeed_StopsAfterFiftyPlayableEpisodes(bool atom, bool knownLength)
+    {
+        var body = new StringBuilder(atom
+            ? "<feed xmlns='http://www.w3.org/2005/Atom'><title>Test</title>"
+            : "<rss><channel><title>Test</title>");
+        body.Append(atom ? "<entry/>" : "<item/>");
+        for (var i = 1; i <= 50; i++)
+            body.Append(atom
+                ? $"<entry><title>第{i}集</title><link rel='enclosure' href='https://cdn.example.com/{i}.mp3'/></entry>"
+                : $"<item><title>第{i}集</title><enclosure url='https://cdn.example.com/{i}.mp3'/></item>");
+        body.Append(' ', PodcastRssService.MaxFeedBytes);
+        body.Append(atom ? "</feed>" : "</channel></rss>");
+        using var stream = new MeasuredStream(Encoding.UTF8.GetBytes(body.ToString()));
+        using var handler = new StubHttpHandler(_ =>
+        {
+            var content = new StreamContent(stream);
+            if (!knownLength)
+                content.Headers.ContentLength = null;
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
+        });
+        using var client = new HttpClient(handler);
+        using var service = new PodcastRssService(client, (_, _) => Task.FromResult(true));
+        var result = await service.FetchFeedAsync("https://example.com/large.xml");
+        Assert.True(result.IsSuccess, result.ErrorMessage);
+        Assert.Equal(50, result.Episodes.Count);
+        Assert.Equal("第50集", result.Episodes[49].Title);
+        Assert.InRange(stream.BytesRead, 1, 128 * 1024);
+    }
+
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(1, false)]
+    public async Task FeedBudget_RequiresCompleteXmlWhenPageIsNotFull(int extraBytes, bool success)
+    {
+        const string start = "<rss><channel><title>Test</title>";
+        const string end = "</channel></rss>";
+        var result = await FetchXmlAsync(start + new string(' ',
+            PodcastRssService.MaxFeedBytes - start.Length - end.Length + extraBytes) + end, "https://example.com/rss");
+        Assert.Equal(success, result.IsSuccess);
+    }
+
+    [Fact]
+    public async Task IncompleteFeed_DoesNotCacheAPartialPage()
+    {
+        const string xml = "<rss><channel><item><title>A</title><enclosure url='https://cdn.example.com/a.mp3'/></item>";
+        using var handler = new StubHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(xml)
+        });
+        using var client = new HttpClient(handler);
+        using var service = new PodcastRssService(client, (_, _) => Task.FromResult(true));
+        for (var i = 0; i < 2; i++)
+            Assert.False((await service.FetchFeedAsync("https://example.com/rss")).IsSuccess);
+        Assert.Equal(2, handler.RequestCount);
+    }
+
+    private sealed class MeasuredStream(byte[] data) : MemoryStream(data)
+    {
+        public long BytesRead { get; private set; }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (CanRead)
+                BytesRead = Position;
+            base.Dispose(disposing);
+        }
     }
 
     [Fact]
