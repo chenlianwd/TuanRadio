@@ -640,15 +640,19 @@ public partial class AudioService : IAudioService, IDisposable
         MarkRecoveryPlaybackStarted();
         var requestId = Volatile.Read(ref _playRequestId);
         var targetRate = Volatile.Read(ref _effectivePlaybackRate);
-        // 严禁在底层引擎事件回调线程同步调用 SetRate，改为后台安全补设确保网络流起播后维持目标倍速
+        // 严禁在底层引擎事件回调线程同步调用 SetRate，改为后台安全补设确保网络流起播后维持目标倍速。
+        // 核对与写入放在同一把播放锁里：切歌恰好插在两步之间时，上一首的倍速会落到新一首上
         ThreadPool.QueueUserWorkItem(_ =>
         {
-            if (IsDisposed || requestId != Volatile.Read(ref _playRequestId))
-                return;
-            var latestRate = Volatile.Read(ref _effectivePlaybackRate);
-            if (Math.Abs(latestRate - targetRate) > 0.001f)
-                targetRate = latestRate;
-            TryPlayerOperation(() => _engine.SetRate(targetRate));
+            TryPlayerOperation(() =>
+            {
+                if (requestId != Volatile.Read(ref _playRequestId))
+                    return;
+                var latestRate = Volatile.Read(ref _effectivePlaybackRate);
+                if (Math.Abs(latestRate - targetRate) > 0.001f)
+                    targetRate = latestRate;
+                _engine.SetRate(targetRate);
+            });
         });
     }
 

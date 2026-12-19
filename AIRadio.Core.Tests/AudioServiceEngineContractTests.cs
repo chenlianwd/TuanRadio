@@ -32,7 +32,14 @@ public class AudioServiceEngineContractTests
         public event Action<int, string>? LiveMetadataChanged;
         public event Action<int, TrackMediaInfo>? MediaInfoParsed;
 
-        public void OpenAndPlay(PlaybackMediaRequest request) => OpenedRequests.Enqueue(request);
+        public void OpenAndPlay(PlaybackMediaRequest request)
+        {
+            OpenedRequests.Enqueue(request);
+            OnOpened?.Invoke(request);
+        }
+
+        // 开播调用期间（播放服务正拿着播放锁）替身要做的事，比如就地报一次已开播
+        public Action<PlaybackMediaRequest>? OnOpened;
         public void Play() => Interlocked.Increment(ref PlayCalls);
         public void Pause() => Interlocked.Increment(ref PauseCalls);
         public void Stop() => Interlocked.Increment(ref StopCalls);
@@ -859,6 +866,37 @@ public class AudioServiceEngineContractTests
             }));
         }
         await Task.WhenAll(tasks);
+    }
+
+    // 引擎在开播调用还没返回时就报了已开播（切歌那一半还没做完）：后台补设倍速的那一步要等这一切完，
+    // 并且按还原以后的值设——核对与写入不在同一把锁里的话，上一首的倍速会落到新一首上
+    [Fact]
+    public async Task RateReapplyAfterPlaying_NeverWritesThePreviousTracksRateOntoTheNewOne()
+    {
+        var engine = new FakePlaybackEngine();
+        using var audio = new AudioService(engine, new FakeTtsOutput());
+        var podcast = MakeLocalTrack("Episode", durationSec: 600);
+        podcast.ProviderMetadata["is_podcast"] = "true";
+        var song = MakeLocalTrack("NormalSong", durationSec: 200);
+
+        audio.LoadTracks(new[] { podcast, song }, selectFirst: false);
+        audio.SetPlaybackRate(1.5f);
+        audio.PlayAtIndex(0);
+        engine.EmitPlaying(Assert.Single(engine.OpenedRequests).Generation);
+        engine.OnOpened = request =>
+        {
+            if (request.IsPodcastEpisode)
+                return;
+            engine.EmitPlaying(request.Generation);
+            // 报完还要过一会儿才返回：足够后台补设的那一步走到播放锁前等着
+            Thread.Sleep(600);
+        };
+
+        audio.PlayAtIndex(1);
+        await Task.Delay(800);
+
+        Assert.Equal(1.0f, audio.PlaybackRate);
+        Assert.Equal(1.0f, engine.RateHistory.Last());
     }
 
     private static async Task WaitForOpenedAsync(FakePlaybackEngine engine, int count)
