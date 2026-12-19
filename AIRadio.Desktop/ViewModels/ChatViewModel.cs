@@ -829,10 +829,14 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
                     return;
                 }
 
+                // 几句常用的设置口令（音量、静音、定时、循环、深浅色）不用等大模型：先落实；
+                // 这句话要还认得出点歌，照旧往下走，回执跟在同一句回复里
+                var localSettings = await TryApplyLocalSettingCommandsAsync(text);
+
                 if (TryParseSetRequest(text, out var localSet, out var localSetIsArtist, EffectiveDefaultCuratedSetSize))
                 {
                     var displayText = FormatLocalSetRequestDisplayText(localSet, localSetIsArtist);
-                    await RespondWithCommandAsync(displayText, EncodePlaySetCommand(localSet), "happy");
+                    await RespondWithCommandAsync(displayText, EncodePlaySetCommand(localSet), "happy", localSettings);
                     return;
                 }
 
@@ -844,7 +848,13 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
                     var playCommand = isArtistRequest
                         ? $"play_artist:{songQuery}"
                         : $"play:{songQuery}";
-                    await RespondWithCommandAsync(displayText, playCommand, "happy");
+                    await RespondWithCommandAsync(displayText, playCommand, "happy", localSettings);
+                    return;
+                }
+
+                if (localSettings is { } applied)
+                {
+                    await RespondWithCommandAsync(DjLocalSettingRules.DescribeOutcome(applied), null, "happy", applied);
                     return;
                 }
             }
@@ -867,11 +877,13 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
                     }
                 }
 
+                var localSettings = await TryApplyLocalSettingCommandsAsync(text);
+
                 if (TryParseSetRequest(text, out var fallbackSet, out var fallbackSetIsArtist, EffectiveDefaultCuratedSetSize))
                 {
                     Log.Warning("LLM chat failed, falling back to local set request: {Query}", fallbackSet.Query);
                     var fallbackText = FormatLocalSetRequestDisplayText(fallbackSet, fallbackSetIsArtist);
-                    await RespondWithCommandAsync(fallbackText, EncodePlaySetCommand(fallbackSet), "calm");
+                    await RespondWithCommandAsync(fallbackText, EncodePlaySetCommand(fallbackSet), "calm", localSettings);
                     return;
                 }
 
@@ -883,7 +895,13 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
                     var (fbFinalArtist, fbFinalTitle) = await VerifyArtistAndTitleWithSearchAsync(fallbackQuery, fallbackIsArtist, fbArtist, fbTitle);
                     var fallbackText = FormatLocalSongRequestDisplayText(fallbackIsArtist, fbFinalArtist, fbFinalTitle, fallbackQuery);
                     var fallbackCmd = fallbackIsArtist ? $"play_artist:{fallbackQuery}" : $"play:{fallbackQuery}";
-                    await RespondWithCommandAsync(fallbackText, fallbackCmd, "calm");
+                    await RespondWithCommandAsync(fallbackText, fallbackCmd, "calm", localSettings);
+                    return;
+                }
+
+                if (localSettings is { } applied)
+                {
+                    await RespondWithCommandAsync(DjLocalSettingRules.DescribeOutcome(applied), null, "calm", applied);
                     return;
                 }
 
@@ -1418,6 +1436,19 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
             FallbackKind = request.IsArtistRequest ? DjSetFallbackKind.Artist : DjSetFallbackKind.Unspecified,
         };
         return true;
+    }
+
+    // 没有可用的大模型时（没配置，或调用失败），几句常用的设置口令按本地规则改，规则在核心库、与 Android 共用。
+    // 认出来的交给对话改设置的处理流程：低风险直接改，气泡里带回执、可撤销。没认出来返回 null
+    private async Task<DjSettingExecutionOutcome?> TryApplyLocalSettingCommandsAsync(string text)
+    {
+        if (SettingController is null)
+            return null;
+
+        var requests = DjLocalSettingRules.Parse(text, (int)Math.Round(Math.Clamp(_audioService.Volume, 0f, 1f) * 100f));
+        if (requests.Count == 0)
+            return null;
+        return await SettingController.ProcessRequestsAsync(requests, _lifetimeCts.Token);
     }
 
     private static string FormatLocalSetRequestDisplayText(CuratedSetCommand setCommand, bool isArtistRequest)

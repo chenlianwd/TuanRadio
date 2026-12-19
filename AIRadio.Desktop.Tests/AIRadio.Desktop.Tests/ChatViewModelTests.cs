@@ -1993,6 +1993,92 @@ public class ChatViewModelTests
         Assert.Equal(5, parsed.Count);
     }
 
+    [Theory]
+    [InlineData(false)]   // 没配大模型：几句常用的设置口令照样能改，不用先去配置
+    [InlineData(true)]    // 配了但调用失败：本地口令接一手
+    public async Task SendMessage_PlainSettingCommand_WithoutAWorkingModel_ChangesTheSettingWithAReceipt(bool llmConfigured)
+    {
+        var (vm, djMock, audioMock, searchMock) = CreateVm();
+        djMock.SetupGet(x => x.IsLlmConfigured).Returns(llmConfigured);
+        djMock.Setup(x => x.GenerateChatResponseAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync("fail");
+        djMock.SetupGet(x => x.LastChatFailure).Returns(new ApiFailureInfo(ApiFailureKind.Network, "网络错误", "detail", "hint"));
+        var group = new ChatSettingActionGroup(
+            [new ChatSettingActionItem("volume", DjSettingRiskTier.Low, () => "音量", value => $"{value}%", 50, 30, wasApplied: true)],
+            ChatSettingGroupState.Applied);
+        IReadOnlyList<DjSettingChangeRequest>? seen = null;
+        var controller = new Mock<IDjSettingController>();
+        controller.Setup(x => x.ProcessRequestsAsync(It.IsAny<IReadOnlyList<DjSettingChangeRequest>>(), It.IsAny<CancellationToken>()))
+            .Callback<IReadOnlyList<DjSettingChangeRequest>, CancellationToken>((requests, _) => seen = requests)
+            .ReturnsAsync(new DjSettingExecutionOutcome(group, null, []));
+        vm.SettingController = controller.Object;
+
+        vm.InputText = "音量调到30，定时30分钟";
+        await vm.SendMessageCommand.Execute().FirstAsync();
+
+        // 规则在核心库，这里只看接进去的是不是认出来的两项，以及回执有没有挂到那句回复下面
+        Assert.NotNull(seen);
+        Assert.Equal(new[] { "volume", "sleep_timer" }, seen!.Select(request => request.Key));
+        Assert.Equal(new[] { 30, 30 }, seen.Select(request => request.RawValue.GetInt32()));
+        Assert.Same(group, vm.Messages.Last().AppliedSettings);
+        Assert.Equal("好，已经调好了。", vm.Messages.Last().Content);
+        searchMock.Verify(x => x.SearchAsync(It.IsAny<string>(), It.IsAny<int>()), Times.Never);
+        audioMock.Verify(x => x.PlayOneShot(It.IsAny<Track>(), It.IsAny<string?>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task SendMessage_PlainSettingCommand_RelativeVolumeStartsFromTheCurrentVolume()
+    {
+        var (vm, djMock, audioMock, searchMock) = CreateVm();
+        audioMock.SetupGet(x => x.Volume).Returns(0.4f);
+        IReadOnlyList<DjSettingChangeRequest>? seen = null;
+        var controller = new Mock<IDjSettingController>();
+        controller.Setup(x => x.ProcessRequestsAsync(It.IsAny<IReadOnlyList<DjSettingChangeRequest>>(), It.IsAny<CancellationToken>()))
+            .Callback<IReadOnlyList<DjSettingChangeRequest>, CancellationToken>((requests, _) => seen = requests)
+            .ReturnsAsync(DjSettingExecutionOutcome.Empty);
+        vm.SettingController = controller.Object;
+
+        vm.InputText = "声音大一点";
+        await vm.SendMessageCommand.Execute().FirstAsync();
+
+        // 现在是 40%，「大一点」加 15
+        Assert.Equal(55, Assert.Single(seen!).RawValue.GetInt32());
+    }
+
+    [Fact]
+    public async Task SendMessage_PlainSettingCommand_ThatChangesNothing_SaysSoWithoutAReceipt()
+    {
+        var (vm, djMock, audioMock, searchMock) = CreateVm();
+        var controller = new Mock<IDjSettingController>();
+        controller.Setup(x => x.ProcessRequestsAsync(It.IsAny<IReadOnlyList<DjSettingChangeRequest>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(DjSettingExecutionOutcome.Empty);
+        vm.SettingController = controller.Object;
+
+        vm.InputText = "音量调到30";
+        await vm.SendMessageCommand.Execute().FirstAsync();
+
+        Assert.Null(vm.Messages.Last().AppliedSettings);
+        Assert.Equal("现在本来就是这样的。", vm.Messages.Last().Content);
+        audioMock.Verify(x => x.PlayOneShot(It.IsAny<Track>(), It.IsAny<string?>()), Times.Never);
+    }
+
+    // 不是在改设置的话不碰：没配大模型时照旧提示去开启
+    [Fact]
+    public async Task SendMessage_WithoutAModel_AQuestionDoesNotTouchSettings()
+    {
+        var (vm, djMock, audioMock, searchMock) = CreateVm();
+        djMock.Setup(x => x.GenerateChatResponseAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync("请先在设置中配置 AI 服务");
+        var controller = new Mock<IDjSettingController>();
+        vm.SettingController = controller.Object;
+
+        vm.InputText = "能不能单曲循环";
+        await vm.SendMessageCommand.Execute().FirstAsync();
+
+        controller.Verify(x => x.ProcessRequestsAsync(It.IsAny<IReadOnlyList<DjSettingChangeRequest>>(), It.IsAny<CancellationToken>()), Times.Never);
+        Assert.Contains(vm.Messages, message => message.Content == "AI 功能还没开启，可以免费启用。");
+    }
+
     [Fact]
     public async Task SendMessage_UserRequestsSet_WhenLlmRefuses_DoesNotForcePlaySet()
     {

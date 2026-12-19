@@ -74,20 +74,21 @@
             <Setter Property="BorderBrush" Value="{DynamicResource C_3356F5C4}"/>
             <Setter Property="BorderThickness" Value="1"/>
         </Style>
+        <!-- 主按钮与「免费开启」向导的主按钮同一套：底取强调色、字用近黑，各配色的深浅两档都在对比度门禁里 -->
         <Style Selector="Button.setting-chip-btn.primary">
-            <Setter Property="Background" Value="{DynamicResource C_FF56F5C4}"/>
-            <Setter Property="Foreground" Value="{DynamicResource C_FF050507}"/>
-            <Setter Property="BorderBrush" Value="{DynamicResource C_FF56F5C4}"/>
+            <Setter Property="Background" Value="{DynamicResource AccentGreen}"/>
+            <Setter Property="Foreground" Value="{DynamicResource C_FF07070B}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentGreen}"/>
             <Setter Property="FontWeight" Value="600"/>
         </Style>
         <Style Selector="Button.setting-chip-btn.primary /template/ ContentPresenter#PART_ContentPresenter">
-            <Setter Property="Background" Value="{DynamicResource C_FF56F5C4}"/>
+            <Setter Property="Background" Value="{DynamicResource AccentGreen}"/>
         </Style>
         <Style Selector="Button.setting-chip-btn.primary:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-            <Setter Property="Background" Value="{DynamicResource C_FF56F5C4}"/>
+            <Setter Property="Background" Value="{DynamicResource AccentGreen}"/>
         </Style>
         <Style Selector="Button.setting-chip-btn.primary:pressed /template/ ContentPresenter#PART_ContentPresenter">
-            <Setter Property="Background" Value="{DynamicResource C_FF56F5C4}"/>
+            <Setter Property="Background" Value="{DynamicResource AccentGreen}"/>
         </Style>
     </UserControl.Styles>
     <Grid RowDefinitions="*,Auto">

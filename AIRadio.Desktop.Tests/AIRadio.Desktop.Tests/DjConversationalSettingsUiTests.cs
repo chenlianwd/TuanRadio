@@ -9,8 +9,12 @@ using AIRadio.Desktop.Models;
 using AIRadio.Desktop.Services;
 using AIRadio.Desktop.ViewModels;
 using AIRadio.Desktop.Views;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
+using Avalonia.Markup.Xaml;
+using Avalonia.Media;
+using Avalonia.Styling;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using ReactiveUI;
@@ -118,6 +122,63 @@ public class DjConversationalSettingsUiTests
         {
             window?.Close();
             app.Styles.Remove(theme);
+            vm.Dispose();
+            AppLanguage.Apply(originalLang);
+            RxApp.MainThreadScheduler = originalScheduler;
+        }
+    }
+
+    // 「确认修改」主按钮的底要跟着配色取强调色：对比度门禁算的是强调色上的近黑字，
+    // 样式里要是写死成某个具体颜色（最早的写法，浅色档下只有 4.32），门禁就管不到
+    [AvaloniaFact]
+    public async Task ConfirmCardPrimaryButton_FollowsTheAccentPalette()
+    {
+        var originalScheduler = RxApp.MainThreadScheduler;
+        var originalLang = AppLanguage.Current;
+        RxApp.MainThreadScheduler = CurrentThreadScheduler.Instance;
+        AppLanguage.Apply("zh");
+        var vm = ChatAreaMicButtonTests.CreateViewModel();
+        Window? window = null;
+        var theme = new Avalonia.Themes.Fluent.FluentTheme();
+        var app = Avalonia.Application.Current!;
+        app.Styles.Add(theme);
+        // 无头测试里基础色表不会自动挂到应用上（配色门禁那组用例也是自己挂的）：不挂，样式里的 DynamicResource 解析不出来
+        var baseColors = (ResourceDictionary)AvaloniaXamlLoader.Load(new Uri("avares://AIRadio/Themes/Colors.axaml"));
+        app.Resources.MergedDictionaries.Add(baseColors);
+        try
+        {
+            window = new MainWindow { DataContext = vm, Width = 943, Height = 893, RequestedThemeVariant = ThemeVariant.Dark };
+            window.Show();
+            await vm.LoadLocalStateAsync();
+            vm.ChatVM.Messages.Add(new ChatMessage
+            {
+                Role = MessageRole.Assistant,
+                Content = "请确认。",
+                PendingSettings = new ChatSettingActionGroup(
+                    [new ChatSettingActionItem("close_action", DjSettingRiskTier.Confirm, () => "关闭窗口行为", value => value?.ToString() ?? string.Empty, "tray", "exit")],
+                    ChatSettingGroupState.PendingConfirm)
+            });
+            window.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+
+            var chatArea = window.FindDescendantOfType<ChatArea>()
+                ?? throw new InvalidOperationException("ChatArea not found");
+            var confirmBtn = chatArea.GetVisualDescendants().OfType<Button>()
+                .First(b => Equals(b.Content, "确认修改") && b.IsVisible);
+
+            AccentPalettes.Apply(app, AccentPalettes.AmberId);
+            Dispatcher.UIThread.RunJobs();
+
+            // 琥珀配色的深色档：底是琥珀强调色，字是与向导主按钮相同的近黑
+            Assert.Equal(Color.Parse("#FFFFC978"), Assert.IsAssignableFrom<ISolidColorBrush>(confirmBtn.Background).Color);
+            Assert.Equal(Color.Parse("#FF07070B"), Assert.IsAssignableFrom<ISolidColorBrush>(confirmBtn.Foreground).Color);
+        }
+        finally
+        {
+            window?.Close();
+            AccentPalettes.Apply(app, AccentPalettes.MintId);
+            app.Styles.Remove(theme);
+            app.Resources.MergedDictionaries.Remove(baseColors);
             vm.Dispose();
             AppLanguage.Apply(originalLang);
             RxApp.MainThreadScheduler = originalScheduler;

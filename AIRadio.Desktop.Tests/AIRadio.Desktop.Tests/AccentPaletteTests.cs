@@ -367,6 +367,14 @@ public class AccentPaletteTests
         ("C_FFFFC86B", "aiSetupCard", 4.5, "向导硬件结论（偏慢）文字"),
         ("AccentGreen", "aiSetupCard", 3.0, "向导本机部署进度条填充"),
         ("C_FFFFC86B", "footer", 4.5, "状态栏引导提示文字"),
+        // 对话改设置的回执条与确认卡片都画在 AI 气泡里，底是气泡色；「确认修改」主按钮与向导主按钮同一套（见 accentFill 那两行）。
+        // 这几行加进门禁时查出主按钮的底还写死成强调绿：浅色档下近黑的字只有 4.32，改成跟着配色取 AccentGreen 以后才过线
+        ("C_FFB9FFE8", "bubble", 4.5, "设置回执行文字"),
+        ("C_FFB3B3B3", "bubble", 4.5, "回执里撤销后的那一行、确认卡片里已取消的条目"),
+        ("C_FFD8D8EA", "bubble", 4.5, "确认卡片标题与条目"),
+        ("C_FFFFC86B", "bubble", 4.5, "设置回执的错误提示与气泡下方的温和提示"),
+        ("C_FF56F5C4", "bubble", 3.0, "回执与确认卡片前的齿轮图标"),
+        ("C_FFD8D8EA", "settingChip", 4.5, "确认卡片次要按钮文字"),
     };
 
     private static Dictionary<string, Color> BuildBackgrounds(Dictionary<string, Color> table)
@@ -392,6 +400,8 @@ public class AccentPaletteTests
             ["chipActiveHover"] = CompositeOver(table["C_6656F5C4"], overlayPanel),
             ["aiSetupCard"] = CompositeOver(table["C_11121620"], overlayPanel),
             ["accentFill"] = table["AccentGreen"],
+            // 对话改设置确认卡片的次要按钮：半透明深底叠在气泡上
+            ["settingChip"] = CompositeOver(table["C_33262835"], Over("C_EE050507")),
         };
     }
 
