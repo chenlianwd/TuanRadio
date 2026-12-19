@@ -11,8 +11,9 @@ using AIRadio.Desktop.Models;
 namespace AIRadio.Android.Services;
 
 /// <summary>
-/// Android 端在线歌曲专辑封面拉取器（纯 HTTPS、无反射 JSON、大小上限 512 KB）。
-/// 优先按网易云曲目 ID 直接拉取封面，其余在线曲目在网易音源启用时按歌名+歌手匹配兜底；
+/// Android 端专辑封面拉取器（纯 HTTPS、无反射 JSON、大小上限 512 KB）。
+/// 在线歌曲：优先按网易云曲目 ID 直接拉取封面，其余在线曲目在网易音源启用时按歌名+歌手匹配兜底；
+/// 播客单集的节目图片按 <see cref="FetchImageAsync"/> 给的地址取。
 /// 任何失败或超时静默返回 null，不影响主播放链路。
 /// </summary>
 internal static class AndroidCoverArtClient
@@ -50,6 +51,14 @@ internal static class AndroidCoverArtClient
 
         return await DownloadImageBytesAsync(httpClient, NormalizeHttpsCoverUrl(imageUrl), cancellationToken).ConfigureAwait(false);
     }
+
+    /// <summary>按地址取一张图（订阅里给播客记的节目图片）。给的是 http 时按 https 试；失败或超时返回 null。</summary>
+    public static Task<byte[]?> FetchImageAsync(
+        HttpClient httpClient,
+        string imageUrl,
+        CancellationToken cancellationToken)
+        // 失败与超时在下载方法里已经兜住，这里不用再包一层
+        => DownloadImageBytesAsync(httpClient, ToHttps(imageUrl), cancellationToken);
 
     private static async Task<string?> TryResolveNeteasePicUrlByIdAsync(
         HttpClient httpClient,
@@ -122,12 +131,19 @@ internal static class AndroidCoverArtClient
 
     private static string NormalizeHttpsCoverUrl(string rawUrl)
     {
-        var trimmed = rawUrl.Trim();
-        if (trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
-            trimmed = "https://" + trimmed["http://".Length..];
+        var trimmed = ToHttps(rawUrl);
         if (!trimmed.Contains("param=", StringComparison.OrdinalIgnoreCase))
             trimmed += trimmed.Contains('?') ? "&param=240y240" : "?param=240y240";
         return trimmed;
+    }
+
+    // 封面只走 HTTPS：网易云给的 http 地址换成 https 再取
+    private static string ToHttps(string rawUrl)
+    {
+        var trimmed = rawUrl.Trim();
+        return trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+            ? "https://" + trimmed["http://".Length..]
+            : trimmed;
     }
 
     private static async Task<byte[]?> DownloadImageBytesAsync(

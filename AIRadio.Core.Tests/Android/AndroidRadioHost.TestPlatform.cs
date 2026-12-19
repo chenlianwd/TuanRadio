@@ -44,10 +44,12 @@ public sealed partial class AndroidRadioHost : IDisposable
         CustomRadio = new CustomRadioStorage(paths);
         Podcasts = new PodcastStorage(paths);
         PodcastRss = new PodcastRssService(client, (_, _) => Task.FromResult(true));
+        _httpClient = client;
         Recommendation = new RecommendationService(Mock.Of<ILLMService>(), MusicBroker, ListeningProfile);
     }
 
-    // 反馈行分部把「让编排器朗读」交到这里，测试里只记下念了什么
+    // 封面分部用的联网客户端；反馈行分部把「让编排器朗读」交到这里，测试里只记下念了什么
+    private readonly HttpClient _httpClient;
     internal readonly RecommendationService Recommendation;
     internal readonly List<string> SpokenForTest = [];
     private Task SpeakDjTextAsync(string text, CancellationToken cancellationToken)

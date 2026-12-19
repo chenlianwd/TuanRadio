@@ -35,13 +35,12 @@ public sealed partial class AndroidRadioHost : IDisposable
     private readonly CompositeDisposable _subscriptions = new();
     private readonly ConcurrentQueue<string> _eventLog = new();
     private readonly ConcurrentDictionary<string, LyricResult?> _lyricCache = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConcurrentDictionary<string, byte[]?> _coverCache = new(StringComparer.OrdinalIgnoreCase);
+
     private readonly HttpClient _httpClient;
     private readonly HttpClient _llmHttpClient;
     private readonly IMediaVolumeControl MediaVolume;
 
     private CancellationTokenSource? _lyricCts;
-    private CancellationTokenSource? _coverCts;
     private readonly SemaphoreSlim _updateGate = new(1, 1);
     private long _lastUpdateCheckMs;
     private int _updateCheckState; // 0 = 还没查过，1 = 查成了，2 = 没查成
@@ -285,11 +284,11 @@ public sealed partial class AndroidRadioHost : IDisposable
             LyricsUpdated?.Invoke();
             PushDjStationContext();
             AppendLog(track is null ? "Track cleared" : $"Track: {track.Title} - {track.Artist}");
-            if (track is not null && !track.IsLiveStream && !track.IsPodcastEpisode)
+            if (track is not null && !track.IsLiveStream)
             {
-                _ = LoadLyricsForTrackAsync(track);
-                if (track.CoverArt is null)
-                    _ = LoadCoverArtForTrackAsync(track);
+                if (!track.IsPodcastEpisode)
+                    _ = LoadLyricsForTrackAsync(track);
+                _ = LoadCoverArtForTrackAsync(track);
             }
             CheckpointPlaybackSession();
             NotifyUpdated();
@@ -1286,7 +1285,6 @@ public sealed partial class AndroidRadioHost : IDisposable
     }
 
     private const int LyricCacheCapacity = 128;
-    private const int CoverCacheCapacity = 48;
 
     private void OnPlaybackEngineBufferingChanged(bool buffering)
     {
@@ -1348,75 +1346,6 @@ public sealed partial class AndroidRadioHost : IDisposable
 
     private static string ResolveFavoriteId(Track track)
         => !string.IsNullOrWhiteSpace(track.SourceId) ? track.SourceId.Trim() : track.Id.Trim();
-
-    private async Task LoadCoverArtForTrackAsync(Track track)
-    {
-        if (track.IsLiveStream || track.IsPodcastEpisode || track.CoverArt is not null)
-            return;
-        if (track.SourceId?.StartsWith("local:", StringComparison.OrdinalIgnoreCase) == true)
-            return;
-
-        var cacheKey = !string.IsNullOrWhiteSpace(track.SourceId)
-            ? track.SourceId
-            : !string.IsNullOrWhiteSpace(track.Title)
-                ? $"{track.Title}|{track.Artist}"
-                : string.Empty;
-        if (string.IsNullOrWhiteSpace(cacheKey))
-            return;
-
-        if (_coverCache.TryGetValue(cacheKey, out var cached))
-        {
-            if (ReferenceEquals(Audio.CurrentTrack, track))
-            {
-                await AndroidUiDispatcher.Instance.InvokeAsync(() =>
-                {
-                    if (ReferenceEquals(Audio.CurrentTrack, track) && track.CoverArt is null)
-                    {
-                        track.CoverArt = cached;
-                        NotifyUpdated();
-                    }
-                }).ConfigureAwait(false);
-            }
-            return;
-        }
-
-        var cts = new CancellationTokenSource(TimeSpan.FromSeconds(6));
-        var prev = Interlocked.Exchange(ref _coverCts, cts);
-        try { prev?.Cancel(); prev?.Dispose(); } catch { }
-
-        try
-        {
-            var bytes = await AndroidCoverArtClient.FetchAsync(
-                _httpClient,
-                track,
-                neteaseEnabled: MusicBroker.IsProviderEnabled("netease"),
-                cts.Token).ConfigureAwait(false);
-
-            if (bytes is not { Length: > 0 })
-                return;
-
-            // 没拉到的不进缓存：下次换到这首歌还试
-            if (_coverCache.Count >= CoverCacheCapacity)
-                _coverCache.Clear();
-            _coverCache[cacheKey] = bytes;
-
-            if (ReferenceEquals(Audio.CurrentTrack, track))
-            {
-                await AndroidUiDispatcher.Instance.InvokeAsync(() =>
-                {
-                    if (ReferenceEquals(Audio.CurrentTrack, track) && track.CoverArt is null)
-                    {
-                        track.CoverArt = bytes;
-                        NotifyUpdated();
-                    }
-                }).ConfigureAwait(false);
-            }
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            global::Android.Util.Log.Debug("TuanRadioAndroid", $"Cover art fetch skipped: {ex.GetType().Name}");
-        }
-    }
 
     private async Task LoadLyricsForTrackAsync(Track track)
     {
