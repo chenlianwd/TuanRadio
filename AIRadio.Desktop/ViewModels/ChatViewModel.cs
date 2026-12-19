@@ -1393,6 +1393,17 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
         out bool isArtistRequest,
         int defaultCount = DefaultCuratedSetSize)
     {
+        // 一句话里连着点了几样（「放一首晴天，再来一首夜曲」）：按说的顺序排成一组
+        if (DjChatIntentRules.TryBuildChainedRequests(text, defaultCount) is { } chained)
+        {
+            setCommand = new CuratedSetCommand(chained.Title, chained.Query, chained.Queries, chained.Count)
+            {
+                FallbackKind = chained.FallbackKind,
+            };
+            isArtistRequest = chained.FallbackKind == DjSetFallbackKind.Artist;
+            return true;
+        }
+
         var request = DjChatIntentRules.TryParseSetRequest(text, defaultCount);
         if (request is null)
         {
@@ -1402,7 +1413,7 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
         }
 
         isArtistRequest = request.IsArtistRequest;
-        setCommand = new CuratedSetCommand(request.Title, request.Query, Array.Empty<string>(), request.Count)
+        setCommand = new CuratedSetCommand(request.Title, request.Query, request.ItemQueries ?? Array.Empty<string>(), request.Count)
         {
             FallbackKind = request.IsArtistRequest ? DjSetFallbackKind.Artist : DjSetFallbackKind.Unspecified,
         };

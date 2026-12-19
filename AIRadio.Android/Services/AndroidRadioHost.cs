@@ -1343,6 +1343,8 @@ public sealed partial class AndroidRadioHost : IDisposable
             return true;
         }
 
+        // 同一条关键词说了几遍（「周杰伦和林俊杰的歌」轮着排）只搜一次
+        var searched = new Dictionary<string, List<OnlineTrack>>();
         foreach (var rawQuery in itemQueries)
         {
             if (superseded || placed.Count >= count || !IsCurrent())
@@ -1354,8 +1356,19 @@ public sealed partial class AndroidRadioHost : IDisposable
             if (string.IsNullOrWhiteSpace(query))
                 continue;
 
-            var clean = verifiedHits ?? (await SearchOpenCatalogAsync(query, CancellationToken.None, limit: 3)
-                .ConfigureAwait(false)).Where(hit => !CandidateRanker.IsUnwantedVersion(hit, query)).ToList();
+            IReadOnlyList<OnlineTrack> clean;
+            if (verifiedHits is not null)
+                clean = verifiedHits;
+            else if (searched.TryGetValue(query, out var found))
+                clean = found;
+            else
+            {
+                var fresh = (await SearchOpenCatalogAsync(query, CancellationToken.None, limit: 3).ConfigureAwait(false))
+                    .Where(hit => !CandidateRanker.IsUnwantedVersion(hit, query)).ToList();
+                searched[query] = fresh;
+                clean = fresh;
+            }
+
             var candidates = item is not null
                 ? DjSetArtistMatcher.SelectItemCandidates(rawQuery, item, fallback?.ArtistHint, clean, details)
                 : clean;

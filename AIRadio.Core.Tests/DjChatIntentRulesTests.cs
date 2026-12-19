@@ -742,6 +742,231 @@ public sealed class DjChatIntentRulesTests
     public void IsConfidentMusicMatch_ExactOrLongContainmentOnly(string query, string title, string artist, bool expected)
         => Assert.Equal(expected, DjChatIntentRules.IsConfidentMusicMatch(query, new OnlineTrack { Title = title, Artist = artist }));
 
+    // ---------- 一次点了几位歌手：轮着排满要的首数 ----------
+
+    [Theory]
+    [InlineData("来几首周杰伦和林俊杰的歌", "周杰伦|林俊杰|周杰伦|林俊杰|周杰伦")]
+    [InlineData("来两首周杰伦和林俊杰的歌", "周杰伦|林俊杰")]
+    [InlineData("来十首周杰伦和林俊杰的歌", "周杰伦|林俊杰|周杰伦|林俊杰|周杰伦|林俊杰|周杰伦|林俊杰|周杰伦|林俊杰")]
+    [InlineData("来几首周杰伦的和林俊杰的歌", "周杰伦|林俊杰|周杰伦|林俊杰|周杰伦")]
+    [InlineData("放一些周杰伦跟林俊杰的歌", "周杰伦|林俊杰|周杰伦|林俊杰|周杰伦")]
+    [InlineData("推荐几首陈奕迅与王菲的歌", "陈奕迅|王菲|陈奕迅|王菲|陈奕迅")]
+    [InlineData("编排一组邓丽君、周杰伦的歌", "邓丽君|周杰伦|邓丽君|周杰伦|邓丽君")]
+    [InlineData("来点五月天还有周杰伦的歌", "五月天|周杰伦|五月天|周杰伦|五月天")]
+    [InlineData("来三首周杰伦加上林俊杰的歌", "周杰伦|林俊杰|周杰伦")]
+    [InlineData("来几首周杰伦、林俊杰、陈奕迅的歌", "周杰伦|林俊杰|陈奕迅|周杰伦|林俊杰")]
+    [InlineData("来几首周杰伦的歌和林俊杰的歌", "周杰伦|林俊杰|周杰伦|林俊杰|周杰伦")]
+    [InlineData("来几首周杰伦或林俊杰的歌", "周杰伦|林俊杰|周杰伦|林俊杰|周杰伦")]
+    [InlineData("来几首周杰伦还有林俊杰还有陈奕迅的歌", "周杰伦|林俊杰|陈奕迅|周杰伦|林俊杰")]
+    [InlineData("来几首周杰伦、林俊杰和陈奕迅的歌", "周杰伦|林俊杰|陈奕迅|周杰伦|林俊杰")]
+    [InlineData("来几首周杰伦的、林俊杰的歌", "周杰伦|林俊杰|周杰伦|林俊杰|周杰伦")]
+    [InlineData("放几首周杰伦和林俊杰合唱的歌", "周杰伦|林俊杰|周杰伦|林俊杰|周杰伦")]
+    [InlineData("放几首刘和刚、周杰伦的歌", "刘和刚|周杰伦|刘和刚|周杰伦|刘和刚")]
+    [InlineData("来几首和平饭店、周杰伦的歌", "和平饭店|周杰伦|和平饭店|周杰伦|和平饭店")]
+    [InlineData("来几首周杰伦和林俊杰的歌，要粤语的说", "周杰伦|林俊杰|周杰伦|林俊杰|周杰伦")]
+    public void TryParseSetRequest_SeveralArtists_TakeTurns(string text, string itemQueries)
+    {
+        var request = DjChatIntentRules.TryParseSetRequest(text);
+
+        Assert.NotNull(request);
+        Assert.True(request!.IsArtistRequest);
+        Assert.Equal(itemQueries, string.Join("|", request.ItemQueries!));
+        Assert.Equal(request.Count, request.ItemQueries!.Count);
+
+        // 没有大模型时的本地规则与模型漏发指令时的补发，逐首关键词都是这一组
+        Assert.Equal(itemQueries, string.Join("|", DjChatIntentRules.BuildLocalPlaybackCommand(text, 5)!.Queries));
+        var patch = DjChatIntentRules.PatchOmittedCommand(text, "好的，这就安排。", null, false);
+        Assert.Equal(itemQueries, string.Join("|", patch!.Command.Queries));
+        Assert.Equal(DjSetFallbackKind.Artist, patch.Command.FallbackKind);
+    }
+
+    [Theory]
+    [InlineData("来几首刘和刚的歌")]                 // 名字里带「和」
+    [InlineData("来几首与非门的歌")]
+    [InlineData("来几首和平饭店的歌")]
+    [InlineData("来几首刘和刚与周杰伦的歌")]          // 分不干净：说不准哪几个字是名字
+    [InlineData("来几首周杰伦和刘和刚的歌")]
+    [InlineData("来几首周杰伦、刘和刚和林俊杰的歌")]
+    [InlineData("来几首周杰伦和与非门的歌")]
+    [InlineData("来几首周杰伦、与非门的歌")]
+    [InlineData("来几首周杰伦、和林俊杰的歌")]
+    [InlineData("来几首王、周杰伦的歌")]                 // 一位只剩一个字
+    [InlineData("推荐几首周杰伦、陈奕迅、林俊杰、王菲、邓丽君的歌")]   // 至多四位
+    [InlineData("来几首周杰伦和摇滚的歌")]            // 歌手和曲风词混着
+    [InlineData("来几首「刘和刚」和「周杰伦」的歌")]
+    public void TryParseSetRequest_ArtistNameCannotBeToldApart_IsNotSplit(string text)
+    {
+        var request = DjChatIntentRules.TryParseSetRequest(text);
+
+        Assert.NotNull(request);
+        Assert.True(request!.IsArtistRequest);
+        Assert.Null(request.ItemQueries);
+        Assert.Empty(DjChatIntentRules.BuildLocalPlaybackCommand(text, 5)!.Queries);
+    }
+
+    [Fact]
+    public void UpgradeSinglePlayToSet_SeveralArtists_ContinuesFromTheSecondArtist()
+    {
+        var set = DjChatIntentRules.TryParseSetRequest("来几首周杰伦和林俊杰的歌")!;
+
+        // 模型点的首曲是周杰伦的：后面从林俊杰轮起，同一位不连着来两首
+        var command = DjChatIntentRules.UpgradeSinglePlayToSet("周杰伦 晴天", set);
+
+        Assert.Equal("周杰伦 晴天|林俊杰|周杰伦|林俊杰|周杰伦", string.Join("|", command.Queries));
+        Assert.Equal(5, command.Count);
+        Assert.Equal("周杰伦和林俊杰", command.Query);
+        Assert.Equal(DjSetFallbackKind.Artist, command.FallbackKind);
+    }
+
+    // ---------- 「悲伤和伤感的歌」「小清新的歌」：限定词说的是歌，不是歌手 ----------
+
+    [Theory]
+    [InlineData("来几首悲伤和伤感的歌")]
+    [InlineData("来几首非常悲伤和特别伤感的歌")]
+    [InlineData("来几首安静和放松的歌")]
+    [InlineData("推荐几首摇滚和金属的歌")]
+    [InlineData("来几首粤语和国语的歌")]
+    [InlineData("来几首英文和日文的歌")]
+    [InlineData("推荐几首小清新的歌")]
+    [InlineData("来几首丧的歌")]
+    [InlineData("推荐几首有点吵的歌")]
+    [InlineData("来几首男声的歌")]
+    [InlineData("来几首女歌手的歌")]
+    [InlineData("来几首童声的歌")]
+    [InlineData("推荐几首睡前的歌")]
+    [InlineData("来几首朋克的歌")]
+    [InlineData("推荐几首金属的歌")]
+    [InlineData("来几首雷鬼的歌")]
+    [InlineData("推荐几首二次元的歌")]
+    [InlineData("来几首国潮的歌")]
+    [InlineData("推荐几首治愈系的歌")]
+    [InlineData("推荐几首硬核的歌")]
+    [InlineData("来几首美声的歌")]
+    public void TryParseSetRequest_StyleQualifiers_AreNotArtists(string text)
+    {
+        var request = DjChatIntentRules.TryParseSetRequest(text);
+
+        Assert.NotNull(request);
+        Assert.False(request!.IsArtistRequest);
+        Assert.Null(request.ItemQueries);
+        var command = DjChatIntentRules.BuildLocalPlaybackCommand(text, 5)!;
+        Assert.Equal(DjSetFallbackKind.Unspecified, command.FallbackKind);
+        Assert.Empty(command.Queries);
+    }
+
+    // ---------- 一句话里连着点了几样 ----------
+
+    [Theory]
+    [InlineData("放一首晴天，再来一首夜曲", null, "晴天|夜曲", 2, DjSetFallbackKind.Unspecified)]
+    [InlineData("放一首晴天, 再来一首夜曲", null, "晴天|夜曲", 2, DjSetFallbackKind.Unspecified)]
+    [InlineData("放一首晴天，再来一首夜曲！", null, "晴天|夜曲", 2, DjSetFallbackKind.Unspecified)]
+    [InlineData("放一首晴天，还有一首夜曲", null, "晴天|夜曲", 2, DjSetFallbackKind.Unspecified)]
+    [InlineData("放一首晴天，顺便推荐一首稻香", null, "晴天|稻香", 2, DjSetFallbackKind.Unspecified)]
+    [InlineData("放一首晴天，另外再来一首夜曲", null, "晴天|夜曲", 2, DjSetFallbackKind.Unspecified)]
+    [InlineData("放一首晴天，然后再来一首夜曲", null, "晴天|夜曲", 2, DjSetFallbackKind.Unspecified)]
+    [InlineData("来一首七里香，然后放一首稻香", null, "七里香|稻香", 2, DjSetFallbackKind.Unspecified)]
+    [InlineData("放一首晴天，再点一首龙卷风", null, "晴天|龙卷风", 2, DjSetFallbackKind.Unspecified)]
+    [InlineData("来一首夜曲，听一首晴天", null, "夜曲|晴天", 2, DjSetFallbackKind.Unspecified)]
+    [InlineData("放一首晴天，来一首《夜曲》", null, "晴天|夜曲", 2, DjSetFallbackKind.Unspecified)]
+    [InlineData("放一首晴天，放一首夜曲，放一首稻香", null, "晴天|夜曲|稻香", 3, DjSetFallbackKind.Unspecified)]
+    [InlineData("放一首晴天，然后来一首稻香，再来一首龙卷风", null, "晴天|稻香|龙卷风", 3, DjSetFallbackKind.Unspecified)]
+    [InlineData("来一首晴天，再来一首七里香，谢谢", null, "晴天|七里香", 2, DjSetFallbackKind.Unspecified)]
+    [InlineData("放一首晴天，再放一首稻香，可以吗", null, "晴天|稻香", 2, DjSetFallbackKind.Unspecified)]
+    [InlineData("来一首晴天，再来一首稻香，好吗", null, "晴天|稻香", 2, DjSetFallbackKind.Unspecified)]
+    [InlineData("放一首晴天，来两首快歌", null, "晴天|快歌|快歌", 3, DjSetFallbackKind.Unspecified)]
+    [InlineData("放一首晴天，来两首快歌好吗", null, "晴天|快歌|快歌", 3, DjSetFallbackKind.Unspecified)]
+    [InlineData("放一首晴天，另外来两首轻音乐", null, "晴天|轻音乐|轻音乐", 3, DjSetFallbackKind.Unspecified)]
+    [InlineData("放一首晴天，来多首快歌", null, "晴天|快歌|快歌|快歌|快歌|快歌", 6, DjSetFallbackKind.Unspecified)]
+    [InlineData("来两首快歌，放一首晴天", "快歌", "快歌|快歌|晴天", 3, DjSetFallbackKind.Unspecified)]
+    [InlineData("放一首晴天，另外放两首轻音乐，顺便来三首钢琴曲", null, "晴天|轻音乐|轻音乐|钢琴曲|钢琴曲|钢琴曲", 6, DjSetFallbackKind.Unspecified)]
+    [InlineData("来两首轻音乐，再来两首古典，再来两首爵士", "轻音乐", "轻音乐|轻音乐|古典|古典|爵士|爵士", 6, DjSetFallbackKind.Unspecified)]
+    [InlineData("来几首周杰伦的歌，来两首快歌", "周杰伦", "周杰伦|周杰伦|周杰伦|周杰伦|周杰伦|快歌|快歌", 7, DjSetFallbackKind.Artist)]
+    [InlineData("来几首周杰伦的歌，再来一首夜曲", "周杰伦", "周杰伦|周杰伦|周杰伦|周杰伦|周杰伦|夜曲", 6, DjSetFallbackKind.Artist)]
+    [InlineData("来几首周杰伦的歌，再来两首陈奕迅的歌", "周杰伦", "周杰伦|周杰伦|周杰伦|周杰伦|周杰伦|陈奕迅|陈奕迅", 7, DjSetFallbackKind.Artist)]
+    [InlineData("来几首周杰伦和林俊杰的歌，再来一首夜曲", "周杰伦和林俊杰", "周杰伦|林俊杰|周杰伦|林俊杰|周杰伦|夜曲", 6, DjSetFallbackKind.Artist)]
+    [InlineData("来几首邓丽君和周杰伦的歌，放一首晴天", "邓丽君和周杰伦", "邓丽君|周杰伦|邓丽君|周杰伦|邓丽君|晴天", 6, DjSetFallbackKind.Artist)]
+    [InlineData("放周杰伦的歌，再来一首夜曲", "周杰伦", "周杰伦|夜曲", 2, DjSetFallbackKind.Artist)]
+    [InlineData("放一首周杰伦的歌，再来一首林俊杰的歌", "周杰伦", "周杰伦|林俊杰", 2, DjSetFallbackKind.Artist)]
+    public void ChainedRequests_AreCollectedInTheOrderSaid(
+        string text, string? setQuery, string queries, int count, DjSetFallbackKind fallback)
+    {
+        var command = DjChatIntentRules.TryBuildChainedRequests(text, 5);
+
+        Assert.NotNull(command);
+        Assert.Equal(DjPlaybackAction.PlaySet, command!.Action);
+        Assert.Equal(setQuery, command.Query);
+        Assert.Equal(queries, string.Join("|", command.Queries));
+        Assert.Equal(count, command.Count);
+        Assert.Equal(fallback, command.FallbackKind);
+        // 第一段是成组的时整组沿用它的关键词；是单首时没有整组的回填词，用逐首的名字当组名
+        if (setQuery is null)
+            Assert.StartsWith(queries[..queries.IndexOf('|')], command.Title);
+        else
+            Assert.Null(command.Title);
+
+        // 没有大模型时的本地规则与模型漏发指令时的补发，给出的都是这一组
+        var local = DjChatIntentRules.BuildLocalPlaybackCommand(text, 5)!;
+        Assert.Equal(queries, string.Join("|", local.Queries));
+        Assert.Equal(setQuery, local.Query);
+        Assert.Equal(count, local.Count);
+        Assert.Equal(fallback, local.FallbackKind);
+        var patch = DjChatIntentRules.PatchOmittedCommand(text, "好的，这就安排。", null, false);
+        Assert.Equal(queries, string.Join("|", patch!.Command.Queries));
+        Assert.Equal(setQuery, patch.Command.Query);
+        Assert.Equal(fallback, patch.Command.FallbackKind);
+    }
+
+    [Theory]
+    [InlineData("放一首晴天，再放一首稻香吧", "稻香吧", "晴天、稻香吧")]
+    [InlineData("来一首晴天，再来一首我们结婚吧", "我们结婚吧", "晴天、我们结婚吧")]
+    [InlineData("来一首晴天，再来一首你好吗", "你好吗", "晴天、你好吗")]
+    public void ChainedRequests_KeepsTrailingParticlesAsPartOfTheTitle(
+        string text, string secondQuery, string title)
+    {
+        var command = DjChatIntentRules.TryBuildChainedRequests(text, 5)!;
+
+        // 分不清是语气词还是歌名的一部分（「我们结婚吧」「你好吗」），照留，与单曲点歌一致
+        Assert.Equal(new[] { "晴天", secondQuery }, command.Queries);
+        Assert.Equal(title, command.Title);
+    }
+
+    [Theory]
+    [InlineData("放一首晴天，再来一首")]
+    [InlineData("放一首晴天，再放一首")]
+    [InlineData("放一首晴天，来一首")]
+    [InlineData("放一首晴天，再来一首吧")]
+    [InlineData("来一首晴天，再来一首好吗")]
+    [InlineData("放一首晴天，换一首夜曲")]            // 改口不是加点歌
+    [InlineData("放一首晴天，别放夜曲")]
+    [InlineData("别放晴天，来一首夜曲")]
+    [InlineData("推荐几首周杰伦的歌，听太多了")]
+    [InlineData("放一首晴天，来点周杰伦的")]
+    [InlineData("放一首晴天，声音小一点")]
+    [InlineData("放一首晴天，把音量调到30")]
+    [InlineData("音量调到30，放一首晴天")]
+    [InlineData("放一首晴天，然后暂停")]
+    [InlineData("下一首，放一首夜曲")]
+    [InlineData("放一首晴天，要Live版本的")]
+    [InlineData("放一首晴天，声音小一点，来一首夜曲")]  // 中间夹着一句别的话，整句不认
+    [InlineData("放一首晴天，来一首歌，来一首夜曲")]    // 中间有一段认不出，整句不认
+    [InlineData("放一首晴天，谢谢")]                   // 去掉收尾的客套话只剩一段
+    [InlineData("放一首晴天")]
+    [InlineData("放一首晴天和夜曲")]
+    [InlineData("来一首晴天。再来一首夜曲")]
+    [InlineData("放一首晴天，来一首夜曲，可以吗？")]
+    [InlineData("放一首晴天，再来一首夜曲？")]      // 问号紧跟在点歌后面：与成组点歌一样，带问号的不认
+    [InlineData("放一首晴天，来一首稻香，来一首龙卷风，来一首七里香，来一首告白气球，来一首简单爱，来一首彩虹，来一首蒲公英的约定，来一首青花瓷，来一首双截棍，来一首园游会")]
+    public void ChainedRequests_TheRestIsNotAnotherRequest_IsNotSplit(string text)
+        => Assert.Null(DjChatIntentRules.TryBuildChainedRequests(text, 5));
+
+    [Fact]
+    public void ChainedRequests_UpToTheSetSizeLimit()
+    {
+        const string ten = "放一首晴天，来一首稻香，来一首龙卷风，来一首七里香，来一首告白气球，来一首简单爱，来一首彩虹，来一首蒲公英的约定，来一首青花瓷，来一首双截棍";
+
+        Assert.Equal(10, DjChatIntentRules.TryBuildChainedRequests(ten, 5)!.Count);
+    }
+
     // 指令里的逐首关键词是列表，记录的相等比较比的是引用，逐项比
     private static void AssertCommand(
         DjPlaybackAction action,

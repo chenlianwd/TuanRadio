@@ -1945,6 +1945,54 @@ public class ChatViewModelTests
         Assert.Equal(new[] { "晴天", "稻香", "七里香" }, startedTracks.Select(t => t.Title).ToArray());
     }
 
+    [Theory]
+    [InlineData(false)]   // 没配大模型：按本地规则直接点
+    [InlineData(true)]    // 配了但调用失败：本地规则接一手
+    public async Task SendMessage_ChainedRequests_PlaysThemInTheOrderSaid(bool llmConfigured)
+    {
+        var (vm, djMock, audioMock, searchMock) = CreateVm();
+        djMock.SetupGet(x => x.IsLlmConfigured).Returns(llmConfigured);
+        djMock.Setup(x => x.GenerateChatResponseAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync("fail");
+        djMock.SetupGet(x => x.LastChatFailure).Returns(new ApiFailureInfo(ApiFailureKind.Network, "网络错误", "detail", "hint"));
+        var sunny = new OnlineTrack { Id = "netease:sunny", Title = "晴天", Artist = "周杰伦" };
+        var nocturne = new OnlineTrack { Id = "netease:nocturne", Title = "夜曲", Artist = "周杰伦" };
+        searchMock.Setup(x => x.SearchAsync("晴天", It.IsAny<int>())).ReturnsAsync(new List<OnlineTrack> { sunny });
+        searchMock.Setup(x => x.SearchAsync("夜曲", It.IsAny<int>())).ReturnsAsync(new List<OnlineTrack> { nocturne });
+        searchMock.Setup(x => x.GetPlayUrlAsync("netease:sunny")).ReturnsAsync("http://example.com/sunny.mp3");
+
+        List<Track>? startedTracks = null;
+        audioMock.Setup(x => x.StartPlaybackContext(It.IsAny<IEnumerable<Track>>(), 0, false, It.IsAny<string?>()))
+            .Callback<IEnumerable<Track>, int, bool, string?>((tracks, _, _, _) => startedTracks = tracks.ToList());
+
+        vm.InputText = "放一首晴天，再来一首夜曲";
+        await vm.SendMessageCommand.Execute().FirstAsync();
+
+        // 没配大模型时不问模型；配了的那次要等调用失败才改走本地规则
+        djMock.Verify(x => x.GenerateChatResponseAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            Times.Exactly(llmConfigured ? 1 : 0));
+        Assert.NotNull(startedTracks);
+        Assert.Equal(new[] { "晴天", "夜曲" }, startedTracks!.Select(t => t.Title).ToArray());
+        // 逐首都找到了，不再拿别的关键词回填
+        searchMock.Verify(x => x.SearchAsync(It.IsAny<string>(), It.IsAny<int>()), Times.Exactly(2));
+        Assert.Contains(vm.Messages, message => message.Content == "好，我来给你编排一组「晴天、夜曲」（2 首）。");
+    }
+
+    [Fact]
+    public void TryParseSetRequest_SeveralArtists_PassesEachArtistAsAnItemQuery()
+    {
+        Assert.True(ChatViewModel.TryParseSetRequest("来几首周杰伦和林俊杰的歌", out var setCmd, out var isArtist));
+
+        Assert.True(isArtist);
+        Assert.Equal("周杰伦和林俊杰", setCmd.Query);
+        Assert.Equal(new[] { "周杰伦", "林俊杰", "周杰伦", "林俊杰", "周杰伦" }, setCmd.Queries);
+
+        // 进出指令队列以后：同一位只搜一次，不够的按整组的歌手回填
+        Assert.True(ChatViewModel.TryParsePlaySetCommand(ChatViewModel.EncodePlaySetCommand(setCmd), out var parsed));
+        Assert.Equal(new[] { "周杰伦", "林俊杰" }, parsed.Queries);
+        Assert.Equal(5, parsed.Count);
+    }
+
     [Fact]
     public async Task SendMessage_UserRequestsSet_WhenLlmRefuses_DoesNotForcePlaySet()
     {

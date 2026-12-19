@@ -7,8 +7,17 @@ using AIRadio.Desktop.Models;
 
 namespace AIRadio.Desktop.Services;
 
-/// <summary>从听众原话里认出的「编排一组」请求。</summary>
-public sealed record DjSetRequest(string Title, string Query, int Count, bool IsArtistRequest);
+/// <summary>
+/// 从听众原话里认出的「编排一组」请求。
+/// <paramref name="ItemQueries"/> 在一次点了几位歌手时有值：逐位的名字按要的首数轮着排（「周杰伦」「林俊杰」「周杰伦」…），
+/// 播放端照这个逐位去取；其余时候是 null，按 <paramref name="Query"/> 整组去找。
+/// </summary>
+public sealed record DjSetRequest(
+    string Title,
+    string Query,
+    int Count,
+    bool IsArtistRequest,
+    IReadOnlyList<string>? ItemQueries = null);
 
 /// <summary>从听众原话里认出的点歌请求。</summary>
 public sealed record DjSongRequest(
@@ -138,13 +147,15 @@ public static class DjChatIntentRules
         @"^(?<artist>.+?)\s*的\s*(?:经典)?(?:老)?(?:歌|歌曲|音乐|曲子|代表作|金曲)$",
         RegexOptions.IgnoreCase);
 
-    // 「悲伤的歌」「适合跑步的歌」「睡前听的歌」「英文的歌」：限定词说的是情绪、曲风、语种或场景，不是歌手名；前面带不带「非常 / 有点」都一样
+    // 「悲伤的歌」「适合跑步的歌」「睡前听的歌」「英文的歌」：限定词说的是情绪、曲风、语种、人声或场景，不是歌手名；前面带不带「非常 / 有点」都一样
     private const string StyleDegreePrefix = @"(?:非常|特别|很|超|超级|比较|偏|有点|挺|太)?";
     private const string StyleDegreeSuffix = @"(?:一点|一点点|点|些|一些)?的?";
     private static readonly Regex StyleQualifierRegex = new(
-        @"^(" + StyleDegreePrefix + @"(?:悲伤|伤感|伤心|难过|忧郁|忧伤|孤独|寂寞|失落|开心|快乐|高兴|欢快|愉悦|轻松|兴奋|激动|热血|励志|治愈|温暖|温柔|浪漫|甜蜜|幸福|感动|思念|想念|怀旧|恐怖|紧张|放松|平静|宁静|安静|舒缓|轻快|慵懒|梦幻|空灵|抒情|深情|苦情|燃|催泪|扎心|上头|洗脑|解压|提神|催眠|助眠|动感|清新|甜美|可爱|幽默|搞笑|emo)" + StyleDegreeSuffix
-        + @"|" + StyleDegreePrefix + @"(?:爵士|摇滚|民谣|古典|流行|说唱|电音|嘻哈|国风|古风|蓝调|灵魂|纯音乐|轻音乐|钢琴|吉他|电子|乡村|戏曲|儿歌|红歌|经典|复古|青春|校园|冷门|小众|大众|热门|神曲|抖音|网红|影视|原声|动漫|游戏|很火|特火|超火|火的|好听|难听|魔性|有毒)" + StyleDegreeSuffix
-        + @"|(?:英文|英语|日文|日语|韩文|韩语|粤语|华语|国语|欧美|日韩|港台|内地|闽南语|外语|中文)" + StyleDegreeSuffix
+        @"^(" + StyleDegreePrefix + @"(?:悲伤|伤感|伤心|难过|忧郁|忧伤|孤独|寂寞|失落|开心|快乐|高兴|欢快|愉悦|轻松|兴奋|激动|热血|励志|治愈|温暖|温柔|浪漫|甜蜜|幸福|感动|思念|想念|怀旧|恐怖|紧张|放松|平静|宁静|安静|舒缓|轻快|慵懒|梦幻|空灵|抒情|深情|苦情|燃|催泪|扎心|上头|洗脑|解压|提神|催眠|助眠|动感|清新|甜美|可爱|幽默|搞笑|emo|小清新|丧|吵|闹|带感)" + StyleDegreeSuffix
+        + @"|" + StyleDegreePrefix + @"(?:爵士|摇滚|民谣|古典|流行|说唱|电音|嘻哈|国风|古风|蓝调|灵魂|纯音乐|轻音乐|钢琴|吉他|电子|乡村|戏曲|儿歌|红歌|经典|复古|青春|校园|冷门|小众|大众|热门|神曲|抖音|网红|影视|原声|动漫|游戏|很火|特火|超火|火的|好听|难听|魔性|有毒|治愈系|硬核|朋克|金属|雷鬼|二次元|国潮|美声|香颂)" + StyleDegreeSuffix
+        + @"|(?:英文|英语|日文|日语|韩文|韩语|粤语|华语|国语|欧美|日韩|港台|内地|闽南语|外语|中文|女声|男声|女歌手|男歌手|童声|纯人声)" + StyleDegreeSuffix
+        // 「睡前的歌」「下雨天的歌」「周末听的歌」：说的是什么时候、什么场合听
+        + @"|(?:睡前|开车|跑步|健身|运动|学习|工作|写作业|通勤|旅行|聚会|派对|雨天|夏天|冬天|早晨|夜晚|深夜|周末|失恋|恋爱|婚礼|冥想|瑜伽)(?:的时候|时|前|后|用)?" + StyleDegreeSuffix
         + @"|适合.+|.+[听用])$",
         RegexOptions.IgnoreCase);
 
@@ -271,13 +282,23 @@ public static class DjChatIntentRules
         var artistMatch = SetArtistQualifierRegex.Match(rawSubject);
         var subject = rawSubject;
         var isArtistRequest = false;
+        IReadOnlyList<string>? artistNames = null;
         if (artistMatch.Success)
         {
             var artist = NormalizeSongQuery(artistMatch.Groups["artist"].Value);
             if (!string.IsNullOrWhiteSpace(artist) && !IsStyleQualifier(artist))
             {
-                subject = artist;
-                isArtistRequest = true;
+                // 「周杰伦和林俊杰」「邓丽君、周杰伦」：一次点了几位歌手，分开来轮着排。
+                // 分开以后每一位都是曲风词的（「悲伤和伤感」）：说的是歌不是歌手，照旧整句去找；
+                // 歌手和曲风词混着的（「周杰伦和摇滚」）：说不准哪几个字是名字，整句当歌手、不轮排
+                artistNames = SplitArtistList(artist);
+                if (artistNames is null || !artistNames.All(IsStyleQualifier))
+                {
+                    subject = artist;
+                    isArtistRequest = true;
+                    if (artistNames?.Any(IsStyleQualifier) == true)
+                        artistNames = null;
+                }
             }
         }
         else if (isEnglish && Regex.IsMatch(match.Value, @"\b(?:by|from)\s+", RegexOptions.IgnoreCase))
@@ -291,8 +312,64 @@ public static class DjChatIntentRules
             return null;
 
         var count = ParseRequestedSetCount(match.Groups["num"].Value, defaultCount);
-        return new DjSetRequest(Title: subject, Query: subject, Count: count, IsArtistRequest: isArtistRequest);
+        return new DjSetRequest(
+            Title: subject,
+            Query: subject,
+            Count: count,
+            IsArtistRequest: isArtistRequest,
+            // 几位歌手轮着排满要的首数；没分开出几位歌手的（只有一位，或「悲伤和伤感」这种说的不是歌手）照旧整句去找
+            ItemQueries: artistNames is { } names && isArtistRequest
+                ? Enumerable.Range(0, count).Select(index => names[index % names.Count]).ToArray()
+                : null);
     }
+
+    // 「周杰伦和林俊杰」「周杰伦的和林俊杰」「邓丽君、周杰伦」「五月天还有周杰伦」：一次点了几位歌手。
+    // 有顿号先按顿号分，顿号之间再用「和 / 与 / 还有」分；分开以后每一段都得是完整的名字（至少两个字、
+    // 前后不空），分不干净时这一个连接词只在名字里面（「刘和刚」），整段当成一位；
+    // 连接词不止一处又分不干净的（「周杰伦、刘和刚和林俊杰」）说不准哪几个字是名字，不拆。
+    // 顿号后面又跟着连接词的、名字带引号的（「刘和刚」和「周杰伦」）也说不准，都不拆。
+    // 每一位至少两个字、至多四位；不是在数歌手时返回 null
+    internal static IReadOnlyList<string>? SplitArtistList(string artist)
+    {
+        if (artist.IndexOfAny(QuoteChars) >= 0)
+            return null;
+        var parts = artist.Split('、').Select(part => part.Trim().TrimStart('的')).ToList();
+        // 顿号后面又跟着连接词的（「周杰伦、和林俊杰」）：说不准名字从哪个字开始，不算
+        if (parts.Skip(1).Any(part => ConnectorLeadRegex.IsMatch(part)))
+            return null;
+        var names = new List<string>();
+        foreach (var part in parts)
+        {
+            if (SplitByConnectors(part) is not { } pieces)
+                return null;
+            // 每一段末尾的「合唱」不是名字的一部分
+            names.AddRange(pieces.Select(piece => ArtistNameSuffixRegex.Replace(piece.Trim(), string.Empty).Trim('的')));
+        }
+
+        names = names.Where(name => name.Length > 0).ToList();
+        return names.Count is < 2 or > 4 || names.Any(name => name.Length < 2)
+            ? null
+            : names;
+    }
+
+    private static readonly char[] QuoteChars = ['「', '」', '『', '』', '“', '”'];
+    private static readonly Regex ConnectorLeadRegex = new(@"^(?:以及|还有|加上|或者|和|与|跟|或)");
+
+    // 按连接词分开；有一边是空的或只剩一个字的，说明这几个字是名字的一部分，整段当成一位。
+    // 连接词不止一处又分不干净的（「刘和刚和林俊杰」）：说不准哪几个字是名字，返回 null
+    private static IReadOnlyList<string>? SplitByConnectors(string part)
+    {
+        if (!ArtistListSeparatorRegex.IsMatch(part))
+            return [part];
+        var pieces = ArtistListSeparatorRegex.Split(part);
+        if (pieces.Length >= 2 && pieces.All(piece => piece.Trim().Length >= 2))
+            return pieces;
+        return ArtistListSeparatorRegex.Matches(part).Count == 1 ? [part] : null;
+    }
+
+    private static readonly Regex ArtistListSeparatorRegex = new(@"(?:的)?\s*(?:以及|还有|加上|或者|和|与|跟|或)\s*(?:的)?");
+    // 「周杰伦的歌和林俊杰」「周杰伦和林俊杰合唱」：每一段末尾的「的歌」「合唱」不是名字的一部分
+    private static readonly Regex ArtistNameSuffixRegex = new(@"(?:的)?(?:经典|老)?(?:歌曲|歌|音乐|曲子|代表作|金曲|合唱|对唱)$");
 
     private static int ParseRequestedSetCount(string? token, int defaultCount = DjChatReplyParser.DefaultPlaySetSize)
     {
@@ -435,6 +512,10 @@ public static class DjChatIntentRules
             queries.Add(singlePlayQuery.Trim());
         }
 
+        // 一次点了几位歌手的：首曲之后从第二位轮起，免得同一位连着来两首
+        if (requestedSet.ItemQueries is { } artistNames)
+            queries.AddRange(artistNames.Skip(queries.Count > 0 ? 1 : 0));
+
         return new DjPlaybackCommand(
             DjPlaybackAction.PlaySet,
             requestedSet.Query,
@@ -467,12 +548,16 @@ public static class DjChatIntentRules
             if (hasSettingChanges)
                 return null;
 
+            // 一句话里连着点了几样（「放一首晴天，再来一首夜曲」）：按原话补出一整组
+            if (TryBuildChainedRequests(userText, defaultPlaySetSize) is { } chained)
+                return new DjCommandPatch(chained);
+
             if (TryParseSetRequest(userText, defaultPlaySetSize) is { } requestedSet)
             {
                 return new DjCommandPatch(new DjPlaybackCommand(
                     DjPlaybackAction.PlaySet,
                     requestedSet.Query,
-                    Array.Empty<string>(),
+                    requestedSet.ItemQueries ?? Array.Empty<string>(),
                     requestedSet.Count,
                     Title: requestedSet.Title)
                 {
@@ -509,8 +594,11 @@ public static class DjChatIntentRules
         if (IsFreshRecommendationRequest(text))
             return new DjPlaybackCommand(DjPlaybackAction.RecommendMore, null, Array.Empty<string>(), 0);
 
+        if (TryBuildChainedRequests(text, defaultCount) is { } chained)
+            return chained;
+
         if (TryParseSetRequest(text, defaultCount) is { } set)
-            return new DjPlaybackCommand(DjPlaybackAction.PlaySet, set.Query, Array.Empty<string>(), set.Count, set.Title)
+            return new DjPlaybackCommand(DjPlaybackAction.PlaySet, set.Query, set.ItemQueries ?? Array.Empty<string>(), set.Count, set.Title)
             {
                 FallbackKind = set.IsArtistRequest ? DjSetFallbackKind.Artist : DjSetFallbackKind.Unspecified,
             };
@@ -527,6 +615,105 @@ public static class DjChatIntentRules
             {
                 RequiresConfidentMatch = song.RequiresConfidentMatch,
             };
+    }
+
+    /// <summary>
+    /// 一句话里连着点了几样：「放一首晴天，再来一首夜曲」「放一首晴天，另外来两首轻音乐」。
+    /// 逗号后面另起一个点歌的才算，按说的顺序合成一组；句尾的客套话与问句（「，谢谢」「，可以吗」）先去掉。
+    /// 有一段是别的意思（对前一个的补充要求「，要 Live 版本的」、控制指令「，声音小一点」、改口「，换一首夜曲」）、
+    /// 认不出、或只是不带动词的裸歌名（弱命中）时整句不认，返回 null。
+    /// </summary>
+    public static DjPlaybackCommand? TryBuildChainedRequests(
+        string? text,
+        int defaultCount = DjChatReplyParser.DefaultPlaySetSize)
+    {
+        // 收尾的客套话与问句（「…，再来一首夜曲，谢谢」「…，再放一首稻香，可以吗」）不是在点哪一首
+        var normalized = NormalizeSongQuery(ChainedTrailingTalkRegex.Replace(NormalizeSongQuery(text), string.Empty));
+        if (string.IsNullOrWhiteSpace(normalized) || normalized.Contains('?') || normalized.Contains('？'))
+            return null;
+        var clauses = Regex.Split(normalized, @"[，,]").Select(part => part.Trim()).Where(part => part.Length > 0).ToList();
+        if (clauses.Count < 2)
+            return null;
+
+        var items = new List<string>();
+        var labels = new List<string>();
+        // 第一段要是成组的，整组的回填词跟着它：逐首没凑齐要的首数时还能按这一组补
+        string? setQuery = null;
+        var setFallback = DjSetFallbackKind.Unspecified;
+        for (var i = 0; i < clauses.Count; i++)
+        {
+            var clause = i > 0 ? RewriteChainedLead(clauses[i]) : clauses[i];
+            if (i > 0 && !ChainedRequestLeadRegex.IsMatch(clause))
+                return null;
+            if (!TryCollectChainedRequest(clause, defaultCount, items, labels, out var set))
+                return null;
+            if (i == 0 && set is not null)
+            {
+                setQuery = set.Query;
+                setFallback = set.IsArtistRequest ? DjSetFallbackKind.Artist : DjSetFallbackKind.Unspecified;
+            }
+        }
+
+        if (items.Count is < 2 or > DjChatReplyParser.MaxPlaySetSize)
+            return null;
+        // 第一段是单首时没有整组的回填词：哪一首没找到就少一首，不拿第一首的别的版本凑数。
+        // 第一段是成组的时整组的名字沿用它的关键词，本地规则的那句回话读起来才顺（「编排一组周杰伦的歌」）
+        return new DjPlaybackCommand(
+            DjPlaybackAction.PlaySet,
+            setQuery,
+            items,
+            items.Count,
+            Title: setQuery is null ? string.Join("、", labels) : null)
+        {
+            FallbackKind = setFallback,
+        };
+    }
+
+    // 逗号后面另起一个点歌的开头：动词后面跟着几首（「再来一首夜曲」「然后放一首稻香」「来两首快歌」）。
+    // 只带动词的不算（「，听太多了」「，来点周杰伦的」）。「换一首」是在改口不是加点歌，也不算
+    private static readonly Regex ChainedRequestLeadRegex = new(
+        @"^(?:来|放|播放|播|点|听|推荐|推)(?:一|两|二|三|四|五|几|多|\d+)?首");
+
+    // 一句话末尾的客套话与问句，前面有逗号才认（歌名后面不带逗号的语气词是歌名的一部分，「我们结婚吧」）
+    private static readonly Regex ChainedTrailingTalkRegex = new(
+        @"(?:[，,]\s*(?:谢谢|多谢|感谢|拜托|麻烦了?)[啦呀哦哟哈～~]*|[，,]\s*(?:好吗|行吗|可以吗|行不行|好不好|可不可以))[。！!～~\s]*$");
+
+    // 「然后来一首稻香」「顺便推荐一首稻香」「还有一首夜曲」：去掉开头的连接词，「还有」换成「来」，后面的规则就认得
+    private static string RewriteChainedLead(string clause)
+        => Regex.Replace(clause, @"^(?:再|然后|接着|顺便|另外|还有|也)+", matcher => matcher.Value.Contains('还') ? "来" : string.Empty);
+
+    // 「一首」「几首」这种只剩量词的，不是在点哪一首；带语气词的（「一首吧」「再来一首好吗」）去掉语气词再看。
+    // 歌名自己以语气词结尾的（「你好吗」「我们结婚吧」）去掉以后还剩字，照算是歌名
+    private static bool IsPlaceholderQuery(string query)
+    {
+        var trimmed = SetTrailingParticleRegex.Replace(query.Trim(), string.Empty).Trim();
+        return trimmed.Length == 0 ||
+               Regex.IsMatch(trimmed, @"^(?:(?:一|两|二|三|几|多|\d+)?首|一)$") ||
+               IsGenericMusicRequest(query);
+    }
+
+    private static bool TryCollectChainedRequest(
+        string clause, int defaultCount, List<string> items, List<string> labels, out DjSetRequest? set)
+    {
+        set = TryParseSetRequest(clause, defaultCount);
+        if (set is not null)
+        {
+            // 这一段自己就是几首：成组的那几位的名字，或者同一位重复要的首数
+            items.AddRange(set.ItemQueries ?? Enumerable.Repeat(set.Query, Math.Max(1, set.Count)));
+            labels.Add(set.Title);
+            return true;
+        }
+
+        if (TryParseSongRequest(clause) is not { RequiresConfidentMatch: false } song || IsPlaceholderQuery(song.Query))
+            return false;
+
+        items.Add(song.Query);
+        // 歌名后面的语气词照留：分不清是语气词还是歌名的一部分（「我们结婚吧」），与单曲点歌一致
+        labels.Add(song.Title ?? song.Query);
+        // 「放周杰伦的歌」：只点了歌手没点歌名，按一首的歌手专场算
+        if (song.IsArtistRequest)
+            set = new DjSetRequest(song.Query, song.Query, 1, IsArtistRequest: true);
+        return true;
     }
 
     /// <summary>首条不可信时整次搜索作废。首条可信时，后续取流也只能在同一批可信候选中重试。</summary>
