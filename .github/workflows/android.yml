@@ -53,8 +53,27 @@ jobs:
       - name: Build Android Release
         run: |
           dotnet restore AIRadio.Android.csproj --locked-mode
+          version_props=()
+          if [[ "$GITHUB_REF" == refs/tags/android-v* ]]; then
+            # 发版包的版本号一律从标签推导，工程文件里手写的值只给本机与日常构建兜底：
+            # versionCode 忘了加，同一签名的覆盖安装会被系统拒绝。
+            version="${GITHUB_REF_NAME#android-v}"
+            if [[ ! "$version" =~ ^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]?)\.(0|[1-9][0-9]?)$ ]]; then
+              printf '::error::Tag %s must look like android-vX.Y.Z without leading zeros (major up to six digits, minor and patch 0-99).\n' "$GITHUB_REF_NAME" >&2
+              exit 1
+            fi
+            IFS='.' read -r major minor patch <<< "$version"
+            # 限制各段位数后再运算，避免大整数回绕和版本号碰撞。
+            code=$(( 10#$major * 10000 + 10#$minor * 100 + 10#$patch ))
+            if (( code < 1 || code > 2147483647 )); then
+              printf '::error::Tag %s produces an invalid Android version code.\n' "$GITHUB_REF_NAME" >&2
+              exit 1
+            fi
+            version_props=("-p:ApplicationDisplayVersion=$version" "-p:ApplicationVersion=$code")
+            echo "ANDROID_VERSION_CODE=$code" >> "$GITHUB_ENV"
+          fi
           dotnet build AIRadio.Android.csproj -c Release --no-restore \
-            -p:AndroidSdkDirectory="$ANDROID_HOME" -p:JavaSdkDirectory="$JAVA_HOME"
+            -p:AndroidSdkDirectory="$ANDROID_HOME" -p:JavaSdkDirectory="$JAVA_HOME" "${version_props[@]}"
 
       - name: Prepare and sign APK
         env:
@@ -136,6 +155,7 @@ jobs:
           grep -Fxq "native-code: 'arm64-v8a'" <<< "$badging"
           if [[ "$GITHUB_REF" == refs/tags/android-v* ]]; then
             grep -Fq "versionName='${GITHUB_REF_NAME#android-v}'" <<< "$badging"
+            grep -Fq "versionCode='${ANDROID_VERSION_CODE}'" <<< "$badging"
           fi
           (cd "$RUNNER_TEMP/tuanradio-apk" && sha256sum -- *.apk > SHA256SUMS.txt)
 
@@ -163,6 +183,9 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           (cd android-release && sha256sum --check SHA256SUMS.txt)
+          # Windows 安装包和绿色版都从 releases/latest/download 读取更新索引。
+          echo '::notice::When publishing the Android draft, leave “Set as the latest release” unchecked. Windows updates use the Latest release.'
+          echo '发布 Android 草稿时请取消勾选「Set as the latest release」，保持 Windows 版本为 Latest。发布后核对 releases/latest/download/releases.win.json。' >> "$GITHUB_STEP_SUMMARY"
           if is_draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq '.isDraft' 2>/dev/null); then
             if [[ "$is_draft" != true ]]; then
               printf 'Android release %s has already been published.\n' "$GITHUB_REF_NAME" >&2
