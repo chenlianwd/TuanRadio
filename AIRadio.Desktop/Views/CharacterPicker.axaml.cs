@@ -64,6 +64,17 @@ public partial class CharacterPicker : UserControl
         }, DispatcherPriority.Loaded);
     }
 
+    // 名片可能在弹层打开后的调度回调之后才生成，也可能复用已有容器。
+    private void OnCardDataContextChanged(object? sender, EventArgs e)
+    {
+        if (sender is Button card && DataContext is MainWindowViewModel vm)
+            SetSelected(card, vm.SelectedCharacter?.Id);
+    }
+
+    private static void SetSelected(Button card, string? selectedId)
+        => card.Classes.Set("selected", card.DataContext is CharacterProfile profile &&
+            string.Equals(profile.Id, selectedId, StringComparison.OrdinalIgnoreCase));
+
     private void SyncSelectedCard()
     {
         if (_cardsControl == null || DataContext is not MainWindowViewModel vm || !vm.IsCharacterPickerOpen)
@@ -74,9 +85,7 @@ public partial class CharacterPicker : UserControl
         {
             if (!btn.Classes.Contains("dj-card"))
                 continue;
-            var isSelected = btn.CommandParameter is CharacterProfile profile &&
-                             string.Equals(profile.Id, selectedId, StringComparison.OrdinalIgnoreCase);
-            btn.Classes.Set("selected", isSelected);
+            SetSelected(btn, selectedId);
         }
     }
 

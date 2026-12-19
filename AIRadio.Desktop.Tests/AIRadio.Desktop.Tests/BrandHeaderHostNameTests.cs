@@ -228,6 +228,12 @@ public class BrandHeaderHostNameTests
                 cards[0].GetVisualDescendants().OfType<TextBlock>(),
                 t => t.Text == vm.Characters[0].Description);
 
+            // 在布局调度完成后复用名片，重新绑定时应立即同步，不依赖下一次打开弹层。
+            cards[0].DataContext = vm.Characters[1];
+            Assert.DoesNotContain("selected", cards[0].Classes);
+            cards[0].ClearValue(StyledElement.DataContextProperty);
+            Assert.Contains("selected", cards[0].Classes);
+
             // 切换到 Aster 后选中态跟着迁移
             await vm.SelectCharacterCommand.Execute(vm.Characters[1]).FirstAsync();
             vm.IsCharacterPickerOpen = true;
