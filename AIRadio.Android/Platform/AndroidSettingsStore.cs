@@ -271,7 +271,8 @@ public sealed class AndroidSettingsStore
         return changed;
     }
 
-    public async Task SaveAsync(CancellationToken cancellationToken = default)
+    // 返回有没有写进去：存盘出错只记一行日志、不抛，要先确认设置落盘再动别的东西的调用方得知道没存上
+    public async Task<bool> SaveAsync(CancellationToken cancellationToken = default)
     {
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -284,10 +285,12 @@ public sealed class AndroidSettingsStore
             var json = JsonSerializer.Serialize(Current, AndroidSettingsJsonContext.Default.AndroidAppSettings);
             await File.WriteAllTextAsync(tmp, json, cancellationToken).ConfigureAwait(false);
             File.Move(tmp, _filePath, overwrite: true);
+            return true;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             Serilog.Log.Warning("Save settings warning: {ErrorType}", ex.GetType().Name);
+            return false;
         }
         finally
         {

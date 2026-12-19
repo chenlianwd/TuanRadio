@@ -496,19 +496,9 @@ public sealed partial class AndroidRadioHost : IDisposable
             }
 
             var slot = GetLlmApiKeySlot(presetId, domain);
-            if (!string.IsNullOrEmpty(trimmedKey))
-                await SecureStorage.SaveApiKeyAsync(slot, trimmedKey).ConfigureAwait(false);
-            else
-                SecureStorage.DeleteApiKey(slot);
-
-            var s = SettingsStore.Current;
-            s.LlmPresetId = presetId;
-            s.LlmEndpointId = endpointId;
-            s.LlmProtocol = effectiveProtocol;
-            s.LlmBaseUrl = trimmedUrl;
-            s.LlmModel = trimmedModel;
-            s.AiSetupPromptDismissed = false;
-            await SettingsStore.SaveAsync(cancellationToken).ConfigureAwait(false);
+            await PersistLlmConfigAsync(
+                presetId, endpointId, effectiveProtocol, trimmedUrl, trimmedModel, slot, trimmedKey,
+                cancellationToken).ConfigureAwait(false);
 
             AppendLog($"LLM configured: {presetId}/{trimmedModel}");
             SettingsUpdated?.Invoke();
@@ -1029,7 +1019,6 @@ public sealed partial class AndroidRadioHost : IDisposable
             var last = Volatile.Read(ref _lastUpdateCheckMs);
             if (force || last == 0 || Environment.TickCount64 - last >= UpdateCheckIntervalMs)
             {
-                Volatile.Write(ref _lastUpdateCheckMs, Environment.TickCount64);
                 if (force)
                 {
                     // 手动检查：状态行先回到「正在检查」，查完再换成结果
@@ -1040,6 +1029,9 @@ public sealed partial class AndroidRadioHost : IDisposable
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
                 var info = await AndroidUpdateCheck.CheckAsync(_httpClient, AppVersion, timeout.Token).ConfigureAwait(false);
                 Volatile.Write(ref _updateCheckState, info.Checked ? 1 : 2);
+                // 查成才记时间：没查成（断网、被限流）不算查过，下次回到前台再试，不然六小时内不再自动重试
+                if (info.Checked)
+                    Volatile.Write(ref _lastUpdateCheckMs, Environment.TickCount64);
                 PendingUpdate = info.LatestVersion is null ? null : info;
                 AppendLog(info.LatestVersion is not null
                     ? $"Update available: {info.LatestVersion}"
@@ -1238,7 +1230,18 @@ public sealed partial class AndroidRadioHost : IDisposable
         if (!Audio.IsCurrentTrackSelection(selectionVersion))
             return;
 
-        var recommended = await Orchestrator.GetNextTrackAsync(CancellationToken.None).ConfigureAwait(false);
+        Track? recommended;
+        try
+        {
+            recommended = await Orchestrator.GetNextTrackAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            // 取推荐出了错也要有下文：按「没找到」回一句，别让「来一首新的」没有回话
+            AppendLog($"Fresh recommendation failed: {ex.GetType().Name}");
+            recommended = null;
+        }
+
         if (recommended is null)
         {
             if (!Audio.IsCurrentTrackSelection(selectionVersion))
@@ -1425,21 +1428,67 @@ public sealed partial class AndroidRadioHost : IDisposable
 
     private async Task PersistFreeCloudConfigAsync(string presetId, LlmEndpointSpec endpoint, string key)
     {
-        var slot = GetLlmApiKeySlot(presetId, endpoint.CredentialDomain);
-        await SecureStorage.SaveApiKeyAsync(slot, key).ConfigureAwait(false);
-
-        var s = SettingsStore.Current;
-        s.LlmPresetId = presetId;
-        s.LlmEndpointId = endpoint.Id;
-        s.LlmProtocol = endpoint.Protocol;
-        s.LlmBaseUrl = endpoint.BaseUrl;
-        s.LlmModel = LlmProviderCatalog.FreeCloudModelId;
-        s.AiSetupPromptDismissed = false;
-        await SettingsStore.SaveAsync().ConfigureAwait(false);
+        await PersistLlmConfigAsync(
+            presetId, endpoint.Id, endpoint.Protocol, endpoint.BaseUrl, LlmProviderCatalog.FreeCloudModelId,
+            GetLlmApiKeySlot(presetId, endpoint.CredentialDomain), key, CancellationToken.None).ConfigureAwait(false);
 
         AppendLog($"Free cloud AI enabled ({LlmProviderCatalog.FreeCloudModelId})");
         SettingsUpdated?.Invoke();
         NotifyUpdated();
+    }
+
+    // 保存大模型配置：设置先落盘，成了才写 Key。存盘出错只记一行日志、不抛，所以要看返回值——
+    // 没存上就什么都不改（Key 不动、内存里的设置退回原来的）并告诉听众没保存成。
+    // 原先先写 Key 再存设置：存盘失败时 Key 已经换掉了，设置页还是旧配置，重启以后却拿着新 Key 去用旧配置
+    private async Task PersistLlmConfigAsync(
+        string presetId, string endpointId, string protocol, string baseUrl, string model,
+        string slot, string apiKey, CancellationToken cancellationToken)
+    {
+        var s = SettingsStore.Current;
+        var previous = (s.LlmPresetId, s.LlmEndpointId, s.LlmProtocol, s.LlmBaseUrl, s.LlmModel, s.AiSetupPromptDismissed);
+        s.LlmPresetId = presetId;
+        s.LlmEndpointId = endpointId;
+        s.LlmProtocol = protocol;
+        s.LlmBaseUrl = baseUrl;
+        s.LlmModel = model;
+        s.AiSetupPromptDismissed = false;
+
+        void Restore()
+            => (s.LlmPresetId, s.LlmEndpointId, s.LlmProtocol, s.LlmBaseUrl, s.LlmModel, s.AiSetupPromptDismissed) = previous;
+
+        bool saved;
+        try
+        {
+            saved = await SettingsStore.SaveAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            Restore();
+            throw;
+        }
+
+        if (!saved)
+        {
+            Restore();
+            throw new IOException(AppLanguage.T(
+                "设置没能保存，请检查手机存储空间后重试。",
+                "Couldn't save the settings. Check your phone's storage and try again."));
+        }
+
+        try
+        {
+            if (string.IsNullOrEmpty(apiKey))
+                SecureStorage.DeleteApiKey(slot);
+            else
+                await SecureStorage.SaveApiKeyAsync(slot, apiKey).ConfigureAwait(false);
+        }
+        catch
+        {
+            // Key 没写进去：设置退回原来的再写回盘上，别留下「设置是新的、Key 还是旧的」
+            Restore();
+            await SettingsStore.SaveAsync(CancellationToken.None).ConfigureAwait(false);
+            throw;
+        }
     }
 
     private async Task<TrackUrlResolution?> ResolveTrackUrlForAudioAsync(
