@@ -33,6 +33,25 @@ public sealed class NativeMusicServicesIntegrationTests
         public void DeleteApiKey(string serviceName) => _store.Remove(serviceName);
     }
 
+    [Theory]
+    [InlineData(-460, PlaybackFailureKind.RiskVerificationRequired)]
+    [InlineData(404, PlaybackFailureKind.NotFound)]
+    public async Task NeteasePlayback_DistinguishesRestrictedNetworkFromMissingSong(int code, PlaybackFailureKind expected)
+    {
+        var api = new Mock<INeteaseApiClient>(MockBehavior.Strict);
+        api.Setup(c => c.RegisterAnonymousAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new NeteaseApiResponse(HttpStatusCode.OK, """{"code":200}""", []));
+        api.Setup(c => c.GetSongUrlV1Async("42", "exhigh", null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new NeteaseApiResponse(HttpStatusCode.OK, $$"""{"code":{{code}}}""", []));
+        var service = new NeteaseMusicService(null, api.Object, new StreamTransportPolicy());
+        var broker = new MusicSourceBroker(new MusicSearchServiceAdapter(service));
+        var outcome = await broker.ResolveTrackDetailedAsync(
+            new OnlineTrack { Id = "netease:42", Title = "测试" }, true, CancellationToken.None);
+
+        Assert.Null(outcome.Track);
+        Assert.Equal(expected, outcome.Failure);
+    }
+
     [Fact]
     public async Task NeteaseMusicService_NativeSearch_RegistersAnonymousOnceWhenNoUserCookie()
     {

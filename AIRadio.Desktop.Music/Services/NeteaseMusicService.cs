@@ -200,6 +200,14 @@ public class NeteaseMusicService : IMusicSearchService
             using var doc = JsonDocument.Parse(responseText);
             var root = doc.RootElement;
 
+            // HTTP 200 也可能是网络环境被上游拒绝。沿用已有业务失败分类，让聚合层继续换源。
+            if (root.TryGetProperty("code", out var status) && status.ValueKind == JsonValueKind.Number &&
+                status.TryGetInt32(out var businessCode) && businessCode == -460)
+                throw new MusicSourceBusinessException(AppLanguage.T(
+                    "网易云暂时限制了当前网络的播放请求，请稍后重试。",
+                    "NetEase temporarily restricted playback on this network. Try again later."),
+                    MusicSourceFailureKind.RiskControl);
+
             // 与搜索路径同口径的形状防御：code 非数字或 data 非数组（旧接口返回单对象/null）
             // 会抛 InvalidOperationException，被上游按传输故障熔断
             if (!root.TryGetProperty("code", out var codeEl) ||
