@@ -340,16 +340,8 @@ public sealed class RetroVisualStageView : UserControl
     private IBrush _liveStateBrush = new SolidColorBrush(Color.Parse("#4ADE80"));
     private RadioState _lastRadioState = RadioState.Idle;
 
-    public static string GetSpectrumStyleLabel(string style) => style.Trim().ToLowerInvariant() switch
-    {
-        "mirror" => AppLanguage.T("镜像脉冲", "Mirror"),
-        "wave" => AppLanguage.T("霓虹波形", "Wave"),
-        "particles" => AppLanguage.T("星点粒子", "Particles"),
-        "vfd" => AppLanguage.T("复古荧光", "VFD"),
-        "aurora" => AppLanguage.T("极光微澜", "Aurora"),
-        "off" => AppLanguage.T("关闭", "Off"),
-        _ => AppLanguage.T("经典柱状", "Bars"),
-    };
+    // 名称在设置模型里定义：设置页、舞台与对话改设置的回执共用一份
+    public static string GetSpectrumStyleLabel(string style) => AndroidSpectrumStyles.GetLabel(style);
 
     public void ApplyTheme(AndroidThemePalette palette)
     {

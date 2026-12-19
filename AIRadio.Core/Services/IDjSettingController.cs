@@ -6,10 +6,12 @@ using AIRadio.Desktop.Models;
 namespace AIRadio.Desktop.Services;
 
 /// <summary>单轮对话设置变更处理结果：按低风险直执回执、中风险待确认提案、温和失败提示三路分流。</summary>
+/// <param name="VolumeValueUnrecognized">模型给了音量键但值认不出。这一项先不出提示：调用方可能按听众原话把音量补上，补不上再提示。</param>
 public sealed record DjSettingExecutionOutcome(
     ChatSettingActionGroup? AppliedGroup,
     ChatSettingActionGroup? PendingConfirmGroup,
-    IReadOnlyList<string> Notices)
+    IReadOnlyList<string> Notices,
+    bool VolumeValueUnrecognized = false)
 {
     public static readonly DjSettingExecutionOutcome Empty = new(null, null, System.Array.Empty<string>());
 }

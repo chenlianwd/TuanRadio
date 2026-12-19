@@ -159,10 +159,7 @@ public sealed partial class AndroidRadioHost
     {
         var index = Array.IndexOf(PodcastPlaybackRates, Audio.PodcastPlaybackRate);
         var rate = PodcastPlaybackRates[(index + 1) % PodcastPlaybackRates.Length];
-        Audio.SetPlaybackRate(rate);
-        SettingsStore.Current.PodcastPlaybackRate = rate;
-        await SettingsStore.SaveAsync().ConfigureAwait(false);
-        NotifyUpdated();
+        await SetPodcastPlaybackRateAsync(rate).ConfigureAwait(false);
     }
 
     public void ClearPlaybackQueue()

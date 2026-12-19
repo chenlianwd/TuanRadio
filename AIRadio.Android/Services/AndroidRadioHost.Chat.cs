@@ -74,7 +74,9 @@ public sealed partial class AndroidRadioHost
 
             if (!IsAiConfigured)
             {
-                if (await TryRunLocalCommandAsync(trimmed, selectionVersion, cancellationToken).ConfigureAwait(false))
+                var settingsHandled = await TryRunLocalSettingCommandAsync(trimmed, cancellationToken).ConfigureAwait(false);
+                if (settingsHandled ||
+                    await TryRunLocalCommandAsync(trimmed, selectionVersion, cancellationToken).ConfigureAwait(false))
                     return string.Empty;
 
                 var hint = AiNotConfiguredHint;
@@ -94,19 +96,22 @@ public sealed partial class AndroidRadioHost
             var rawReply = await Dj.GenerateChatResponseAsync(trimmed, cancellationToken).ConfigureAwait(false);
             if (Dj.LastChatFailure is not null)
             {
-                // 调用失败也按本地规则接一手：明确的点歌照样执行，不把失败提示当成 DJ 的回复
-                if (await TryRunLocalCommandAsync(trimmed, selectionVersion, cancellationToken).ConfigureAwait(false))
+                // 调用失败也按本地规则接一手：明确的点歌和几句常用的设置口令照样执行，不把失败提示当成 DJ 的回复
+                var settingsHandled = await TryRunLocalSettingCommandAsync(trimmed, cancellationToken).ConfigureAwait(false);
+                if (settingsHandled ||
+                    await TryRunLocalCommandAsync(trimmed, selectionVersion, cancellationToken).ConfigureAwait(false))
                     return string.Empty;
             }
 
             var reply = ReadDjReply(rawReply);
 
             // 先落实对话里要改的设置（含轻量模型漏发 set_pref 时的音量兜底），再决定这句回复读不读
-            var settingNotice = await ApplyDjSettingChangesAsync(reply, trimmed).ConfigureAwait(false);
+            var settings = await ApplyDjSettingChangesAsync(reply, trimmed).ConfigureAwait(false);
 
-            // 只含控制块的回复没有可显示的话（例如只回了一条暂停指令）
+            // 只含控制块的回复没有可显示的话（例如只回了一条暂停指令）；带了设置回执或确认卡片时气泡照出
+            var hasText = !string.IsNullOrWhiteSpace(reply.DisplayText);
             var speech = Task.CompletedTask;
-            if (!string.IsNullOrWhiteSpace(reply.DisplayText))
+            if (hasText || settings.AppliedGroup is not null || settings.PendingConfirmGroup is not null)
             {
                 AddChatMessage(new ChatMessage
                 {
@@ -114,20 +119,23 @@ public sealed partial class AndroidRadioHost
                     AuthorName = Dj.DjName,
                     AuthorId = Dj.DjId,
                     Content = reply.DisplayText,
-                    Timestamp = DateTime.Now
+                    Timestamp = DateTime.Now,
+                    AppliedSettings = settings.AppliedGroup,
+                    PendingSettings = settings.PendingConfirmGroup,
+                    SettingNotices = hasText ? settings.Notices : null
                 });
 
                 LastDjLine = reply.DisplayText;
-                if (Dj.TtsEnabled)
-                    speech = Orchestrator.SpeakDjTextAsync(reply.DisplayText, CancellationToken.None);
+                if (hasText && Dj.TtsEnabled)
+                    speech = SpeakDjTextAsync(reply.DisplayText, CancellationToken.None);
             }
 
             // 没改成、或这个版本改不了的设置，DJ 多半已经在上面说了「调好了」，得讲清楚实际没生效
-            if (settingNotice is not null)
+            if (!hasText && settings.Notices.Count > 0)
                 AddChatMessage(new ChatMessage
                 {
                     Role = MessageRole.System,
-                    Content = settingNotice,
+                    Content = string.Join("\n", settings.Notices),
                     Timestamp = DateTime.Now
                 });
 
@@ -244,6 +252,44 @@ public sealed partial class AndroidRadioHost
         return reserved;
     }
 
+    // 没有可用的大模型时（没配置，或调用失败），几句常用的设置口令（音量、静音、定时、循环、深浅色）按本地规则改。
+    // 规则在核心库、与桌面端共用；认出来就交给对话改设置的处理流程（校验、回执、撤销），回一句，返回 true
+    private async Task<bool> TryRunLocalSettingCommandAsync(string text, CancellationToken cancellationToken)
+    {
+        var requests = DjLocalSettingRules.Parse(text, MediaVolume.Percent);
+        if (requests.Count == 0)
+            return false;
+
+        var outcome = await ProcessDjSettingRequestsAsync(requests, cancellationToken).ConfigureAwait(false);
+        var line = DjLocalSettingRules.DescribeOutcome(outcome);
+        AddChatMessage(new ChatMessage
+        {
+            Role = MessageRole.Assistant,
+            AuthorName = Dj.DjName,
+            AuthorId = Dj.DjId,
+            Content = line,
+            Timestamp = DateTime.Now,
+            AppliedSettings = outcome.AppliedGroup,
+            PendingSettings = outcome.PendingConfirmGroup,
+            SettingNotices = outcome.Notices.Count > 0 ? outcome.Notices : null
+        });
+        LastDjLine = line;
+        if (Dj.TtsEnabled)
+        {
+            try
+            {
+                await SpeakDjTextAsync(line, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                // 朗读失败不影响回执
+                AppendLog($"Local setting speech failed: {ex.GetType().Name}");
+            }
+        }
+
+        return true;
+    }
+
     // 没有可用的大模型（没配置，或调用失败）时按本地规则点歌。规则在核心库、与桌面端共用：
     // 求推荐、编排一组、点歌依次认，认不出就不点。认出时回一句并交给后台执行，返回 true。
     private async Task<bool> TryRunLocalCommandAsync(string text, long selectionVersion, CancellationToken cancellationToken)
@@ -290,7 +336,7 @@ public sealed partial class AndroidRadioHost
             Timestamp = DateTime.Now
         });
         LastDjLine = line;
-        var speech = Dj.TtsEnabled ? Orchestrator.SpeakDjTextAsync(line, CancellationToken.None) : Task.CompletedTask;
+        var speech = Dj.TtsEnabled ? SpeakDjTextAsync(line, CancellationToken.None) : Task.CompletedTask;
         _ = Task.Run(() => ExecuteDjCommandAsync(command, speech, reserved, text, verifiedHits), cancellationToken);
         return true;
     }

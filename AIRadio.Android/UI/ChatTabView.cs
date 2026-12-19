@@ -582,6 +582,28 @@ public sealed class ChatTabView : UserControl
             Foreground = isUser ? _palette.BrushAccentFg : _palette.BrushTextPrimary
         };
 
+        var contentStack = new StackPanel { Spacing = 3, Children = { header } };
+        if (!string.IsNullOrWhiteSpace(msg.Content))
+            contentStack.Children.Add(body);
+        if (!isUser)
+        {
+            // 没改成的设置：一行一句，跟在回复下面
+            foreach (var notice in msg.SettingNotices ?? [])
+            {
+                contentStack.Children.Add(new TextBlock
+                {
+                    Text = notice,
+                    FontSize = 11.5,
+                    TextWrapping = TextWrapping.Wrap,
+                    Foreground = _palette.BrushTextMuted
+                });
+            }
+            if (msg.HasAppliedSettings)
+                contentStack.Children.Add(BuildSettingGroup(host, msg.AppliedSettings!));
+            if (msg.HasPendingSettings)
+                contentStack.Children.Add(BuildSettingGroup(host, msg.PendingSettings!));
+        }
+
         var bubble = new Border
         {
             Background = isUser ? _palette.BrushAccentGlass : _palette.BrushGlassCard,
@@ -592,14 +614,17 @@ public sealed class ChatTabView : UserControl
             Padding = new Thickness(14, 10),
             MaxWidth = isUser ? 290 : 276,
             HorizontalAlignment = isUser ? HorizontalAlignment.Right : HorizontalAlignment.Left,
-            Child = new StackPanel { Spacing = 3, Children = { header, body } }
+            Child = contentStack
         };
 
         if (!isUser && !string.IsNullOrWhiteSpace(msg.Content))
         {
             var copyText = msg.Content;
-            bubble.Tapped += (_, _) =>
+            bubble.Tapped += (_, e) =>
             {
+                // 回执与确认卡片上的按钮各管各的事，点了不算点气泡
+                if (MobileOverlayHost.IsFromButton(e))
+                    return;
                 if (host.TryCopyClipboard("AI DJ", copyText))
                     _overlay?.ShowToast(AppLanguage.T("已复制 DJ 回复", "Copied DJ reply"));
             };
@@ -630,6 +655,129 @@ public sealed class ChatTabView : UserControl
         Grid.SetColumn(miniAvatar, 0);
         Grid.SetColumn(bubble, 1);
         return row;
+    }
+
+    // DJ 改了设置后挂在回复下面的那一条：当场生效的列出改了什么、可以撤销；
+    // 要确认的列出要改什么，点「确认修改」才生效
+    private Control BuildSettingGroup(AndroidRadioHost host, ChatSettingActionGroup group)
+    {
+        var stack = new StackPanel { Spacing = 6 };
+        stack.Children.Add(new TextBlock
+        {
+            Text = "⚙ " + group.HeaderText,
+            FontSize = 11.5,
+            FontWeight = FontWeight.SemiBold,
+            Foreground = _palette.BrushAccent
+        });
+
+        if (group.IsPendingConfirm || group.IsApplied)
+        {
+            var bullet = group.IsPendingConfirm ? "• " : string.Empty;
+            foreach (var item in group.Items)
+            {
+                // 确认时已经被别处改成目标值的那几项没有改动可列
+                if (group.IsApplied && !item.WasApplied)
+                    continue;
+                stack.Children.Add(new TextBlock
+                {
+                    Text = bullet + item.DisplayLine,
+                    FontSize = 12,
+                    TextWrapping = TextWrapping.Wrap,
+                    Foreground = _palette.BrushTextSecondary
+                });
+            }
+        }
+        else if (group.IsReverted)
+        {
+            foreach (var item in group.Items.Where(item => item.WasApplied))
+            {
+                stack.Children.Add(new TextBlock
+                {
+                    Text = "↩ " + item.RevertedLine,
+                    FontSize = 12,
+                    TextWrapping = TextWrapping.Wrap,
+                    Foreground = _palette.BrushTextMuted
+                });
+            }
+        }
+
+        if (group.HasError)
+        {
+            stack.Children.Add(new TextBlock
+            {
+                Text = group.ErrorMessage,
+                FontSize = 11.5,
+                TextWrapping = TextWrapping.Wrap,
+                Foreground = _palette.BrushDanger
+            });
+        }
+
+        var buttons = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            HorizontalAlignment = HorizontalAlignment.Right
+        };
+        if (group.IsPendingConfirm)
+        {
+            buttons.Children.Add(MakeSettingButton(group.CancelButtonText, accent: false, () =>
+            {
+                host.CancelDjSettingGroup(group);
+                RebuildAllMessages();
+                return Task.CompletedTask;
+            }));
+            buttons.Children.Add(MakeSettingButton(group.ConfirmButtonText, accent: true, async () =>
+            {
+                await host.ConfirmDjSettingGroupAsync(group);
+                RebuildAllMessages();
+            }));
+        }
+        else if (group.IsApplied)
+        {
+            buttons.Children.Add(MakeSettingButton(group.RevertButtonText, accent: false, async () =>
+            {
+                await host.RevertDjSettingGroupAsync(group);
+                RebuildAllMessages();
+            }));
+        }
+        if (buttons.Children.Count > 0)
+            stack.Children.Add(buttons);
+
+        return new Border
+        {
+            Margin = new Thickness(0, 4, 0, 0),
+            Padding = new Thickness(10, 8),
+            CornerRadius = new CornerRadius(12),
+            Background = _palette.BrushGlassSubtle,
+            BorderBrush = _palette.BrushGlassBorder,
+            BorderThickness = new Thickness(1),
+            Child = stack
+        };
+    }
+
+    private Button MakeSettingButton(string text, bool accent, Func<Task> action)
+    {
+        var button = new Button
+        {
+            Content = text,
+            FontSize = 11.5,
+            FontWeight = FontWeight.SemiBold,
+            CornerRadius = new CornerRadius(999),
+            Padding = new Thickness(12, 6),
+            Background = accent ? _palette.BrushAccentGlass : _palette.BrushGlassChip,
+            Foreground = accent ? _palette.BrushAccentFg : _palette.BrushTextSecondary,
+            BorderBrush = _palette.BrushGlassBorder,
+            BorderThickness = new Thickness(accent ? 0 : 1)
+        };
+        button.Click += async (_, _) => await action();
+        return button;
+    }
+
+    // 回执与确认卡片的状态变了（确认、取消、撤销）：那一条气泡要重画，列表是只往后追加的，这里整份重建
+    private void RebuildAllMessages()
+    {
+        _messagesSignature = null;
+        Refresh();
     }
 
     private async Task SendCurrentInputAsync()

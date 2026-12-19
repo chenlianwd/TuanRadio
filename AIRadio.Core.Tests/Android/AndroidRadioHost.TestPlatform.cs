@@ -31,6 +31,8 @@ public sealed partial class AndroidRadioHost : IDisposable
         ListeningProfile = new ListeningProfileService(Mock.Of<ILLMService>(), paths);
         // 与真实宿主同样的先后：设置加载时会把音效与回退两个开关落到 Audio 上
         Audio = new AudioService(Engine.Object, Mock.Of<ITtsOutput>());
+        // 定时器是真的：对话改睡眠定时与撤销都落在它身上
+        SleepTimer = new SleepTimerService(Audio, uiScheduler: ImmediateUiDispatcher.Instance.Scheduler);
         _profileReady = LoadSettingsAndProfileAsync(preload && SettingsStore.TryPreload());
         _playbackSessionStore = new PlaybackSessionStore(paths.GetAppDataPath("playback-session.json"));
         BindPlaybackSession();
@@ -97,7 +99,8 @@ public sealed partial class AndroidRadioHost : IDisposable
     internal bool HasFailure { get; set; }
     private void AppendLog(string message) => Logs.Add(message);
     internal readonly List<string> Logs = [];
-    private void NotifyUpdated() { }
+    private void NotifyUpdated() => StateUpdated?.Invoke();
+    internal event Action? StateUpdated;
     internal event Action? SettingsUpdated;
 
     // 测试里系统深浅色与天气服务都是可控的替身。系统深浅色在宿主启动时读一次，所以要在建实例之前设
@@ -135,7 +138,12 @@ public sealed partial class AndroidRadioHost : IDisposable
         return Task.CompletedTask;
     }
 
-    private static Task<string?> ApplyDjSettingChangesAsync(DjChatReply reply, string? userText = null) => Task.FromResult<string?>(null);
+    // 对话改设置用到的两个设备侧能力：系统媒体音量与定时器。音量是内存里的替身
+    internal readonly FakeMediaVolume MediaVolume = new();
+    internal readonly SleepTimerService SleepTimer;
+    // 切语言时宿主在界面线程上按新语言重排主播；这里只记下调用过几次
+    internal int LanguageRefreshCount;
+    private void RefreshLanguage() => LanguageRefreshCount++;
     private static string FormatLlmError(Exception ex) => ex.GetType().Name;
 
     public void Dispose()
@@ -145,10 +153,27 @@ public sealed partial class AndroidRadioHost : IDisposable
         Accounts.KugouCredentialChanged -= OnKugouCredentialChangedForCache;
         KugouPlaylistCache.Dispose();
         UnbindPlaybackSession();
+        SleepTimer.Dispose();
         Audio.Dispose();
         PodcastRss.Dispose();
         ListeningProfile.Dispose();
         Podcasts.Dispose();
         CustomRadio.Dispose();
+    }
+}
+
+// 系统媒体音量的内存替身：能设成 0..100；音量被系统固定时设不了
+internal sealed class FakeMediaVolume : IMediaVolumeControl
+{
+    private int _percent = 50;
+    public bool IsFixed { get; set; }
+    public int Percent => _percent;
+
+    public bool TrySetPercent(int targetPercent)
+    {
+        if (IsFixed)
+            return false;
+        _percent = Math.Clamp(targetPercent, 0, 100);
+        return true;
     }
 }

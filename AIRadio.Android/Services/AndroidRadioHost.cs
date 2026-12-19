@@ -38,6 +38,7 @@ public sealed partial class AndroidRadioHost : IDisposable
     private readonly ConcurrentDictionary<string, byte[]?> _coverCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly HttpClient _httpClient;
     private readonly HttpClient _llmHttpClient;
+    private readonly IMediaVolumeControl MediaVolume;
 
     private CancellationTokenSource? _lyricCts;
     private CancellationTokenSource? _coverCts;
@@ -182,6 +183,7 @@ public sealed partial class AndroidRadioHost : IDisposable
 
         _httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
         _llmHttpClient = LLMService.CreateHttpClient();
+        MediaVolume = new AndroidMediaVolumeControl(appContext);
         Llm = new LLMService(_llmHttpClient);
         Tts = new TtsRouterService(_httpClient, SecureStorage);
         Weather = new WeatherService(_httpClient);
@@ -523,15 +525,6 @@ public sealed partial class AndroidRadioHost : IDisposable
         }
     }
 
-    public async Task SetLanguageModeAsync(string mode)
-    {
-        SettingsStore.Current.LanguageMode = LanguageModes.Normalize(mode);
-        await SettingsStore.SaveAsync().ConfigureAwait(false);
-        await AndroidUiDispatcher.Instance.InvokeAsync(RefreshLanguage).ConfigureAwait(false);
-        SettingsUpdated?.Invoke();
-        NotifyUpdated();
-    }
-
     /// <summary>
     /// 按设置与系统语言重新定下界面语言。语言变化时 DJ 按新语言重新上岗
     /// （它的聊天记忆与串场记忆随之清空，与桌面端切语言一致；在播等环境快照保留）。
@@ -567,15 +560,6 @@ public sealed partial class AndroidRadioHost : IDisposable
         for (var i = 0; i < tags.Length; i++)
             tags[i] = locales.Get(i)?.ToLanguageTag() ?? string.Empty;
         return tags;
-    }
-
-    public async Task SetTtsEnabledAsync(bool enabled)
-    {
-        SettingsStore.Current.TtsEnabled = enabled;
-        Dj.SetTtsEnabled(enabled);
-        await SettingsStore.SaveAsync().ConfigureAwait(false);
-        SettingsUpdated?.Invoke();
-        NotifyUpdated();
     }
 
     // 按系统现在的深浅色对一次：跟随系统时实际显示的深浅以系统为准。
@@ -974,160 +958,6 @@ public sealed partial class AndroidRadioHost : IDisposable
         };
     }
 
-    // 对话里可改的设置包括音量、循环模式、睡眠定时、DJ 播报开关和随机播放，取值与桌面端共用一套解析。
-    // DJ 提了要改设置却没全部落实时返回一句提示；没提、或全部落实时返回 null。
-    private async Task<string?> ApplyDjSettingChangesAsync(DjChatReply reply, string? userText = null)
-    {
-        var appliedVolumeFromPref = false;
-        var failedNonVolumeCount = 0;
-        var failedVolumeCount = 0;
-        if (reply.SettingBlockSeen)
-        {
-            foreach (var change in reply.SettingChanges)
-            {
-                var isVolume = DjSettingValues.NormalizeKey(change.Key) == "volume";
-                var applied = await TryApplyDjSettingChangeAsync(change).ConfigureAwait(false);
-                if (applied)
-                {
-                    if (isVolume)
-                        appliedVolumeFromPref = true;
-                }
-                else if (isVolume)
-                {
-                    failedVolumeCount++;
-                }
-                else
-                {
-                    failedNonVolumeCount++;
-                }
-            }
-        }
-
-        // 轻量模型常口头答应「已调好音量」却漏发 set_pref（或发了非标准值）：DJ 回复里声称调过了，才从听众原话补执行系统媒体音量调整。
-        // 没声称的不补——听众聊歌时的「声音大一点」「声音小一点」不是指令
-        var appliedVolumeFromFallback = false;
-        if (!appliedVolumeFromPref)
-        {
-            var currentPct = GetSystemMediaVolumePercent();
-            if (DjSettingValues.ShouldInferVolumeFallback(reply.DisplayText, userText, currentPct, out var inferredPct))
-                appliedVolumeFromFallback = TrySetSystemMediaVolumePercent(currentPct, inferredPct);
-        }
-
-        if (!reply.SettingBlockSeen)
-        {
-            if (appliedVolumeFromFallback)
-                NotifyUpdated();
-            return null;
-        }
-
-        var allApplied = reply.SettingChanges.Count > 0
-            && failedNonVolumeCount == 0
-            && (failedVolumeCount == 0 || appliedVolumeFromFallback);
-
-        // 电台页的定时按钮靠状态刷新换文案
-        NotifyUpdated();
-        return allApplied ? null : AppLanguage.T(
-            "有些设置没法通过对话修改，请在界面上手动调整。",
-            "Some settings can't be changed from chat. Please change them on screen yourself.");
-    }
-
-    // 落实一项设置变更。支持音量（联动系统媒体音量）、循环模式、睡眠定时、DJ 播报开关与随机播放
-    private async Task<bool> TryApplyDjSettingChangeAsync(DjSettingChangeRequest change)
-    {
-        try
-        {
-            switch (DjSettingValues.NormalizeKey(change.Key))
-            {
-                case "volume":
-                {
-                    var currentPct = GetSystemMediaVolumePercent();
-                    if (!DjSettingValues.TryParseVolumeTarget(change.RawValue, currentPct, out var targetPct))
-                        return false;
-                    return TrySetSystemMediaVolumePercent(currentPct, targetPct);
-                }
-                case "repeat_mode" when DjSettingValues.TryParseRepeatMode(change.RawValue, out var repeatMode):
-                    SetPlaybackRepeatMode(repeatMode);
-                    return true;
-                case "sleep_timer" when DjSettingValues.TryParseSleepTimer(change.RawValue, out var timer):
-                    if (timer.Mode == SleepTimerMode.EndOfTrack)
-                        return SleepTimer.TryStartEndOfTrackTimer();
-
-                    if (timer.Mode == SleepTimerMode.Duration)
-                        SleepTimer.StartDurationTimer(TimeSpan.FromMinutes(timer.Minutes));
-                    else
-                        SleepTimer.CancelTimer();
-                    return true;
-                case "tts_enabled" when DjSettingValues.TryParseBool(change.RawValue, out var ttsEnabled):
-                    if (ttsEnabled != Dj.TtsEnabled)
-                        await SetTtsEnabledAsync(ttsEnabled).ConfigureAwait(false);
-                    return true;
-                case "is_shuffled" when DjSettingValues.TryParseBool(change.RawValue, out var shuffled):
-                    SetPlaybackShuffle(shuffled);
-                    return true;
-                default:
-                    return false;
-            }
-        }
-        catch (Exception ex)
-        {
-            // 设置落实失败只算这一项没成，不能把 DJ 的回复也变成「回复失败」
-            AppendLog($"DJ setting failed: {ex.GetType().Name}");
-            return false;
-        }
-    }
-
-    private int GetSystemMediaVolumePercent()
-    {
-        try
-        {
-            if (_appContext.GetSystemService(Context.AudioService) is not global::Android.Media.AudioManager am)
-                return 50;
-            var max = am.GetStreamMaxVolume(global::Android.Media.Stream.Music);
-            if (max <= 0)
-                return 50;
-            var cur = am.GetStreamVolume(global::Android.Media.Stream.Music);
-            return Math.Clamp((int)Math.Round(cur * 100.0 / max), 0, 100);
-        }
-        catch
-        {
-            return 50;
-        }
-    }
-
-    private bool TrySetSystemMediaVolumePercent(int currentPct, int targetPct)
-    {
-        try
-        {
-            if (_appContext.GetSystemService(Context.AudioService) is not global::Android.Media.AudioManager am)
-                return false;
-            if (am.IsVolumeFixed)
-                return false;
-            var max = am.GetStreamMaxVolume(global::Android.Media.Stream.Music);
-            if (max <= 0)
-                return false;
-            var cur = am.GetStreamVolume(global::Android.Media.Stream.Music);
-            var nextIndex = DjSettingValues.ComputeTargetStreamIndex(cur, max, currentPct, targetPct);
-            am.SetStreamVolume(
-                global::Android.Media.Stream.Music,
-                nextIndex,
-                global::Android.Media.VolumeNotificationFlags.ShowUi);
-            AppendLog($"Volume: {cur}/{max} -> {nextIndex}/{max} (target {targetPct}%)");
-            return true;
-        }
-        catch (Exception ex)
-        {
-            AppendLog($"Volume change failed: {ex.GetType().Name}");
-            return false;
-        }
-    }
-
-    // 提示词“设置规则”里列给模型的条目：只列这个平台真能通过对话改的设置
-    private static string BuildDjSettingCatalog()
-        => """
-- Only these keys are supported: volume (0-100|"+15"|"-15"|"up"|"down"|"mute"|"max"), repeat_mode ("radio"|"list"|"single"|"none"), sleep_timer (1-180 minutes|"end_of_track"|"off"), tts_enabled (bool), is_shuffled (bool).
-- Every other setting (themes, host, language and so on) cannot be changed from chat on this platform: NEVER emit set_pref for it; politely direct the listener to change it on screen.
-""";
-
     // DJ 的播放指令落到现成的播控能力上。speech 是这句回复的朗读，取推荐前要等它说完。
     private async Task ExecuteDjCommandAsync(
         DjPlaybackCommand command, Task speech, long selectionVersion, string userText,
@@ -1163,16 +993,6 @@ public sealed partial class AndroidRadioHost : IDisposable
             AppendLog($"DJ command failed: {ex.GetType().Name}");
         }
     }
-
-    // 提示词里的「当前设置」：音量、循环模式、定时、播报、随机与默认编排首数
-    private string BuildDjSettingsSummary()
-        => $"volume={GetSystemMediaVolumePercent()}%, repeat_mode={Audio.RepeatMode}, " +
-           DjSettingValues.DescribeCurrentValues(
-               SleepTimer.IsActive ? SleepTimer.Mode : SleepTimerMode.Disabled,
-               SleepTimer.RemainingTime,
-               Dj.TtsEnabled,
-               Audio.IsShuffled,
-               DjChatReplyParser.DefaultPlaySetSize);
 
     // 更新检查的一句话结果，电台页的横幅与设置页共用
     public string UpdateStatusText

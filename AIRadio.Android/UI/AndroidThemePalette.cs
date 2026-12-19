@@ -35,14 +35,8 @@ public sealed record AndroidThemePalette(
 {
     private static readonly ConcurrentDictionary<(bool IsDark, string Key), AndroidThemePalette> PaletteCache = new();
 
-    public static readonly IReadOnlyList<(string Key, string NameZh, string NameEn)> AccentPresets =
-    [
-        ("blue", "极光午夜", "Midnight Aurora"),
-        ("violet", "星云霓虹", "Nebula Neon"),
-        ("emerald", "翡翠黑胶", "Emerald Vinyl"),
-        ("amber", "暖金黑胶", "Warm Champagne"),
-        ("winter", "冬日圣诞", "Winter Frost"),
-    ];
+    // 名称表在设置模型里（纯数据）：对话改设置的回执也要按当前语言写出配色名称，那一层不编界面
+    public static readonly IReadOnlyList<(string Key, string NameZh, string NameEn)> AccentPresets = AIRadio.Android.Platform.AndroidAccentPalettes.Presets;
 
     public static (Color Primary, Color Secondary) SwatchColors(string key) => key.Trim().ToLowerInvariant() switch
     {
