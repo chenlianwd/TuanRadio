@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- 安卓色板对比度报告：只读工具，不在解决方案里，也不参与任何构建。
+       用法：用 dotnet run 运行本工程，可在末尾跟一个输出文件路径；不带参数时写到标准输出。
+       说明见 docs/plans/2026-12-19-android-palette-contrast-report.md -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="11.3.9" />
+    <Compile Include="../../AIRadio.Android/UI/AndroidThemePalette.cs" Link="AndroidThemePalette.cs" />
+  </ItemGroup>
+</Project>
