@@ -240,4 +240,19 @@ public sealed class AndroidRadioHostStreamTests : IDisposable
 
         public void DeleteApiKey(string service) => _data.Remove(service);
     }
+
+    [Theory]
+    [InlineData(PlaybackFailureKind.PreviewOnly, "试听", "preview")]
+    [InlineData(PlaybackFailureKind.RiskVerificationRequired, "限制", "restricted")]
+    [InlineData(PlaybackFailureKind.AuthRequired, "登录", "Sign in")]
+    [InlineData(PlaybackFailureKind.Timeout, "超时", "timed out")]
+    [InlineData(PlaybackFailureKind.NotFound, "无法播放", "played right now")]
+    public void Selection_ShowsReasonOnlyForUnsuccessfulOnlineRequests(PlaybackFailureKind failure, string zh, string en)
+    {
+        var result = AndroidRadioHost.SelectionFailure(failure);
+        Assert.Contains(AppLanguage.T(zh, en), AndroidRadioHost.SelectionFeedback(result, false, "A"));
+        Assert.Contains(AppLanguage.T("目录", "folder"), AndroidRadioHost.SelectionFeedback(result, true, "A"));
+        Assert.Null(AndroidRadioHost.SelectionFeedback(TrackSelectionResult.Submitted, false, "A"));
+        Assert.Null(AndroidRadioHost.SelectionFeedback(TrackSelectionResult.Superseded, false, "A"));
+    }
 }

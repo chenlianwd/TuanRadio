@@ -19,8 +19,6 @@ public sealed record FreeCloudVerifyResult(
     string Message,
     bool UsedFallbackModel = false);
 
-internal enum TrackSelectionResult { Superseded, Submitted, Unavailable }
-
 /// <summary>
 /// 进程级 Android 电台核心运行时（由前台 MediaSessionService 持有生命周期，Activity 销毁不中断播放）。
 /// 完整组装 AIRadio.Core、AIRadio.Desktop.Music（原生网易云/酷狗 + 开放曲库 + 网络电台 + 播客）与 Media3/AudioRecord。
@@ -771,10 +769,11 @@ public sealed partial class AndroidRadioHost : IDisposable
 
         var selectedOnline = onlineTracks[startIndex];
         Track? resolvedTrack = null;
+        var failure = PlaybackFailureKind.None;
         Exception? error = null;
         try
         {
-            resolvedTrack = await ResolveOnlineTrackToTrackAsync(selectedOnline, cancellationToken).ConfigureAwait(false);
+            (resolvedTrack, failure) = await ResolveOnlineTrackToTrackAsync(selectedOnline, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -795,9 +794,9 @@ public sealed partial class AndroidRadioHost : IDisposable
                     if (!Audio.IsPlaying)
                         HasFailure = true;
                     AppendLog(error is null
-                        ? $"Resolve URL failed: {selectedOnline.Title}"
+                        ? $"Resolve URL failed: {failure}"
                         : $"Play online error: {error.GetType().Name}");
-                    result = TrackSelectionResult.Unavailable;
+                    result = SelectionFailure(failure);
                 }
                 else
                 {
@@ -832,10 +831,11 @@ public sealed partial class AndroidRadioHost : IDisposable
             return (TrackSelectionResult.Superseded, null);
 
         Track? track = null;
+        var failure = PlaybackFailureKind.None;
         Exception? error = null;
         try
         {
-            track = await ResolveOnlineTrackToTrackAsync(onlineTrack, cancellationToken).ConfigureAwait(false);
+            (track, failure) = await ResolveOnlineTrackToTrackAsync(onlineTrack, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -858,9 +858,9 @@ public sealed partial class AndroidRadioHost : IDisposable
                     if (!Audio.IsPlaying)
                         HasFailure = true;
                     AppendLog(error is null
-                        ? $"Resolve URL failed: {onlineTrack.Title}"
+                        ? $"Resolve URL failed: {failure}"
                         : $"Play online error: {error.GetType().Name}");
-                    result = TrackSelectionResult.Unavailable;
+                    result = SelectionFailure(failure);
                 }
                 else if ((queueGuard = Audio.TryPlayTrackSelection(track, activeVersion)).HasValue)
                 {
@@ -877,7 +877,7 @@ public sealed partial class AndroidRadioHost : IDisposable
     {
         try
         {
-            var track = await ResolveOnlineTrackToTrackAsync(onlineTrack, cancellationToken).ConfigureAwait(false);
+            var (track, _) = await ResolveOnlineTrackToTrackAsync(onlineTrack, cancellationToken).ConfigureAwait(false);
             if (track == null)
                 return false;
 
@@ -903,7 +903,7 @@ public sealed partial class AndroidRadioHost : IDisposable
     {
         try
         {
-            var track = await ResolveOnlineTrackToTrackAsync(onlineTrack, cancellationToken).ConfigureAwait(false);
+            var (track, _) = await ResolveOnlineTrackToTrackAsync(onlineTrack, cancellationToken).ConfigureAwait(false);
             if (track == null)
                 return false;
 
@@ -917,14 +917,15 @@ public sealed partial class AndroidRadioHost : IDisposable
         }
     }
 
-    private async Task<Track?> ResolveOnlineTrackToTrackAsync(OnlineTrack onlineTrack, CancellationToken cancellationToken)
+    private async Task<(Track? Track, PlaybackFailureKind Failure)> ResolveOnlineTrackToTrackAsync(OnlineTrack onlineTrack, CancellationToken cancellationToken)
     {
-        var resolved = await MusicBroker.ResolveTrackAsync(onlineTrack, forceRefresh: false, cancellationToken).ConfigureAwait(false);
+        var outcome = await MusicBroker.ResolveTrackDetailedAsync(onlineTrack, forceRefresh: false, cancellationToken).ConfigureAwait(false);
+        var resolved = outcome.Track;
         if (resolved == null || string.IsNullOrWhiteSpace(resolved.Url))
-            return null;
+            return (null, outcome.Failure);
 
         var resolvedId = resolved.Track.ToSourceId();
-        return new Track
+        return (new Track
         {
             Id = resolvedId,
             SourceId = resolvedId,
@@ -941,7 +942,7 @@ public sealed partial class AndroidRadioHost : IDisposable
             DeclaredCodec = resolved.Codec,
             DeclaredBitrateKbps = resolved.BitrateKbps,
             IsPreviewStream = resolved.IsPreview
-        };
+        }, PlaybackFailureKind.None);
     }
 
     // DJ 的播放指令落到现成的播控能力上。speech 是这句回复的朗读，取推荐前要等它说完。
@@ -1104,7 +1105,7 @@ public sealed partial class AndroidRadioHost : IDisposable
                 Track? track;
                 try
                 {
-                    track = await ResolveOnlineTrackToTrackAsync(hit, CancellationToken.None).ConfigureAwait(false);
+                    (track, _) = await ResolveOnlineTrackToTrackAsync(hit, CancellationToken.None).ConfigureAwait(false);
                 }
                 catch
                 {

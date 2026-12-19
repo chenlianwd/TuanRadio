@@ -951,11 +951,8 @@ public sealed partial class DiscoverTabView : UserControl
                 var outcome = playAsListContext
                     ? await host.PlayOnlineTrackListAsync(tracks, index, contextName)
                     : await host.PlayOnlineTrackAsync(captured);
-                if (outcome == TrackSelectionResult.Unavailable)
+                if (AndroidRadioHost.SelectionFeedback(outcome, local, captured.Title) is { } msg)
                 {
-                    var msg = local
-                        ? AppLanguage.T($"「{captured.Title}」本地文件无法访问，请检查目录。", $"“{captured.Title}” is inaccessible.")
-                        : AppLanguage.T($"「{captured.Title}」暂时无法播放，可尝试其他音源版本。", $"“{captured.Title}” can't be played right now. Try another source.");
                     Dispatcher.UIThread.Post(() =>
                     {
                         _searchAlertText.Text = msg;

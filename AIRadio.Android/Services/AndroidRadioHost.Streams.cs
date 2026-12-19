@@ -5,6 +5,8 @@ using AIRadio.Desktop.Services.Music;
 
 namespace AIRadio.Android.Services;
 
+internal enum TrackSelectionResult { Superseded, Submitted, Unavailable, Restricted, PreviewOnly, SignIn, Timeout }
+
 public sealed partial class AndroidRadioHost
 {
     /// <summary>经 HTTPS 实测验证的全链路 HTTPS 精选电台（零明文降级）。</summary>
@@ -80,4 +82,32 @@ public sealed partial class AndroidRadioHost
             updated.ProviderMetadata["resume_ms"] = resume;
         return new TrackUrlResolution(url, sourceId, updated.ProviderMetadata, updated.DeclaredCodec, updated.DeclaredBitrateKbps);
     }
+
+    internal static TrackSelectionResult SelectionFailure(PlaybackFailureKind failure) => failure switch
+    {
+        PlaybackFailureKind.RiskVerificationRequired => TrackSelectionResult.Restricted,
+        PlaybackFailureKind.PreviewOnly => TrackSelectionResult.PreviewOnly,
+        PlaybackFailureKind.AuthRequired => TrackSelectionResult.SignIn,
+        PlaybackFailureKind.Timeout => TrackSelectionResult.Timeout,
+        _ => TrackSelectionResult.Unavailable
+    };
+
+    internal static string? SelectionFeedback(TrackSelectionResult result, bool local, string title) => result switch
+    {
+        TrackSelectionResult.Submitted or TrackSelectionResult.Superseded => null,
+        _ when local => AppLanguage.T($"「{title}」本地文件无法访问，请检查目录。", $"“{title}” is inaccessible. Check the folder."),
+        TrackSelectionResult.Restricted => AppLanguage.T(
+            "音源暂时限制了播放请求，请稍后重试或选择其他音源。",
+            "The source temporarily restricted playback. Try again later or choose another source."),
+        TrackSelectionResult.PreviewOnly => AppLanguage.T(
+            $"「{title}」当前仅提供试听，请选择其他音源版本。",
+            $"Only a preview of “{title}” is available. Try another source."),
+        TrackSelectionResult.SignIn => AppLanguage.T(
+            "请在设置中登录音源账号，或选择其他音源。",
+            "Sign in to the music service in Settings or try another source."),
+        TrackSelectionResult.Timeout => AppLanguage.T(
+            "连接音源超时，请检查网络后重试。",
+            "The music source timed out. Check your connection and retry."),
+        _ => AppLanguage.T($"「{title}」暂时无法播放，可尝试其他音源版本。", $"“{title}” can't be played right now. Try another source.")
+    };
 }
