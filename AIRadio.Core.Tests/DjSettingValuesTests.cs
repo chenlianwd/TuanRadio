@@ -16,6 +16,28 @@ public sealed class DjSettingValuesTests
     public void NormalizeKey_FoldsAliasesAndLowercases(string rawKey, string expected)
         => Assert.Equal(expected, DjSettingValues.NormalizeKey(rawKey));
 
+    // ---------- 音源名称 ----------
+
+    // 模型按界面上的叫法写音源：归到音源编号；认不出的原样返回（大小写不动，由调用方不区分大小写去比）
+    [Theory]
+    [InlineData("网易", "netease")]
+    [InlineData("网易云音乐", "netease")]
+    [InlineData("NetEase Cloud Music", "netease")]
+    [InlineData("酷狗音乐", "kugou")]
+    [InlineData(" KUGOU MUSIC ", "kugou")]
+    [InlineData("酷我", "kuwo")]
+    [InlineData("咪咕音乐", "migu")]
+    [InlineData("本地曲库", "local")]
+    [InlineData("Local Library", "local")]
+    [InlineData("私有曲库", "opensubsonic")]
+    [InlineData("open subsonic", "opensubsonic")]
+    [InlineData("YouTube Music", "youtube")]
+    [InlineData("netease", "netease")]
+    [InlineData("Jamendo", "Jamendo")]
+    [InlineData("不存在的音源", "不存在的音源")]
+    public void NormalizeProviderId_FoldsAliases(string rawId, string expected)
+        => Assert.Equal(expected, DjSettingValues.NormalizeProviderId(rawId));
+
     // ---------- 布尔 ----------
 
     [Theory]

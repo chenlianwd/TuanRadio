@@ -1434,17 +1434,8 @@ public sealed class DjSettingController : IDjSettingController
     private MusicProviderOption? FindMusicProvider(string query)
     {
         var trimmed = query.Trim();
-        var canonical = trimmed.ToLowerInvariant() switch
-        {
-            "网易" or "网易云" or "网易云音乐" or "netease cloud music" => "netease",
-            "酷狗" or "酷狗音乐" or "kugou music" => "kugou",
-            "酷我" or "酷我音乐" or "kuwo music" => "kuwo",
-            "咪咕" or "咪咕音乐" or "migu music" => "migu",
-            "本地" or "本地曲库" or "local library" => "local",
-            "私有" or "私有曲库" or "subsonic" or "open subsonic" => "opensubsonic",
-            "youtube music" => "youtube",
-            _ => trimmed
-        };
+        // 别名表在核心库，与 Android 端共用
+        var canonical = DjSettingValues.NormalizeProviderId(trimmed);
 
         return _settings.MusicProviders.FirstOrDefault(p =>
             string.Equals(p.Id, canonical, StringComparison.OrdinalIgnoreCase) ||

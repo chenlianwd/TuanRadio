@@ -43,6 +43,26 @@ public static class DjSettingValues
         };
     }
 
+    /// <summary>
+    /// 把模型写出的音源名称归到音源编号：小模型常按界面上的叫法写（「网易」「本地曲库」）。
+    /// 认不出的原样返回，交给调用方按显示名称再比一次。
+    /// </summary>
+    public static string NormalizeProviderId(string rawId)
+    {
+        var trimmed = rawId.Trim();
+        return trimmed.ToLowerInvariant() switch
+        {
+            "网易" or "网易云" or "网易云音乐" or "netease cloud music" => "netease",
+            "酷狗" or "酷狗音乐" or "kugou music" => "kugou",
+            "酷我" or "酷我音乐" or "kuwo music" => "kuwo",
+            "咪咕" or "咪咕音乐" or "migu music" => "migu",
+            "本地" or "本地曲库" or "local library" => "local",
+            "私有" or "私有曲库" or "subsonic" or "open subsonic" => "opensubsonic",
+            "youtube music" => "youtube",
+            _ => trimmed
+        };
+    }
+
     /// <summary>认 JSON 的 true/false，也认 "on"/"off"/"开启"/"关闭" 这类写法；不认识的返回 false。</summary>
     public static bool TryParseBool(JsonElement raw, out bool value)
     {
