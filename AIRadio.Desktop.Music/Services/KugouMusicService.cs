@@ -317,14 +317,18 @@ public class KugouMusicService : IMusicSearchService
             var authUrl = BuildPlayUrl(hash, providerMetadata, useAuth: true);
             return await TryGetPlayUrlAsync(authUrl, cookie, hash, "auth", cancellationToken);
         }
-        catch (Exception ex) when (ex is HttpRequestException or JsonException && !cancellationToken.IsCancellationRequested)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested &&
+                                   ex is HttpRequestException or JsonException or TaskCanceledException)
         {
-            // 授权这一步只是新链路的入口：上游偶发的 403、5xx（多半回的是 HTML 错误页，连 JSON 都解析不了）不代表旧接口也取不到。
-            // 记一笔后当作这条路没走通，由调用方照旧去试旧接口；旧接口也失败时异常照常往上抛
+            // 授权这一步只是新链路的入口：上游偶发的 403、5xx（多半回的是 HTML 错误页，连 JSON 都解析不了）、
+            // 请求超时，都不代表旧接口也取不到。记一笔后当作这条路没走通，由调用方照旧去试旧接口；旧接口也失败时异常照常往上抛。
+            // 调用方自己取消的照常往上抛，不算超时
             if (ex is JsonException)
                 Log.Information("Kugou auth route returned a non-JSON body for {Hash}", hash);
             else if (ex is HttpRequestException http)
                 Log.Information("Kugou auth route unavailable for {Hash}: {Status}", hash, http.StatusCode);
+            else
+                Log.Information("Kugou auth route timed out for {Hash}", hash);
             return new PlayUrlAttemptResult(null, false);
         }
     }

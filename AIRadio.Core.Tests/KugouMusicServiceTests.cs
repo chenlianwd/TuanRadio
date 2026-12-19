@@ -448,6 +448,66 @@ public class KugouMusicServiceTests
             capture.Requests.Select(request => request.RequestUri!.AbsolutePath));
     }
 
+    // 授权这一步超时也一样回退：HttpClient 的超时表现为 TaskCanceledException，而调用方的令牌并没有被取消
+    [Fact]
+    public async Task GetPlayUrlAsync_AuthRouteTimeout_FallsBackToLegacyRoute()
+    {
+        var storage = new Mock<ISecureStorage>();
+        var accounts = new MusicAccountStore(storage.Object);
+        await accounts.SetKugouCookieAsync("token=SECRET;userid=42;t1=T1;vip_type=2;dfid=DF;auth=AUTH");
+        var capture = new RequestCapture();
+        var handler = new DelegateHandler(async (request, cancellationToken) =>
+        {
+            capture.Record(request);
+            if (request.RequestUri!.AbsolutePath == "/song/url/auth/merge")
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"status\":1,\"url\":[\"https://fs.tx.kugou.com/legacy.mp3\"]}")
+            };
+        });
+        var client = new HttpClient(handler) { Timeout = TimeSpan.FromMilliseconds(100) };
+        var service = new KugouMusicService(client, accounts);
+
+        var url = await service.GetPlayUrlAsync("kugou:abc");
+
+        Assert.Equal("https://fs.tx.kugou.com/legacy.mp3", url);
+        Assert.Equal(
+            new[] { "/song/url/auth/merge", "/song/url" },
+            capture.Requests.Select(request => request.RequestUri!.AbsolutePath));
+    }
+
+    // 调用方自己取消的不算超时：照常抛出取消，不去试旧接口
+    [Fact]
+    public async Task GetPlayUrlAsync_AuthRouteCancelledByCaller_DoesNotFallBackToLegacyRoute()
+    {
+        var storage = new Mock<ISecureStorage>();
+        var accounts = new MusicAccountStore(storage.Object);
+        await accounts.SetKugouCookieAsync("token=SECRET;userid=42;t1=T1;vip_type=2;dfid=DF;auth=AUTH");
+        using var cts = new CancellationTokenSource();
+        var capture = new RequestCapture();
+        var handler = new DelegateHandler(async (request, cancellationToken) =>
+        {
+            capture.Record(request);
+            if (request.RequestUri!.AbsolutePath == "/song/url/auth/merge")
+            {
+                cts.Cancel();
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            }
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"status\":1,\"url\":[\"https://fs.tx.kugou.com/legacy.mp3\"]}")
+            };
+        });
+        var service = new KugouMusicService(new HttpClient(handler), accounts);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.GetPlayUrlAsync("kugou:abc", cts.Token));
+
+        Assert.Equal(
+            new[] { "/song/url/auth/merge" },
+            capture.Requests.Select(request => request.RequestUri!.AbsolutePath));
+    }
+
     // 旧接口也被拒时异常照常往上抛，交给聚合层计入音源健康状态
     [Fact]
     public async Task GetPlayUrlAsync_AuthAndLegacyRoutesBothRejected_Throws()
