@@ -7,6 +7,7 @@ using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Media.Immutable;
 using Avalonia.Styling;
+using Avalonia.Threading;
 
 namespace AIRadio.Desktop.Views;
 
@@ -715,6 +716,13 @@ public sealed class SnowDogBadge : Control
 
     private void RefreshAccessibilityName()
     {
+        // 语言变化的通知不一定来自界面线程（别的线程切换语言时这里还挂着）：回到自己所在的线程再改
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(RefreshAccessibilityName);
+            return;
+        }
+
         var name = Breed switch
         {
             SnowDogBreed.Shiba => AppLanguage.T("柴犬", "Shiba Inu"),

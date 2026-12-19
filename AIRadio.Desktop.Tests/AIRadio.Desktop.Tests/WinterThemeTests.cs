@@ -393,6 +393,32 @@ public class WinterThemeTests
     }
 
     [AvaloniaFact]
+    public async Task SnowDogBadge_LanguageChangedOffUiThread_DoesNotThrowAndStillRefreshes()
+    {
+        // 语言变化的通知不一定来自界面线程（别的线程切换语言时，上一个用例的徽章可能还挂着）：
+        // 徽章要回到自己所在的线程再改，不能把「Call from invalid thread」抛给切换语言的一方
+        var dog = new SnowDogBadge { Breed = SnowDogBreed.Shiba };
+        var window = new Window { Content = dog, Width = 60, Height = 60 };
+        try
+        {
+            AppLanguage.Apply("zh");
+            window.Show();
+            Assert.Equal("柴犬", Avalonia.Automation.AutomationProperties.GetName(dog));
+
+            await Task.Run(() => AppLanguage.Apply("en"));
+
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal("Shiba Inu", Avalonia.Automation.AutomationProperties.GetName(dog));
+        }
+        finally
+        {
+            AppLanguage.Apply("zh");
+            window.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    [AvaloniaFact]
     public void StarfieldView_SnowDogDrag_GroundPlacementAndLowDrop_SettleWithoutCrater()
     {
         var view = new StarfieldView { Width = 600, Height = 168, IsSnowMode = true, IsTrackPlaying = false };

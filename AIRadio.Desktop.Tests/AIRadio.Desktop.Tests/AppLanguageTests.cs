@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using AIRadio.Desktop.Services;
 using AIRadio.Desktop.ViewModels;
+using Avalonia.Headless.XUnit;
 using Xunit;
 
 // AppLanguage 是进程级全局状态，语言切换测试会瞬时改变全Assembly的默认语言；
@@ -27,7 +28,7 @@ public class AppLanguageTests : IDisposable
         AppLanguage.Apply("zh");
     }
 
-    [Fact]
+    [AvaloniaFact]
     public void T_ReturnsZhByDefaultAndEnAfterApply()
     {
         Assert.Equal("搜索", AppLanguage.T("搜索", "Search"));
@@ -39,7 +40,7 @@ public class AppLanguageTests : IDisposable
         Assert.Equal("en", AppLanguage.Current);
     }
 
-    [Fact]
+    [AvaloniaFact]
     public void Apply_NormalizesUnknownValuesToZh()
     {
         AppLanguage.Apply("en");
@@ -50,7 +51,7 @@ public class AppLanguageTests : IDisposable
         Assert.Equal("zh", AppLanguage.Current);
     }
 
-    [Fact]
+    [AvaloniaFact]
     public void Apply_SameLanguage_IsNoOpAndDoesNotRaiseChanged()
     {
         var raised = 0;
@@ -73,7 +74,7 @@ public class AppLanguageTests : IDisposable
         }
     }
 
-    [Fact]
+    [AvaloniaFact]
     public void StringTables_HaveIdenticalKeySetsAndNonEmptyValues()
     {
         var zhOnly = AppLanguage.ZhStrings.Keys.Except(AppLanguage.EnStrings.Keys).ToList();
@@ -86,7 +87,7 @@ public class AppLanguageTests : IDisposable
         Assert.NotEmpty(AppLanguage.ZhStrings);
     }
 
-    [Fact]
+    [AvaloniaFact]
     public void FormatSourceStatus_FollowsCurrentLanguage()
     {
         var status = new SourceSearchStatus("酷我音乐", "ok", 20, null);
@@ -98,7 +99,7 @@ public class AppLanguageTests : IDisposable
         Assert.Equal("Kuwo Music: 20 result(s)", PlaylistViewModel.FormatSourceStatus(status));
     }
 
-    [Fact]
+    [AvaloniaFact]
     public void ApiFailureLocalization_UsesCurrentLanguage()
     {
         var failure = ApiFailureInfo.FromException(new TimeoutException());
@@ -110,7 +111,7 @@ public class AppLanguageTests : IDisposable
         Assert.DoesNotContain(localized.Detail, character => character is >= '\u4e00' and <= '\u9fff');
     }
 
-    [Fact]
+    [AvaloniaFact]
     public void FormatSourceStatus_DisabledAndBrokerNotes_RelocalizeAcrossLanguages()
     {
         var disabled = new SourceSearchStatus("网易云音乐", "disabled", 0, "已在设置中停用");
@@ -129,7 +130,7 @@ public class AppLanguageTests : IDisposable
         Assert.Equal("YouTube: 2 results (playability check timed out, skipped)", PlaylistViewModel.FormatSourceStatus(probeTimeout));
     }
 
-    [Fact]
+    [AvaloniaFact]
     public void CharacterProfile_RefreshLocalizedPresets_RaisesPropertyChanged()
     {
         var profile = AIRadio.Desktop.Models.CharacterProfile.Presets[0];
@@ -157,7 +158,7 @@ public class AppLanguageTests : IDisposable
             => changed.Add(e.PropertyName);
     }
 
-    [Fact]
+    [AvaloniaFact]
     public void CharacterProfile_LocalizeBuiltInPersonality_MigratesLegacyAsterPromptAndPreservesCustomPrompt()
     {
         var aster = AIRadio.Desktop.Models.CharacterProfile.Presets.Find(c => c.Id == "hiyori")!;
