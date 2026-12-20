@@ -40,4 +40,12 @@
     <Compile Include="..\..\AIRadio.Core.Tests\TestTempRoot.cs" Link="TestTempRoot.cs" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- 安卓端不依赖宿主的几个界面控件直接编进来，在无头环境里做界面测试：舞台、整页歌词、弹层宿主。
+         它们复用桌面工程的控件（所以放在这个测试工程里），用到的配色名与频谱样式名单在安卓工程的 Platform 下。
+         四个页签直接调用宿主的几十个成员，要先把宿主抽成接口才编得进来，暂不在这里 -->
+    <Compile Include="..\..\AIRadio.Android\UI\RetroVisualStageView.cs;..\..\AIRadio.Android\UI\LyricsSheetView.cs;..\..\AIRadio.Android\UI\LyricsSheetLayout.cs;..\..\AIRadio.Android\UI\MobileOverlayHost.cs;..\..\AIRadio.Android\UI\StageSwipeGestureRecognizer.cs;..\..\AIRadio.Android\UI\AndroidThemePalette.cs;..\..\AIRadio.Android\UI\StarfieldCanvas.cs" Link="AndroidUi\%(Filename)%(Extension)" />
+    <Compile Include="..\..\AIRadio.Android\Platform\AndroidSpectrumStyles.cs" Link="AndroidUi\%(Filename)%(Extension)" />
+  </ItemGroup>
+
 </Project>
