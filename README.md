@@ -5,10 +5,11 @@
 # TuanRadio
 
 **A retro radio experience powered by AI DJs.**  
-*由 AI DJ 驱动的复古桌面电台体验。*
+*由 AI DJ 驱动的复古电台，支持 Windows 和 Android。*
 
 [![Release](https://img.shields.io/github/v/release/chenlianwd/TuanRadio?style=flat-square&color=56F5C4)](https://github.com/chenlianwd/TuanRadio/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D6?style=flat-square)](https://github.com/chenlianwd/TuanRadio/releases)
+[![Android preview](https://img.shields.io/badge/Android%208%2B-ARM64%20preview-237D47?style=flat-square)](#android-独立预览版)
 [![.NET](https://img.shields.io/badge/.NET-10-512BD4?style=flat-square)](https://dotnet.microsoft.com/)
 [![License](https://img.shields.io/badge/license-GPL--3.0--only-blue?style=flat-square)](LICENSE)
 
@@ -18,7 +19,9 @@
 
 ---
 
-TuanRadio 是一个基于 **.NET 10** 与 **Avalonia** 构建的 Windows 桌面 AI 电台播放器：复古电台界面、AI DJ 对话与串场、Edge TTS 零成本播报、离线 Whisper 语音点歌、多音源搜索自愈、全球网络电台与播客订阅（含 OPML 迁移与 AI 一分钟速读）、局域网 Web 手机遥控器、节目单智能推荐、长期收听画像、逐行同步歌词、真实硬件回环频谱以及无感知应用内自动更新。
+TuanRadio 是一款基于 **.NET 10** 与 **Avalonia** 的复古 AI 电台。你可以和 DJ 聊天点歌、收听串场和个性化推荐，也可以直接播放本地音乐、在线歌曲、网络电台和播客。
+
+[Windows 桌面版](#快速开始)支持离线语音点歌、硬件回环频谱和局域网手机遥控。[Android 独立预览版](#android-独立预览版)可以脱离电脑使用，支持文字点歌和后台播放。
 
 <div align="center">
   <img src="docs/screenshots/zh/demo.gif" alt="TuanRadio 运行效果演示：复古时钟舞台、实时频谱、逐行歌词与 AI DJ 点歌对话" width="520" />
@@ -34,7 +37,7 @@ TuanRadio 是一个基于 **.NET 10** 与 **Avalonia** 构建的 Windows 桌面 
 
 无需本地编译，也**无需先配置 AI Key** 即可立即听歌（本地曲库、Audius 开放曲库、全球网络电台与精选播客开箱即用）：
 
-1. 前往 **[GitHub Releases](https://github.com/chenlianwd/TuanRadio/releases)** 下载最新版本：
+1. 前往 **[GitHub Releases](https://github.com/chenlianwd/TuanRadio/releases)** 下载最新 Windows 版本：
    - **一键安装版（推荐）**：下载 `TuanRadio-win-Setup.exe` 双击安装（无需管理员权限、自带 .NET 运行时、自动创建桌面快捷方式，支持在「设置 → 外观与通用 → 版本与更新」中一键静默差分升级）。
    - **绿色免安装版**：下载 `TuanRadio-v*-win-x64.zip`，解压到任意目录，直接运行 `AIRadio.exe`。
 2. 打开即可收听；如需体验 AI DJ 串场、歌曲故事与智能点歌，进入 **「设置 → AI 服务」** 一键选择 DeepSeek / 智谱 GLM / Kimi / 通义千问 / 硅基流动 / 本地 Ollama 等预置并填入 API Key 即可。没有 API Key 也能用：点状态栏的 **「免费开启」**，按向导二选一——注册智谱领取免费的 GLM-4-Flash（同时支持 GLM-4.7-Flash）Key，或选 **「在本机离线运行」** 让播放器自动下载并启动本地 AI（约 4.7GB，不联网也能用；有独立显卡才够快，向导会先如实告知本机能不能跑）。
@@ -70,15 +73,18 @@ dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests/AIRadio.Desktop.Tests.cs
 
 ## Android 独立预览版
 
-手机端可脱离电脑运行，仍待真机验收。可从 [Android 构建记录](https://github.com/chenlianwd/TuanRadio/actions/workflows/android.yml) 下载成功构建的 `tuanradio-android-arm64` 测试包。应用只提示带 APK 的 `android-vX.Y.Z` 正式更新，需打开发布页手动安装。详见 [Android 设计与验收清单](docs/plans/2026-12-10-android-port-design.md)。
+适用于 **Android 8.0 及以上的 ARM64 手机**。预览版已在魅族 20（Android 16）上验证基础播放、歌词、后台暂停和多音源搜索。长时间熄屏播放、来电和蓝牙切换仍在验收中。[查看真机验收记录](docs/plans/2026-12-10-android-port-design.md#32-首轮真机验收与音源修复)
+
+从 [Android 构建记录](https://github.com/chenlianwd/TuanRadio/actions/workflows/android.yml) 打开一次成功的构建，在 **Artifacts** 下载 `tuanradio-android-arm64`，解压后安装 APK。若系统提示签名不一致，请先保留需要的数据，卸载会清除应用内记录。应用只提示带 APK 的 `android-vX.Y.Z` 正式更新，需到发布页手动安装。
 
 - **电台与 AI DJ** 支持滑动切歌、循环四档、歌曲反馈和歌曲故事。队列已有待播歌曲时，调整氛围从下次推荐生效。未配置大模型或调用失败时，常用点歌指令由本地规则处理，在线搜歌仍需联网。说「别放某首歌」时，DJ 点的还是这首歌就不会点播，换一首别的歌照常（这条规则两端共用）。歌名旁的心形是收藏开关，收藏时顺带告诉 DJ 你喜欢这首歌。取流或缓冲期间播放键显示等待状态，此时点一下是暂停。让 DJ 调音量、定时、切循环或换深浅色时，当场生效的会在回复下面挂一条可撤销的回执，换主播这类要先点「确认修改」。没配大模型时，「音量调到 30」「定时 30 分钟」「单曲循环」「深色模式」这类常用口令照样能改。点歌可以说「周杰伦和林俊杰的歌」让两位轮着排，或「放一首晴天，再来一首夜曲」连着点。
 - **主播与音色** 六位内置主播可换音色、调音调和语速，每档音色有一句专属试听。设置页可新建自定义主播（名称、简介、人设、识别色、头像），语音可用内置音色，也可接 OpenAI 兼容、GPT-SoVITS 或 Fish Audio（地址须为 HTTPS，Key 加密保存在手机上）。角色卡可导入导出，卡片里不含密钥。电台页的主播头像随播报开口、按情绪换表情，调频音效可关闭。
 - **真实频谱、歌词与后台播放** 频谱跟着正在播放的音乐和 DJ 的声音起伏。在舞台上向下拉展开整页歌词，点一行从那一行接着唱；列表可以手动翻看，停手几秒后自动跟回当前行，页面底部有上一首、播放暂停和下一首。在线歌曲的专辑封面会自动补上，播客单集用节目自己的图片，都显示在锁屏和通知栏的播放控制里；音质徽标显示实际播放的编码与码率。别的应用短暂打断时自动暂停或压低音量，恢复后接着播。
 - **对话与操作细节** 对话页可一键清空当前聊天（不影响 DJ 已记住的音乐口味），点 DJ 的回复可复制。清空播放队列、退出网易云或酷狗账号前会先确认。播放、切歌、收藏与拖动排序带轻触感反馈，弹出面板可按住标题向下拖动关闭。
 - **发现与设置** 支持本地曲库、在线歌曲收藏、队列逐首调整与「下一首播放」、网易云和酷狗扫码登录、播客倍速与基于单集简介的 AI 速读。电台可按流派浏览和收藏，添加自定义电台前会先探测地址，也能导入 M3U / M3U8 / PLS 播放列表；播客可退订，订阅可通过 OPML 导入导出。深浅色可选跟随系统、浅色或深色。可调整音源顺序和换源策略，并逐个诊断音源是否连得上。大模型服务可拉取可用模型列表。停用音源后，当前歌曲可播完，队列中的在线歌曲会在开播前重新检查来源。本地文档失效或停用后不会转交在线音源搜索。
-- **音源连接** 在「设置 → 音源顺序与启停」下方。OpenSubsonic 需填写 HTTPS 地址和账号密码，连接成功才保存。Jamendo 需要 Client ID，SoundCloud 需要 Client ID 和 Client Secret。凭据加密保存在手机上。停用会保留凭据，点「清除」并确认可删除。酷我和咪咕当前未接入 Android。
-- **聊天归纳默认开启**，可在「设置 → DJ 对你的印象 → 从聊天了解我的偏好」关闭。开启时本地最多暂存 20 条消息片段，每条最多 200 字。通常积累 8 条后或手动重新归纳时，片段会交给你配置的 AI 服务。归纳成功会清除已用片段，关闭开关会清除画像中的片段和性格印象，保留听歌偏好。口味学习默认开启，可在同一张卡片关闭；关闭只暂停，已有的记录保留。
+- **网易云搜索与酷狗歌单**　在「发现 → 音乐」可选单一音源搜索。网易云首次搜索可能需要几秒。登录酷狗后，歌单列表和每份歌单的曲目分别缓存 6 小时。看到「· 缓存」表示正在显示本机记录，点「刷新」可立即联网更新。不同专辑中共用同一音频的曲目会分别保留。
+- **音源连接** 在「设置 → 音源」中。OpenSubsonic 需填写 HTTPS 地址和账号密码，连接成功才保存。Jamendo 需要 Client ID，SoundCloud 需要 Client ID 和 Client Secret。凭据加密保存在手机上。停用会保留凭据，点「已配置 → 清除配置」并确认可删除。酷我和咪咕当前未接入 Android。
+- **聊天归纳默认开启**，可在「设置 → 画像 → 从聊天了解我的偏好」关闭。开启时本地最多暂存 20 条消息片段，每条最多 200 字。通常积累 8 条后或手动重新归纳时，片段会交给你配置的 AI 服务。归纳成功会清除已用片段，关闭开关会清除画像中的片段和性格印象，保留听歌偏好。口味学习默认开启，可在同一张卡片关闭；关闭只暂停，已有的记录保留。
 - **天气** 通过公网 IP 估算城市，再向 Open-Meteo 查询该地区的天气。地名和天气可能随 DJ 上下文发送给你配置的 AI 服务。
 
 ---
