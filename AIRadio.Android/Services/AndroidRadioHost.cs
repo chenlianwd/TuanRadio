@@ -35,6 +35,7 @@ public sealed partial class AndroidRadioHost : IDisposable
     private readonly ConcurrentDictionary<string, LyricResult?> _lyricCache = new(StringComparer.OrdinalIgnoreCase);
 
     private readonly HttpClient _httpClient;
+    private readonly HttpClient _neteaseHttpClient;
     private readonly HttpClient _llmHttpClient;
     private readonly IMediaVolumeControl MediaVolume;
 
@@ -194,7 +195,12 @@ public sealed partial class AndroidRadioHost : IDisposable
 
         Accounts = new MusicAccountStore(SecureStorage);
         StreamPolicy = new StreamTransportPolicy();
-        NeteaseApiClient = new NativeNeteaseApiClient(_httpClient);
+        // 网易云原生请求自行维护会话，避免系统 HTTP 栈和其他服务附加 Cookie。
+        _neteaseHttpClient = new HttpClient(new SocketsHttpHandler { UseCookies = false })
+        {
+            Timeout = TimeSpan.FromSeconds(30)
+        };
+        NeteaseApiClient = new NativeNeteaseApiClient(_neteaseHttpClient);
         KugouApiClient = new NativeKugouApiClient(
             _httpClient,
             () => ToKugouDeviceProfile(Accounts.KugouDevice),
@@ -1657,6 +1663,7 @@ public sealed partial class AndroidRadioHost : IDisposable
         KugouPlaylistCache.Dispose();
         ListeningProfile.Dispose();
         _llmHttpClient.Dispose();
+        _neteaseHttpClient.Dispose();
         _httpClient.Dispose();
         // 各服务收尾时的日志也要落盘，所以放在最后
         Log.CloseAndFlush();

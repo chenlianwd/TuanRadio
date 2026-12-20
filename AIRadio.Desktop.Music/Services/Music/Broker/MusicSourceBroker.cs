@@ -22,6 +22,7 @@ public class MusicSourceBroker : IMusicSourceBroker
 {
     private static readonly TimeSpan PrimarySourceTimeout = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan SourceTimeout = TimeSpan.FromSeconds(5);
+    private readonly IMusicProvider? _nativeNeteaseProvider;
     // yt-dlp 子进程只用于显式搜索/播放，使用独立的有界预算。
     private static readonly TimeSpan SlowSourceTimeout = TimeSpan.FromSeconds(30);
     // 单源筛选显式选中慢源时的前台等待预算：避免前台长时间卡住（可被测试收紧以加速验证）。
@@ -354,6 +355,7 @@ public class MusicSourceBroker : IMusicSourceBroker
         IMusicSearchService[] extraSources)
     {
         var neteaseProvider = MusicSearchServiceAdapter.CreateWithPlaybackHeaderProfile(neteaseSource);
+        _nativeNeteaseProvider = neteaseProvider;
         var kugouProvider = MusicSearchServiceAdapter.CreateWithPlaybackHeaderProfile(kugouSource);
         var providers = new List<IMusicProvider>(preferredProviders)
         {
@@ -460,7 +462,9 @@ public class MusicSourceBroker : IMusicSourceBroker
             if (selected is null)
                 return new List<OnlineTrack>();
 
-            var singleTimeout = selected.Descriptor.IsSlowSource ? SingleSlowSourceTimeout : PrimarySourceTimeout;
+            // 原生网易云首次查询还要建立匿名会话，单源显式搜索也给足多源搜索的预算。
+            var singleTimeout = selected.Descriptor.IsSlowSource ? SingleSlowSourceTimeout
+                : ReferenceEquals(selected, _nativeNeteaseProvider) ? SourceTimeout : PrimarySourceTimeout;
             var hits = await SearchWithFallback(
                 selected,
                 keyword,

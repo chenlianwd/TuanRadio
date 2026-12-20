@@ -53,6 +53,26 @@ public sealed class NativeMusicServicesIntegrationTests
     }
 
     [Fact]
+    public async Task NativeNetease_ExplicitSearchAllowsColdSessionToFinishAfterThreeSeconds()
+    {
+        var api = new Mock<INeteaseApiClient>(MockBehavior.Strict);
+        api.Setup(c => c.RegisterAnonymousAsync(It.IsAny<CancellationToken>()))
+            .Returns(async (CancellationToken token) =>
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(3150), token);
+                return new NeteaseApiResponse(HttpStatusCode.OK, """{"code":200}""", []);
+            });
+        api.Setup(c => c.SearchAsync("coldplay", 15, 0, 1, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new NeteaseApiResponse(HttpStatusCode.OK,
+                """{"code":200,"result":{"songs":[{"id":42,"name":"Yellow","artists":[{"name":"Coldplay"}]}]}}""", []));
+        var broker = MusicSourceBroker.CreateNative(null, api.Object, Mock.Of<IKugouApiClient>());
+
+        var results = await broker.SearchAcrossProvidersAsync("coldplay", 15, "netease", CancellationToken.None);
+
+        Assert.Equal("Yellow", Assert.Single(results).Title);
+    }
+
+    [Fact]
     public async Task NeteaseMusicService_NativeSearch_RegistersAnonymousOnceWhenNoUserCookie()
     {
         var mockClient = new Mock<INeteaseApiClient>(MockBehavior.Strict);
