@@ -10,7 +10,14 @@ using Serilog;
 namespace AIRadio.Desktop.Services;
 
 /// <summary>
+/// 缓存里的一档内容。读出来的那一刻离它存下过了多久放在 <see cref="Age"/>；
+/// 旧版本的缓存文件里没有存下的时间，这时为 null，调用方当作不知道多旧来处理。
+/// </summary>
+public readonly record struct KugouCacheEntry<T>(IReadOnlyList<T> Items, DateTimeOffset? UpdatedAtUtc, TimeSpan? Age);
+
+/// <summary>
 /// 酷狗云端歌单与曲目列表的本地 JSON 持久化缓存（绑定 userid、不保存凭据或播放直链、原子写盘、损坏自愈）。
+/// 歌单清单与每个歌单的曲目各自记着最后一次存下的时间，调用方据此判断还新不新鲜。
 /// </summary>
 public sealed class KugouPlaylistCacheStore : IDisposable
 {
@@ -19,7 +26,13 @@ public sealed class KugouPlaylistCacheStore : IDisposable
         public int Version { get; set; } = 1;
         public string UserId { get; set; } = string.Empty;
         public DateTimeOffset UpdatedAtUtc { get; set; }
+
+        /// <summary>歌单清单最后一次存下的时间；这个字段出现之前写下的缓存文件里没有它。</summary>
+        public DateTimeOffset? PlaylistsUpdatedUtc { get; set; }
         public List<KugouPlaylistInfo> Playlists { get; set; } = new();
+
+        /// <summary>每个歌单的曲目最后一次存下的时间。</summary>
+        public Dictionary<string, DateTimeOffset> PlaylistTracksUpdatedUtc { get; set; } = new(StringComparer.Ordinal);
         public Dictionary<string, List<CachedKugouTrack>> PlaylistTracks { get; set; } = new(StringComparer.Ordinal);
     }
 
@@ -35,22 +48,25 @@ public sealed class KugouPlaylistCacheStore : IDisposable
     }
 
     private readonly string _filePath;
+    private readonly Func<DateTimeOffset> _clock;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private KugouPlaylistCacheSnapshot? _cached;
     private int _disposed;
 
-    public KugouPlaylistCacheStore(IAppPaths paths)
-        : this((paths ?? throw new ArgumentNullException(nameof(paths))).GetAppDataPath("kugou-playlists-cache.json"))
+    public KugouPlaylistCacheStore(IAppPaths paths, Func<DateTimeOffset>? clock = null)
+        : this((paths ?? throw new ArgumentNullException(nameof(paths))).GetAppDataPath("kugou-playlists-cache.json"), clock)
     {
     }
 
-    public KugouPlaylistCacheStore(string filePath)
+    public KugouPlaylistCacheStore(string filePath, Func<DateTimeOffset>? clock = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
         _filePath = filePath;
+        _clock = clock ?? (static () => DateTimeOffset.UtcNow);
     }
 
-    public async Task<IReadOnlyList<KugouPlaylistInfo>?> LoadPlaylistsAsync(
+    /// <summary>读这个账号的歌单清单；没缓存、或者账号对不上时回 null。</summary>
+    public async Task<KugouCacheEntry<KugouPlaylistInfo>?> LoadPlaylistsAsync(
         string? userId,
         CancellationToken ct = default)
     {
@@ -61,13 +77,14 @@ public sealed class KugouPlaylistCacheStore : IDisposable
         try
         {
             var snapshot = await EnsureLoadedCoreAsync(ct).ConfigureAwait(false);
+            // 空清单等于没缓存：调用方不该拿空列表当「加载好了」
             if (!string.Equals(snapshot.UserId, userId, StringComparison.Ordinal) ||
                 snapshot.Playlists.Count == 0)
             {
                 return null;
             }
 
-            return snapshot.Playlists
+            var playlists = snapshot.Playlists
                 .Select(pl => new KugouPlaylistInfo
                 {
                     Id = pl.Id,
@@ -75,6 +92,7 @@ public sealed class KugouPlaylistCacheStore : IDisposable
                     TrackCount = pl.TrackCount
                 })
                 .ToList();
+            return new KugouCacheEntry<KugouPlaylistInfo>(playlists, snapshot.PlaylistsUpdatedUtc, AgeOf(snapshot.PlaylistsUpdatedUtc));
         }
         finally
         {
@@ -82,7 +100,8 @@ public sealed class KugouPlaylistCacheStore : IDisposable
         }
     }
 
-    public async Task<IReadOnlyList<OnlineTrack>?> LoadPlaylistTracksAsync(
+    /// <summary>读这个账号某个歌单的曲目；没缓存、或者账号对不上时回 null。</summary>
+    public async Task<KugouCacheEntry<OnlineTrack>?> LoadPlaylistTracksAsync(
         string? userId,
         string playlistId,
         CancellationToken ct = default)
@@ -104,7 +123,11 @@ public sealed class KugouPlaylistCacheStore : IDisposable
                 return null;
             }
 
-            return cachedTracks.Select(ToOnlineTrack).ToList();
+            // 没记下时间的（这个字段出现之前存的）就是 null，不能把 DateTimeOffset 的默认值当成一个时间
+            DateTimeOffset? updatedAtUtc = snapshot.PlaylistTracksUpdatedUtc.TryGetValue(playlistId, out var savedAt)
+                ? savedAt
+                : null;
+            return new KugouCacheEntry<OnlineTrack>(cachedTracks.Select(ToOnlineTrack).ToList(), updatedAtUtc, AgeOf(updatedAtUtc));
         }
         finally
         {
@@ -133,6 +156,7 @@ public sealed class KugouPlaylistCacheStore : IDisposable
             if (!string.Equals(snapshot.UserId, userId, StringComparison.Ordinal) || clearTrackCache)
             {
                 snapshot.PlaylistTracks.Clear();
+                snapshot.PlaylistTracksUpdatedUtc.Clear();
             }
             else
             {
@@ -142,11 +166,15 @@ public sealed class KugouPlaylistCacheStore : IDisposable
                                  (previousCounts.TryGetValue(id, out var prevCount) && prevCount != nextCount))
                     .ToList();
                 foreach (var staleId in staleIds)
+                {
                     snapshot.PlaylistTracks.Remove(staleId);
+                    snapshot.PlaylistTracksUpdatedUtc.Remove(staleId);
+                }
             }
 
             snapshot.UserId = userId;
-            snapshot.UpdatedAtUtc = DateTimeOffset.UtcNow;
+            snapshot.UpdatedAtUtc = _clock();
+            snapshot.PlaylistsUpdatedUtc = snapshot.UpdatedAtUtc;
             snapshot.Playlists = playlists
                 .Select(pl => new KugouPlaylistInfo
                 {
@@ -186,10 +214,13 @@ public sealed class KugouPlaylistCacheStore : IDisposable
             {
                 snapshot.Playlists.Clear();
                 snapshot.PlaylistTracks.Clear();
+                snapshot.PlaylistTracksUpdatedUtc.Clear();
                 snapshot.UserId = userId;
             }
 
-            snapshot.UpdatedAtUtc = DateTimeOffset.UtcNow;
+            var now = _clock();
+            snapshot.UpdatedAtUtc = now;
+            snapshot.PlaylistTracksUpdatedUtc[playlistId] = now;
             snapshot.PlaylistTracks[playlistId] = tracks.Select(FromOnlineTrack).ToList();
             await SaveCoreAsync(snapshot, ct).ConfigureAwait(false);
         }
@@ -226,6 +257,9 @@ public sealed class KugouPlaylistCacheStore : IDisposable
         }
     }
 
+    private TimeSpan? AgeOf(DateTimeOffset? updatedAtUtc)
+        => updatedAtUtc is { } at ? _clock() - at : null;
+
     private async Task<KugouPlaylistCacheSnapshot> EnsureLoadedCoreAsync(CancellationToken ct)
     {
         if (_cached is not null)
@@ -245,6 +279,7 @@ public sealed class KugouPlaylistCacheStore : IDisposable
             {
                 parsed.Playlists ??= new List<KugouPlaylistInfo>();
                 parsed.PlaylistTracks ??= new Dictionary<string, List<CachedKugouTrack>>(StringComparer.Ordinal);
+                parsed.PlaylistTracksUpdatedUtc ??= new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
                 _cached = parsed;
                 return _cached;
             }
