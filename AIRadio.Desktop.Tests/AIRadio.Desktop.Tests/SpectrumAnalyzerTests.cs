@@ -1,4 +1,5 @@
 using AIRadio.Desktop.Services;
+using NAudio.CoreAudioApi;
 using System.Collections.Generic;
 using System.Threading;
 using Xunit;
@@ -7,6 +8,23 @@ namespace AIRadio.Desktop.Tests;
 
 public class SpectrumAnalyzerTests
 {
+    [Fact]
+    public void DefaultOutputChange_RebindsWithoutWaitingForCaptureToStop()
+    {
+        using var changed = new AutoResetEvent(false);
+        using var listener = new SpectrumAnalyzer.OutputChangeListener(() => changed.Set());
+        listener.OnDefaultDeviceChanged(DataFlow.Capture, Role.Multimedia, "mic");
+        listener.OnDefaultDeviceChanged(DataFlow.Render, Role.Communications, "call");
+        Assert.False(changed.WaitOne(650));
+        listener.OnDefaultDeviceChanged(DataFlow.Render, Role.Console, "headphones");
+        listener.OnDefaultDeviceChanged(DataFlow.Render, Role.Multimedia, "headphones");
+        Assert.True(changed.WaitOne(3000));
+        listener.OnDefaultDeviceChanged(DataFlow.Render, Role.Multimedia, "speaker");
+        listener.Dispose();
+        listener.OnDefaultDeviceChanged(DataFlow.Render, Role.Console, "late");
+        Assert.False(changed.WaitOne(650));
+    }
+
     [Fact]
     public void FallbackSpectrum_ProducesMovingValuesWithinDisplayRange()
     {

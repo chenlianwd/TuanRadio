@@ -1,5 +1,7 @@
 using System;
 using System.Threading;
+using NAudio.CoreAudioApi;
+using NAudio.CoreAudioApi.Interfaces;
 using NAudio.Wasapi;
 using NAudio.Wave;
 using Serilog;
@@ -19,6 +21,8 @@ public sealed class SpectrumAnalyzer : ISpectrumSource
 
     private readonly object _captureGate = new();
     private WasapiLoopbackCapture? _capture;
+    private MMDeviceEnumerator? _devices;
+    private OutputChangeListener? _outputChanges;
     private long _lastCaptureRebindAtMs;
     private Timer? _rebindRetryTimer;
     private volatile Func<bool>? _isPlaybackActive;
@@ -79,6 +83,22 @@ public sealed class SpectrumAnalyzer : ISpectrumSource
         if (Volatile.Read(ref _disposed) != 0)
             return;
 
+        // 切换默认设备时旧端点可能仍在发静音包，不会触发 RecordingStopped。
+        if (_devices is null)
+        {
+            try
+            {
+                _devices = new MMDeviceEnumerator();
+                _outputChanges = new OutputChangeListener(() => RebindCapture("default output device changed"));
+                System.Runtime.InteropServices.Marshal.ThrowExceptionForHR(
+                    _devices.RegisterEndpointNotificationCallback(_outputChanges));
+            }
+            catch (Exception ex)
+            {
+                Log.Warning(ex, "Spectrum output device notifications unavailable");
+            }
+        }
+
         try
         {
             _capture?.StartRecording();
@@ -136,7 +156,7 @@ public sealed class SpectrumAnalyzer : ISpectrumSource
     }
 
     /// <summary>
-    /// 回环采集绑定构造时的默认输出设备；设备移除/切换会停止采集并触发 RecordingStopped。
+    /// 回环采集绑定构造时的默认输出设备；设备移除或故障可能停止采集并触发 RecordingStopped。
     /// 冷却限流后按新默认设备重建，频谱随之恢复；期间由播放态视觉兜底接管。
     /// </summary>
     private void OnCaptureStopped(object? sender, StoppedEventArgs e)
@@ -160,7 +180,7 @@ public sealed class SpectrumAnalyzer : ISpectrumSource
             _lastCaptureRebindAtMs = now;
         }
 
-        RebindCapture("default output device changed");
+        RebindCapture("capture stopped");
     }
 
     /// <summary>冷却到期后的一次性重建兜底（Timer 回调线程）。</summary>
@@ -407,6 +427,21 @@ public sealed class SpectrumAnalyzer : ISpectrumSource
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
 
+        if (_devices is not null)
+        {
+            try
+            {
+                if (_outputChanges is not null)
+                    _devices.UnregisterEndpointNotificationCallback(_outputChanges);
+            }
+            catch (Exception ex)
+            {
+                Log.Warning(ex, "Could not unregister spectrum device notifications");
+            }
+            _devices.Dispose();
+        }
+        _outputChanges?.Dispose();
+
         // DisposeAsync 会等待已排队的 Timer 回调退出，避免回调在下游 Subject
         // 已释放后继续发布。发布锁同时等待可能正在执行的采集回调完成。
         _fallbackTimer.DisposeAsync().AsTask().GetAwaiter().GetResult();
@@ -429,5 +464,25 @@ public sealed class SpectrumAnalyzer : ISpectrumSource
         {
             SpectrumReady = null;
         }
+    }
+
+    // 不在 Windows 通知线程上释放或创建音频设备。合并一次切换带来的多条角色通知。
+    internal sealed class OutputChangeListener(Action rebind) : IMMNotificationClient, IDisposable
+    {
+        private readonly Timer _timer = new(_ => rebind(), null, Timeout.Infinite, Timeout.Infinite);
+
+        public void OnDefaultDeviceChanged(DataFlow flow, Role role, string defaultDeviceId)
+        {
+            if (flow != DataFlow.Render || role is not (Role.Console or Role.Multimedia))
+                return;
+            try { _timer.Change(400, Timeout.Infinite); }
+            catch (ObjectDisposedException) { } // 注销时已有通知在途
+        }
+
+        public void OnDeviceStateChanged(string deviceId, DeviceState newState) { }
+        public void OnDeviceAdded(string deviceId) { }
+        public void OnDeviceRemoved(string deviceId) { }
+        public void OnPropertyValueChanged(string deviceId, PropertyKey key) { }
+        public void Dispose() => _timer.DisposeAsync().AsTask().GetAwaiter().GetResult();
     }
 }
