@@ -538,6 +538,46 @@ public sealed class AndroidRadioHostDjSettingsTests : IDisposable
         Assert.Single(outcome.Notices);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ReplaceOnlySource_ConfirmAndUndoInEitherOrder(bool enableFirst)
+    {
+        using var host = await CreateAsync();
+        foreach (var source in host.GetMusicSources().Where(s => s.Enabled &&
+                     !s.Descriptor.Id.Equals("kugou", StringComparison.OrdinalIgnoreCase)))
+            Assert.Null(await host.SetMusicSourceEnabledAsync(source.Descriptor.Id, false));
+
+        var off = Change("music_provider_enabled", """{"provider":"kugou","enabled":false}""");
+        var on = Change("music_provider_enabled", """{"provider":"netease","enabled":true}""");
+        var outcome = await host.ProcessDjSettingRequestsAsync(enableFirst ? [on, off] : [off, on]);
+        var group = outcome.PendingConfirmGroup!;
+        Assert.Equal(2, group.Items.Count);
+        await host.ConfirmDjSettingGroupAsync(group);
+        Assert.Empty(group.ErrorMessage);
+        Assert.Equal("netease", Assert.Single(host.GetMusicSources(), s => s.Enabled).Descriptor.Id, ignoreCase: true);
+        await host.RevertDjSettingGroupAsync(group);
+        Assert.Empty(group.ErrorMessage);
+        Assert.Equal("kugou", Assert.Single(host.GetMusicSources(), s => s.Enabled).Descriptor.Id, ignoreCase: true);
+    }
+
+    [Fact]
+    public async Task ProviderToggles_RecheckRemainingSourcesBeforeApplyingAnyDisable()
+    {
+        using var host = await CreateAsync();
+        var both = await host.ProcessDjSettingRequestsAsync([
+            Change("music_provider_enabled", """{"provider":"kugou","enabled":false}"""),
+            Change("music_provider_enabled", """{"provider":"netease","enabled":false}""")]);
+        foreach (var source in host.GetMusicSources().Where(s => s.Enabled &&
+                     s.Descriptor.Id.ToLowerInvariant() is not ("kugou" or "netease")))
+            Assert.Null(await host.SetMusicSourceEnabledAsync(source.Descriptor.Id, false));
+        var group = both.PendingConfirmGroup!;
+        await host.ConfirmDjSettingGroupAsync(group);
+        Assert.NotEmpty(group.ErrorMessage);
+        Assert.Equal(ChatSettingGroupState.PendingConfirm, group.State);
+        Assert.Equal(2, host.GetMusicSources().Count(s => s.Enabled));
+    }
+
     // 最后一个开着的音源关不掉：确认了也不改，卡片留着并说明原因
     [Fact]
     public async Task MusicSource_TheLastOneStaysOn_EvenIfConfirmed()
@@ -1025,6 +1065,24 @@ public sealed class AndroidRadioHostDjSettingsTests : IDisposable
         host.DjMock.Verify(dj => dj.GenerateChatResponseAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
+    [Theory]
+    [InlineData("请问音量最大会伤耳朵吗？")]
+    [InlineData("我觉得音量拉满太吵了")]
+    [InlineData("音量调到最大？。")]
+    public async Task VolumeQuestionOrComment_BlocksBothClaimAndSettingBlock(string text)
+    {
+        using var host = await CreateAsync();
+        host.IsAiConfigured = true;
+        host.MediaVolume.TrySetPercent(3);
+        foreach (var block in new[] { "", SetVolume30 })
+        {
+            LetDjReply(host, "好的，音量拉满了。" + block);
+            await host.SendChatAsync(text);
+            Assert.Equal(3, host.MediaVolume.Percent);
+            Assert.False(host.GetChatMessagesSnapshot()[^1].HasAppliedSettings);
+        }
+    }
+
     // 带着问号的话、评价现在音量的话交给模型，DJ 顺着答应「拉满了」「挺合适」：音量不动，也没有回执
     // （真机上音量 3% 时说「音量调到最大？」被调到最大）
     [Fact]
@@ -1150,7 +1208,7 @@ public sealed class AndroidRadioHostDjSettingsTests : IDisposable
         // 音源编号的大小写以音源自己的登记为准
         static (string Id, bool Enabled) Toggle(ChatSettingActionItem item)
         {
-            var (id, enabled) = ((string Id, bool Enabled))item.NewValue!;
+            var (id, enabled) = Assert.IsType<ProviderToggleValue>(item.NewValue);
             return (id.ToLowerInvariant(), enabled);
         }
 

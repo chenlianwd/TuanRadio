@@ -156,11 +156,12 @@ public static partial class DjLocalSettingRules
             parts.Any(part => DjChatIntentRules.TryParseSetRequest(part) is not null ||
                               DjChatIntentRules.TryParseSongRequest(part) is { RequiresConfidentMatch: false }));
 
-    // 点歌优先也适用于模型明确返回音量指令的情况。只去掉音量，保留播放指令和其他设置。
+    // 点歌、询问和评价时，即使模型明确返回音量指令也不执行。保留播放指令和其他设置。
     public static DjChatReply RespectSongRequest(this DjChatReply reply, string? userText)
     {
         var mentionsVolume = reply.DisplayText.Contains("音量") || reply.DisplayText.Contains("声音");
-        if ((!reply.HasSettingChanges && !mentionsVolume) || !AsksToPlaySongs(userText))
+        if ((!reply.HasSettingChanges && !mentionsVolume) ||
+            (!AsksToPlaySongs(userText) && !DjSettingValues.IsVolumeQuestionOrComment(userText)))
             return reply;
         if (reply.HasSettingChanges)
         {
@@ -174,7 +175,7 @@ public static partial class DjLocalSettingRules
             return reply;
         var display = Regex.Replace(reply.DisplayText,
             @"(?<![^，,。！!；;\n])(?:并且|并|我)?(?:已经|已|马上|这就)?(?:为您|帮你)?(?:将|把)?" +
-            @"(?:(?:音量|声音)(?:已经|已)?调[大小高低]了?(?:一点|一些|一档)?|调整音量)(?=[，,。！!；;\n]|$)",
+            @"(?:(?:音量|声音)(?:已经|已)?(?:调[大小高低]了?(?:一点|一些|一档)?|拉满了?|调到最大了?)|调整音量)(?=[，,。！!；;\n]|$)",
             AppLanguage.T("音量保持不变", "The volume stays the same"));
         return reply with { DisplayText = display };
     }

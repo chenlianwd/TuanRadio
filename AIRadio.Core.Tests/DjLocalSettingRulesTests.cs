@@ -13,6 +13,7 @@ public sealed class DjLocalSettingRulesTests
     [InlineData("音量小一点", "volume=35")]
     [InlineData("静音", "volume=0")]
     [InlineData("音量调到最大", "volume=100")]
+    [InlineData("音量调到最大，单曲循环", "volume=100|repeat_mode=\"single\"")]
     // 常见说法：音量调大 / 调小一点，带着客气话的静音
     [InlineData("音量调小一点", "volume=35")]
     [InlineData("音量调大一点", "volume=65")]

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reactive.Subjects;
+using System.Reactive.Threading.Tasks;
 using System.Threading;
 using System.Threading.Tasks;
 using AIRadio.Desktop.Models;
@@ -2167,6 +2168,33 @@ public class ChatViewModelTests
         Assert.Equal(reply, vm.Messages.Last().Content);
         audioMock.Verify(x => x.PlayOneShot(It.IsAny<Track>(), It.IsAny<string?>()), Times.Never);
         djMock.Verify(x => x.GenerateChatResponseAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Theory]
+    [InlineData("暂停", nameof(IAudioService.Pause))]
+    [InlineData("下一首", nameof(IAudioService.Next))]
+    [InlineData("继续播放", nameof(IAudioService.Play))]
+    public async Task PlaybackControl_RunsOnceBeforeSpeechIsReady(string text, string method)
+    {
+        var (vm, dj, audio, _) = CreateVm();
+        using var lifetime = vm;
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var speech = new TaskCompletionSource<byte[]?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        dj.SetupGet(x => x.TtsEnabled).Returns(true);
+        dj.Setup(x => x.GenerateSpeechAsync(It.IsAny<string>()))
+            .Callback(() => started.TrySetResult()).Returns(speech.Task);
+        var states = (Subject<bool>)audio.Object.TtsStateChanged;
+        audio.Setup(x => x.PlayTtsAudio(It.IsAny<byte[]>())).Callback(() => states.OnNext(true));
+
+        vm.InputText = text;
+        var sent = vm.SendMessageCommand.Execute().FirstAsync().ToTask();
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Single(audio.Invocations, call => call.Method.Name == method);
+        speech.SetResult([1, 2, 3]);
+        await sent.WaitAsync(TimeSpan.FromSeconds(5));
+        audio.Verify(x => x.PlayTtsAudio(It.IsAny<byte[]>()), Times.Once);
+        states.OnNext(false);
+        Assert.Single(audio.Invocations, call => call.Method.Name == method);
     }
 
     // 光说「继续」不算：多半是在回答 DJ 的提问，配了模型时照旧问模型

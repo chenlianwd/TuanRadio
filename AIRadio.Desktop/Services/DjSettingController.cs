@@ -226,6 +226,12 @@ public sealed class DjSettingController : IDjSettingController
             }
         }
 
+        if (WouldDisableAllSources(pendingItems))
+        {
+            pendingItems.RemoveAll(item => item.NewValue is ProviderToggleValue);
+            notices.Add(LastSourceNotice);
+        }
+
         var appliedGroup = appliedItems.Count > 0
             ? new ChatSettingActionGroup(appliedItems, ChatSettingGroupState.Applied)
             : null;
@@ -247,8 +253,14 @@ public sealed class DjSettingController : IDjSettingController
         {
             var anyApplied = false;
             var errors = new List<string>();
-            foreach (var item in group.Items)
+            // 等待确认期间，听众可能在设置页改过启用列表。
+            var blockSources = WouldDisableAllSources(group.Items);
+            if (blockSources)
+                errors.Add(LastSourceNotice);
+            foreach (var item in ProviderToggleValue.ExecutionOrder(group.Items))
             {
+                if (blockSources && item.NewValue is ProviderToggleValue)
+                    continue;
                 if (!_registry.TryGetValue(item.Key, out var def))
                     continue;
 
@@ -323,9 +335,8 @@ public sealed class DjSettingController : IDjSettingController
         try
         {
             var errors = new List<string>();
-            for (var i = group.Items.Count - 1; i >= 0; i--)
+            foreach (var item in ProviderToggleValue.ExecutionOrder(group.Items).Reverse())
             {
-                var item = group.Items[i];
                 if (!item.WasApplied)
                     continue;
                 if (!_registry.TryGetValue(item.Key, out var def))
@@ -1316,13 +1327,6 @@ public sealed class DjSettingController : IDjSettingController
                             $"Music source \"{providerQuery}\" was not found.")));
                     }
 
-                    if (!targetEnabled && matched.Enabled && _settings.MusicProviders.Count(p => p.Enabled) <= 1)
-                    {
-                        return Task.FromResult(PrepareResult.Invalid(AppLanguage.T(
-                            "至少需要保留一个启用的音源，不能关闭最后一个音源。",
-                            "At least one music source must remain enabled.")));
-                    }
-
                     var current = new ProviderToggleValue(matched.Id, matched.Enabled);
                     var target = new ProviderToggleValue(matched.Id, targetEnabled);
                     return Task.FromResult(PrepareResult.Valid(current, target, matched.Enabled == targetEnabled));
@@ -1949,7 +1953,12 @@ public sealed class DjSettingController : IDjSettingController
     private sealed record CharacterChoice(string Id, string DisplayName);
     private sealed record VoiceProsodySettingValue(int PitchHz, int RatePct);
     private sealed record VoiceProsodyRevertPayload(string CharacterId, int PitchHz, int RatePct);
-    private sealed record ProviderToggleValue(string ProviderId, bool Enabled);
+    private bool WouldDisableAllSources(IEnumerable<ChatSettingActionItem> items)
+        => ProviderToggleValue.WouldDisableAll(items, _settings.MusicProviders.Where(p => p.Enabled).Select(p => p.Id));
+
+    private static string LastSourceNotice => AppLanguage.T(
+        "至少需要保留一个启用的音源，不能关闭最后一个音源。",
+        "At least one music source must remain enabled.");
 
     private sealed record PrepareResult(
         bool IsValid,

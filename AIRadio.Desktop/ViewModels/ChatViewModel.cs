@@ -825,10 +825,9 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
             // 没网络或模型不稳时照样能控制播放。光说「继续」不算，照旧交给模型
             if (DjChatIntentRules.TryParsePlaybackControl(text) is { } control)
             {
-                await RespondWithCommandAsync(
-                    DjChatIntentRules.DescribePlaybackControl(control),
-                    EncodePlaybackCommand(new DjPlaybackCommand(control, null, Array.Empty<string>(), 0)),
-                    "happy");
+                // 播控先入队，语音只播回执，避免等合成或播报结束才暂停、切歌。
+                _commandQueue.OnNext(EncodePlaybackCommand(new DjPlaybackCommand(control, null, Array.Empty<string>(), 0))!);
+                await RespondWithCommandAsync(DjChatIntentRules.DescribePlaybackControl(control), null, "happy");
                 return;
             }
 

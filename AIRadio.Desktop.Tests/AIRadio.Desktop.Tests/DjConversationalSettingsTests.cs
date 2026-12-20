@@ -671,6 +671,53 @@ public class DjConversationalSettingsTests : IDisposable
         Assert.True(rig.Main.SettingsVM.MusicProviders.Single(p => p.Id == "Kugou").Enabled);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ReplaceOnlySource_ConfirmAndUndoInEitherOrder(bool enableFirst)
+    {
+        using var rig = new TestRig(_tempDir);
+        await rig.Main.LoadLocalStateAsync();
+        var controller = rig.Main.SettingController;
+        var initial = await controller.ProcessRequestsAsync([
+            MakeReq("music_provider_enabled", """{"provider":"Netease","enabled":false}"""),
+            MakeReq("music_provider_enabled", """{"provider":"Audius","enabled":false}""")]);
+        await controller.ConfirmGroupAsync(initial.PendingConfirmGroup!);
+        var sources = rig.Main.SettingsVM.MusicProviders;
+        Assert.Equal("Kugou", Assert.Single(sources, s => s.Enabled).Id);
+
+        var off = MakeReq("music_provider_enabled", """{"provider":"Kugou","enabled":false}""");
+        var on = MakeReq("music_provider_enabled", """{"provider":"Netease","enabled":true}""");
+        var outcome = await controller.ProcessRequestsAsync(enableFirst ? [on, off] : [off, on]);
+        var group = outcome.PendingConfirmGroup!;
+        Assert.Equal(2, group.Items.Count);
+        await controller.ConfirmGroupAsync(group);
+        Assert.Empty(group.ErrorMessage);
+        Assert.Equal("Netease", Assert.Single(sources, s => s.Enabled).Id);
+        await controller.RevertGroupAsync(group);
+        Assert.Empty(group.ErrorMessage);
+        Assert.Equal("Kugou", Assert.Single(sources, s => s.Enabled).Id);
+    }
+
+    [Fact]
+    public async Task ProviderToggles_RecheckRemainingSourcesBeforeApplyingAnyDisable()
+    {
+        using var rig = new TestRig(_tempDir);
+        await rig.Main.LoadLocalStateAsync();
+        var controller = rig.Main.SettingController;
+        var both = await controller.ProcessRequestsAsync([
+            MakeReq("music_provider_enabled", """{"provider":"Kugou","enabled":false}"""),
+            MakeReq("music_provider_enabled", """{"provider":"Audius","enabled":false}""")]);
+        var other = await controller.ProcessRequestsAsync([
+            MakeReq("music_provider_enabled", """{"provider":"Netease","enabled":false}""")]);
+        await controller.ConfirmGroupAsync(other.PendingConfirmGroup!);
+        var group = both.PendingConfirmGroup!;
+        await controller.ConfirmGroupAsync(group);
+        Assert.NotEmpty(group.ErrorMessage);
+        Assert.Equal(ChatSettingGroupState.PendingConfirm, group.State);
+        Assert.Equal(2, rig.Main.SettingsVM.MusicProviders.Count(p => p.Enabled));
+    }
+
     // 一句话里关掉两个不同的音源：两项都进确认卡片；取消都不变，确认后都生效，撤销都恢复。
     // 同一个音源说了两遍只认头一个
     [Fact]

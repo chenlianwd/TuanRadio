@@ -256,7 +256,7 @@ public static class DjSettingValues
             Regex.IsMatch(lower, @"(?:调大|调小|调高|调低|变大|变小|大了|小了|高了|低了)(?:了|啦|呀|啊|呢)?[。！!，,]?$"))
             return false;
         // 「音量调大了吗」「音量是不是变大了」是在问现在的状态，不是要调
-        if (IsAskingVolumeState(text, lower))
+        if (IsVolumeQuestionOrComment(text))
             return false;
 
         var hasVolumeWord = lower.Contains("音量") || lower.Contains("声音") || lower.Contains("volume") || lower.Contains("vol ");
@@ -365,22 +365,25 @@ public static class DjSettingValues
     private static readonly Regex AttributiveOrHypotheticalRegex = new(
         @"(?:大一点|小一点|高一点|低一点|大点|小点|高点|低点|大声|小声|太大|太小|调大|调小|调高|调低)(?:的(?=[^。.!！，,\s])|的话(?=[^。.!！，,\s]))");
 
-    // 带着商量口气的话（「能不能…」「可以…吗」「好吗」）仍是在提要求
-    private const string PoliteRequest = @"能不能|可不可以|能否|可以|好吗|行吗|请|麻烦|帮|能";
-
-    // 「音量调大了吗」「音量是不是变大了」是在问现在的状态；「可以把音量调小一点吗」「是不是可以再大一点」带着商量口气，仍是请求。
-    // 光带着问号、没有商量口气的（「音量调到最大？」）多半也是在问：DJ 顺着答应「拉满了」不算数
-    private static bool IsAskingVolumeState(string text, string lower)
+    // 「请问」「可能」里的单字不能作为请求依据。询问和评价也不能由模型直接发设置块绕过。
+    internal static bool IsVolumeQuestionOrComment(string? text)
     {
-        if (lower.Contains("是不是") && !Regex.IsMatch(lower, @"是不是(?:可以|能|可不可以|能不能|要|得|应该)"))
+        if (string.IsNullOrWhiteSpace(text))
+            return false;
+        var trimmed = text.Trim();
+        if (Regex.IsMatch(trimmed, @"请问|会不会|会伤|伤耳|是否|是不是(?!可以|能|可不可以|要|得|应该)|(?:了|过)(?:吗|嘛|没|没有)[？?。.!！]*$"))
             return true;
-        var trimmed = text.TrimEnd();
-        if (Regex.IsMatch(trimmed, @"(?:了|过)(?:吗|嘛|没|没有)[？?。.!！]*$"))
+        // 最大音量只接受明确的请求，避免从「我觉得音量拉满太吵了」之类的评价里截取指令。
+        if ((trimmed.Contains("音量") || trimmed.Contains("声音")) &&
+            Regex.IsMatch(trimmed, @"最大|拉满|开到顶|100(?!\d)") &&
+            !Regex.IsMatch(trimmed,
+                @"^(?:(?:请你?|麻烦你?|帮我|给我|我想|我要|能不能|可不可以|可以|能否|能)\s*)*" +
+                @"(?:把|将)?(?:音量|声音)\s*(?:调到|调至|设为|设到|设置为|改成|开到|调成|开至)?\s*" +
+                @"(?:最大|拉满|顶|100%?)(?:吧|啊|啦|吗|好吗|行吗|可以吗)?[？?。.!！]*$"))
             return true;
-        if (trimmed.EndsWith('？') || trimmed.EndsWith('?'))
-            return !Regex.IsMatch(lower, PoliteRequest);
-        return Regex.IsMatch(trimmed, @"(?:吗|嘛)[？?。.!！]*$") &&
-               !Regex.IsMatch(lower, PoliteRequest);
+        if (!Regex.IsMatch(trimmed, @"[？?]|(?:吗|嘛)[。.!！]*$"))
+            return false;
+        return !Regex.IsMatch(trimmed, @"^(?:你|您)?(?:能不能|可不可以|能否|可以|请(?!问)|麻烦|帮我|能(?=帮|把|调|开))|^(?:声音|音量)(?:是不是)?(?:能|可以)|(?:好吗|行吗|可以吗)[？?。.!！]*$");
     }
 
     // DJ 口头声称调了音量的几种说法，按分句匹配（哪些分句不算，见 ReplyClaimsVolumeChange）：

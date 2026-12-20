@@ -276,20 +276,22 @@ public sealed partial class AndroidRadioHost
                 NormalizeProviderToggle,
                 value =>
                 {
-                    var (id, _) = ((string Id, bool Enabled))value!;
-                    return (id, IsMusicSourceEnabled(id));
+                    var (id, _) = (ProviderToggleValue)value!;
+                    return new ProviderToggleValue(id, IsMusicSourceEnabled(id));
                 },
                 FormatProviderToggle,
                 async (value, _) =>
                 {
-                    var (id, enabled) = ((string Id, bool Enabled))value!;
-                    var previous = (id, IsMusicSourceEnabled(id));
+                    var (id, enabled) = (ProviderToggleValue)value!;
+                    var previous = new ProviderToggleValue(id, IsMusicSourceEnabled(id));
+                    if (previous.Enabled == enabled)
+                        return (false, previous, value, null);
                     var error = await SetMusicSourceEnabledAsync(id, enabled).ConfigureAwait(false);
                     return (error is null, previous, value, error);
                 },
                 async (value, _) =>
                 {
-                    var (id, enabled) = ((string Id, bool Enabled))value!;
+                    var (id, enabled) = (ProviderToggleValue)value!;
                     var error = await SetMusicSourceEnabledAsync(id, enabled).ConfigureAwait(false);
                     return (error is null, error);
                 }),
@@ -370,7 +372,7 @@ public sealed partial class AndroidRadioHost
         var descriptor = GetMusicSources().FirstOrDefault(source =>
             string.Equals(source.Descriptor.Id, canonical, StringComparison.OrdinalIgnoreCase) ||
             string.Equals(AppLanguage.MusicSourceName(source.Descriptor.Id), name, StringComparison.OrdinalIgnoreCase)).Descriptor;
-        return descriptor is null ? null : (descriptor.Id, on);
+        return descriptor is null ? null : new ProviderToggleValue(descriptor.Id, on);
     }
 
     private bool IsMusicSourceEnabled(string id)
@@ -473,7 +475,7 @@ public sealed partial class AndroidRadioHost
 
     private static string FormatProviderToggle(object? value)
     {
-        var (id, enabled) = ((string Id, bool Enabled))value!;
+        var (id, enabled) = (ProviderToggleValue)value!;
         return $"{AppLanguage.MusicSourceName(id)}：{FormatBool(enabled)}";
     }
 
@@ -602,8 +604,15 @@ public sealed partial class AndroidRadioHost
             var registry = BuildDjSettingRegistry();
             var anyApplied = false;
             var errors = new List<string>();
-            foreach (var item in group.Items)
+            var blockSources = group.Items.Any(item => item.NewValue is ProviderToggleValue) &&
+                ProviderToggleValue.WouldDisableAll(group.Items,
+                    GetMusicSources().Where(source => source.Enabled).Select(source => source.Descriptor.Id));
+            if (blockSources)
+                errors.Add(AppLanguage.T("至少需要保留一个启用的音源。", "At least one music source must stay on."));
+            foreach (var item in ProviderToggleValue.ExecutionOrder(group.Items))
             {
+                if (blockSources && item.NewValue is ProviderToggleValue)
+                    continue;
                 if (item.NewValue is not { } target || !registry.TryGetValue(item.Key, out var definition))
                     continue;
                 // 执行时现读旧值：提案挂着的这段时间里，听众可能已经在设置页改过
@@ -669,9 +678,8 @@ public sealed partial class AndroidRadioHost
         {
             var registry = BuildDjSettingRegistry();
             var errors = new List<string>();
-            for (var i = group.Items.Count - 1; i >= 0; i--)
+            foreach (var item in ProviderToggleValue.ExecutionOrder(group.Items).Reverse())
             {
-                var item = group.Items[i];
                 if (!item.WasApplied || item.PreviousValue is not { } previous || !registry.TryGetValue(item.Key, out var definition))
                     continue;
                 var result = await definition.Revert(previous, cancellationToken).ConfigureAwait(false);

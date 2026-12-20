@@ -255,6 +255,11 @@ public sealed class DjSettingValuesTests
     // 光带着问号、没有商量语气的（「音量调到最大？」）：多半是在问，不是在提要求
     [InlineData("音量调到最大？")]
     [InlineData("音量调到最大?")]
+    [InlineData("请问音量最大会伤耳朵吗？")]
+    [InlineData("音量调到最大？。")]
+    [InlineData("音量可能调大了？")]
+    [InlineData("我觉得音量拉满太吵了")]
+    [InlineData("我觉得音量调到100太吵了")]
     [InlineData("声音小一点？")]
     // 评价现在的音量，不是在提要求
     [InlineData("这个音量刚刚好")]
@@ -269,6 +274,8 @@ public sealed class DjSettingValuesTests
     // 带着商量口气的问句仍是请求
     [InlineData("音量是不是可以再大一点", 65)]
     [InlineData("声音能大一点吗", 65)]
+    [InlineData("能不能把音量调到最大？", 100)]
+    [InlineData("可以把音量调小一点吗？", 35)]
     public void TryInferVolumeChange_StillReadsRequestsAroundDescriptionsAndPoliteQuestions(string text, int expectedPct)
     {
         Assert.True(DjSettingValues.TryInferVolumeChange(text, 50, out var targetPct));
