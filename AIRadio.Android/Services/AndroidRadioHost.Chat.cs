@@ -96,6 +96,11 @@ public sealed partial class AndroidRadioHost
             if (await TryRunLocalSettingCommandAsync(trimmed, cancellationToken).ConfigureAwait(false))
                 return string.Empty;
 
+            // 整句正好是一句播控说法（「暂停」「下一首」「继续播放」）的也直接执行，不问模型：没网络或模型不稳时照样能控制播放
+            if (DjChatIntentRules.TryParsePlaybackControl(trimmed) is not null &&
+                await TryRunLocalCommandAsync(trimmed, selectionVersion, cancellationToken).ConfigureAwait(false))
+                return string.Empty;
+
             // 与桌面端对齐：每次对话前同步当前在播曲目与最近播放历史，确保 DJ 能感知「正在放的这首歌」
             PushDjStationContext();
             var rawReply = await Dj.GenerateChatResponseAsync(trimmed, cancellationToken).ConfigureAwait(false);
@@ -298,9 +303,14 @@ public sealed partial class AndroidRadioHost
 
     // 没有可用的大模型（没配置，或调用失败）时按本地规则点歌。规则在核心库、与桌面端共用：
     // 求推荐、编排一组、点歌依次认，认不出就不点。认出时回一句并交给后台执行，返回 true。
+    // 整句是一句播控说法（「暂停」「下一首」「继续播放」）的也从这里走，配了模型时同样直接执行。
     private async Task<bool> TryRunLocalCommandAsync(string text, long selectionVersion, CancellationToken cancellationToken)
     {
-        var command = DjChatIntentRules.BuildLocalPlaybackCommand(text, DjChatReplyParser.DefaultPlaySetSize);
+        // 播控说法排在点歌规则前面：「继续放」是让接着播，不是去找一首叫「继续」的歌
+        var control = DjChatIntentRules.TryParsePlaybackControl(text);
+        var command = control is { } action
+            ? new DjPlaybackCommand(action, null, Array.Empty<string>(), 0)
+            : DjChatIntentRules.BuildLocalPlaybackCommand(text, DjChatReplyParser.DefaultPlaySetSize);
         if (command is null)
             return false;
 
@@ -327,10 +337,15 @@ public sealed partial class AndroidRadioHost
                 return false;
         }
 
-        // 预检期间若听众另选了歌，放弃本次点播，不再说出已经失效的承诺。
-        var version = await ReservePlaybackSelectionAsync(selectionVersion, cancellationToken).ConfigureAwait(false);
-        if (version is not { } reserved)
-            return true;
+        // 预检期间若听众另选了歌，放弃本次点播，不再说出已经失效的承诺。暂停、继续、下一首不挑曲目，不用登记。
+        var reserved = selectionVersion;
+        if (control is null)
+        {
+            var version = await ReservePlaybackSelectionAsync(selectionVersion, cancellationToken).ConfigureAwait(false);
+            if (version is not { } selection)
+                return true;
+            reserved = selection;
+        }
 
         var line = DescribeLocalCommand(command);
         AddChatMessage(new ChatMessage
@@ -353,6 +368,8 @@ public sealed partial class AndroidRadioHost
         var label = DjChatIntentRules.NormalizeSongQuery(command.Title ?? command.Query);
         return command.Action switch
         {
+            DjPlaybackAction.Pause or DjPlaybackAction.Resume or DjPlaybackAction.Next =>
+                DjChatIntentRules.DescribePlaybackControl(command.Action),
             DjPlaybackAction.RecommendMore => AppLanguage.T("好，换一首你没听过的。", "Sure, something you haven't heard."),
             DjPlaybackAction.PlaySet when command.FallbackKind == DjSetFallbackKind.Artist && command.Count <= 1
                 => AppLanguage.T($"好，我来找{label}的歌。", $"OK, finding songs by {label}."),

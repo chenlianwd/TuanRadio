@@ -820,6 +820,18 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
         try
         {
             await DjTtsInterop.StopTtsWithoutBlockingUiAsync(_audioService, _lifetimeCts.Token);
+
+            // 整句正好是一句播控说法（「暂停」「下一首」「继续播放」）的，配不配模型都直接执行，不等模型发指令：
+            // 没网络或模型不稳时照样能控制播放。光说「继续」不算，照旧交给模型
+            if (DjChatIntentRules.TryParsePlaybackControl(text) is { } control)
+            {
+                await RespondWithCommandAsync(
+                    DjChatIntentRules.DescribePlaybackControl(control),
+                    EncodePlaybackCommand(new DjPlaybackCommand(control, null, Array.Empty<string>(), 0)),
+                    "happy");
+                return;
+            }
+
             // 未配置大模型时：保留本地规则快速通道（泛推荐、编排多首与点歌），确保零 Key 用户基础播放器功能可用
             if (!_djService.IsLlmConfigured)
             {

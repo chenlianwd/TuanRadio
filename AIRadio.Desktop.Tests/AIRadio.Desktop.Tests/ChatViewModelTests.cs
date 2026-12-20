@@ -2132,6 +2132,59 @@ public class ChatViewModelTests
         djMock.Verify(x => x.GenerateChatResponseAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
+    // 整句正好是一句播控说法：配不配模型都直接执行，不去问模型——没网络或模型不稳时照样能控制播放
+    [Theory]
+    [InlineData("暂停", "pause", "好，先暂停。", true)]
+    [InlineData("下一首", "next", "好，下一首。", true)]
+    [InlineData("继续播放", "resume", "好，接着放。", true)]
+    [InlineData("下一首", "next", "好，下一首。", false)]
+    [InlineData("帮我暂停", "pause", "好，先暂停。", false)]
+    public async Task SendMessage_APlainPlaybackControlRunsAtOnce_WithoutAskingTheModel(
+        string text, string expectedCommand, string reply, bool modelConfigured)
+    {
+        var (vm, djMock, audioMock, searchMock) = CreateVm();
+        djMock.SetupGet(x => x.IsLlmConfigured).Returns(modelConfigured);
+        djMock.Setup(x => x.GenerateChatResponseAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync("好的。[happy]");
+        var executed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        switch (expectedCommand)
+        {
+            case "pause":
+                audioMock.Setup(x => x.Pause()).Callback(() => executed.TrySetResult());
+                break;
+            case "next":
+                audioMock.Setup(x => x.Next()).Callback(() => executed.TrySetResult());
+                break;
+            default:
+                audioMock.Setup(x => x.Play()).Callback(() => executed.TrySetResult());
+                break;
+        }
+
+        vm.InputText = text;
+        await vm.SendMessageCommand.Execute().FirstAsync();
+        await executed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(reply, vm.Messages.Last().Content);
+        audioMock.Verify(x => x.PlayOneShot(It.IsAny<Track>(), It.IsAny<string?>()), Times.Never);
+        djMock.Verify(x => x.GenerateChatResponseAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    // 光说「继续」不算：多半是在回答 DJ 的提问，配了模型时照旧问模型
+    [Fact]
+    public async Task SendMessage_WithAModel_BareContinueStillGoesToTheModel()
+    {
+        var (vm, djMock, audioMock, searchMock) = CreateVm();
+        djMock.SetupGet(x => x.IsLlmConfigured).Returns(true);
+        djMock.Setup(x => x.GenerateChatResponseAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync("好的，接着来。[happy]");
+
+        vm.InputText = "继续";
+        await vm.SendMessageCommand.Execute().FirstAsync();
+
+        djMock.Verify(x => x.GenerateChatResponseAsync("继续", It.IsAny<CancellationToken>()), Times.Once);
+        audioMock.Verify(x => x.Play(), Times.Never);
+    }
+
     // 配了模型时，不是整句口令的照旧交给模型：「能不能…」是商量口气，不改
     [Fact]
     public void ParseDjResponse_SongRequestKeepsPlaybackButIgnoresExplicitVolume()

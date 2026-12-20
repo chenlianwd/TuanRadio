@@ -584,6 +584,36 @@ public static class DjChatIntentRules
         return null;
     }
 
+    // 整句正好是一句播控说法才算：光说「继续」不算（多半是在回答 DJ 的提问），带问号、带别的要求的也不算
+    private static readonly Regex PlaybackControlRegex = new(
+        @"^(?:帮我|请你?|麻烦)?(?:暂停(?:播放|一下)?|先暂停(?:一下)?|继续播放|恢复播放|接着播放|继续放|接着放|下一首(?:歌)?|切歌|(?:切到?|跳到|换到?)下一首)$",
+        RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// 整句正好是一句播控说法（「暂停」「下一首」「继续播放」）时给出对应的播放指令，否则返回 null。
+    /// 配不配模型都直接执行，不等模型发指令：没网络或模型不稳时照样能控制播放。
+    /// 光说「继续」不算，照旧交给模型——它多半是在回答 DJ 的提问。
+    /// </summary>
+    public static DjPlaybackAction? TryParsePlaybackControl(string? text)
+    {
+        var trimmed = (text ?? string.Empty).Trim();
+        if (!PlaybackControlRegex.IsMatch(trimmed))
+            return null;
+        if (trimmed.Contains("暂停"))
+            return DjPlaybackAction.Pause;
+        return trimmed.Contains("下一首") || trimmed.Contains("切歌")
+            ? DjPlaybackAction.Next
+            : DjPlaybackAction.Resume;
+    }
+
+    /// <summary>本地认出播控说法后 DJ 回的那一句，两端共用。</summary>
+    public static string DescribePlaybackControl(DjPlaybackAction action) => action switch
+    {
+        DjPlaybackAction.Pause => AppLanguage.T("好，先暂停。", "OK, pausing."),
+        DjPlaybackAction.Next => AppLanguage.T("好，下一首。", "OK, next track."),
+        _ => AppLanguage.T("好，接着放。", "OK, resuming."),
+    };
+
     /// <summary>
     /// 没有可用的大模型时按本地规则得出的指令：求推荐、编排一组、点歌依次认，都不是就返回 null。
     /// 点的是某位歌手的歌时按「只要一首的歌手专场」给出，沿用专场只从这位歌手里取的规则。
