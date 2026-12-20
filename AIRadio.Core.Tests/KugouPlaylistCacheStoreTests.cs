@@ -140,6 +140,34 @@ public sealed class KugouPlaylistCacheStoreTests : IDisposable
         Assert.Equal(TimeSpan.FromHours(2), tracks.Age);
     }
 
+    [Fact]
+    public async Task HashOnlyCache_MarksOnlyTracksStaleAndKeepsBothEntriesAfterRefresh()
+    {
+        await File.WriteAllTextAsync(FilePath, """
+            {"version":1,"userId":"u1","playlistsUpdatedUtc":"2026-12-20T00:00:00Z",
+             "playlists":[{"id":"p","name":"收藏","trackCount":2}],
+             "playlistTracksUpdatedUtc":{"p":"2026-12-20T00:00:00Z"},
+             "playlistTracks":{"p":[{"id":"kugou:A","title":"A"}]}}
+            """);
+        using (var store = new KugouPlaylistCacheStore(FilePath))
+        {
+            Assert.NotNull((await store.LoadPlaylistsAsync("u1"))?.Age);
+            var old = (await store.LoadPlaylistTracksAsync("u1", "p"))!.Value;
+            Assert.Null(old.Age);
+            Assert.Single(old.Items);
+            await store.SavePlaylistTracksAsync("u1", "p",
+            [
+                new OnlineTrack { Id = "kugou:A", Title = "A", ProviderMetadata = new() { ["album_audio_id"] = "11" } },
+                new OnlineTrack { Id = "kugou:A", Title = "A", ProviderMetadata = new() { ["album_audio_id"] = "22" } }
+            ]);
+        }
+
+        using var reopened = new KugouPlaylistCacheStore(FilePath);
+        var fresh = (await reopened.LoadPlaylistTracksAsync("u1", "p"))!.Value;
+        Assert.NotNull(fresh.Age);
+        Assert.Equal(new[] { "11", "22" }, fresh.Items.Select(t => t.ProviderMetadata!["album_audio_id"]));
+    }
+
     // 这两个时间字段出现之前写下的缓存文件：照旧读得出来，只是不知道放了多久
     [Fact]
     public async Task AFileSavedBeforeEntriesKeptTimes_LoadsWithoutAnAge()

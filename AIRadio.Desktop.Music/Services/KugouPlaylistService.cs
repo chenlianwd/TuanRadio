@@ -210,8 +210,8 @@ public sealed class KugouPlaylistService : IKugouPlaylistService, IKugouPlaylist
             // 但以首页实际条数为基准：上游可能把 pagesize 压小（如 30→20），
             // 按固定 30 判定会把首页当成末页或直接漏掉后续页，静默截断歌单。
             // 上游对越界页重复返回满页（而不是空页/短页）时，按"无新增曲目"终止兜底。
-            var seenHashes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            CollectTrackHashes(firstRoot, seenHashes);
+            var seenEntries = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            CollectEntryKeys(firstItems, seenEntries);
             for (var page = 2; page <= MaxPages; page++)
             {
                 var root = await GetTrackPageAsync(playlistId, page, cookie, cancellationToken);
@@ -219,9 +219,9 @@ public sealed class KugouPlaylistService : IKugouPlaylistService, IKugouPlaylist
                 pageRoots.Add((page, root));
                 if (items.Count == 0)
                     break;
-                var before = seenHashes.Count;
-                CollectTrackHashes(root, seenHashes);
-                if (seenHashes.Count == before || items.Count < firstItems.Count)
+                var before = seenEntries.Count;
+                CollectEntryKeys(items, seenEntries);
+                if (seenEntries.Count == before || items.Count < firstItems.Count)
                     break;
             }
         }
@@ -419,9 +419,8 @@ public sealed class KugouPlaylistService : IKugouPlaylistService, IKugouPlaylist
         var items = FindItems(root, "info", "songs", "files", "list", "records");
         foreach (var item in items)
         {
-            var hash = GetNestedFlexibleString(item,
-                "hash", "FileHash", "filehash", "hash_128", "hash_std");
-            if (string.IsNullOrWhiteSpace(hash) || !seen.Add(hash))
+            var (hash, audioId, key) = ReadEntryIdentity(item);
+            if (string.IsNullOrWhiteSpace(hash))
                 continue;
 
             var fileName = GetNestedString(item, "filename", "FileName", "file_name");
@@ -429,7 +428,7 @@ public sealed class KugouPlaylistService : IKugouPlaylistService, IKugouPlaylist
                 "songname", "SongName", "OriSongName", "audio_name", "name", "title");
             var title = NormalizeTrackTitle(rawTitle)
                         ?? ParseTitleFromFileName(fileName);
-            if (string.IsNullOrWhiteSpace(title))
+            if (string.IsNullOrWhiteSpace(title) || !seen.Add(key))
                 continue;
 
             var artist = GetNestedString(item,
@@ -439,8 +438,7 @@ public sealed class KugouPlaylistService : IKugouPlaylistService, IKugouPlaylist
             var metadata = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             AddMetadata(metadata, "album_id", GetNestedFlexibleString(item,
                 "album_id", "albumid", "AlbumID", "AlbumId"));
-            AddMetadata(metadata, "album_audio_id", GetNestedFlexibleString(item,
-                "album_audio_id", "album_audioid", "mixsongid", "MixSongId", "MixSongID"));
+            AddMetadata(metadata, "album_audio_id", audioId);
             AddMetadata(metadata, "hash_std", GetNestedFlexibleString(item,
                 "hash_std", "HashStd"));
             AddMetadata(metadata, "hash_128", GetNestedFlexibleString(item,
@@ -460,16 +458,22 @@ public sealed class KugouPlaylistService : IKugouPlaylistService, IKugouPlaylist
         }
     }
 
-    /// <summary>收集一页曲目去重用的 hash 集合，与 AppendTracks 的身份提取保持同一口径。</summary>
-    private static void CollectTrackHashes(JsonElement root, ISet<string> seen)
+    // 不同专辑条目可共用音频文件。播放仍按 hash 取流，分页和展示按条目去重。
+    private static (string? Hash, string? AudioId, string Key) ReadEntryIdentity(JsonElement item)
     {
-        var items = FindItems(root, "info", "songs", "files", "list", "records");
+        var hash = GetNestedFlexibleString(item, "hash", "FileHash", "filehash", "hash_128", "hash_std");
+        var audioId = GetNestedFlexibleString(item,
+            "album_audio_id", "album_audioid", "mixsongid", "MixSongId", "MixSongID");
+        return (hash, audioId, $"{hash}:{audioId}");
+    }
+
+    private static void CollectEntryKeys(IReadOnlyList<JsonElement> items, ISet<string> seen)
+    {
         foreach (var item in items)
         {
-            var hash = GetNestedFlexibleString(item,
-                "hash", "FileHash", "filehash", "hash_128", "hash_std");
+            var (hash, _, key) = ReadEntryIdentity(item);
             if (!string.IsNullOrWhiteSpace(hash))
-                seen.Add(hash);
+                seen.Add(key);
         }
     }
 

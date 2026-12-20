@@ -33,6 +33,36 @@ public sealed class NativeMusicServicesIntegrationTests
         public void DeleteApiKey(string serviceName) => _store.Remove(serviceName);
     }
 
+    [Fact]
+    public async Task KugouPlaylist_PreservesDifferentAlbumEntriesAcrossPagesButStopsOnRepeatedPage()
+    {
+        var store = new MusicAccountStore(new InMemorySecureStorage());
+        await store.LoadAsync();
+        await store.SetKugouCookieAsync("token=test;userid=1001");
+        var api = new Mock<IKugouApiClient>(MockBehavior.Strict);
+        string[] pages =
+        [
+            """{"hash":"ABC","songname":"同一首歌","album_audio_id":11}""",
+            """{"audio_info":{"hash":"abc","songname":"同一首歌","mixsongid":22}}""",
+            """{"hash":"DEF","songname":"另一首歌"}""",
+            """{"hash":"def","songname":"另一首歌"}"""
+        ];
+        for (int i = 0; i < pages.Length; i++)
+        {
+            var page = i + 1;
+            api.Setup(c => c.GetPlaylistTracksAsync("pl", page, 30, It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new KugouApiResponse(HttpStatusCode.OK,
+                    "{\"status\":1,\"data\":{\"info\":[" + pages[i] + "]}}", []));
+        }
+
+        var tracks = await new KugouPlaylistService(store, api.Object).GetPlaylistTracksAsync("pl");
+
+        Assert.Equal(new[] { "kugou:ABC", "kugou:abc", "kugou:DEF" }, tracks.Select(t => t.Id));
+        Assert.Equal("11", tracks[0].ProviderMetadata!["album_audio_id"]);
+        Assert.Equal("22", tracks[1].ProviderMetadata!["album_audio_id"]);
+        Assert.Equal(4, api.Invocations.Count);
+    }
+
     [Theory]
     [InlineData(-460, PlaybackFailureKind.RiskVerificationRequired)]
     [InlineData(404, PlaybackFailureKind.NotFound)]

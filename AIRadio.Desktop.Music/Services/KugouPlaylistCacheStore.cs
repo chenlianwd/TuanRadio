@@ -23,7 +23,7 @@ public sealed class KugouPlaylistCacheStore : IDisposable
 {
     internal sealed class KugouPlaylistCacheSnapshot
     {
-        public int Version { get; set; } = 1;
+        public int Version { get; set; } = 2;
         public string UserId { get; set; } = string.Empty;
         public DateTimeOffset UpdatedAtUtc { get; set; }
 
@@ -280,6 +280,12 @@ public sealed class KugouPlaylistCacheStore : IDisposable
                 parsed.Playlists ??= new List<KugouPlaylistInfo>();
                 parsed.PlaylistTracks ??= new Dictionary<string, List<CachedKugouTrack>>(StringComparer.Ordinal);
                 parsed.PlaylistTracksUpdatedUtc ??= new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
+                if (parsed.Version < 2)
+                {
+                    // 旧曲目按文件哈希合并过不同专辑的条目。优先重取，离线时仍能读旧数据。
+                    parsed.PlaylistTracksUpdatedUtc.Clear();
+                    parsed.Version = 2;
+                }
                 _cached = parsed;
                 return _cached;
             }
