@@ -502,7 +502,7 @@ public sealed class RadioTabView : UserControl
         // 播客专属快退/倍速/快进
         _rewindButton = MakePillButton(() => "-15s", () => _host?.SeekPlaybackRelative(TimeSpan.FromSeconds(-15)));
         _playbackRateButton = MakePillButton(
-            () => FormatPlaybackRate(_host?.Audio.PlaybackRate ?? 1.0f),
+            () => FormatPlaybackRate(_host?.Audio.PodcastPlaybackRate ?? 1.0f),
             () => { if (_host is { } host) _ = host.CyclePodcastPlaybackRateAsync(); });
         _labels.Register(() => AutomationProperties.SetName(_playbackRateButton, AppLanguage.T("播放倍速", "Playback speed")));
         _forwardButton = MakePillButton(() => "+30s", () => _host?.SeekPlaybackRelative(TimeSpan.FromSeconds(30)));
@@ -749,7 +749,8 @@ public sealed class RadioTabView : UserControl
         var isSong = DjFeedbackRules.IsSong(track);
         var hasLyrics = LyricsSheetLayout.CanShow(host.CurrentLyrics);
         _podcastRow.IsVisible = isPodcast;
-        _playbackRateButton.Content = FormatPlaybackRate(host.Audio.PlaybackRate);
+        // 恢复队列后，播放器要到续播时才应用倍速。按钮应与下一次切档使用同一个偏好值。
+        _playbackRateButton.Content = FormatPlaybackRate(host.Audio.PodcastPlaybackRate);
         _likeQuickButton.IsVisible = isSong;
         _lyricsQuickButton.IsEnabled = hasLyrics;
         _lyricsQuickLabel.Opacity = hasLyrics ? 1.0 : 0.4;
@@ -1267,9 +1268,13 @@ public sealed class RadioTabView : UserControl
             TextTrimming = TextTrimming.CharacterEllipsis,
             MaxLines = 1
         };
-        var subText = isCurrent
-            ? AppLanguage.T($"{track.DisplayArtist} · 正在播放", $"{track.DisplayArtist} · Now playing")
-            : track.DisplayArtist;
+        var subText = track.DisplayArtist;
+        if (isCurrent)
+        {
+            subText += host.Audio.IsPlaying
+                ? AppLanguage.T(" · 正在播放", " · Now playing")
+                : AppLanguage.T(" · 当前曲目", " · Current track");
+        }
         var subBlock = new TextBlock
         {
             Text = subText,
