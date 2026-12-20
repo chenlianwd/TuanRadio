@@ -235,8 +235,8 @@ public sealed partial class SettingsTabView
 
         PopulateSegmentedBar(_sourcePolicyBar,
         [
-            (AppLanguage.T("曲库最全", "Coverage"), policy == MusicSourcePolicy.Coverage, () => { if (_host is { } h) _ = h.SetMusicSourcePolicyAsync(MusicSourcePolicy.Coverage); }),
-            (AppLanguage.T("播放最稳", "Stability"), policy == MusicSourcePolicy.Stability, () => { if (_host is { } h) _ = h.SetMusicSourcePolicyAsync(MusicSourcePolicy.Stability); }),
+            (AppLanguage.T("覆盖优先", "Coverage"), policy == MusicSourcePolicy.Coverage, () => { if (_host is { } h) _ = h.SetMusicSourcePolicyAsync(MusicSourcePolicy.Coverage); }),
+            (AppLanguage.T("稳定优先", "Stability"), policy == MusicSourcePolicy.Stability, () => { if (_host is { } h) _ = h.SetMusicSourcePolicyAsync(MusicSourcePolicy.Stability); }),
             (AppLanguage.T("音质优先", "Quality"), policy == MusicSourcePolicy.Quality, () => { if (_host is { } h) _ = h.SetMusicSourcePolicyAsync(MusicSourcePolicy.Quality); })
         ]);
     }
