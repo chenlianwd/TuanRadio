@@ -1747,7 +1747,7 @@ public sealed partial class SettingsTabView : UserControl
             textStack.Children.Add(subtitle);
         }
 
-        var sw = new ToggleSwitch
+        var sw = new SafeToggleSwitch
         {
             OnContent = null,
             OffContent = null,

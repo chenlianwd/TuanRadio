@@ -92,7 +92,7 @@ public sealed partial class SettingsTabView
                 VerticalAlignment = VerticalAlignment.Center,
                 TextWrapping = TextWrapping.Wrap
             };
-            var toggle = new ToggleSwitch
+            var toggle = new SafeToggleSwitch
             {
                 OnContent = null,
                 OffContent = null,
