@@ -194,5 +194,25 @@ jobs:
             gh release upload "$GITHUB_REF_NAME" android-release/*.apk android-release/SHA256SUMS.txt --clobber
             exit 0
           fi
+          # 草稿自带一份说明，发布前由维护者再审一遍。版本号从标签来，说明里用占位符。
+          version="${GITHUB_REF_NAME#android-v}"
+          notes=$(cat <<'EOF'
+          TuanRadio Android v__VERSION__ — 复古 AI 电台播放器（Android 独立版）
+
+          ## 安装
+          - 下载 `TuanRadio-Android-v__VERSION__-arm64.apk` 安装：arm64 手机，Android 8.0 及以上。可与随附的 `SHA256SUMS.txt` 比对：`sha256sum TuanRadio-Android-v__VERSION__-arm64.apk`。
+          - 不经应用商店分发，系统会提示「未知来源应用」，允许本次安装即可。
+          - 手机上装过调试签名的测试包时先卸载再装（签名不同，不能覆盖安装）；同一签名的旧版本可以直接覆盖升级，设置会保留。
+          - 应用内有新版本时电台页会出现更新横幅，点「去下载」打开发布页手动安装。
+
+          ## 功能
+          - **电台与 AI DJ**：滑动切歌、循环四档、歌曲反馈与歌曲故事。文字对话可以点歌、定时、调音量、换主播；没配大模型时，常用点歌指令和音量、定时、循环、深浅色的口令由本地规则处理，在线搜歌仍需联网。免费向导可一键领取智谱免费 Key。
+          - **主播与音色**：六位内置主播可换音色、调音调和语速；可新建自定义主播（名称、简介、人设、识别色、头像），语音可用内置音色，也可接 OpenAI 兼容、GPT-SoVITS、Fish Audio；角色卡可导入导出。
+          - **真实频谱、歌词与后台播放**：频谱跟着音乐和 DJ 的声音起伏；在舞台上向下拉展开整页歌词，点一行从那一行接着唱；锁屏与通知栏有播放控制；在线歌曲的封面自动补上，音质徽标显示实际播放的编码与码率。
+          - **发现与设置**：本地曲库、在线收藏、网易云和酷狗扫码登录、电台按流派浏览与收藏、自定义电台与播放列表导入、播客订阅（OPML 导入导出、倍速、AI 速读）；可调整音源顺序与换源策略、逐个诊断音源，并可接入 OpenSubsonic、Jamendo、SoundCloud。
+          - **数据**：设置、账号与凭据保存在手机上，凭据经系统密钥库加密。哪些数据会发给你配置的 AI 服务、怎样清除记录，见仓库的[数据使用与反馈指南](https://github.com/chenlianwd/TuanRadio/blob/master/docs/data-and-feedback.md)。
+          EOF
+          )
+          notes=${notes//__VERSION__/$version}
           gh release create "$GITHUB_REF_NAME" android-release/*.apk android-release/SHA256SUMS.txt \
-            --draft --verify-tag --title "TuanRadio Android ${GITHUB_REF_NAME#android-}"
+            --draft --verify-tag --title "TuanRadio Android ${GITHUB_REF_NAME#android-}" --notes "$notes"
