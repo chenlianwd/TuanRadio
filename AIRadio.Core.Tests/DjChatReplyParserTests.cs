@@ -10,6 +10,18 @@ public sealed class DjChatReplyParserTests
 
     // ---------- 气泡文本 ----------
 
+    [Fact]
+    public void Parse_RepeatedOpeningTagAtEnd_HidesTheBlockWithoutExecutingIt()
+    {
+        const string raw = """好的，马上为您调整音量。现在开始播放周杰伦的歌曲。<cmd>{"action":"set_pref","changes":[{"key":"volume","value":100}]}<cmd>""";
+        var parsed = DjChatReplyParser.Parse(raw);
+        Assert.False(parsed.SettingBlockSeen);
+        Assert.Empty(parsed.SettingChanges);
+        Assert.Equal("好的，马上为您调整音量。现在开始播放周杰伦的歌曲。", parsed.DisplayText);
+        Assert.Equal("好的，音量保持不变。现在开始播放周杰伦的歌曲。",
+            parsed.RespectSongRequest("我想听周杰伦的歌，声音大一点").DisplayText);
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("")]

@@ -561,6 +561,21 @@ public class DjConversationalSettingsTests : IDisposable
     // ==================== 4. B 类中风险确认卡片 + 撤销 + 取消 ====================
 
     [Fact]
+    public async Task LocalHostSwitch_PreparesTheNextHostBeforeConfirmation()
+    {
+        using var rig = new TestRig(_tempDir);
+        await rig.Main.LoadLocalStateAsync();
+        var outcome = await rig.Main.SettingController.ProcessRequestsAsync(
+            DjLocalSettingRules.Parse("帮我换一位主播", 50));
+        Assert.Null(outcome.AppliedGroup);
+        Assert.Equal("haru", rig.Main.SelectedCharacter.Id);
+        await rig.Main.SettingController.ConfirmGroupAsync(outcome.PendingConfirmGroup!);
+        Assert.Equal("hiyori", rig.Main.SelectedCharacter.Id);
+        await rig.Main.SettingController.RevertGroupAsync(outcome.PendingConfirmGroup!);
+        Assert.Equal("haru", rig.Main.SelectedCharacter.Id);
+    }
+
+    [Fact]
     public async Task ConfirmRisk_DoesNotApplyUntilConfirmed_AndSupportsRevertAndCancel()
     {
         using var rig = new TestRig(_tempDir);
@@ -654,6 +669,43 @@ public class DjConversationalSettingsTests : IDisposable
         Assert.Equal((0, 0), rig.Main.SettingsVM.GetVoiceProsodyOverride("haru"));
         Assert.Equal("auto", rig.Main.SettingsVM.SelectedOpenSubsonicQuality);
         Assert.True(rig.Main.SettingsVM.MusicProviders.Single(p => p.Id == "Kugou").Enabled);
+    }
+
+    // 一句话里关掉两个不同的音源：两项都进确认卡片；取消都不变，确认后都生效，撤销都恢复。
+    // 同一个音源说了两遍只认头一个
+    [Fact]
+    public async Task ProviderToggles_DifferentSourcesInOneTurn_AreEachProposed()
+    {
+        using var rig = new TestRig(_tempDir);
+        await rig.Main.LoadLocalStateAsync();
+
+        DjSettingChangeRequest[] both =
+        [
+            MakeReq("music_provider_enabled", """{"provider":"Kugou","enabled":false}"""),
+            MakeReq("music_provider_enabled", """{"provider":"Audius","enabled":false}"""),
+        ];
+        var cancelled = await rig.Main.SettingController.ProcessRequestsAsync(both);
+        Assert.Equal(2, cancelled.PendingConfirmGroup!.Items.Count);
+        rig.Main.SettingController.CancelGroup(cancelled.PendingConfirmGroup);
+        Assert.All(rig.Main.SettingsVM.MusicProviders, provider => Assert.True(provider.Enabled));
+
+        var outcome = await rig.Main.SettingController.ProcessRequestsAsync(both);
+        var confirmed = outcome.PendingConfirmGroup!;
+        await rig.Main.SettingController.ConfirmGroupAsync(confirmed);
+        Assert.False(rig.Main.SettingsVM.MusicProviders.Single(p => p.Id == "Kugou").Enabled);
+        Assert.False(rig.Main.SettingsVM.MusicProviders.Single(p => p.Id == "Audius").Enabled);
+
+        await rig.Main.SettingController.RevertGroupAsync(confirmed);
+        Assert.All(rig.Main.SettingsVM.MusicProviders, provider => Assert.True(provider.Enabled));
+
+        // 同一个音源说了两遍（叫法不同、要的也一样）只认头一个
+        var twice = await rig.Main.SettingController.ProcessRequestsAsync(new[]
+        {
+            MakeReq("music_provider_enabled", """{"provider":"酷狗","enabled":false}"""),
+            MakeReq("music_provider_enabled", """{"provider":"Kugou","enabled":false}"""),
+        });
+        var only = Assert.Single(twice.PendingConfirmGroup!.Items);
+        Assert.EndsWith("(关)", only.NewValueText);
     }
 
     [Fact]

@@ -127,7 +127,8 @@ public sealed class DjSettingController : IDjSettingController
         if (requests == null || requests.Count == 0)
             return DjSettingExecutionOutcome.Empty;
 
-        // 保序去重（同键同轮取首个，最多 3 项），防止模型失控批量修改
+        // 保序去重（同键同轮取首个，最多 3 项），防止模型失控批量修改；
+        // 音源启停按音源区分，一句话里关一个、开另一个是两项
         var uniqueRequests = new List<DjSettingChangeRequest>(MaxChangesPerTurn);
         var seenKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var req in requests)
@@ -135,7 +136,7 @@ public sealed class DjSettingController : IDjSettingController
             if (string.IsNullOrWhiteSpace(req.Key))
                 continue;
             var normalizedKey = NormalizeKeyAlias(req.Key);
-            if (!seenKeys.Add(normalizedKey))
+            if (!seenKeys.Add(DjSettingValues.SameSettingIdentity(normalizedKey, req.RawValue)))
                 continue;
             uniqueRequests.Add(new DjSettingChangeRequest(normalizedKey, req.RawValue));
             if (uniqueRequests.Count >= MaxChangesPerTurn)
@@ -1050,7 +1051,9 @@ public sealed class DjSettingController : IDjSettingController
                     if (query.Length == 0)
                         return Task.FromResult(PrepareResult.Invalid());
 
-                    var target = FindCharacter(query);
+                    var target = query == DjLocalSettingRules.NextHost
+                        ? DjLocalSettingRules.NextCharacter(_main.Characters, _main.SelectedCharacter?.Id ?? _main.Characters.FirstOrDefault()?.Id)
+                        : FindCharacter(query);
                     if (target == null)
                     {
                         return Task.FromResult(PrepareResult.Invalid(AppLanguage.T(

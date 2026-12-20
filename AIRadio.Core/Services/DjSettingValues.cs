@@ -135,6 +135,24 @@ public static class DjSettingValues
         return false;
     }
 
+    /// <summary>
+    /// 一轮里区分两条设置是不是同一项：一般按键；音源启停按「键 + 音源」，一句话里关一个音源、开另一个是两项。
+    /// 同一项说了两遍取头一个，由调用方按这个标记去重。
+    /// </summary>
+    public static string SameSettingIdentity(string normalizedKey, JsonElement rawValue)
+    {
+        if (normalizedKey != "music_provider_enabled" || rawValue.ValueKind != JsonValueKind.Object)
+            return normalizedKey;
+        string? provider = null;
+        foreach (var property in rawValue.EnumerateObject())
+        {
+            if (property.Name is "provider" or "provider_id" or "id" or "source" &&
+                property.Value.ValueKind == JsonValueKind.String)
+                provider = property.Value.GetString();
+        }
+        return normalizedKey + "|" + (provider is null ? string.Empty : NormalizeProviderId(provider).ToLowerInvariant());
+    }
+
     /// <summary>解析音量目标（支持 0..100、0..1 小数、+15/-15、up/down/mute/max 及中文表达）。</summary>
     public static bool TryParseVolumeTarget(JsonElement raw, int currentPct, out int targetPct)
     {
@@ -347,7 +365,11 @@ public static class DjSettingValues
     private static readonly Regex AttributiveOrHypotheticalRegex = new(
         @"(?:大一点|小一点|高一点|低一点|大点|小点|高点|低点|大声|小声|太大|太小|调大|调小|调高|调低)(?:的(?=[^。.!！，,\s])|的话(?=[^。.!！，,\s]))");
 
-    // 「音量调大了吗」「音量是不是变大了」是在问现在的状态；「可以把音量调小一点吗」「是不是可以再大一点」带着商量口气，仍是请求
+    // 带着商量口气的话（「能不能…」「可以…吗」「好吗」）仍是在提要求
+    private const string PoliteRequest = @"能不能|可不可以|能否|可以|好吗|行吗|请|麻烦|帮|能";
+
+    // 「音量调大了吗」「音量是不是变大了」是在问现在的状态；「可以把音量调小一点吗」「是不是可以再大一点」带着商量口气，仍是请求。
+    // 光带着问号、没有商量口气的（「音量调到最大？」）多半也是在问：DJ 顺着答应「拉满了」不算数
     private static bool IsAskingVolumeState(string text, string lower)
     {
         if (lower.Contains("是不是") && !Regex.IsMatch(lower, @"是不是(?:可以|能|可不可以|能不能|要|得|应该)"))
@@ -355,8 +377,10 @@ public static class DjSettingValues
         var trimmed = text.TrimEnd();
         if (Regex.IsMatch(trimmed, @"(?:了|过)(?:吗|嘛|没|没有)[？?。.!！]*$"))
             return true;
+        if (trimmed.EndsWith('？') || trimmed.EndsWith('?'))
+            return !Regex.IsMatch(lower, PoliteRequest);
         return Regex.IsMatch(trimmed, @"(?:吗|嘛)[？?。.!！]*$") &&
-               !Regex.IsMatch(lower, @"能不能|可不可以|能否|可以|好吗|行吗|请|麻烦|帮|能");
+               !Regex.IsMatch(lower, PoliteRequest);
     }
 
     // DJ 口头声称调了音量的几种说法，按分句匹配（哪些分句不算，见 ReplyClaimsVolumeChange）：
@@ -455,6 +479,9 @@ public static class DjSettingValues
     public static bool ShouldInferVolumeFallback(string? replyText, string? userText, int currentPct, out int targetPct)
     {
         targetPct = Math.Clamp(currentPct, 0, 100);
+        // 在点歌的句子里、或者只是在假设，都不改音量：「我想听周杰伦的歌，声音大一点」要的是歌（与本地口令同一个口径）
+        if (DjLocalSettingRules.AsksToPlaySongs(userText) || DjLocalSettingRules.IsHypothetical(userText))
+            return false;
         if (!TryInferVolumeChange(userText, currentPct, out targetPct))
             return false;
         if (ReplyClaimsVolumeChange(replyText))

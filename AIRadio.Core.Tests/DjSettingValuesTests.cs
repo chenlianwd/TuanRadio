@@ -252,6 +252,13 @@ public sealed class DjSettingValuesTests
     [InlineData("音量是不是变大了")]
     [InlineData("音量是不是太小了")]
     [InlineData("音量调大了没有")]
+    // 光带着问号、没有商量语气的（「音量调到最大？」）：多半是在问，不是在提要求
+    [InlineData("音量调到最大？")]
+    [InlineData("音量调到最大?")]
+    [InlineData("声音小一点？")]
+    // 评价现在的音量，不是在提要求
+    [InlineData("这个音量刚刚好")]
+    [InlineData("音量调得真合适")]
     public void TryInferVolumeChange_IgnoresNonCommandsAndNegations(string text)
         => Assert.False(DjSettingValues.TryInferVolumeChange(text, 50, out _));
 
@@ -458,5 +465,37 @@ public sealed class DjSettingValuesTests
         // 在问听众「要不要调到60%」不算；问的是别的、报数在问句里，同样不算
         Assert.False(DjSettingValues.ShouldInferVolumeFallback("要不要调到60%？", toSixty, 30, out _));
         Assert.False(DjSettingValues.ShouldInferVolumeFallback("音量是60%吗？听起来刚好", toSixty, 30, out _));
+    }
+
+    // 带着问号的话 DJ 顺着答应「拉满了」也不补执行（真机上音量 3% 时说「音量调到最大？」被调到了最大）；
+    // 带着商量口气的仍是请求，DJ 答应了照旧补
+    [Fact]
+    public void ShouldInferVolumeFallback_LeavesTheVolumeAloneWhenTheListenerIsAsking()
+    {
+        const string claim = "好的，音量拉满了。";
+
+        Assert.False(DjSettingValues.ShouldInferVolumeFallback(claim, "音量调到最大？", 3, out _));
+        Assert.False(DjSettingValues.ShouldInferVolumeFallback("这个音量挺合适的", "音量调得真合适", 30, out _));
+        Assert.True(DjSettingValues.ShouldInferVolumeFallback(
+            "好的，已经帮你把音量调大了", "能不能把音量调大一点？", 30, out var target));
+        Assert.Equal(45, target);
+    }
+
+    // 在点歌的句子里、或者只是在假设，都不改音量：「我想听周杰伦的歌，声音大一点」要的是歌，
+    // DJ 嘴上答应调了也不补（与本地口令同一个口径）
+    [Fact]
+    public void ShouldInferVolumeFallback_LeavesTheVolumeAloneWhenTheListenerIsAskingForSongs()
+    {
+        const string claim = "好的，我已经将音量调高了一些。现在您可以更清楚地听到周杰伦的歌曲了。";
+
+        Assert.False(DjSettingValues.ShouldInferVolumeFallback(claim, "我想听周杰伦的歌，声音大一点", 30, out _));
+        Assert.False(DjSettingValues.ShouldInferVolumeFallback(claim, "我想听周杰伦的歌,声音大一点", 30, out _));
+        Assert.False(DjSettingValues.ShouldInferVolumeFallback(claim, "来几首轻音乐，音量调到30", 30, out _));
+        Assert.False(DjSettingValues.ShouldInferVolumeFallback(claim, "放一首《大声说爱我》，声音大一点", 30, out _));
+        Assert.False(DjSettingValues.ShouldInferVolumeFallback(claim, "如果太吵了就把音量调小", 30, out _));
+        Assert.False(DjSettingValues.ShouldInferVolumeFallback(claim, "音量调小一点的话我会听不清", 30, out _));
+        // 不是点歌的同一句：DJ 答应了就照旧补
+        Assert.True(DjSettingValues.ShouldInferVolumeFallback(claim, "声音大一点", 30, out var target));
+        Assert.Equal(45, target);
     }
 }

@@ -2079,6 +2079,86 @@ public class ChatViewModelTests
         Assert.Contains(vm.Messages, message => message.Content == "AI 功能还没开启，可以免费启用。");
     }
 
+    // 配了大模型也一样：整句正好是口令的直接落实，不去问模型——免费向导默认的轻量模型
+    // 常口头答应「已设置」却漏发设置块
+    [Fact]
+    public async Task SendMessage_WithAModel_APlainSettingCommandIsHandledWithoutAskingTheModel()
+    {
+        var (vm, djMock, audioMock, searchMock) = CreateVm();
+        djMock.SetupGet(x => x.IsLlmConfigured).Returns(true);
+        djMock.Setup(x => x.GenerateChatResponseAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync("好的，已经为您设置为单曲循环播放。[happy]");
+        var group = new ChatSettingActionGroup(
+            [new ChatSettingActionItem("repeat_mode", DjSettingRiskTier.Low, () => "循环模式", value => $"{value}", "radio", "single", wasApplied: true)],
+            ChatSettingGroupState.Applied);
+        IReadOnlyList<DjSettingChangeRequest>? seen = null;
+        var controller = new Mock<IDjSettingController>();
+        controller.Setup(x => x.ProcessRequestsAsync(It.IsAny<IReadOnlyList<DjSettingChangeRequest>>(), It.IsAny<CancellationToken>()))
+            .Callback<IReadOnlyList<DjSettingChangeRequest>, CancellationToken>((requests, _) => seen = requests)
+            .ReturnsAsync(new DjSettingExecutionOutcome(group, null, []));
+        vm.SettingController = controller.Object;
+
+        vm.InputText = "把循环模式改成单曲循环";
+        await vm.SendMessageCommand.Execute().FirstAsync();
+
+        Assert.Equal("repeat_mode", Assert.Single(seen!).Key);
+        Assert.Same(group, vm.Messages.Last().AppliedSettings);
+        Assert.Equal("好，已经调好了。", vm.Messages.Last().Content);
+        djMock.Verify(x => x.GenerateChatResponseAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    // 常见的音量说法（「音量调小一点」、带着客气话的「帮我静音」）：桌面端配了模型也直接落实，不去问模型
+    [Theory]
+    [InlineData("音量调小一点", 35)]
+    [InlineData("帮我静音", 0)]
+    public async Task SendMessage_WithAModel_CommonVolumeWordsAreHandledWithoutAskingTheModel(string text, int expected)
+    {
+        var (vm, djMock, audioMock, searchMock) = CreateVm();
+        audioMock.SetupGet(x => x.Volume).Returns(0.5f);
+        djMock.SetupGet(x => x.IsLlmConfigured).Returns(true);
+        IReadOnlyList<DjSettingChangeRequest>? seen = null;
+        var controller = new Mock<IDjSettingController>();
+        controller.Setup(x => x.ProcessRequestsAsync(It.IsAny<IReadOnlyList<DjSettingChangeRequest>>(), It.IsAny<CancellationToken>()))
+            .Callback<IReadOnlyList<DjSettingChangeRequest>, CancellationToken>((requests, _) => seen = requests)
+            .ReturnsAsync(DjSettingExecutionOutcome.Empty);
+        vm.SettingController = controller.Object;
+
+        vm.InputText = text;
+        await vm.SendMessageCommand.Execute().FirstAsync();
+
+        var request = Assert.Single(seen!);
+        Assert.Equal("volume", request.Key);
+        Assert.Equal(expected, request.RawValue.GetInt32());
+        djMock.Verify(x => x.GenerateChatResponseAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    // 配了模型时，不是整句口令的照旧交给模型：「能不能…」是商量口气，不改
+    [Fact]
+    public void ParseDjResponse_SongRequestKeepsPlaybackButIgnoresExplicitVolume()
+    {
+        var raw = """这就放晴天。<cmd>{"action":"set_pref","changes":[{"key":"vol","value":70}]}</cmd><cmd>{"action":"play","query":"晴天"}</cmd>""";
+        var parsed = ChatViewModel.ParseDjResponse(raw, 5, "音量调到70，放一首晴天");
+        Assert.Equal("play:晴天", parsed.Command);
+        Assert.Empty(parsed.ResolvedSettingChanges);
+    }
+
+    [Fact]
+    public async Task SendMessage_WithAModel_APhraseThatIsNotAPlainCommandStillGoesToTheModel()
+    {
+        var (vm, djMock, audioMock, searchMock) = CreateVm();
+        djMock.SetupGet(x => x.IsLlmConfigured).Returns(true);
+        djMock.Setup(x => x.GenerateChatResponseAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync("好的，要是想单曲循环，跟我说一声就行。[happy]");
+        var controller = new Mock<IDjSettingController>();
+        vm.SettingController = controller.Object;
+
+        vm.InputText = "能不能把循环模式改成单曲循环";
+        await vm.SendMessageCommand.Execute().FirstAsync();
+
+        controller.Verify(x => x.ProcessRequestsAsync(It.IsAny<IReadOnlyList<DjSettingChangeRequest>>(), It.IsAny<CancellationToken>()), Times.Never);
+        Assert.Equal("好的，要是想单曲循环，跟我说一声就行。", vm.Messages.Last().Content);
+    }
+
     [Fact]
     public async Task SendMessage_UserRequestsSet_WhenLlmRefuses_DoesNotForcePlaySet()
     {

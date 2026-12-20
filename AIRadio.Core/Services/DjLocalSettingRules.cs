@@ -10,11 +10,13 @@ using AIRadio.Desktop.Services.Music;
 namespace AIRadio.Desktop.Services;
 
 /// <summary>
-/// 没有可用的大模型（没配置，或调用失败）时，按本地规则认出的几句设置口令：音量与静音、睡眠定时、循环与随机、深浅色。
+/// 按本地规则认出的几句设置口令：音量与静音、睡眠定时、循环与随机、深浅色。
+/// 没有可用的大模型（没配置，或调用失败）时靠它；配了大模型时整句正好是口令的也直接认，
+/// 不等模型发设置块（免费向导默认的轻量模型常口头答应却漏发）。
 /// 宁可漏改让听众再说一句，也绝不在闲聊时误改设置：带问号的、带着商量或疑问口气的、说得不确定的都不认。
 /// 认出来的项交给各端现成的对话改设置流程（校验、执行、回执与撤销），每句话至多三项。
 /// </summary>
-public static class DjLocalSettingRules
+public static partial class DjLocalSettingRules
 {
     public const int MaxRequests = 3;
 
@@ -28,12 +30,22 @@ public static class DjLocalSettingRules
 
     // 只是在假设
     private static readonly Regex HypotheticalRegex = new(@"的话|如果|要是|假如|万一|若是");
+    // 口头答应后推断音量的规则允许句中匹配，直接执行只接受整段明确的指令。
+    // 动词可以只说一个「调 / 设 / 开」、方向留给后面（「音量调小一点」）
+    private static readonly Regex VolumeCommand = new(
+        @"^(?:(?:把|将)?(?:音量|声音)(?:调到|调成|设为|设置为|改成|开到|调大|调小|调高|调低|加|减|增加|降低|提高|[+-]|调|设|开)?(?:\d{1,3}%?|一半|最大|拉满|静音|关掉|归零|[大小高低轻]一?点|太[大小响]了?|听不清|听不见)?" +
+        @"|静音|[大小轻]声一?点|[大小]点声|调[大小高低]一点|太吵了|有点吵|mute|louder|quieter|softer|(?:volume|vol)(?:up|down|[+-]?\d{1,3}%?))$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     // 换成某个模式的说法：可以带在循环、随机、深浅色的前面；
     // 只说「随机」「电台」两个字时要带着这种说法才认（单说是在聊，不是在改）
     private const string SwitchVerbs = @"(?:切到|切换到|切换成|切换为|换成|换为|换到|改成|改为|改回|回到|调到|调成|设为|设成|设置成|设置为|设定成|设定为|用|开|打开|开启|启用)";
     private const string SwitchLead = "^(?:" + SwitchVerbs + ")?";
     private const string SwitchLeadRequired = "^" + SwitchVerbs;
+
+    // 把要改的那样东西点名出来：「把循环模式改成单曲循环」「把主题切换成深色」。只在循环与深浅色上认
+    private const string RepeatLead = "^(?:(?:把|将)?(?:播放模式|循环(?:模式|方式)?))?(?:" + SwitchVerbs + ")?";
+    private const string ThemeLead = "^(?:(?:把|将)?(?:主题|外观))?(?:" + SwitchVerbs + ")?";
 
     // 「定时 30 分钟」里的时长：中文或阿拉伯数字，分钟、小时都认，「半小时」「一个半小时」也认
     private const string Duration =
@@ -45,24 +57,26 @@ public static class DjLocalSettingRules
     // 每一条口令：认出以后是哪一项设置、值是什么（要带着数出来的值时从匹配结果里取；返回 null 表示这条不算数）
     private static readonly (Regex Pattern, string Key, Func<Match, JsonElement?> Value)[] ClauseCommands =
     [
-        (new Regex(SwitchLead + @"(?:单曲循环|单曲播放|单首循环|(?:循环|只循环)(?:这一首|这首|这首歌))$"), "repeat_mode", _ => Text("single")),
-        (new Regex(SwitchLead + @"(?:列表循环|全部循环|全曲循环|整(?:张|个)(?:歌单|列表)?循环|循环播放|循环)$"), "repeat_mode", _ => Text("list")),
+        (new Regex(RepeatLead + @"(?:单曲循环|单曲播放|单首循环|(?:循环|只循环)(?:这一首|这首|这首歌))$"), "repeat_mode", _ => Text("single")),
+        (new Regex(RepeatLead + @"(?:列表循环|全部循环|全曲循环|整(?:张|个)(?:歌单|列表)?循环|循环播放|循环)$"), "repeat_mode", _ => Text("list")),
         (new Regex(@"^(?:关闭|关掉|取消|停止|不要|别|去掉|不用再?)(?:循环|单曲循环|列表循环)(?:了|播放)?$"
-                    + @"|" + SwitchLead + @"(?:顺序播放|按顺序播放|不循环)$"), "repeat_mode", _ => Text("none")),
+                    + @"|" + RepeatLead + @"(?:顺序播放|按顺序播放|不循环)$"), "repeat_mode", _ => Text("none")),
         // 「电台」要带着「模式 / 连播」说全才认：「打开电台」「回到电台」多半是想听电台、回电台页，不是在改循环模式
-        (new Regex(SwitchLead + @"(?:电台|AI电台)(?:模式|连播)$"), "repeat_mode", _ => Text("radio")),
+        (new Regex(RepeatLead + @"(?:电台|AI电台)(?:模式|连播)$"), "repeat_mode", _ => Text("radio")),
         (new Regex(@"^(?:随机播放|乱序播放|打乱(?:播放|顺序)?)$|" + SwitchLeadRequired + @"(?:随机播放|随机|打乱(?:播放|顺序)?|乱序播放)$"),
             "is_shuffled", _ => Bool(true)),
         (new Regex(@"^(?:关闭|关掉|取消|不要|别|不用)(?:随机播放|随机|打乱)(?:了)?$"
                     + @"|" + SwitchLead + @"(?:不随机(?:播放)?|取消打乱)$"), "is_shuffled", _ => Bool(false)),
-        (new Regex(SwitchLead + @"(?:深色模式|深色主题|深色|夜间模式|夜间主题|黑夜模式|暗色模式|暗黑模式|黑暗模式|深色外观)$"),
+        (new Regex(@"^(?:把|将)?(?:随机播放|随机|打乱(?:播放|顺序)?|乱序播放)(?:打开|开启|启用)$"), "is_shuffled", _ => Bool(true)),
+        (new Regex(@"^(?:把|将)?(?:随机播放|随机|打乱(?:播放|顺序)?|乱序播放)(?:关掉|关闭|取消)$"), "is_shuffled", _ => Bool(false)),
+        (new Regex(ThemeLead + @"(?:深色模式|深色主题|深色|夜间模式|夜间主题|黑夜模式|暗色模式|暗黑模式|黑暗模式|深色外观)$"),
             "theme_mode", _ => Text("dark")),
-        (new Regex(SwitchLead + @"(?:浅色模式|浅色主题|浅色|日间模式|白天模式|亮色模式|明亮模式|浅色外观)$"),
+        (new Regex(ThemeLead + @"(?:浅色模式|浅色主题|浅色|日间模式|白天模式|亮色模式|明亮模式|浅色外观)$"),
             "theme_mode", _ => Text("light")),
-        (new Regex(SwitchLead + @"(?:跟随系统(?:的)?(?:深浅色|主题|模式|外观)?|自动(?:深浅色|主题|模式)|系统默认(?:的)?(?:主题|外观|深浅色))$"
-                    + @"|" + SwitchLeadRequired + @"自动$"),
+        (new Regex(ThemeLead + @"(?:跟随系统(?:的)?(?:深浅色|主题|模式|外观)?|自动(?:深浅色|主题|模式)|系统默认(?:的)?(?:主题|外观|深浅色))$"
+                    + @"|^(?:(?:把|将)?(?:主题|外观))?" + SwitchVerbs + @"自动$"),
             "theme_mode", _ => Text("system")),
-        (new Regex(@"^(?:(?:设置|设定|启动)|" + SwitchVerbs + @")?(?:睡眠)?定时(?:器)?(?:设(?:置|定|为|成|到)|为|成|到)?(?<duration>" + Duration + @")$"),
+        (new Regex(@"^(?:把|将)?(?:(?:设置|设定|启动)|" + SwitchVerbs + @")?(?:睡眠)?定时(?:器)?(?:设(?:置|定|为|成|到)|为|成|到)?(?<duration>" + Duration + @")$"),
             "sleep_timer", Minutes),
         (new Regex(@"^(?<duration>" + Duration + @")(?:以后|之后|后)(?:就|再|自动|帮你?)*" + StopWords + @"$"), "sleep_timer", Minutes),
         (new Regex(@"^(?:播完|放完|听完|等到)?(?:这|这一|当前|本)(?:一首|首歌|首|一集|这集|集|个节目|个|期)(?:歌|节目)?(?:播完|放完|听完)?(?:之后|以后|后)?(?:就|再|自动|帮你?)*" + StopWords + @"$"),
@@ -80,48 +94,100 @@ public static class DjLocalSettingRules
             return [];
 
         var requests = new List<DjSettingChangeRequest>();
-        // 在点歌的句子里不改设置：「我想听周杰伦的歌，声音大一点」要的是歌，「声音大一点」这半句不认（宁可漏改）。
-        // 裸歌名不算点歌（「深色模式」「单曲循环」本身就像歌名），只认带着「放一首 / 来几首」这类说法的
-        if (DjChatIntentRules.TryParseSetRequest(trimmed) is not null ||
-            DjChatIntentRules.TryParseSongRequest(trimmed) is { RequiresConfidentMatch: false })
+        // 在点歌的句子里不改设置：「我想听周杰伦的歌，声音大一点」要的是歌，「声音大一点」这半句不认（宁可漏改）
+        if (AsksToPlaySongs(trimmed) || IsHypothetical(trimmed))
             return requests;
-
-        // 音量（含静音、「大一点」「小一点」）另有一份反复打磨过的规则，但它原本只在大模型口头答应调音量以后才补执行，
-        // 直接拿来改要再紧一点：在要一组歌的句子里「有点吵」说的是歌（「推荐几首有点吵的歌」），
-        // 带着「的话 / 如果」的只是在假设（「音量调小一点的话我会听不清」），都不动音量
-        if (!HypotheticalRegex.IsMatch(trimmed) &&
-            DjSettingValues.TryInferVolumeChange(trimmed, currentVolumePercent, out var targetPercent))
-        {
-            requests.Add(new DjSettingChangeRequest("volume", Number(targetPercent)));
-        }
 
         foreach (var rawClause in trimmed.Split(ClauseSeparators, StringSplitOptions.RemoveEmptyEntries))
         {
-            if (requests.Count >= MaxRequests)
-                break;
             var clause = TidyClause(rawClause);
-            if (clause.Length == 0)
+            if (clause.Length == 0 || clause is "谢谢" or "谢谢你")
                 continue;
 
+            // 整段话正好是音量口令才算：匹配与取值用同一份收拾过的文本（「帮我静音」要去掉客气话才认得出「静音」）
+            if (VolumeCommand.IsMatch(clause) &&
+                DjSettingValues.TryInferVolumeChange(clause, currentVolumePercent, out var targetPercent))
+            {
+                if (requests.Count < MaxRequests && requests.All(r => r.Key != "volume"))
+                    requests.Insert(0, new DjSettingChangeRequest("volume", Number(targetPercent)));
+                continue;
+            }
+
+            if (ParseConfirmation(clause) is { } proposal)
+            {
+                if (requests.Count < MaxRequests && IsNewSetting(requests, proposal))
+                    requests.Add(proposal);
+                continue;
+            }
+
+            var recognized = false;
             // 一段话只算一条口令；同一项说了两遍取头一个（「单曲循环，列表循环」）
             foreach (var (pattern, key, value) in ClauseCommands)
             {
                 if (pattern.Match(clause) is not { Success: true } match)
                     continue;
                 var rawValue = value(match);
-                if (rawValue is { } element &&
-                    requests.All(request => !string.Equals(request.Key, key, StringComparison.Ordinal)))
+                recognized = rawValue is not null;
+                if (requests.Count < MaxRequests && rawValue is { } element && IsNewSetting(requests, new(key, element)))
                     requests.Add(new DjSettingChangeRequest(key, element));
                 break;
             }
+            // 夹着点歌、提问或别的要求时整句交给对话流程，避免只做其中一半。
+            if (!recognized)
+                return [];
         }
 
         return requests;
     }
 
+    // 这一项前面说过没有：一般按键；音源启停按音源区分，一句话里关一个音源、开另一个是两项
+    private static bool IsNewSetting(List<DjSettingChangeRequest> requests, DjSettingChangeRequest candidate)
+        => requests.All(request => DjSettingValues.SameSettingIdentity(request.Key, request.RawValue) !=
+                                   DjSettingValues.SameSettingIdentity(candidate.Key, candidate.RawValue));
+
+    /// <summary>
+    /// 这句话是在点歌：带着「放一首 / 来几首」这类说法的单首，或者要一组。点歌的句子里不改设置。
+    /// 裸歌名不算点歌（「深色模式」「单曲循环」本身就像歌名）。
+    /// </summary>
+    internal static bool AsksToPlaySongs(string? text)
+        => DjChatIntentRules.TryParseSetRequest(text) is not null ||
+           DjChatIntentRules.TryParseSongRequest(text) is { RequiresConfidentMatch: false } ||
+           (text?.Split(ClauseSeparators, StringSplitOptions.RemoveEmptyEntries) is { Length: > 1 } parts &&
+            parts.Any(part => DjChatIntentRules.TryParseSetRequest(part) is not null ||
+                              DjChatIntentRules.TryParseSongRequest(part) is { RequiresConfidentMatch: false }));
+
+    // 点歌优先也适用于模型明确返回音量指令的情况。只去掉音量，保留播放指令和其他设置。
+    public static DjChatReply RespectSongRequest(this DjChatReply reply, string? userText)
+    {
+        var mentionsVolume = reply.DisplayText.Contains("音量") || reply.DisplayText.Contains("声音");
+        if ((!reply.HasSettingChanges && !mentionsVolume) || !AsksToPlaySongs(userText))
+            return reply;
+        if (reply.HasSettingChanges)
+        {
+            var remaining = reply.SettingChanges.Where(r => DjSettingValues.NormalizeKey(r.Key) != "volume").ToArray();
+            if (remaining.Length != reply.SettingChanges.Count)
+                reply = reply with { SettingChanges = remaining, SettingBlockSeen = remaining.Length > 0 };
+        }
+
+        // 只替换独立的音量承诺，保留点歌、拒绝和其他上下文，气泡与朗读用同一句话。
+        if (!mentionsVolume)
+            return reply;
+        var display = Regex.Replace(reply.DisplayText,
+            @"(?<![^，,。！!；;\n])(?:并且|并|我)?(?:已经|已|马上|这就)?(?:为您|帮你)?(?:将|把)?" +
+            @"(?:(?:音量|声音)(?:已经|已)?调[大小高低]了?(?:一点|一些|一档)?|调整音量)(?=[，,。！!；;\n]|$)",
+            AppLanguage.T("音量保持不变", "The volume stays the same"));
+        return reply with { DisplayText = display };
+    }
+
+    /// <summary>只是在假设（「音量调小一点的话我会听不清」「如果太吵了就把音量调小」）：不是在提要求。</summary>
+    internal static bool IsHypothetical(string? text)
+        => text is not null && HypotheticalRegex.IsMatch(text);
+
     /// <summary>本地口令处理完以后 DJ 回的那一句：改了说改好了（细节在回执里），没改说本来就是。</summary>
     public static string DescribeOutcome(DjSettingExecutionOutcome outcome)
     {
+        if (outcome.AppliedGroup is not null && outcome.PendingConfirmGroup is not null)
+            return AppLanguage.T("部分设置已调整，其余请先确认。", "Some settings changed. Please confirm the remaining changes.");
         if (outcome.AppliedGroup is not null)
             return AppLanguage.T("好，已经调好了。", "Done, it's changed.");
         if (outcome.PendingConfirmGroup is not null)

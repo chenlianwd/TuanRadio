@@ -859,7 +859,16 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
                 }
             }
 
-            // 已配置大模型（本地或云端）：全量放行大模型理解自然语言并生成拟人化回复，不再前置正则抢答
+            // 配了大模型时，整句正好是本地设置口令的（「单曲循环」「定时30分钟」「音量调到30」）直接落实，不等模型发设置块：
+            // 免费向导默认的轻量模型常口头答应「已设置」却漏发。口令规则在点歌的句子里本来就认不出，点歌照旧交给模型
+            var plainSetting = await TryApplyLocalSettingCommandsAsync(text);
+            if (plainSetting is { } plainApplied)
+            {
+                await RespondWithCommandAsync(DjLocalSettingRules.DescribeOutcome(plainApplied), null, "happy", plainApplied);
+                return;
+            }
+
+            // 其余表达交给大模型理解并生成回复。
             var response = await _djService.GenerateChatResponseAsync(text, _lifetimeCts.Token);
             if (_djService.LastChatFailure is { } chatFailure)
             {
@@ -1177,7 +1186,7 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
     {
         // 控制块的取法在核心库（桌面与 Android 共用）：控制块一律不进气泡，调整设置的块取出变更，
         // 播放的块取首个解析成功的指令，多条纯点歌合并成一组
-        var reply = DjChatReplyParser.Parse(response, defaultCuratedSetSize);
+        var reply = DjChatReplyParser.Parse(response, defaultCuratedSetSize).RespectSongRequest(userText);
 
         var emotion = "neutral";
         var emotionMatch = Regex.Match(response, @"\[(happy|sad|calm|neutral|angry|surprised)\]", RegexOptions.IgnoreCase);
@@ -1438,7 +1447,8 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
         return true;
     }
 
-    // 没有可用的大模型时（没配置，或调用失败），几句常用的设置口令按本地规则改，规则在核心库、与 Android 共用。
+    // 几句常用的设置口令按本地规则改，规则在核心库、与 Android 共用。
+    // 没配模型、模型调用失败、配了模型但这句正好是整句口令，三种情况都走这里。
     // 认出来的交给对话改设置的处理流程：低风险直接改，气泡里带回执、可撤销。没认出来返回 null
     private async Task<DjSettingExecutionOutcome?> TryApplyLocalSettingCommandsAsync(string text)
     {

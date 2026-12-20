@@ -91,6 +91,11 @@ public sealed partial class AndroidRadioHost
                 return hint;
             }
 
+            // 配了大模型时，整句正好是本地设置口令的（「单曲循环」「定时30分钟」「音量调到30」）直接落实，不等模型发设置块：
+            // 免费向导默认的轻量模型常口头答应「已设置」却漏发。规则只认整句口令，认得出点歌的句子本来就认不出，照旧交给模型
+            if (await TryRunLocalSettingCommandAsync(trimmed, cancellationToken).ConfigureAwait(false))
+                return string.Empty;
+
             // 与桌面端对齐：每次对话前同步当前在播曲目与最近播放历史，确保 DJ 能感知「正在放的这首歌」
             PushDjStationContext();
             var rawReply = await Dj.GenerateChatResponseAsync(trimmed, cancellationToken).ConfigureAwait(false);
@@ -103,7 +108,7 @@ public sealed partial class AndroidRadioHost
                     return string.Empty;
             }
 
-            var reply = ReadDjReply(rawReply);
+            var reply = ReadDjReply(rawReply).RespectSongRequest(trimmed);
 
             // 先落实对话里要改的设置（含轻量模型漏发 set_pref 时的音量兜底），再决定这句回复读不读
             var settings = await ApplyDjSettingChangesAsync(reply, trimmed).ConfigureAwait(false);
@@ -252,8 +257,9 @@ public sealed partial class AndroidRadioHost
         return reserved;
     }
 
-    // 没有可用的大模型时（没配置，或调用失败），几句常用的设置口令（音量、静音、定时、循环、深浅色）按本地规则改。
-    // 规则在核心库、与桌面端共用；认出来就交给对话改设置的处理流程（校验、回执、撤销），回一句，返回 true
+    // 几句常用的设置口令（音量、静音、定时、循环、深浅色）按本地规则改。规则在核心库、与桌面端共用；
+    // 没配模型、模型调用失败、配了模型但这句正好是整句口令，三种情况都走这里。
+    // 认出来就交给对话改设置的处理流程（校验、回执、撤销），回一句，返回 true
     private async Task<bool> TryRunLocalSettingCommandAsync(string text, CancellationToken cancellationToken)
     {
         var requests = DjLocalSettingRules.Parse(text, MediaVolume.Percent);

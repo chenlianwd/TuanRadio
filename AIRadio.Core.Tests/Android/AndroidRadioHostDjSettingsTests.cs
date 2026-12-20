@@ -560,6 +560,39 @@ public sealed class AndroidRadioHostDjSettingsTests : IDisposable
     }
 
     [Fact]
+    public async Task LocalChatLearningOff_WarnsBeforeClearingAndCanBeCancelled()
+    {
+        using var host = await CreateAsync();
+        await host.SendChatAsync("关闭聊天学习");
+        var reply = host.GetChatMessagesSnapshot()[^1];
+        Assert.Contains("撤销只能恢复开关", Assert.Single(reply.SettingNotices!));
+        host.CancelDjSettingGroup(reply.PendingSettings!);
+        Assert.True(host.SettingsStore.Current.ChatLearningEnabled);
+    }
+
+    [Fact]
+    public async Task LocalHostSwitch_ProposesNextHostAndSupportsCancelConfirmUndo()
+    {
+        using var host = await CreateAsync();
+        host.IsAiConfigured = true;
+        await host.SendChatAsync("帮我换一位主播");
+        var first = host.GetChatMessagesSnapshot()[^1].PendingSettings!;
+        Assert.Equal("hiyori", Assert.Single(first.Items).NewValue);
+        Assert.Equal("haru", host.CurrentCharacterId);
+        host.CancelDjSettingGroup(first);
+        Assert.Equal("haru", host.CurrentCharacterId);
+        Assert.Equal(ChatSettingGroupState.Cancelled, first.State);
+
+        await host.SendChatAsync("把主播换成Aster");
+        var second = host.GetChatMessagesSnapshot()[^1].PendingSettings!;
+        await host.ConfirmDjSettingGroupAsync(second);
+        Assert.Equal("hiyori", host.CurrentCharacterId);
+        await host.RevertDjSettingGroupAsync(second);
+        Assert.Equal("haru", host.CurrentCharacterId);
+        host.DjMock.Verify(dj => dj.GenerateChatResponseAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
     public async Task Host_CanBeNamedByIdOrDisplayName_NeedsConfirmation_AndUndoes()
     {
         using var host = await CreateAsync();
@@ -618,6 +651,10 @@ public sealed class AndroidRadioHostDjSettingsTests : IDisposable
 
     private const string SetVolume30 = "<cmd>{\"action\":\"set_pref\",\"changes\":[{\"key\":\"volume\",\"value\":30}]}</cmd>";
 
+    // 配了模型时，整句正好是口令的在问模型之前就已经落实（见 WithAModel_APlainSettingCommand… 那几条），
+    // 模型漏发以后的音量兜底只剩口令规则不认的长句（超过 60 字）才走得到：那几条用例用这一句
+    private static string LongVolumeLouder => new string('啊', 58) + "，声音大一点";
+
     [Fact]
     public async Task ChatReply_WithASettingChange_CarriesTheReceiptUnderTheReply()
     {
@@ -625,7 +662,7 @@ public sealed class AndroidRadioHostDjSettingsTests : IDisposable
         host.IsAiConfigured = true;
         LetDjReply(host, "好的，声音调小了。" + SetVolume30);
 
-        await host.SendChatAsync("音量调到30%");
+        await host.SendChatAsync("声音有点大");
 
         var reply = host.GetChatMessagesSnapshot()[^1];
         Assert.Equal(MessageRole.Assistant, reply.Role);
@@ -672,6 +709,7 @@ public sealed class AndroidRadioHostDjSettingsTests : IDisposable
     }
 
     // 轻量模型口头答应了却没发设置块：按听众原话补执行，同样给一条能撤销的回执
+    // （整句口令轮不到这里，见 LongVolumeLouder 的说明）
     [Fact]
     public async Task ReplyClaimsAVolumeChangeButSentNoSettingBlock_TheChangeIsStillMadeWithAReceipt()
     {
@@ -679,7 +717,7 @@ public sealed class AndroidRadioHostDjSettingsTests : IDisposable
         host.IsAiConfigured = true;
         LetDjReply(host, "好的，已经帮你把音量调大了");
 
-        await host.SendChatAsync("声音大一点");
+        await host.SendChatAsync(LongVolumeLouder);
 
         var reply = host.GetChatMessagesSnapshot()[^1];
         Assert.Equal(65, host.MediaVolume.Percent);
@@ -696,7 +734,7 @@ public sealed class AndroidRadioHostDjSettingsTests : IDisposable
         host.IsAiConfigured = true;
         LetDjReply(host, SetVolume30);
 
-        await host.SendChatAsync("音量调到30%");
+        await host.SendChatAsync("声音有点大");
 
         var reply = host.GetChatMessagesSnapshot()[^1];
         Assert.Equal(MessageRole.Assistant, reply.Role);
@@ -837,6 +875,70 @@ public sealed class AndroidRadioHostDjSettingsTests : IDisposable
         Assert.True(host.GetChatMessagesSnapshot()[^1].HasAppliedSettings);
     }
 
+    // 配了大模型也一样：整句正好是口令的直接落实，不去问模型——免费向导默认的轻量模型
+    // 常口头答应「已设置」却漏发设置块，真机上说了两遍循环都没变
+    [Fact]
+    public async Task WithAModel_APlainSettingCommandIsHandledWithoutAskingTheModel()
+    {
+        using var host = await CreateAsync();
+        TrackSpeech(host);
+        host.IsAiConfigured = true;
+        LetDjReply(host, "好的，已经为您设置为单曲循环播放。");
+        var before = host.Audio.RepeatMode;
+
+        await host.SendChatAsync("把循环模式改成单曲循环");
+
+        var reply = host.GetChatMessagesSnapshot()[^1];
+        Assert.Equal("single", host.Audio.RepeatMode);
+        Assert.Equal(MessageRole.Assistant, reply.Role);
+        Assert.Equal("好，已经调好了。", reply.Content);
+        Assert.Equal("repeat_mode", Assert.Single(reply.AppliedSettings!.Items).Key);
+        Assert.Equal(["好，已经调好了。"], host.SpokenForTest);
+        Assert.Equal("好，已经调好了。", host.LastDjLine);
+        host.DjMock.Verify(dj => dj.GenerateChatResponseAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+
+        await host.RevertDjSettingGroupAsync(reply.AppliedSettings!);
+        Assert.Equal(before, host.Audio.RepeatMode);
+    }
+
+    // 配了模型时，不是整句口令的照旧交给模型：「能不能…」是商量口气，不改
+    [Fact]
+    public async Task WithAModel_APhraseThatIsNotAPlainCommandStillGoesToTheModel()
+    {
+        using var host = await CreateAsync();
+        host.IsAiConfigured = true;
+        LetDjReply(host, "好的。");
+        var before = host.Audio.RepeatMode;
+
+        await host.SendChatAsync("能不能把循环模式改成单曲循环");
+
+        Assert.Equal(before, host.Audio.RepeatMode);
+        Assert.Equal("好的。", host.GetChatMessagesSnapshot()[^1].Content);
+        Assert.False(host.GetChatMessagesSnapshot()[^1].HasAppliedSettings);
+        host.DjMock.Verify(dj => dj.GenerateChatResponseAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    // 配了模型时，点歌兼调音量的句子：歌照点，DJ 嘴上说调了音量也不动音量
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WithAModel_ASongRequestThatMentionsVolume_PlaysTheSongButLeavesTheVolumeAlone(bool explicitChange)
+    {
+        using var host = await CreateAsync();
+        host.IsAiConfigured = true;
+        const string djLine = "好的，我已经将音量调高了一些。现在为您播放周杰伦的歌。";
+        LetDjReply(host, explicitChange ? djLine + SetVolume30 : djLine);
+
+        await host.SendChatAsync("我想听周杰伦的歌，声音大一点");
+
+        var sent = await host.CommandSent.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(DjPlaybackAction.PlaySet, sent.Command.Action);
+        Assert.Equal(50, host.MediaVolume.Percent);
+        var reply = host.GetChatMessagesSnapshot()[^1];
+        Assert.False(reply.HasAppliedSettings);
+        Assert.Equal("好的，音量保持不变。现在为您播放周杰伦的歌。", reply.Content);
+    }
+
     // 没改成的时候：DJ 多半已经在上面说了「调好了」，回复下面要讲清楚实际没生效
     [Fact]
     public async Task ReplyWithAnUnsupportedSetting_SaysSoUnderTheReply()
@@ -894,10 +996,62 @@ public sealed class AndroidRadioHostDjSettingsTests : IDisposable
         host.IsAiConfigured = true;
         LetDjReply(host, "好的，想听大点声的话按手机音量键就好");
 
-        await host.SendChatAsync("声音大一点");
+        await host.SendChatAsync(LongVolumeLouder);
 
         Assert.Equal(50, host.MediaVolume.Percent);
         Assert.False(host.GetChatMessagesSnapshot()[^1].HasAppliedSettings);
+    }
+
+    // 常见的音量说法（音量调大 / 调小一点、带着客气话的静音）：配没配模型都直接生效，回执能撤销
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CommonVolumeWords_ApplyWithOrWithoutAModel_AndCanBeUndone(bool withModel)
+    {
+        using var host = await CreateAsync();
+        host.IsAiConfigured = withModel;
+
+        foreach (var (text, expected) in new[] { ("音量调小一点", 35), ("音量调大一点", 65), ("帮我静音", 0) })
+        {
+            await host.SendChatAsync(text);
+
+            var reply = host.GetChatMessagesSnapshot()[^1];
+            Assert.Equal(expected, host.MediaVolume.Percent);
+            Assert.Equal("volume", Assert.Single(reply.AppliedSettings!.Items).Key);
+            await host.RevertDjSettingGroupAsync(reply.AppliedSettings!);
+            Assert.Equal(50, host.MediaVolume.Percent);
+        }
+
+        host.DjMock.Verify(dj => dj.GenerateChatResponseAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    // 带着问号的话、评价现在音量的话交给模型，DJ 顺着答应「拉满了」「挺合适」：音量不动，也没有回执
+    // （真机上音量 3% 时说「音量调到最大？」被调到最大）
+    [Fact]
+    public async Task WithAModel_AQuestionAboutVolume_IsLeftAloneEvenIfTheDjSaysItMaxedOut()
+    {
+        using var host = await CreateAsync();
+        host.IsAiConfigured = true;
+        host.MediaVolume.TrySetPercent(3);
+        LetDjReply(host, "好的，音量拉满了。");
+
+        await host.SendChatAsync("音量调到最大？");
+
+        Assert.Equal(3, host.MediaVolume.Percent);
+        Assert.False(host.GetChatMessagesSnapshot()[^1].HasAppliedSettings);
+
+        LetDjReply(host, "好的，这个音量挺合适的。");
+        await host.SendChatAsync("音量调得真合适");
+
+        Assert.Equal(3, host.MediaVolume.Percent);
+        Assert.False(host.GetChatMessagesSnapshot()[^1].HasAppliedSettings);
+        // 明确的调音量指令照旧补执行
+        LetDjReply(host, "好的，已经帮你把音量调大了。");
+        await host.SendChatAsync("能不能把音量调大一点？");
+
+        Assert.Equal(18, host.MediaVolume.Percent);
+        Assert.Equal("volume", Assert.Single(host.GetChatMessagesSnapshot()[^1].AppliedSettings!.Items).Key);
+        host.DjMock.Verify(dj => dj.GenerateChatResponseAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Exactly(3));
     }
 
     // 设置块与口头声称都有：只按设置块改一次
@@ -908,7 +1062,7 @@ public sealed class AndroidRadioHostDjSettingsTests : IDisposable
         host.IsAiConfigured = true;
         LetDjReply(host, "好的，已经帮你把音量调大了。" + SetVolume30);
 
-        await host.SendChatAsync("声音大一点");
+        await host.SendChatAsync(LongVolumeLouder);
 
         Assert.Equal(30, host.MediaVolume.Percent);
         Assert.Single(host.GetChatMessagesSnapshot()[^1].AppliedSettings!.Items);
@@ -925,7 +1079,7 @@ public sealed class AndroidRadioHostDjSettingsTests : IDisposable
         host.IsAiConfigured = true;
         LetDjReply(host, "好的，已经帮你把音量调大了。" + SetVolumeUnreadable);
 
-        await host.SendChatAsync("声音大一点");
+        await host.SendChatAsync(LongVolumeLouder);
 
         var reply = host.GetChatMessagesSnapshot()[^1];
         Assert.Equal(65, host.MediaVolume.Percent);
@@ -984,6 +1138,52 @@ public sealed class AndroidRadioHostDjSettingsTests : IDisposable
         await host.ConfirmDjSettingGroupAsync(outcome.PendingConfirmGroup!);
 
         Assert.True(host.MusicBroker.IsProviderEnabled("kugou"));
+    }
+
+    // 一句话里关一个音源、开另一个：卡片上两项都列出。取消都不变，确认后两项都生效，撤销都恢复；
+    // 同一个音源说了两遍只认头一个（见本条末尾）
+    [Fact]
+    public async Task TwoDifferentSourcesInOneTurn_AreBothProposed_ConfirmAndUndoCoverBoth()
+    {
+        using var host = await CreateAsync();
+        Assert.Null(await host.SetMusicSourceEnabledAsync("netease", false));
+        // 音源编号的大小写以音源自己的登记为准
+        static (string Id, bool Enabled) Toggle(ChatSettingActionItem item)
+        {
+            var (id, enabled) = ((string Id, bool Enabled))item.NewValue!;
+            return (id.ToLowerInvariant(), enabled);
+        }
+
+        DjSettingChangeRequest[] both =
+        [
+            Change("music_provider_enabled", """{"provider":"kugou","enabled":false}"""),
+            Change("music_provider_enabled", """{"provider":"netease","enabled":true}"""),
+        ];
+
+        var cancelled = await host.ProcessDjSettingRequestsAsync(both);
+        var group = cancelled.PendingConfirmGroup!;
+        Assert.Equal(new[] { ("kugou", false), ("netease", true) }, group.Items.Select(Toggle).ToArray());
+        host.CancelDjSettingGroup(group);
+        Assert.True(host.MusicBroker.IsProviderEnabled("kugou"));
+        Assert.False(host.MusicBroker.IsProviderEnabled("netease"));
+
+        var outcome = await host.ProcessDjSettingRequestsAsync(both);
+        group = outcome.PendingConfirmGroup!;
+        await host.ConfirmDjSettingGroupAsync(group);
+        Assert.False(host.MusicBroker.IsProviderEnabled("kugou"));
+        Assert.True(host.MusicBroker.IsProviderEnabled("netease"));
+
+        await host.RevertDjSettingGroupAsync(group);
+        Assert.True(host.MusicBroker.IsProviderEnabled("kugou"));
+        Assert.False(host.MusicBroker.IsProviderEnabled("netease"));
+
+        // 同一个音源说了两遍（叫法不同、要的也一样）只认头一个
+        var twice = await host.ProcessDjSettingRequestsAsync(
+        [
+            Change("music_provider_enabled", """{"provider":"酷狗","enabled":false}"""),
+            Change("music_provider_enabled", """{"provider":"kugou","enabled":false}"""),
+        ]);
+        Assert.Equal(("kugou", false), Toggle(Assert.Single(twice.PendingConfirmGroup!.Items)));
     }
 
     private sealed class MemoryStorage : ISecureStorage

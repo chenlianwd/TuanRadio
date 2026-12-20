@@ -129,6 +129,8 @@ public static partial class DjChatReplyParser
                 first = new DjPlaybackCommand(DjPlaybackAction.PlaySet, null, merged, merged.Count);
         }
 
+        // 部分模型在末尾重复写开始标签。只隐藏残留块，绝不把坏块修成可执行的指令。
+        displayText = MalformedTailRegex().Replace(displayText, string.Empty);
         return new DjChatReply(displayText.Trim(), first, settingChanges, settingBlockSeen) { Emotion = emotion };
     }
 
@@ -342,4 +344,7 @@ public static partial class DjChatReplyParser
 
     [GeneratedRegex(@"<cmd>([\s\S]*?)</cmd>", RegexOptions.IgnoreCase)]
     private static partial Regex ControlBlockRegex();
+
+    [GeneratedRegex(@"<cmd>\s*\{[^<]*\}\s*<cmd>\s*$", RegexOptions.IgnoreCase)]
+    private static partial Regex MalformedTailRegex();
 }

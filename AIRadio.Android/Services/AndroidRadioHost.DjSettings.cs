@@ -216,7 +216,10 @@ public sealed partial class AndroidRadioHost
             // 以下几项要听众点了确认才生效
             new DjSettingDefinition(
                 "character_id", "值班主播", "Host", DjSettingRiskTier.Confirm,
-                raw => raw.ValueKind == JsonValueKind.String ? FindCharacterByNameOrId(raw.GetString())?.Id : null,
+                raw => raw.ValueKind != JsonValueKind.String ? null :
+                    raw.GetString() == DjLocalSettingRules.NextHost
+                        ? DjLocalSettingRules.NextCharacter(GetCharacters(), CurrentCharacterIdOrDefault())?.Id
+                        : FindCharacterByNameOrId(raw.GetString())?.Id,
                 _ => CurrentCharacterIdOrDefault(),
                 FormatCharacter,
                 async (value, _) =>
@@ -475,7 +478,7 @@ public sealed partial class AndroidRadioHost
     }
 
     // 处理模型这一轮要改的设置：低风险的当场改并出回执，中风险的出提案，认不出或改不了的进提示。
-    // 同一个键一轮只认第一条，至多三项。
+    // 同一个键一轮只认第一条，至多三项；音源启停按音源区分，一句话里关一个、开另一个是两项。
     internal async Task<DjSettingExecutionOutcome> ProcessDjSettingRequestsAsync(
         IReadOnlyList<DjSettingChangeRequest> requests,
         CancellationToken cancellationToken = default)
@@ -493,7 +496,7 @@ public sealed partial class AndroidRadioHost
             if (string.IsNullOrWhiteSpace(request.Key))
                 continue;
             var key = DjSettingValues.NormalizeKey(request.Key);
-            if (!seen.Add(key))
+            if (!seen.Add(DjSettingValues.SameSettingIdentity(key, request.RawValue)))
                 continue;
             if (registry.TryGetValue(key, out var definition))
                 unique.Add((definition, request.RawValue));
@@ -544,6 +547,10 @@ public sealed partial class AndroidRadioHost
 
             if (definition.Risk == DjSettingRiskTier.Confirm)
             {
+                if (definition.Key == "chat_learning_enabled" && normalized is false)
+                    notices.Add(AppLanguage.T(
+                        "关闭聊天学习会清除聊天印象和待归纳的内容。撤销只能恢复开关。",
+                        "Turning off chat learning clears chat impressions and pending notes. Undo only restores the switch."));
                 pending.Add(new ChatSettingActionItem(
                     definition.Key, DjSettingRiskTier.Confirm,
                     () => definition.Label, definition.Format,
