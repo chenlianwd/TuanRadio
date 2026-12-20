@@ -165,7 +165,7 @@ AIRadio.Android/            Android 独立移动版（net10.0-android36.0，Aval
   Services/                 MediaSession 前台服务与进程级电台运行时
   UI/                       深浅色 × 5 套主题、星空/9 种频谱/时钟歌词双模舞台与 4 页签移动界面
 AIRadio.Core.Tests/         跨平台核心、原生音源差分与 Android 无设备宿主测试（2100+ 用例）
-AIRadio.Desktop.Tests/      Windows 桌面与 Avalonia Headless 测试套件（1670+ 用例）
+AIRadio.Desktop.Tests/      Windows 桌面与 Avalonia Headless 测试套件（含安卓界面的无头测试，1700+ 用例）
 tools/                      publish.ps1 自动化出包流水线、品牌图标导出与截图工具
 ```
 

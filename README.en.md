@@ -166,7 +166,7 @@ AIRadio.Android/            Standalone Android app (net10.0-android36.0, Avaloni
   Services/                 Foreground MediaSession service and process-scoped radio host
   UI/                       Dark/Light × 5 palettes, starfield/9-style spectrum/clock-lyrics stage, and 4-tab mobile UI
 AIRadio.Core.Tests/         Shared core, native provider and headless Android host tests (2,100+ tests)
-AIRadio.Desktop.Tests/      Windows desktop & Avalonia headless test suite (1,670+ tests)
+AIRadio.Desktop.Tests/      Windows desktop, Avalonia headless and Android headless UI tests (1,700+ tests)
 tools/                      Release pipeline (publish.ps1), branding scripts, screenshot utilities
 ```
 
