@@ -197,6 +197,48 @@ public sealed class AndroidRadioHostTests : IDisposable
         Assert.Equal(35000, request.ResumePositionMs);
     }
 
+    // 多首本地与在线混排的队列（含重复曲目）：重启后顺序、当前是哪一首、进度都在，而且不出声；
+    // 点播放才从进度续播，下一首顺着队列走
+    [Fact]
+    public async Task Restore_MixedQueueKeepsOrderIndexAndPosition_AndResumesOnlyWhenAsked()
+    {
+        var local = new PlaybackSessionTrack("local:aaa", "本地曲", "歌手甲", "", 200000, new());
+        var online = new PlaybackSessionTrack("netease:123", "在线曲", "歌手乙", "", 180000, new());
+        var next = new PlaybackSessionTrack("kugou:456", "下一首", "歌手丙", "", 240000, new());
+        await new PlaybackSessionStore(Paths.GetAppDataPath("playback-session.json")).SaveAsync(
+            new PlaybackSessionSnapshot(PlaybackSessionSnapshot.CurrentVersion, online, 42000,
+                [local, online, next, local], 1, "mixed", "list", false, [], 0));
+        using var host = Create();
+        await host.Ready;
+
+        var queue = host.Audio.PlaybackQueue;
+        Assert.Equal(new[] { "local:aaa", "netease:123", "kugou:456", "local:aaa" }, queue.Select(t => t.SourceId));
+        Assert.Equal(1, host.Audio.PlaybackQueueIndex);
+        Assert.Equal("netease:123", host.Audio.CurrentTrack?.SourceId);
+        Assert.Equal(TimeSpan.FromSeconds(42), host.Audio.CurrentPosition);
+        Assert.False(host.Audio.IsPlaying);
+        host.Engine.Verify(e => e.OpenAndPlay(It.IsAny<PlaybackMediaRequest>()), Times.Never);
+
+        var opened = new TaskCompletionSource<PlaybackMediaRequest>(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.Engine.Setup(e => e.OpenAndPlay(It.IsAny<PlaybackMediaRequest>()))
+            .Callback<PlaybackMediaRequest>(r => opened.TrySetResult(r));
+        host.Audio.SetTrackUrlResolver((t, _) =>
+            Task.FromResult<TrackUrlResolution?>(new("https://music.example/" + t.SourceId, t.SourceId)));
+        await host.PlayAsync();
+        var request = await opened.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("https://music.example/netease:123", request.Source);
+        Assert.Equal(42000, request.ResumePositionMs);
+
+        host.Engine.Raise(e => e.Playing += null, request.Generation);
+        var second = new TaskCompletionSource<PlaybackMediaRequest>(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.Engine.Setup(e => e.OpenAndPlay(It.IsAny<PlaybackMediaRequest>()))
+            .Callback<PlaybackMediaRequest>(r => second.TrySetResult(r));
+        host.Next();
+        var nextRequest = await second.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("https://music.example/kugou:456", nextRequest.Source);
+        Assert.Equal(2, host.Audio.PlaybackQueueIndex);
+    }
+
     // 取流挡着开播时再点播放会被丢掉：核心库会重新取流，把在途的那次打断
     [Fact]
     public async Task PlayAsync_WhileResolveIsHoldingTheStart_IsDropped()
