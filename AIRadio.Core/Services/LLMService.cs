@@ -411,7 +411,7 @@ public class LLMService : ILLMService
             if (!response.IsSuccessStatusCode)
             {
                 Log.Warning("LLM API error {StatusCode}", (int)response.StatusCode);
-                throw new LlmApiException(ApiFailureInfo.FromStatusCode(response.StatusCode, responseJson));
+                throw new LlmApiException(ApiFailureInfo.FromStatusCode(response.StatusCode, responseJson, apiKey));
             }
 
             using var doc = JsonDocument.Parse(responseJson);
@@ -509,7 +509,7 @@ public class LLMService : ILLMService
             if (!response.IsSuccessStatusCode)
             {
                 Log.Warning("Anthropic API error {StatusCode}", (int)response.StatusCode);
-                throw new LlmApiException(ApiFailureInfo.FromStatusCode(response.StatusCode, responseJson));
+                throw new LlmApiException(ApiFailureInfo.FromStatusCode(response.StatusCode, responseJson, config.ApiKey));
             }
 
             using var doc = JsonDocument.Parse(responseJson);

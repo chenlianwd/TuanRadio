@@ -103,9 +103,9 @@ public sealed record ApiFailureInfo(
             "稍后重试，或查看日志获取详细原因。");
     }
 
-    public static ApiFailureInfo FromStatusCode(HttpStatusCode statusCode, string responseBody)
+    public static ApiFailureInfo FromStatusCode(HttpStatusCode statusCode, string responseBody, string? secretInUse = null)
     {
-        var body = string.IsNullOrWhiteSpace(responseBody) ? "无响应内容" : responseBody.Trim();
+        var body = string.IsNullOrWhiteSpace(responseBody) ? "无响应内容" : RedactSecret(responseBody.Trim(), secretInUse);
         var hasServerMessage = TryReadServerMessage(body, out var rawServerMessage);
         if (statusCode == (HttpStatusCode)429)
             return FromRateLimit(hasServerMessage, rawServerMessage);
@@ -218,6 +218,31 @@ public sealed record ApiFailureInfo(
         return collapsed.Length <= MaxServerMessageLength
             ? collapsed
             : collapsed[..MaxServerMessageLength] + "…";
+    }
+
+    private const int MinSecretLength = 8;
+
+    /// <summary>
+    /// 服务端可能在报错原话里回显这次请求实际使用的密钥，而它的形状未必在上面的规则里
+    /// （只认 sk- 开头与「长串.短串」两种）：按原样先抹掉，界面提示和落盘日志才都带不出去。
+    /// 不足 8 个字符的值不当作密钥，免得把请求编号之类的短字符串也抹掉。
+    /// </summary>
+    internal static string RedactSecret(string? text, string? secretInUse)
+    {
+        if (string.IsNullOrEmpty(text))
+            return string.Empty;
+        if (string.IsNullOrEmpty(secretInUse) || secretInUse.Length < MinSecretLength)
+            return text;
+
+        text = text.Replace(secretInUse, "[redacted]", StringComparison.Ordinal);
+        // 报错正文可能被截断在密钥中间：结尾若留着密钥开头的一段，一并抹掉
+        for (var length = Math.Min(secretInUse.Length - 1, text.Length); length >= MinSecretLength; length--)
+        {
+            if (text.EndsWith(secretInUse[..length], StringComparison.Ordinal))
+                return text[..^length] + "[redacted]";
+        }
+
+        return text;
     }
 
     /// <summary>读取错误体里服务端原话的常见形态：error 为字符串、error.message、顶层 message。读不出返回假。</summary>

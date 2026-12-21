@@ -341,6 +341,54 @@ public class ApiFailureInfoTests
     }
 
     [Fact]
+    public void FromStatusCode_RemovesTheKeyInUseFromServerText_WhateverItsShape()
+    {
+        const string key = "AIzaKeyInUse38f6d2c1b3a54d6e8f0a1122";
+
+        var unauthorized = ApiFailureInfo.FromStatusCode(HttpStatusCode.Unauthorized,
+            "{\"error\":{\"message\":\"Invalid key " + key + " for request req-7f3a9c\"}}", key);
+        Assert.Equal("Invalid key [redacted] for request req-7f3a9c", unauthorized.ServerMessage);
+
+        var limited = ApiFailureInfo.FromStatusCode(HttpStatusCode.TooManyRequests,
+            "{\"error\":{\"message\":\"quota of " + key + " used up\"}}", key);
+        Assert.Contains("[redacted]", limited.Detail);
+        Assert.DoesNotContain(key, limited.Detail);
+
+        var badRequest = ApiFailureInfo.FromStatusCode(HttpStatusCode.BadRequest,
+            "{\"error\":{\"message\":\"bad model for " + key + "\"}}", key);
+        Assert.DoesNotContain(key, badRequest.Detail);
+        Assert.Contains("[redacted]", badRequest.Detail);
+
+        // 过短的值不当作密钥：请求编号之类的短字符串原样保留
+        var shortValue = ApiFailureInfo.FromStatusCode(HttpStatusCode.Unauthorized,
+            "{\"error\":{\"message\":\"Rejected request 1234567\"}}", "1234567");
+        Assert.Equal("Rejected request 1234567", shortValue.ServerMessage);
+
+        // 没给密钥时行为不变
+        var untouched = ApiFailureInfo.FromStatusCode(HttpStatusCode.Unauthorized,
+            "{\"error\":{\"message\":\"Invalid key " + key + "\"}}");
+        Assert.Contains(key, untouched.ServerMessage);
+    }
+
+    [Fact]
+    public void RedactSecret_HandlesTruncatedEchoAndLeavesUnrelatedTextAlone()
+    {
+        const string key = "gsk_ttsFixture38f6d2c1b3a54d6e8f0a";
+
+        // 正文被截断在密钥中间：结尾剩下的开头一段也抹掉
+        var truncated = ("server echoed " + key)[..(14 + 20)];
+        Assert.Equal("server echoed [redacted]", ApiFailureInfo.RedactSecret(truncated, key));
+        // 剩下的开头太短（不足 8 个字符）时不当作密钥的残段
+        Assert.Equal("server echoed gsk_tts", ApiFailureInfo.RedactSecret("server echoed gsk_tts", key));
+
+        Assert.Equal("plain text", ApiFailureInfo.RedactSecret("plain text", key));
+        Assert.Equal("plain text", ApiFailureInfo.RedactSecret("plain text", null));
+        Assert.Equal(string.Empty, ApiFailureInfo.RedactSecret(null, key));
+        // 大小写按原样比对：密钥区分大小写
+        Assert.Equal("value " + key.ToUpperInvariant(), ApiFailureInfo.RedactSecret("value " + key.ToUpperInvariant(), key));
+    }
+
+    [Fact]
     public void FormatWithPrefix_IncludesServerMessageAcrossLanguages_AndOmitsParenthesesWhenAbsent()
     {
         var original = AppLanguage.Current;

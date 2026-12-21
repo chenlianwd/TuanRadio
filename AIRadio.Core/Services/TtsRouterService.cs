@@ -263,7 +263,9 @@ public sealed class TtsRouterService : ITtsService, IDisposable
 
         if (!response.IsSuccessStatusCode)
         {
-            var errSnippet = await ReadBoundedTextSnippetAsync(response.Content, 300, timeoutCts.Token);
+            // 报错正文会随异常进日志：服务端若回显了这次用的密钥，先按原样抹掉
+            var errSnippet = ApiFailureInfo.RedactSecret(
+                await ReadBoundedTextSnippetAsync(response.Content, 300, timeoutCts.Token), apiKey);
             throw new HttpRequestException(
                 $"TTS {engine} returned HTTP {(int)response.StatusCode}: {errSnippet}",
                 null,
@@ -274,7 +276,8 @@ public sealed class TtsRouterService : ITtsService, IDisposable
         if (contentType.StartsWith("application/json", StringComparison.OrdinalIgnoreCase) ||
             contentType.StartsWith("text/", StringComparison.OrdinalIgnoreCase))
         {
-            var errSnippet = await ReadBoundedTextSnippetAsync(response.Content, 300, timeoutCts.Token);
+            var errSnippet = ApiFailureInfo.RedactSecret(
+                await ReadBoundedTextSnippetAsync(response.Content, 300, timeoutCts.Token), apiKey);
             throw new InvalidOperationException($"TTS {engine} returned non-audio content ({contentType}): {errSnippet}");
         }
 
