@@ -1,8 +1,10 @@
 using System;
+using System.Reactive.Linq;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Platform;
+using Avalonia.ReactiveUI;
 using AIRadio.Desktop.Models;
 using AIRadio.Desktop.Services.Music;
 using AIRadio.Desktop.ViewModels;
@@ -85,8 +87,7 @@ public sealed class TrayIconService : IDisposable
                 icons?.Add(_trayIcon);
             }
 
-            _trackSub = _audioService.TrackChanged
-                .Subscribe(track => UpdateToolTip(track));
+            _trackSub = BindToolTip(_audioService.TrackChanged, _trayIcon);
 
             Log.Information("TrayIcon attached successfully");
         }
@@ -126,15 +127,12 @@ public sealed class TrayIconService : IDisposable
         }
     }
 
-    private void UpdateToolTip(Track? track)
-    {
-        if (_trayIcon == null)
-            return;
-
-        _trayIcon.ToolTipText = track != null
-            ? $"TuanRadio FM - {track.Title} · {track.Artist}"
-            : "TuanRadio FM";
-    }
+    // 自然切歌在后台线程发出通知。托盘只能在界面线程更新，否则异常会中断下一首的开播。
+    internal static IDisposable BindToolTip(IObservable<Track?> tracks, TrayIcon icon)
+        => tracks.ObserveOn(AvaloniaScheduler.Instance)
+            .Subscribe(track => icon.ToolTipText = track != null
+                ? $"TuanRadio FM - {track.Title} · {track.Artist}"
+                : "TuanRadio FM");
 
     private void RefreshLocalizedMenu()
     {
