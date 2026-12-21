@@ -156,6 +156,26 @@ public class AudioServiceEngineContractTests
     }
 
     [Fact]
+    public async Task ResumeRecovery_NaturalEndNearTail_AdvancesWithoutReplaying()
+    {
+        var engine = new FakePlaybackEngine();
+        var spectrum = new FakeSpectrumSource();
+        using var audio = new AudioService(engine, new FakeTtsOutput(), null, spectrum);
+        engine.OnOpened = request => engine.EmitPlaying(request.Generation);
+        var next = MakeLocalTrack("B");
+        audio.StartPlaybackContext([MakeLocalTrack("A"), next], contextName: "Wake");
+        audio.Seek(TimeSpan.FromSeconds(175));
+        spectrum.PrepareRecovery!()!();
+        var reopened = engine.OpenedRequests.Last();
+        Assert.Equal(175000, reopened.ResumePositionMs);
+        var openedAt = Environment.TickCount64;
+        Assert.True(await WaitUntilAsync(() => Environment.TickCount64 > openedAt));
+        engine.EmitEndReached(reopened.Generation);
+        Assert.True(await WaitUntilAsync(() => engine.OpenedRequests.Count >= 3));
+        Assert.Same(next, audio.CurrentTrack);
+    }
+
+    [Fact]
     public void ResumeRecovery_LiveStreamRestartsFromLiveEdgeWithoutSeek()
     {
         var engine = new FakePlaybackEngine();

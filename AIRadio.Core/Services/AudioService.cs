@@ -2455,8 +2455,9 @@ public partial class AudioService : IAudioService, IDisposable
             return false;
 
         var positionMs = GetLastKnownPositionMs();
-        if (positionMs > 0 && durationMs - positionMs > 15_000)
-            return true;
+        // 唤醒续播或拖到曲尾后，开播时间很短也能正常播完。只有拿不到进度才按时间兜底。
+        if (positionMs > 0)
+            return durationMs - positionMs > 15_000;
 
         var elapsedMs = Environment.TickCount64 - _trackStartedAtMs;
         return elapsedMs > 0 &&
