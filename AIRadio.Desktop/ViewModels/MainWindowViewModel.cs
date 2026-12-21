@@ -1716,7 +1716,21 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     public async System.Threading.Tasks.Task InitializeAsync(CancellationToken cancellationToken = default)
     {
         await LoadLocalStateAsync(cancellationToken);
+        await StartUpdateAutoCheckAsync(cancellationToken);
         await StartSessionAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// 更新自动检查的唯一启动点（幂等）：设置加载成功之后调用，由宿主的启动路径与 <see cref="InitializeAsync"/> 各调一次。
+    /// 不放进 <see cref="LoadLocalStateAsync"/>——那一步只做本地读取，不起网络。
+    /// </summary>
+    internal async System.Threading.Tasks.Task StartUpdateAutoCheckAsync(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (IsDisposed)
+            return;
+
+        await SettingsVM.StartUpdateAutoCheckAsync(cancellationToken);
     }
 
     /// <summary>本地状态恢复：设置/歌单/主题/简洁模式/角色，纯本地读取不依赖网络，先于音乐代理执行。</summary>

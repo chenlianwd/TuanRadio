@@ -147,15 +147,6 @@ public sealed class MusicProviderOption : ReactiveObject
 /// <summary>「不爱听的歌」展示条目（Title/Artist 供移除回传，DisplayText 供列表渲染）。</summary>
 public sealed record ProfileBlacklistItem(string Title, string Artist, string DisplayText);
 
-/// <summary>设置页「版本与更新」按钮状态机阶段。</summary>
-public enum UpdateActionPhase
-{
-    Check,
-    Download,
-    OpenReleasePage,
-    RestartToApply
-}
-
 public partial class SettingsViewModel : ViewModelBase, IDisposable
 {
 #if TUANRADIO_SLIM_CORE
@@ -286,13 +277,10 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
     private Func<string>? _statusMessageFactory;
     private Func<string>? _neteaseAccountStatusFactory;
     private Func<string>? _kugouAccountStatusFactory;
-    private Func<string>? _updateStatusFactory;
     private Func<string>? _voicePreviewStatusFactory;
-    private readonly IAppUpdateService _appUpdate;
     // 打开外部链接的注入点：宿主可在构造时指定（默认调系统浏览器）；测试在构造后替换，
     // 避免界面用例真的弹出浏览器（同聊天区录音设备注入点的手法）
     internal Action<string> OpenExternalUrl { get; set; }
-    private AppUpdateCheckResult? _pendingUpdate;
     private int _disposed;
     private static readonly string SettingsDir = DesktopAppPaths.Instance.AppDataDirectory;
 
@@ -572,18 +560,8 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
     [Reactive] public partial List<VoiceOption> AccentPaletteOptions { get; set; } = new();
     [Reactive] public partial List<VoiceOption> CloseActionOptions { get; set; } = new();
 
-    // 版本与更新状态
-    [Reactive] public partial string AppVersionText { get; private set; } = string.Empty;
-    [Reactive] public partial string UpdateActionButtonText { get; private set; } = string.Empty;
-    [Reactive] public partial string UpdateStatusText { get; private set; } = string.Empty;
-    [Reactive] public partial bool IsUpdateBusy { get; private set; }
-    [Reactive] public partial bool IsUpdateDownloading { get; private set; }
-    [Reactive] public partial int UpdateDownloadPercent { get; private set; }
-    [Reactive] public partial UpdateActionPhase UpdatePhase { get; private set; } = UpdateActionPhase.Check;
-
     public ReactiveCommand<Unit, Unit> TestConnectionCommand { get; }
     public ReactiveCommand<Unit, Unit> OpenActiveKeyPageCommand { get; }
-    public ReactiveCommand<Unit, Unit> UpdateActionCommand { get; }
     // 音色试听：合成走与 DJ 开口同链的风格 Id 映射，播放走真实 TTS 通道（听到即所得）
     public ReactiveCommand<Unit, Unit> PreviewVoiceCommand { get; }
     public ReactiveCommand<Unit, Unit> SaveCommand { get; }
@@ -678,9 +656,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
             if (!string.IsNullOrWhiteSpace(ActiveKeyPageUrl))
                 OpenExternalUrl(ActiveKeyPageUrl);
         });
-        UpdateActionCommand = ReactiveCommand.CreateFromTask(
-            ExecuteUpdateActionAsync,
-            this.WhenAnyValue(x => x.IsUpdateBusy).Select(busy => !busy));
+        InitializeUpdate(http);
         PreviewVoiceCommand = ReactiveCommand.CreateFromTask(
             PreviewVoiceAsync,
             this.WhenAnyValue(x => x.IsPreviewingVoice).Select(running => !running));
@@ -1043,9 +1019,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                 JamendoStatus = _jamendoStatusFactory();
             if (_soundCloudStatusFactory != null)
                 SoundCloudStatus = _soundCloudStatusFactory();
-            RefreshUpdateTexts();
-            if (_updateStatusFactory != null)
-                UpdateStatusText = _updateStatusFactory();
+            RefreshUpdateLocalization();
             if (_voicePreviewStatusFactory != null)
                 VoicePreviewStatus = _voicePreviewStatusFactory();
             if (_modelFetchStatusFactory != null)
@@ -1673,6 +1647,12 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
 
                 if (root.TryGetProperty("radio_sound_fx_enabled", out var radioFx))
                     RadioSoundFxEnabled = radioFx.GetBoolean();
+
+                // 旧配置没有这一项：保持默认开启
+                _loadingAutoCheckUpdates = true;
+                if (root.TryGetProperty("auto_check_updates", out var autoCheck))
+                    AutoCheckUpdates = autoCheck.GetBoolean();
+                _loadingAutoCheckUpdates = false;
 
                 if (root.TryGetProperty("curated_set_size", out var curatedSetEl) &&
                     curatedSetEl.ValueKind == JsonValueKind.Number &&
@@ -4193,6 +4173,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                 ai_setup_prompt_dismissed = AiSetupPromptDismissed,
                 ollama_managed_runtime = managedRuntimeToWrite,
                 radio_sound_fx_enabled = RadioSoundFxEnabled,
+                auto_check_updates = AutoCheckUpdates,
                 curated_set_size = NormalizeCuratedSetSize(CuratedSetSize),
                 dj_transition_interval = NormalizeDjTransitionInterval(DjTransitionInterval),
                 sleep_timer_close_app = SleepTimerCloseApp,
@@ -4446,6 +4427,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
             return;
 
         _lifetimeCts.Cancel();
+        DisposeUpdate();
         var fetchCts = Interlocked.Exchange(ref _modelFetchCts, null);
         if (fetchCts != null)
         {
@@ -5437,188 +5419,6 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
 
     private static bool RequiresApiKey(string provider)
         => !string.Equals(NormalizeProvider(provider), "local", StringComparison.OrdinalIgnoreCase);
-
-    private void SetUpdateStatus(Func<string> factory)
-    {
-        _updateStatusFactory = factory;
-        UpdateStatusText = factory();
-    }
-
-    private void RefreshUpdateTexts()
-    {
-        var ver = _appUpdate.CurrentVersion;
-        AppVersionText = _appUpdate.IsInstalled
-            ? AppLanguage.T($"TuanRadio FM v{ver}（安装版）", $"TuanRadio FM v{ver} (Installed)")
-            : AppLanguage.T($"TuanRadio FM v{ver}（免安装版）", $"TuanRadio FM v{ver} (Portable)");
-
-        IsUpdateDownloading = IsUpdateBusy && UpdatePhase == UpdateActionPhase.Download;
-        if (!IsUpdateDownloading && UpdateDownloadPercent != 0)
-            UpdateDownloadPercent = 0;
-
-        if (IsUpdateBusy)
-        {
-            UpdateActionButtonText = UpdatePhase == UpdateActionPhase.Download
-                ? AppLanguage.T($"正在下载 {UpdateDownloadPercent}%…", $"Downloading {UpdateDownloadPercent}%…")
-                : AppLanguage.T("正在检查…", "Checking…");
-            return;
-        }
-
-        UpdateActionButtonText = UpdatePhase switch
-        {
-            UpdateActionPhase.Download => AppLanguage.T("下载并更新", "Download & update"),
-            UpdateActionPhase.OpenReleasePage => AppLanguage.T("前往下载页", "Open download page"),
-            UpdateActionPhase.RestartToApply => AppLanguage.T("立即重启并更新", "Restart to update"),
-            _ => AppLanguage.T("检查更新", "Check for updates")
-        };
-    }
-
-    private async Task ExecuteUpdateActionAsync()
-    {
-        if (Volatile.Read(ref _disposed) != 0 || IsUpdateBusy)
-            return;
-
-        switch (UpdatePhase)
-        {
-            case UpdateActionPhase.Check:
-                await RunUpdateCheckAsync();
-                break;
-
-            case UpdateActionPhase.Download:
-                await RunUpdateDownloadAsync();
-                break;
-
-            case UpdateActionPhase.OpenReleasePage:
-                var url = _pendingUpdate?.ReleasePageUrl ?? AppUpdateService.ReleasesPageUrl;
-                OpenExternalUrl(url);
-                break;
-
-            case UpdateActionPhase.RestartToApply:
-                if (_pendingUpdate != null)
-                {
-                    try
-                    {
-                        _appUpdate.ApplyUpdatesAndRestart(_pendingUpdate);
-                    }
-                    catch (Exception ex)
-                    {
-                        Log.Warning(ex, "Failed to apply update and restart");
-                        SetUpdateStatus(() => AppLanguage.T(
-                            "应用更新失败，请前往下载页手动获取最新版",
-                            "Failed to apply update; please download the latest release manually"));
-                        UpdatePhase = UpdateActionPhase.OpenReleasePage;
-                        RefreshUpdateTexts();
-                    }
-                }
-                break;
-        }
-    }
-
-    private async Task RunUpdateCheckAsync()
-    {
-        IsUpdateBusy = true;
-        RefreshUpdateTexts();
-        try
-        {
-            var result = await _appUpdate.CheckForUpdatesAsync(_lifetimeCts.Token);
-            if (Volatile.Read(ref _disposed) != 0)
-                return;
-
-            if (result.HasUpdate)
-            {
-                _pendingUpdate = result;
-                var latestVer = result.LatestVersion ?? _appUpdate.CurrentVersion;
-                if (result.CanInstallInApp)
-                {
-                    UpdatePhase = UpdateActionPhase.Download;
-                    SetUpdateStatus(() => AppLanguage.T(
-                        $"发现新版本 v{latestVer}，可直接在应用内下载更新",
-                        $"New version v{latestVer} available for in-app update"));
-                }
-                else
-                {
-                    UpdatePhase = UpdateActionPhase.OpenReleasePage;
-                    SetUpdateStatus(() => AppLanguage.T(
-                        $"发现新版本 v{latestVer}（免安装版请前往发布页下载更新）",
-                        $"New version v{latestVer} available on the release page"));
-                }
-            }
-            else
-            {
-                _pendingUpdate = null;
-                UpdatePhase = UpdateActionPhase.Check;
-                var curVer = _appUpdate.CurrentVersion;
-                SetUpdateStatus(() => AppLanguage.T(
-                    $"当前已是最新版本（v{curVer}）",
-                    $"You're up to date (v{curVer})"));
-            }
-        }
-        catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested)
-        {
-        }
-        catch (Exception ex)
-        {
-            Log.Warning(ex, "App update check failed");
-            UpdatePhase = UpdateActionPhase.Check;
-            SetUpdateStatus(() => AppLanguage.T(
-                "检查更新失败，请检查网络或稍后重试",
-                "Update check failed; check your network and try again"));
-        }
-        finally
-        {
-            IsUpdateBusy = false;
-            RefreshUpdateTexts();
-        }
-    }
-
-    private async Task RunUpdateDownloadAsync()
-    {
-        if (_pendingUpdate == null)
-        {
-            UpdatePhase = UpdateActionPhase.Check;
-            RefreshUpdateTexts();
-            return;
-        }
-
-        IsUpdateBusy = true;
-        UpdateDownloadPercent = 0;
-        RefreshUpdateTexts();
-        try
-        {
-            await _appUpdate.DownloadUpdatesAsync(
-                _pendingUpdate,
-                percent =>
-                {
-                    UpdateDownloadPercent = Math.Clamp(percent, 0, 100);
-                    RefreshUpdateTexts();
-                },
-                _lifetimeCts.Token);
-
-            if (Volatile.Read(ref _disposed) != 0)
-                return;
-
-            var latestVer = _pendingUpdate.LatestVersion ?? _appUpdate.CurrentVersion;
-            UpdatePhase = UpdateActionPhase.RestartToApply;
-            SetUpdateStatus(() => AppLanguage.T(
-                $"v{latestVer} 已下载完成，点击按钮重启即可完成更新",
-                $"v{latestVer} downloaded; click to restart and finish updating"));
-        }
-        catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested)
-        {
-        }
-        catch (Exception ex)
-        {
-            Log.Warning(ex, "App update download failed");
-            UpdatePhase = UpdateActionPhase.Download;
-            SetUpdateStatus(() => AppLanguage.T(
-                "更新包下载失败，请稍后重试",
-                "Failed to download update; please try again"));
-        }
-        finally
-        {
-            IsUpdateBusy = false;
-            RefreshUpdateTexts();
-        }
-    }
 
     private static void OpenExternalUrlSafe(string url)
     {

@@ -4,6 +4,93 @@
              x:Class="AIRadio.Desktop.Views.TitleBar"
              x:DataType="vm:MainWindowViewModel">
 
+    <UserControl.Styles>
+        <!-- 更新入口：常态与相邻窗口按钮同色同尺寸；有新版时图标与文字换成主题强调色。
+             状态一定带文字（更新 / 百分比 / 重启更新），不靠颜色单独传达 -->
+        <Style Selector="Button#UpdateButton Path.update-icon">
+            <Setter Property="Stroke" Value="{DynamicResource ChromeButton}"/>
+        </Style>
+        <Style Selector="Button#UpdateButton.has-update Path.update-icon">
+            <Setter Property="Stroke" Value="{DynamicResource AccentGreen}"/>
+        </Style>
+        <Style Selector="Button#UpdateButton.has-update TextBlock#UpdateButtonText">
+            <Setter Property="Foreground" Value="{DynamicResource AccentGreen}"/>
+        </Style>
+        <!-- 键盘聚焦时的可见焦点环：叠在按钮上，不占布局。平时隐藏也要靠样式——
+             本地值（XAML 上直接写的 IsVisible）压得过聚焦样式，环就永远出不来 -->
+        <Style Selector="Border.update-focus-ring">
+            <Setter Property="IsVisible" Value="False"/>
+        </Style>
+        <Style Selector="Button#UpdateButton:focus-visible Border.update-focus-ring">
+            <Setter Property="IsVisible" Value="True"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentGreen}"/>
+        </Style>
+        <!-- 检查中图标旋转：类名随检查状态摘掉，结束或标题栏隐藏后动画即停 -->
+        <Style Selector="Path.update-icon.spinning">
+            <Style.Animations>
+                <Animation Duration="0:0:0.9" IterationCount="INFINITE">
+                    <KeyFrame Cue="0%">
+                        <Setter Property="RotateTransform.Angle" Value="0"/>
+                    </KeyFrame>
+                    <KeyFrame Cue="100%">
+                        <Setter Property="RotateTransform.Angle" Value="360"/>
+                    </KeyFrame>
+                </Animation>
+            </Style.Animations>
+        </Style>
+
+        <!-- 更新详情卡片：与睡眠定时、Web 遥控两个弹层同一套底与描边 -->
+        <Style Selector="FlyoutPresenter.update-flyout">
+            <Setter Property="Background" Value="{DynamicResource C_FC0E0E15}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource C_667B7898}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="10"/>
+            <Setter Property="Padding" Value="14"/>
+        </Style>
+        <Style Selector="Button.update-secondary">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource C_667B7898}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="6"/>
+            <Setter Property="Padding" Value="10,4"/>
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="Foreground" Value="{DynamicResource C_FFD8D8EA}"/>
+        </Style>
+        <Style Selector="Button.update-secondary:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource C_24212632}"/>
+        </Style>
+        <Style Selector="Button.update-secondary:disabled">
+            <Setter Property="Opacity" Value="0.45"/>
+        </Style>
+        <!-- 主操作：强调底，字色成对（同向导主按钮）。悬停与按下锁住强调底，窗口级悬停样式
+             会把内容呈现器的底改回中性色；反馈改用整钮轻微降不透明度 -->
+        <Style Selector="Button.update-primary">
+            <Setter Property="Background" Value="{DynamicResource AccentGreen}"/>
+            <Setter Property="Foreground" Value="{DynamicResource C_FF07070B}"/>
+            <Setter Property="FontWeight" Value="Bold"/>
+            <Setter Property="CornerRadius" Value="6"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Padding" Value="14,7"/>
+            <Setter Property="HorizontalAlignment" Value="Stretch"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+        </Style>
+        <Style Selector="Button.update-primary:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource AccentGreen}"/>
+        </Style>
+        <Style Selector="Button.update-primary:pressed /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource AccentGreen}"/>
+        </Style>
+        <Style Selector="Button.update-primary:pointerover">
+            <Setter Property="Opacity" Value="0.88"/>
+        </Style>
+        <Style Selector="Button.update-primary:pressed">
+            <Setter Property="Opacity" Value="0.78"/>
+        </Style>
+        <Style Selector="Button.update-primary:disabled">
+            <Setter Property="Opacity" Value="0.45"/>
+        </Style>
+    </UserControl.Styles>
+
     <Border Background="{DynamicResource SurfaceTitleBar}" PointerPressed="OnTitleBarPointerPressed" DoubleTapped="OnTitleBarDoubleTapped">
         <Grid ColumnDefinitions="Auto,*,Auto" Margin="12,0">
             <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
@@ -20,6 +107,137 @@
                            Foreground="{DynamicResource TitleText}" VerticalAlignment="Center"/>
             </StackPanel>
             <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                <!-- 更新入口：外层按钮只负责展开卡片（没有 Command），下载与重启只走卡片里的明确操作。
+                     卡片跟着按钮右缘向左展开；宽度有上限，窗口最小尺寸下也整张落在窗口里 -->
+                <Button x:Name="UpdateButton" Height="24" MinWidth="30" Padding="7,0" BorderThickness="0"
+                        Background="{DynamicResource C_00000000}"
+                        Foreground="{DynamicResource ChromeButton}"
+                        Classes.has-update="{Binding SettingsVM.HasUpdateAvailable}"
+                        ToolTip.Tip="{Binding SettingsVM.UpdateTitleToolTip}"
+                        AutomationProperties.Name="{Binding SettingsVM.UpdateTitleToolTip}"
+                        TabIndex="1">
+                    <Panel>
+                        <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                            <Panel Width="14" Height="14" VerticalAlignment="Center">
+                                <Path x:Name="UpdateRefreshIcon" Classes="update-icon"
+                                      Classes.spinning="{Binding SettingsVM.IsUpdateChecking}"
+                                      Width="14" Height="14" Stretch="Uniform" StrokeThickness="2"
+                                      StrokeLineCap="Round" StrokeJoin="Round" RenderTransformOrigin="0.5,0.5"
+                                      IsVisible="{Binding SettingsVM.ShowUpdateRefreshIcon, FallbackValue=True}"
+                                      Data="M20.49,15 A9,9 0 1 1 18.37,5.64 L23,10 M23,4 L23,10 L17,10"/>
+                                <Path x:Name="UpdateUpIcon" Classes="update-icon"
+                                      Width="14" Height="14" Stretch="Uniform" StrokeThickness="2"
+                                      StrokeLineCap="Round" StrokeJoin="Round"
+                                      IsVisible="{Binding SettingsVM.ShowUpdateUpIcon}"
+                                      Data="M12,19 L12,5 M6,11 L12,5 L18,11"/>
+                                <Path x:Name="UpdateDownIcon" Classes="update-icon"
+                                      Width="14" Height="14" Stretch="Uniform" StrokeThickness="2"
+                                      StrokeLineCap="Round" StrokeJoin="Round"
+                                      IsVisible="{Binding SettingsVM.ShowUpdateDownIcon}"
+                                      Data="M12,5 L12,19 M6,13 L12,19 L18,13"/>
+                            </Panel>
+                            <!-- 文字有宽度上限（放得下最长的英文说法）：万一放不下先截文字，
+                                 图标始终在，完整说法在提示里 -->
+                            <TextBlock x:Name="UpdateButtonText" Text="{Binding SettingsVM.UpdateTitleText}"
+                                       FontSize="11" VerticalAlignment="Center"
+                                       MaxWidth="140" TextTrimming="CharacterEllipsis"
+                                       IsVisible="{Binding SettingsVM.HasUpdateAvailable, FallbackValue=False}"/>
+                        </StackPanel>
+                        <Border x:Name="UpdateFocusRing" Classes="update-focus-ring"
+                                BorderThickness="1" CornerRadius="6" IsHitTestVisible="False"/>
+                    </Panel>
+                    <Button.Flyout>
+                        <Flyout Placement="BottomEdgeAlignedRight" ShowMode="Standard"
+                                FlyoutPresenterClasses="update-flyout">
+                            <StackPanel x:Name="UpdateCard" Width="328" Spacing="8">
+                                <!-- 标题与关闭 -->
+                                <Grid ColumnDefinitions="*,Auto">
+                                    <TextBlock Text="{DynamicResource S_UpdateTitle}" FontWeight="600" FontSize="13"
+                                               Foreground="{DynamicResource C_FFEDEDF5}" VerticalAlignment="Center"/>
+                                    <Button Grid.Column="1" x:Name="UpdateCardCloseButton" Width="26" Height="22" Padding="0" CornerRadius="6"
+                                            Background="Transparent" BorderThickness="0"
+                                            Click="OnUpdateCardDismissClicked"
+                                            ToolTip.Tip="{DynamicResource S_Close}" AutomationProperties.Name="{DynamicResource S_Close}">
+                                        <Path Width="12" Height="12" Stretch="Uniform" StrokeThickness="2"
+                                              Stroke="{DynamicResource C_FFB3B3B3}" Data="M5 5 L19 19 M5 19 L19 5"/>
+                                    </Button>
+                                </Grid>
+
+                                <!-- 版本：有新版时是「当前 → 目标」 -->
+                                <TextBlock Text="{Binding SettingsVM.UpdateVersionLineText}" FontSize="12" FontWeight="600"
+                                           Foreground="{DynamicResource C_FFEDEDF5}" TextWrapping="Wrap"/>
+                                <TextBlock Text="{DynamicResource S_UpdateVerifyHint}" FontSize="11" TextWrapping="Wrap"
+                                           Foreground="{DynamicResource C_FFFFC86B}"
+                                           IsVisible="{Binding SettingsVM.IsUpdateTargetUnverified}"/>
+
+                                <!-- 检查中：原位等结果 -->
+                                <StackPanel Spacing="6" IsVisible="{Binding SettingsVM.IsUpdateChecking}">
+                                    <TextBlock Text="{DynamicResource S_UpdateCheckingCard}" FontSize="12"
+                                               Foreground="{DynamicResource C_FFEDEDF5}"/>
+                                    <ProgressBar IsIndeterminate="True" Height="4" Foreground="{DynamicResource AccentGreen}"/>
+                                </StackPanel>
+
+                                <!-- 更新摘要：纯文本，不加载远程资源 -->
+                                <TextBlock Text="{DynamicResource S_UpdateNotesLoading}" FontSize="11"
+                                           Foreground="{DynamicResource C_FFB3B3B3}"
+                                           IsVisible="{Binding SettingsVM.IsLoadingUpdateSummary}"/>
+                                <TextBlock Text="{Binding SettingsVM.UpdateSummaryText}" FontSize="12" TextWrapping="Wrap"
+                                           LineHeight="18" Foreground="{DynamicResource C_FFD8D8EA}"
+                                           IsVisible="{Binding SettingsVM.HasUpdateSummary}"/>
+
+                                <!-- 下载中：与设置页同一份进度 -->
+                                <StackPanel Spacing="6" IsVisible="{Binding SettingsVM.IsUpdateDownloading}">
+                                    <ProgressBar x:Name="UpdateCardProgressBar" Minimum="0" Maximum="100" Height="6" CornerRadius="3"
+                                                 Value="{Binding SettingsVM.UpdateDownloadPercent}"
+                                                 Foreground="{DynamicResource AccentGreen}"/>
+                                    <TextBlock Text="{DynamicResource S_UpdateDownloadingHint}" FontSize="11" TextWrapping="Wrap"
+                                               Foreground="{DynamicResource C_FFB3B3B3}"/>
+                                </StackPanel>
+                                <TextBlock Text="{DynamicResource S_UpdateRestartWarning}" FontSize="11" TextWrapping="Wrap"
+                                           Foreground="{DynamicResource C_FFFFC86B}"
+                                           IsVisible="{Binding SettingsVM.IsUpdateReadyToRestart}"/>
+                                <TextBlock Text="{DynamicResource S_UpdatePortableHint}" FontSize="11" TextWrapping="Wrap"
+                                           Foreground="{DynamicResource C_FFB3B3B3}"
+                                           IsVisible="{Binding SettingsVM.ShowUpdatePortableHint}"/>
+
+                                <!-- 状态文字：与设置页同源 -->
+                                <TextBlock Text="{Binding SettingsVM.UpdateStatusText}" FontSize="11" TextWrapping="Wrap"
+                                           Foreground="{DynamicResource C_FFB3B3B3}"/>
+
+                                <Rectangle Height="1" Fill="#20FFFFFF"/>
+
+                                <!-- 次要操作 -->
+                                <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right">
+                                    <Button Classes="update-secondary" Content="{DynamicResource S_UpdateLater}"
+                                            Click="OnUpdateCardDismissClicked"/>
+                                    <!-- 下载中与待重启时禁用：保护已下载的目标 -->
+                                    <Button Classes="update-secondary" Content="{DynamicResource S_UpdateRecheck}"
+                                            Command="{Binding SettingsVM.CheckForUpdatesCommand}"
+                                            IsVisible="{Binding SettingsVM.ShowUpdateRecheckAction}"/>
+                                    <Button Classes="update-secondary" Content="{DynamicResource S_UpdateFullChangelog}"
+                                            Command="{Binding SettingsVM.OpenUpdateReleasePageCommand}"
+                                            IsVisible="{Binding SettingsVM.ShowUpdateChangelogAction}"/>
+                                </StackPanel>
+
+                                <!-- 主操作：同一时刻只有一个，跟着阶段走 -->
+                                <Button Classes="update-primary" Content="{Binding SettingsVM.UpdatePrimaryActionText}"
+                                        Command="{Binding SettingsVM.CheckForUpdatesCommand}"
+                                        IsVisible="{Binding SettingsVM.ShowUpdateCheckAction}"/>
+                                <Button Classes="update-primary" Content="{Binding SettingsVM.UpdatePrimaryActionText}"
+                                        Command="{Binding SettingsVM.DownloadUpdateCommand}"
+                                        CommandParameter="{Binding SettingsVM.UpdateTargetVersion}"
+                                        IsVisible="{Binding SettingsVM.ShowUpdateDownloadAction}"/>
+                                <Button Classes="update-primary" Content="{Binding SettingsVM.UpdatePrimaryActionText}"
+                                        Command="{Binding SettingsVM.OpenUpdateReleasePageCommand}"
+                                        IsVisible="{Binding SettingsVM.ShowUpdateReleasePageAction}"/>
+                                <Button Classes="update-primary" Content="{Binding SettingsVM.UpdatePrimaryActionText}"
+                                        Command="{Binding SettingsVM.RestartToUpdateCommand}"
+                                        CommandParameter="{Binding SettingsVM.UpdateTargetVersion}"
+                                        IsVisible="{Binding SettingsVM.ShowUpdateRestartAction}"/>
+                            </StackPanel>
+                        </Flyout>
+                    </Button.Flyout>
+                </Button>
                 <Button Width="30" Height="24" Padding="0" BorderThickness="0"
                         Background="{DynamicResource C_00000000}"
                         Foreground="{DynamicResource ChromeButton}"

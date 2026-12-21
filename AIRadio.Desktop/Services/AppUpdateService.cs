@@ -83,7 +83,8 @@ public sealed class AppUpdateService : IAppUpdateService
     public const string ReleasesPageUrl = "https://github.com/chenlianwd/TuanRadio/releases";
     public const string LatestDownloadBaseUrl = "https://github.com/chenlianwd/TuanRadio/releases/latest/download";
     public const string LatestReleaseFeedUrl = "https://github.com/chenlianwd/TuanRadio/releases/latest/download/releases.win.json";
-    public const string LatestReleaseApiUrl = "https://api.github.com/repos/chenlianwd/TuanRadio/releases/latest";
+    public const string ReleasesApiBaseUrl = "https://api.github.com/repos/chenlianwd/TuanRadio/releases";
+    public const string LatestReleaseApiUrl = ReleasesApiBaseUrl + "/latest";
 
     private readonly HttpClient _httpClient;
     private readonly IVelopackUpdateClient _velopack;
@@ -340,7 +341,7 @@ public sealed class AppUpdateService : IAppUpdateService
         };
     }
 
-    private static string ResolveAssemblyVersion()
+    internal static string ResolveAssemblyVersion()
     {
         var ver = typeof(AppUpdateService).Assembly.GetName().Version;
         if (ver == null)

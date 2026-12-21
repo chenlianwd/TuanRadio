@@ -1526,6 +1526,17 @@
                             </DockPanel>
                             <TextBlock x:Name="UpdateStatusTextBlock" Text="{Binding UpdateStatusText}"
                                        Foreground="{DynamicResource C_FF666666}" FontSize="11" TextWrapping="Wrap"/>
+                            <!-- 自动检查更新：开关在右、文字在左（同 Web 遥控那行的排法）。关掉只停自动检查，
+                                 标题栏入口与这里的按钮照常可用 -->
+                            <DockPanel>
+                                <ToggleSwitch DockPanel.Dock="Right" x:Name="AutoCheckUpdatesToggle"
+                                              IsChecked="{Binding AutoCheckUpdates, Mode=TwoWay}"
+                                              OnContent="{DynamicResource S_On}" OffContent="{DynamicResource S_Off}"/>
+                                <TextBlock Text="{DynamicResource S_AutoCheckUpdates}" Foreground="{DynamicResource C_FFEDEDF5}" FontSize="12"
+                                           VerticalAlignment="Center"/>
+                            </DockPanel>
+                            <TextBlock Text="{DynamicResource S_AutoCheckUpdatesHint}" Foreground="{DynamicResource C_FF666666}" FontSize="11"
+                                       TextWrapping="Wrap"/>
                         </StackPanel>
                     </StackPanel>
 

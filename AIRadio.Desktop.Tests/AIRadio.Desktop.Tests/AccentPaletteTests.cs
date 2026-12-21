@@ -375,6 +375,18 @@ public class AccentPaletteTests
         ("C_FFFFC86B", "bubble", 4.5, "设置回执的错误提示与气泡下方的温和提示"),
         ("C_FF56F5C4", "bubble", 3.0, "回执与确认卡片前的齿轮图标"),
         ("C_FFD8D8EA", "settingChip", 4.5, "确认卡片次要按钮文字"),
+        // 标题栏更新入口：常态与相邻按钮同色；有新版时图标与文字换成强调色（状态一定带文字）
+        ("AccentGreen", "titleBar", 4.5, "标题栏更新入口文字"),
+        ("AccentGreen", "titleBar", 3.0, "标题栏更新入口图标"),
+        // 更新详情卡片（弹层）：文字、次要按钮、进度条；主按钮与向导主按钮同一套（见 accentFill 那行），
+        // 悬停时整钮降不透明度，字底的对比度按混过卡片底以后算
+        ("C_FFEDEDF5", "updateCard", 4.5, "更新卡片标题与版本行"),
+        ("C_FFD8D8EA", "updateCard", 4.5, "更新卡片摘要与次要按钮文字"),
+        ("C_FFB3B3B3", "updateCard", 4.5, "更新卡片说明与状态文字"),
+        ("C_FFFFC86B", "updateCard", 4.5, "更新卡片的核实提示与重启提醒"),
+        ("AccentGreen", "updateCard", 3.0, "更新卡片进度条"),
+        ("C_FFD8D8EA", "updateSecondaryHover", 4.5, "更新卡片次要按钮文字（悬停）"),
+        ("C_FF07070B", "updatePrimaryHover", 4.5, "更新卡片主按钮文字（悬停）"),
     };
 
     private static Dictionary<string, Color> BuildBackgrounds(Dictionary<string, Color> table)
@@ -402,6 +414,13 @@ public class AccentPaletteTests
             ["accentFill"] = table["AccentGreen"],
             // 对话改设置确认卡片的次要按钮：半透明深底叠在气泡上
             ["settingChip"] = CompositeOver(table["C_33262835"], Over("C_EE050507")),
+            // 标题栏更新入口与更新详情卡片：卡片是弹层，底下按窗口底算
+            ["titleBar"] = Over("SurfaceTitleBar"),
+            ["updateCard"] = Over("C_FC0E0E15"),
+            ["updateSecondaryHover"] = CompositeOver(table["C_24212632"], Over("C_FC0E0E15")),
+            ["updatePrimaryHover"] = CompositeOver(
+                Color.FromArgb(224, table["AccentGreen"].R, table["AccentGreen"].G, table["AccentGreen"].B),
+                Over("C_FC0E0E15")),
         };
     }
 

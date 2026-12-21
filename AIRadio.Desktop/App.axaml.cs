@@ -190,6 +190,8 @@ public partial class App : Application
                 try
                 {
                     await _mainVm.LoadLocalStateAsync(cancellationToken);
+                    // 更新的自动检查等设置加载成功后再起：首次延迟 30 秒，不占启动
+                    await _mainVm.StartUpdateAutoCheckAsync(cancellationToken);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
