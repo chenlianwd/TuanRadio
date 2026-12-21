@@ -263,9 +263,7 @@ public sealed class TtsRouterService : ITtsService, IDisposable
 
         if (!response.IsSuccessStatusCode)
         {
-            // 报错正文会随异常进日志：服务端若回显了这次用的密钥，先按原样抹掉
-            var errSnippet = ApiFailureInfo.RedactSecret(
-                await ReadBoundedTextSnippetAsync(response.Content, 300, timeoutCts.Token), apiKey);
+            var errSnippet = await ReadBoundedTextSnippetAsync(response.Content, 300, apiKey, timeoutCts.Token);
             throw new HttpRequestException(
                 $"TTS {engine} returned HTTP {(int)response.StatusCode}: {errSnippet}",
                 null,
@@ -276,8 +274,7 @@ public sealed class TtsRouterService : ITtsService, IDisposable
         if (contentType.StartsWith("application/json", StringComparison.OrdinalIgnoreCase) ||
             contentType.StartsWith("text/", StringComparison.OrdinalIgnoreCase))
         {
-            var errSnippet = ApiFailureInfo.RedactSecret(
-                await ReadBoundedTextSnippetAsync(response.Content, 300, timeoutCts.Token), apiKey);
+            var errSnippet = await ReadBoundedTextSnippetAsync(response.Content, 300, apiKey, timeoutCts.Token);
             throw new InvalidOperationException($"TTS {engine} returned non-audio content ({contentType}): {errSnippet}");
         }
 
@@ -387,12 +384,17 @@ public sealed class TtsRouterService : ITtsService, IDisposable
     private static async Task<string> ReadBoundedTextSnippetAsync(
         HttpContent content,
         int maxChars,
+        string? apiKey,
         CancellationToken cancellationToken)
     {
         try
         {
             var bytes = await ReadBoundedBytesAsync(content, 4096, cancellationToken);
-            var text = Encoding.UTF8.GetString(bytes).Replace('\r', ' ').Replace('\n', ' ').Trim();
+            var text = Encoding.UTF8.GetString(bytes);
+            if (ApiFailureInfo.TryReadServerMessage(text, out var message))
+                text = message;
+            // 先脱敏再截断，否则分界处可能留下部分密钥。
+            text = ApiFailureInfo.RedactSecret(text, apiKey).Replace('\r', ' ').Replace('\n', ' ').Trim();
             return text.Length <= maxChars ? text : text[..maxChars];
         }
         catch

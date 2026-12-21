@@ -371,6 +371,16 @@ public class ApiFailureInfoTests
     }
 
     [Fact]
+    public void EscapedJsonEcho_IsRedactedAfterDecoding()
+    {
+        const string key = "fixture+example/token";
+        const string json = """{"error":{"message":"Invalid fixture\u002Bexample\/token"}}""";
+        var failure = ApiFailureInfo.FromStatusCode(HttpStatusCode.TooManyRequests, json, key);
+        Assert.Equal("Invalid [redacted]", failure.ServerMessage);
+        Assert.DoesNotContain(key, failure.Detail);
+    }
+
+    [Fact]
     public void RedactSecret_HandlesTruncatedEchoAndLeavesUnrelatedTextAlone()
     {
         const string key = "gsk_ttsFixture38f6d2c1b3a54d6e8f0a";

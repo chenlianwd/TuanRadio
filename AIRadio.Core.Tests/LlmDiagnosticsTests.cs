@@ -138,7 +138,8 @@ public sealed class ExternalTtsDiagnosticsTests
             using var logger = new LoggerConfiguration().WriteTo.Sink(sink).CreateLogger();
             Log.Logger = logger;
             // 401：错误状态码；200 但正文不是音频（JSON 报错）：另一条拼正文的分支
-            using var http = new HttpClient(new EchoHandler(statusCode, KeyInUse));
+            var echo = statusCode == HttpStatusCode.OK ? KeyInUse.Replace("_", @"\u005f") : KeyInUse;
+            using var http = new HttpClient(new EchoHandler(statusCode, echo));
             using var router = new TtsRouterService(http, null, new StubTtsService());
             await router.SynthesizeAsync(new TtsSynthesisRequest
             {
@@ -156,6 +157,7 @@ public sealed class ExternalTtsDiagnosticsTests
             var shared = sink.ReadRecentText(64 * 1024);
             Assert.Contains("falling back to Edge TTS", shared);
             Assert.Contains("server echoed", shared);
+            Assert.Contains("[redacted]", shared);
             Assert.DoesNotContain(KeyInUse, shared);
         }
         finally

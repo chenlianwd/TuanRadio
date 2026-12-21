@@ -105,8 +105,13 @@ public sealed record ApiFailureInfo(
 
     public static ApiFailureInfo FromStatusCode(HttpStatusCode statusCode, string responseBody, string? secretInUse = null)
     {
-        var body = string.IsNullOrWhiteSpace(responseBody) ? "无响应内容" : RedactSecret(responseBody.Trim(), secretInUse);
+        var body = string.IsNullOrWhiteSpace(responseBody) ? "无响应内容" : responseBody.Trim();
         var hasServerMessage = TryReadServerMessage(body, out var rawServerMessage);
+        // JSON 转义可能将同一把密钥拆开。先提取解码后的消息，再用于分类、提示和诊断。
+        if (hasServerMessage)
+            rawServerMessage = RedactSecret(rawServerMessage, secretInUse);
+        body = hasServerMessage && !string.IsNullOrEmpty(secretInUse)
+            ? rawServerMessage : RedactSecret(body, secretInUse);
         if (statusCode == (HttpStatusCode)429)
             return FromRateLimit(hasServerMessage, rawServerMessage);
 
@@ -246,7 +251,7 @@ public sealed record ApiFailureInfo(
     }
 
     /// <summary>读取错误体里服务端原话的常见形态：error 为字符串、error.message、顶层 message。读不出返回假。</summary>
-    private static bool TryReadServerMessage(string responseBody, out string message)
+    internal static bool TryReadServerMessage(string responseBody, out string message)
     {
         message = string.Empty;
         try
