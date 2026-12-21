@@ -170,8 +170,19 @@ if ($sevenZip) {
     & 7z a -tzip $zipPath $stageDir | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "7z failed with exit code $LASTEXITCODE" }
 } else {
-    Write-Warning '7z not on PATH; falling back to Compress-Archive (slow on node_modules).'
-    Compress-Archive -Path $stageDir -DestinationPath $zipPath -CompressionLevel Optimal
+    # Compress-Archive on Windows PowerShell 5.1 writes entry names with backslashes; tools other
+    # than Explorer and 7-Zip then read each entry as one flat file name. bsdtar ships with
+    # Windows 10 and writes standard names, keeping the staged folder as the zip root layer.
+    Write-Host "==> compressing with bsdtar (7z not on PATH)"
+    $bsdtar = Join-Path $env:SystemRoot 'System32\tar.exe'
+    if (-not (Test-Path -LiteralPath $bsdtar)) { throw "bsdtar not found at $bsdtar; install 7-Zip or add 7z to PATH." }
+    Push-Location -LiteralPath $outDir
+    try {
+        & $bsdtar -a -c -f $zipPath $stageName
+        if ($LASTEXITCODE -ne 0) { throw "bsdtar failed with exit code $LASTEXITCODE" }
+    } finally {
+        Pop-Location
+    }
 }
 
 $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
