@@ -79,6 +79,26 @@ public class SpectrumAnalyzerTests
     }
 
     [Fact]
+    public void QuietBluetoothFrame_ShowsItsActualFrequencyWithoutChangingNormalOrSilentFrames()
+    {
+        var samples = new float[SpectrumFft.FftSize];
+        for (int i = 0; i < samples.Length; i++)
+            samples[i] = 0.00007772f * (float)Math.Sin(2 * Math.PI * 7 * i / samples.Length);
+        SpectrumAnalyzer.BoostQuietFrame(samples);
+        var bands = new float[SpectrumFft.BandCount];
+        new SpectrumFft().ComputeBands(samples, bands);
+        Assert.True(bands[6] > 0.08f);
+        Assert.Equal(6, Array.IndexOf(bands, bands.Max()));
+
+        float[] noise = [0, 1f / 32768, -1f / 32768];
+        SpectrumAnalyzer.BoostQuietFrame(noise);
+        Assert.Equal(new float[] { 0, 1f / 32768, -1f / 32768 }, noise);
+        float[] normal = [0.1f, -0.4f];
+        SpectrumAnalyzer.BoostQuietFrame(normal);
+        Assert.Equal(new float[] { 0.1f, -0.4f }, normal);
+    }
+
+    [Fact]
     public void DefaultOutputChange_RebindsWithoutWaitingForCaptureToStop()
     {
         using var changed = new AutoResetEvent(false);

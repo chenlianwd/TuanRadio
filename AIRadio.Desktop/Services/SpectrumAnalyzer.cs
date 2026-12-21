@@ -301,8 +301,24 @@ public sealed class SpectrumAnalyzer : ISpectrumSource, IOutputResumeMonitor
         var data = new float[BandCount];
         if (Volatile.Read(ref _pendingRecovery) != null && _buffer.AsSpan().ContainsAnyExcept(0f))
             Interlocked.Exchange(ref _pendingRecovery, null);
+        BoostQuietFrame(_buffer);
         _fft.ComputeBands(_buffer, data);
         HandleCapturedSpectrum(data);
+    }
+
+    // 部分蓝牙端点的回环样本已经过音量衰减，整帧可能低于 FFT 的 -60 dB 显示下限。
+    // 只调整分析缓冲区，忽略静音及一个 16 位量化单位以内的底噪，并限制最大增益。
+    internal static void BoostQuietFrame(Span<float> samples)
+    {
+        float peak = 0;
+        foreach (var sample in samples)
+            peak = Math.Max(peak, Math.Abs(sample));
+        if (peak <= 1f / 32768 || peak >= 0.02f)
+            return;
+
+        var gain = Math.Min(256f, 0.02f / peak);
+        for (var i = 0; i < samples.Length; i++)
+            samples[i] *= gain;
     }
 
     // 自动唤醒不一定发 PowerModeChanged。Windows 的两种启动计时分别包含和排除睡眠，
