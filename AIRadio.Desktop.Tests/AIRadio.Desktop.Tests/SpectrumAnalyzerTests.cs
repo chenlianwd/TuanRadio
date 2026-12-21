@@ -9,6 +9,76 @@ namespace AIRadio.Desktop.Tests;
 public class SpectrumAnalyzerTests
 {
     [Fact]
+    public void Resume_OnlyRecoversOnceWhenCaptureStaysSilent()
+    {
+        long now = 100;
+        using var analyzer = new SpectrumAnalyzer(() => true, () => now, initializeCapture: false);
+        using var recovered = new ManualResetEventSlim();
+        int prepared = 0, attempts = 0;
+        ((IOutputResumeMonitor)analyzer).PrepareRecovery = () =>
+        {
+            prepared++;
+            return () => { Interlocked.Increment(ref attempts); recovered.Set(); };
+        };
+        analyzer.CheckResume(5);
+        Assert.Equal(0, prepared);
+        analyzer.CheckResume(20000);
+        analyzer.PushCapturedSpectrumForTesting(new float[] { 0.4f });
+        now += 3100;
+        analyzer.CheckResume(20001);
+        Assert.False(recovered.Wait(100));
+        analyzer.CheckResume(40000);
+        now += 2900;
+        analyzer.CheckResume(40000);
+        Assert.False(recovered.IsSet);
+        now += 200;
+        analyzer.CheckResume(40000);
+        Assert.True(recovered.Wait(2000));
+        analyzer.CheckResume(40000);
+        Assert.Equal(1, attempts);
+        Assert.Equal(2, prepared);
+    }
+
+    [Fact]
+    public void Resume_SilentFramesRecoverOnce_QuietNonZeroFrameKeepsTheSession()
+    {
+        long now = 100;
+        using var analyzer = new SpectrumAnalyzer(() => true, () => now, initializeCapture: false);
+        using var recovered = new ManualResetEventSlim();
+        int attempts = 0;
+        ((IOutputResumeMonitor)analyzer).PrepareRecovery = () =>
+            () => { Interlocked.Increment(ref attempts); recovered.Set(); };
+
+        analyzer.CheckResume(0);
+        analyzer.CheckResume(60000);
+        analyzer.PushCapturedFrameForTesting(new float[SpectrumFft.FftSize]);
+        now += 3100;
+        analyzer.CheckResume(60001);
+        Assert.True(recovered.Wait(2000));
+        Assert.Equal(1, attempts);
+
+        // 非零、但小到不显示频谱的采样：输出其实在工作，不该重开播放
+        recovered.Reset();
+        analyzer.CheckResume(120000);
+        var frame = new float[SpectrumFft.FftSize];
+        for (int i = 0; i < frame.Length; i++)
+            frame[i] = 0.00002f * (float)Math.Sin(2 * Math.PI * 7 * i / frame.Length);
+        analyzer.PushCapturedFrameForTesting(frame);
+        now += 3100;
+        analyzer.CheckResume(120001);
+        Assert.False(recovered.Wait(150));
+    }
+
+    [Fact]
+    public void Resume_ReopensCaptureEvenWhenDefaultDeviceDidNotChange()
+    {
+        using var changed = new AutoResetEvent(false);
+        using var listener = new SpectrumAnalyzer.OutputChangeListener(() => changed.Set());
+        listener.OnResume();
+        Assert.True(changed.WaitOne(3000));
+    }
+
+    [Fact]
     public void DefaultOutputChange_RebindsWithoutWaitingForCaptureToStop()
     {
         using var changed = new AutoResetEvent(false);

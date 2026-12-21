@@ -1,5 +1,6 @@
 using System;
 using System.Threading;
+using System.Runtime.InteropServices;
 using NAudio.CoreAudioApi;
 using NAudio.CoreAudioApi.Interfaces;
 using NAudio.Wasapi;
@@ -9,7 +10,7 @@ using Serilog;
 namespace AIRadio.Desktop.Services;
 
 /// <summary>用 WasapiLoopbackCapture 抓系统输出 + FFT，产生 32 频段频谱（子项目 3，替换 EmitSimulatedSpectrum）。</summary>
-public sealed class SpectrumAnalyzer : ISpectrumSource
+public sealed class SpectrumAnalyzer : ISpectrumSource, IOutputResumeMonitor
 {
     private const int BandCount = SpectrumFft.BandCount;
     private const int FftSize = SpectrumFft.FftSize;
@@ -20,6 +21,7 @@ public sealed class SpectrumAnalyzer : ISpectrumSource
     private const float RealSpectrumActivityThreshold = 0.08f;
 
     private readonly object _captureGate = new();
+    private readonly object _rebindGate = new();
     private WasapiLoopbackCapture? _capture;
     private MMDeviceEnumerator? _devices;
     private OutputChangeListener? _outputChanges;
@@ -28,6 +30,17 @@ public sealed class SpectrumAnalyzer : ISpectrumSource
     private volatile Func<bool>? _isPlaybackActive;
     private readonly Func<long> _getTimestamp;
     private readonly Timer _fallbackTimer;
+    private readonly bool _initializeCapture;
+    private long _sleepTimeMs;
+    private Func<Action?>? _prepareRecovery;
+    private sealed record PendingRecovery(long Deadline, Action Recover);
+    private PendingRecovery? _pendingRecovery;
+
+    Func<Action?>? IOutputResumeMonitor.PrepareRecovery
+    {
+        get => _prepareRecovery;
+        set => _prepareRecovery = value;
+    }
     private readonly object _publishGate = new();
     private readonly float[] _buffer = new float[FftSize];
     private readonly SpectrumFft _fft = new();
@@ -56,6 +69,7 @@ public sealed class SpectrumAnalyzer : ISpectrumSource
     {
         _isPlaybackActive = isPlaybackActive;
         _getTimestamp = getTimestamp;
+        _initializeCapture = initializeCapture;
         _fallbackTimer = new Timer(_ => EmitFallbackIfNeeded(), null, Timeout.Infinite, Timeout.Infinite);
 
         if (!initializeCapture)
@@ -84,12 +98,13 @@ public sealed class SpectrumAnalyzer : ISpectrumSource
             return;
 
         // 切换默认设备时旧端点可能仍在发静音包，不会触发 RecordingStopped。
-        if (_devices is null)
+        if (_initializeCapture && _outputChanges is null)
         {
+            _outputChanges = new OutputChangeListener(() => RebindCapture("output changed or resumed"));
+            _sleepTimeMs = GetSleepTimeMs();
             try
             {
                 _devices = new MMDeviceEnumerator();
-                _outputChanges = new OutputChangeListener(() => RebindCapture("default output device changed"));
                 System.Runtime.InteropServices.Marshal.ThrowExceptionForHR(
                     _devices.RegisterEndpointNotificationCallback(_outputChanges));
             }
@@ -180,7 +195,8 @@ public sealed class SpectrumAnalyzer : ISpectrumSource
             _lastCaptureRebindAtMs = now;
         }
 
-        RebindCapture("capture stopped");
+        // 停止通知可能就在采集线程上，不能在这里等待旧设备退出。
+        ThreadPool.QueueUserWorkItem(_ => RebindCapture("capture stopped"));
     }
 
     /// <summary>冷却到期后的一次性重建兜底（Timer 回调线程）。</summary>
@@ -199,8 +215,14 @@ public sealed class SpectrumAnalyzer : ISpectrumSource
         }
     }
 
-    /// <summary>按当前默认输出设备重建回环采集（不校验冷却；调用方负责限流）。</summary>
+    // 唤醒、端点变化和旧实例停止可能同时到达。串行重建，最后一次通知按最新默认设备取流。
     private void RebindCapture(string reason)
+    {
+        lock (_rebindGate)
+            RebindCaptureCore(reason);
+    }
+
+    private void RebindCaptureCore(string reason)
     {
         if (Volatile.Read(ref _disposed) != 0)
             return;
@@ -208,50 +230,30 @@ public sealed class SpectrumAnalyzer : ISpectrumSource
         WasapiLoopbackCapture? replacement = null;
         try
         {
+            WasapiLoopbackCapture? previous;
             lock (_captureGate)
             {
                 _rebindRetryTimer?.Dispose();
                 _rebindRetryTimer = null;
-
-                if (_capture != null)
-                {
-                    _capture.DataAvailable -= OnDataAvailable;
-                    _capture.RecordingStopped -= OnCaptureStopped;
-                    _capture.Dispose();
-                    _capture = null;
-                }
+                previous = _capture;
+                _capture = null;
             }
+            if (previous != null)
+                StopAndDisposeCapture(previous);
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
 
             replacement = new WasapiLoopbackCapture();
             replacement.DataAvailable += OnDataAvailable;
             replacement.RecordingStopped += OnCaptureStopped;
             lock (_captureGate)
             {
-                if (Volatile.Read(ref _disposed) != 0 || _capture != null)
-                {
-                    // 已退出，或另一个并发重建已先赋值：丢弃本地实例，
-                    // 否则败者会带着事件挂在 _capture 之外永久录音（泄漏 + 双倍数据）
-                    replacement.Dispose();
-                    return;
-                }
                 _capture = replacement;
                 // 旧设备缓冲的残留样本不得混入新设备的帧：重建即重置累积计数
                 _bufferCount = 0;
+                Interlocked.Exchange(ref _lastRealSpectrumAtMs, 0);
             }
             replacement.StartRecording();
-            // StartRecording 与 Dispose 并发的极窄窗口：二次确认已退出则立即停录回收，
-            // 避免实例在 Dispose 完成后才开始录音且无人释放
-            if (Volatile.Read(ref _disposed) != 0)
-            {
-                // 先摘除 _capture：并发的 Dispose() 随后会拿到同一实例再次 Stop/Dispose，造成双重释放
-                lock (_captureGate)
-                {
-                    if (ReferenceEquals(_capture, replacement))
-                        _capture = null;
-                }
-                StopAndDisposeCapture(replacement);
-                return;
-            }
             Volatile.Write(ref _rebindConsecutiveFailures, 0);
             Log.Information("Spectrum loopback capture rebound ({Reason})", reason);
         }
@@ -297,12 +299,56 @@ public sealed class SpectrumAnalyzer : ISpectrumSource
     private void ProcessFft()
     {
         var data = new float[BandCount];
+        if (Volatile.Read(ref _pendingRecovery) != null && _buffer.AsSpan().ContainsAnyExcept(0f))
+            Interlocked.Exchange(ref _pendingRecovery, null);
         _fft.ComputeBands(_buffer, data);
         HandleCapturedSpectrum(data);
     }
 
+    // 自动唤醒不一定发 PowerModeChanged。Windows 的两种启动计时分别包含和排除睡眠，
+    // 差值不受调整系统时间、暂停播放或线程池延迟影响。
+    [DllImport("kernel32.dll")]
+    private static extern ulong GetTickCount64();
+
+    [DllImport("kernel32.dll")]
+    private static extern bool QueryUnbiasedInterruptTime(out ulong ticks);
+
+    private static long GetSleepTimeMs() =>
+        QueryUnbiasedInterruptTime(out var awake) ? (long)GetTickCount64() - (long)(awake / 10000) : 0;
+
+    internal void CheckResume(long sleepTimeMs)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
+        if (sleepTimeMs - Interlocked.Exchange(ref _sleepTimeMs, sleepTimeMs) >= 1000)
+        {
+            _outputChanges?.OnResume();
+            var recover = _prepareRecovery?.Invoke();
+            Interlocked.Exchange(ref _pendingRecovery, recover == null ? null :
+                new PendingRecovery(_getTimestamp() + 3000, recover));
+            return;
+        }
+
+        // 先给设备重新就绪的时间。只要出现过非零采样就保留播放会话，否则最多重开一次。
+        var pending = Volatile.Read(ref _pendingRecovery);
+        if (pending != null && _getTimestamp() >= pending.Deadline &&
+            ReferenceEquals(Interlocked.CompareExchange(ref _pendingRecovery, null, pending), pending))
+        {
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                if (Volatile.Read(ref _disposed) != 0)
+                    return;
+                try { pending.Recover(); }
+                catch (Exception ex) { Log.Warning(ex, "Audio output recovery after resume failed"); }
+            });
+        }
+    }
+
     private void EmitFallbackIfNeeded()
     {
+        if (_initializeCapture && OperatingSystem.IsWindows())
+            CheckResume(GetSleepTimeMs());
         if (_isPlaybackActive == null || Volatile.Read(ref _disposed) != 0)
             return;
 
@@ -347,6 +393,7 @@ public sealed class SpectrumAnalyzer : ISpectrumSource
 
         if (hasMeaningfulSignal)
         {
+            Interlocked.Exchange(ref _pendingRecovery, null);
             Interlocked.Exchange(ref _lastRealSpectrumAtMs, now);
             Interlocked.Exchange(ref _fallbackWarningLogged, 0);
             PublishSpectrum(data);
@@ -373,6 +420,13 @@ public sealed class SpectrumAnalyzer : ISpectrumSource
     internal void RunFallbackTickForTesting() => EmitFallbackIfNeeded();
 
     internal void PushCapturedSpectrumForTesting(float[] data) => HandleCapturedSpectrum(data);
+
+    // 只测分析这一段（唤醒判定、增益、分频），不起真实采集
+    internal void PushCapturedFrameForTesting(ReadOnlySpan<float> frame)
+    {
+        frame.CopyTo(_buffer);
+        ProcessFft();
+    }
 
     internal static float[] CreateFallbackSpectrum(double time)
     {
@@ -445,19 +499,19 @@ public sealed class SpectrumAnalyzer : ISpectrumSource
         // DisposeAsync 会等待已排队的 Timer 回调退出，避免回调在下游 Subject
         // 已释放后继续发布。发布锁同时等待可能正在执行的采集回调完成。
         _fallbackTimer.DisposeAsync().AsTask().GetAwaiter().GetResult();
-        WasapiLoopbackCapture? capture;
-        lock (_captureGate)
+        lock (_rebindGate)
         {
-            _rebindRetryTimer?.Dispose();
-            _rebindRetryTimer = null;
-            capture = _capture;
-        }
-        if (capture != null)
-        {
-            capture.DataAvailable -= OnDataAvailable;
-            capture.RecordingStopped -= OnCaptureStopped;
-            try { capture.StopRecording(); } catch { }
-            capture.Dispose();
+            WasapiLoopbackCapture? capture;
+            lock (_captureGate)
+            {
+                Interlocked.Exchange(ref _pendingRecovery, null);
+                _rebindRetryTimer?.Dispose();
+                _rebindRetryTimer = null;
+                capture = _capture;
+                _capture = null;
+            }
+            if (capture != null)
+                StopAndDisposeCapture(capture);
         }
 
         lock (_publishGate)
@@ -475,7 +529,14 @@ public sealed class SpectrumAnalyzer : ISpectrumSource
         {
             if (flow != DataFlow.Render || role is not (Role.Console or Role.Multimedia))
                 return;
-            try { _timer.Change(400, Timeout.Infinite); }
+            Schedule(400);
+        }
+
+        public void OnResume() => Schedule(1000);
+
+        private void Schedule(int delayMs)
+        {
+            try { _timer.Change(delayMs, Timeout.Infinite); }
             catch (ObjectDisposedException) { } // 注销时已有通知在途
         }
 

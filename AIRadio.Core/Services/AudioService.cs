@@ -382,6 +382,8 @@ public partial class AudioService : IAudioService, IDisposable
 
         // 优先使用平台频谱源；仅在播放态启用视觉兜底，避免频谱区域冻结在最小高度。
         _spectrumSource.SetPlaybackActiveProvider(() => _currentState == PlaybackState.Playing);
+        if (_spectrumSource is IOutputResumeMonitor monitor)
+            monitor.PrepareRecovery = PrepareOutputRecovery;
         _spectrumSource.SpectrumReady += OnSpectrumReady;
         _spectrumSource.Start();
 
@@ -2111,7 +2113,31 @@ public partial class AudioService : IAudioService, IDisposable
         }
     }
 
-    private void PlayTrackCore(int index, bool isRetry = false, bool skipUrlRefresh = false)
+    private Action? PrepareOutputRecovery()
+    {
+        var generation = Volatile.Read(ref _playRequestId);
+        var selection = Volatile.Read(ref _trackSelectionVersion);
+        if (!IsPlaying)
+            return null;
+
+        return () =>
+        {
+            lock (_playerOperationGate)
+            {
+                // 暂停指令可能已发出，但底层 Paused 回调还未到达。
+                if (!IsPlaying || selection != Volatile.Read(ref _trackSelectionVersion) ||
+                    generation != Volatile.Read(ref _playRequestId) ||
+                    CurrentTrack is not { } track)
+                    return;
+
+                // 唤醒后解码时钟可能仍在走，输出却一直静音。沿用当前地址和进度重开一次。
+                var position = track.IsLiveStream ? 0 : GetLastKnownPositionMs();
+                PlayTrackCore(_currentIndex, isRetry: true, skipUrlRefresh: true, resumeAfterWakeMs: position);
+            }
+        };
+    }
+
+    private void PlayTrackCore(int index, bool isRetry = false, bool skipUrlRefresh = false, long? resumeAfterWakeMs = null)
     {
         Track track;
         lock (_playlistGate)
@@ -2130,7 +2156,7 @@ public partial class AudioService : IAudioService, IDisposable
             Interlocked.CompareExchange(ref _sessionStart, null, saved);
             saved = null;
         }
-        Interlocked.Exchange(ref _lastPositionMs, saved?.PositionMs ?? 0);
+        Interlocked.Exchange(ref _lastPositionMs, resumeAfterWakeMs ?? saved?.PositionMs ?? 0);
         _trackStartedAtMs = Environment.TickCount64;
         if (!isRetry)
         {
@@ -2201,8 +2227,8 @@ public partial class AudioService : IAudioService, IDisposable
                 return;
             }
 
-            long? resumePositionMs = track.IsLiveStream ? null : saved?.PositionMs;
-            if (saved is null && TryBuildPodcastStartTimeOption(track, out var parsedResumeMs, out _))
+            long? resumePositionMs = track.IsLiveStream ? null : resumeAfterWakeMs ?? saved?.PositionMs;
+            if (resumeAfterWakeMs is null && saved is null && TryBuildPodcastStartTimeOption(track, out var parsedResumeMs, out _))
             {
                 resumePositionMs = parsedResumeMs;
                 Interlocked.Exchange(ref _lastPositionMs, parsedResumeMs);

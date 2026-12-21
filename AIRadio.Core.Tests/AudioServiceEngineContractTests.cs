@@ -117,8 +117,9 @@ public class AudioServiceEngineContractTests
         public void EmitLevel(float level) => LevelChanged?.Invoke(level);
     }
 
-    private sealed class FakeSpectrumSource : ISpectrumSource
+    private sealed class FakeSpectrumSource : ISpectrumSource, IOutputResumeMonitor
     {
+        public Func<Action?>? PrepareRecovery { get; set; }
         public Func<bool>? IsPlaybackActiveProvider { get; private set; }
         public int StartCalls;
         public int DisposeCalls;
@@ -129,6 +130,124 @@ public class AudioServiceEngineContractTests
         public void SetPlaybackActiveProvider(Func<bool>? isPlaybackActive) => IsPlaybackActiveProvider = isPlaybackActive;
         public void EmitSpectrum(float[] bands) => SpectrumReady?.Invoke(bands);
         public void Dispose() => Interlocked.Increment(ref DisposeCalls);
+    }
+
+    [Fact]
+    public void ResumeRecovery_ReopensAtCurrentPosition_UnlessPausedOrReplaced()
+    {
+        var engine = new FakePlaybackEngine();
+        var spectrum = new FakeSpectrumSource();
+        using var audio = new AudioService(engine, new FakeTtsOutput(), null, spectrum);
+        engine.OnOpened = request => engine.EmitPlaying(request.Generation);
+        audio.PlayTrack(MakeLocalTrack("A"));
+        var recover = spectrum.PrepareRecovery!();
+        audio.Seek(TimeSpan.FromSeconds(12));
+        recover!();
+        Assert.Equal(12000, engine.OpenedRequests.Last().ResumePositionMs);
+        var stale = spectrum.PrepareRecovery();
+        audio.PlayTrack(MakeLocalTrack("B"));
+        stale!();
+        var paused = spectrum.PrepareRecovery();
+        audio.Pause();
+        paused!();
+        Assert.Equal(3, engine.OpenedRequests.Count);
+        engine.EmitPaused(engine.OpenedRequests.Last().Generation);
+        Assert.Null(spectrum.PrepareRecovery());
+    }
+
+    [Fact]
+    public void ResumeRecovery_LiveStreamRestartsFromLiveEdgeWithoutSeek()
+    {
+        var engine = new FakePlaybackEngine();
+        var spectrum = new FakeSpectrumSource();
+        using var audio = new AudioService(engine, new FakeTtsOutput(), null, spectrum);
+        engine.OnOpened = request => engine.EmitPlaying(request.Generation);
+        audio.PlayTrack(new Track
+        {
+            Id = "live",
+            Title = "LIVE",
+            FilePath = "https://example.com/live",
+            SourceId = "radio-browser:live"
+        });
+        spectrum.PrepareRecovery!()!();
+        Assert.Equal(2, engine.OpenedRequests.Count);
+        Assert.Null(engine.OpenedRequests.Last().ResumePositionMs);
+    }
+
+    [Fact]
+    public void ResumeRecovery_PodcastKeepsRateAndCurrentPositionOverOlderBookmark()
+    {
+        var engine = new FakePlaybackEngine();
+        var spectrum = new FakeSpectrumSource();
+        using var audio = new AudioService(engine, new FakeTtsOutput(), null, spectrum);
+        engine.OnOpened = request => engine.EmitPlaying(request.Generation);
+        var episode = new Track
+        {
+            Id = "ep1",
+            Title = "EP1",
+            FilePath = "https://example.com/ep1.mp3",
+            SourceId = "podcast:show:ep1",
+            Duration = TimeSpan.FromMinutes(40)
+        };
+        episode.ProviderMetadata["is_podcast"] = "true";
+        episode.ProviderMetadata["resume_ms"] = "10000";
+        audio.PlayTrack(episode);
+        Assert.Equal(10000, engine.OpenedRequests.Last().ResumePositionMs);
+        audio.SetPlaybackRate(1.5f);
+        audio.Seek(TimeSpan.FromSeconds(90));
+        engine.RateHistory.Clear();
+
+        spectrum.PrepareRecovery!()!();
+
+        var request = engine.OpenedRequests.Last();
+        Assert.Equal(90000, request.ResumePositionMs);
+        Assert.Equal(1.5f, engine.RateHistory.Last());
+        Assert.DoesNotContain(1.0f, engine.RateHistory.ToArray());
+    }
+
+    [Fact]
+    public async Task ResumeRecovery_WhenTheOldLinkHasExpired_RetriesWithAFreshLinkAndKeepsThePodcastPosition()
+    {
+        var engine = new FakePlaybackEngine();
+        var spectrum = new FakeSpectrumSource();
+        using var audio = new AudioService(engine, new FakeTtsOutput(), null, spectrum);
+        engine.OnOpened = request => engine.EmitPlaying(request.Generation);
+        var episode = new Track
+        {
+            Id = "ep2",
+            Title = "EP2",
+            FilePath = "https://music.example/old.mp3",
+            SourceId = "podcast:show:ep2",
+            Duration = TimeSpan.FromMinutes(30)
+        };
+        episode.ProviderMetadata["is_podcast"] = "true";
+        var resolveCalls = 0;
+        audio.SetTrackUrlResolver((track, _) =>
+        {
+            Interlocked.Increment(ref resolveCalls);
+            return Task.FromResult<TrackUrlResolution?>(new("https://music.example/fresh.mp3", track.SourceId));
+        });
+        audio.PlayTrack(episode);
+        audio.Seek(TimeSpan.FromSeconds(75));
+        Assert.Equal(0, resolveCalls);
+
+        spectrum.PrepareRecovery!()!();
+        var retryOpen = engine.OpenedRequests.Last();
+        // 唤醒后的重开沿用旧地址，不先去刷新
+        Assert.Equal("https://music.example/old.mp3", retryOpen.Source);
+        Assert.Equal(75000, retryOpen.ResumePositionMs);
+        Assert.Equal(0, resolveCalls);
+
+        // 旧地址在睡眠期间过期：引擎报错后走既有的重试，刷新地址再从书签续播
+        engine.EmitError(retryOpen.Generation);
+        var deadline = Task.Delay(TimeSpan.FromSeconds(5));
+        while (engine.OpenedRequests.Count < 3 && !deadline.IsCompleted)
+            await Task.Delay(20);
+        var freshOpen = engine.OpenedRequests.Last();
+        Assert.Equal(3, engine.OpenedRequests.Count);
+        Assert.Equal("https://music.example/fresh.mp3", freshOpen.Source);
+        Assert.Equal(75000, freshOpen.ResumePositionMs);
+        Assert.Equal(1, resolveCalls);
     }
 
     private static Track MakeLocalTrack(string title, int durationSec = 180)
