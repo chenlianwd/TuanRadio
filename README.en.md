@@ -8,7 +8,7 @@
 
 [![Release](https://img.shields.io/github/v/release/chenlianwd/TuanRadio?style=flat-square&color=56F5C4)](https://github.com/chenlianwd/TuanRadio/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D6?style=flat-square)](https://github.com/chenlianwd/TuanRadio/releases)
-[![Android preview](https://img.shields.io/badge/Android%208%2B-ARM64%20preview-237D47?style=flat-square)](#android-preview)
+[![Android](https://img.shields.io/badge/Android%208%2B-ARM64-237D47?style=flat-square)](#android)
 [![.NET](https://img.shields.io/badge/.NET-10-512BD4?style=flat-square)](https://dotnet.microsoft.com/)
 [![License](https://img.shields.io/badge/license-GPL--3.0--only-blue?style=flat-square)](LICENSE)
 
@@ -20,7 +20,7 @@
 
 TuanRadio is a retro AI radio player built with **.NET 10** and **Avalonia**. Ask a DJ for a song, listen to personalized sets with spoken introductions, or play local music, online tracks, internet radio and podcasts directly.
 
-The [Windows desktop app](#quick-start) supports offline voice requests, audio loopback visualization and a LAN remote. The [standalone Android preview](#android-preview) supports text requests and background playback without a PC.
+The [Windows desktop app](#quick-start) supports offline voice requests, audio loopback visualization and a LAN remote. The [standalone Android app](#android) supports text requests and background playback without a PC.
 
 <div align="center">
   <img src="docs/screenshots/en/demo.gif" alt="TuanRadio live demo — retro clock stage, real-time spectrum, synced lyrics, and AI DJ chat" width="520" />
@@ -70,11 +70,11 @@ dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests/AIRadio.Desktop.Tests.cs
 
 ---
 
-## Android preview
+## Android
 
-The preview runs on **ARM64 phones with Android 8.0 or later**. Testing on a Meizu 20 running Android 16 covered playback, lyrics, pausing in the background and multi-source search. Extended screen-off playback, incoming calls and Bluetooth switching still need testing. See the [device test results](docs/plans/2026-12-10-android-port-design.md#32-首轮真机验收与音源修复) (Chinese).
+The first stable release, `android-v1.0.0`, is out. It runs on **ARM64 phones with Android 8.0 or later**. Testing on a Meizu 20 running Android 16 covered playback, lyrics, pausing in the background and multi-source search; extended screen-off playback, incoming calls and Bluetooth switching still need testing. See the [device test results](docs/plans/2026-12-10-android-port-design.md#32-首轮真机验收与音源修复) (Chinese).
 
-Open a successful [Android build](https://github.com/chenlianwd/TuanRadio/actions/workflows/android.yml), download `tuanradio-android-arm64` under **Artifacts**, extract the archive and install the APK. If Android reports a signing mismatch, back up anything you need before uninstalling. Uninstalling clears local app data. The app shows stable `android-vX.Y.Z` updates with an APK, along with a few lines of what's new; tap **Update** to download the package inside the app and hand it to the system installer (the first time, allow "install unknown apps" for TuanRadio in system Settings), or use **Release page** to download and install yourself; the automatic check can be turned off in Settings.
+On the [Releases](https://github.com/chenlianwd/TuanRadio/releases) page, open the release whose tag starts with `android-v` (the one marked Latest is the Windows version) and download `TuanRadio-Android-vX.Y.Z-arm64.apk`. You can also open a successful [Android build](https://github.com/chenlianwd/TuanRadio/actions/workflows/android.yml), download `tuanradio-android-arm64` under **Artifacts**, extract the archive and install the APK. If Android reports a signing mismatch, back up anything you need before uninstalling. Uninstalling clears local app data. The app shows stable `android-vX.Y.Z` updates with an APK, along with a few lines of what's new; tap **Update** to download the package inside the app and hand it to the system installer (the first time, allow "install unknown apps" for TuanRadio in system Settings), or use **Release page** to download and install yourself; the automatic check can be turned off in Settings. (The release notes, the automatic-check switch and in-app download arrive after v1.0.0; v1.0.0 only points you to the release page when it finds a new version.)
 
 - **Radio and AI DJ** support swipe controls, four repeat modes, song feedback and stories. If tracks are queued, mood changes take effect at the next recommendation. Local rules handle common song requests when the model is unavailable or unconfigured. Online search still needs a connection. Saying you don't want a song (for example "don't play this one") never queues that same song, even if the DJ goes ahead with it; the DJ picking a different song still works. This rule is shared with the desktop app. The heart next to the song title is a favorites switch; saving a song also tells the DJ you like it. While a stream is being resolved or buffered, the play button shows a waiting state and tapping it pauses. Ask the DJ to change the volume, set a sleep timer, switch repeat or change light/dark mode: changes that apply right away get a receipt under the reply with an Undo button, and changes such as switching host ask you to confirm first. Plain commands such as “音量调到 30” (volume to 30), “定时 30 分钟” (sleep timer in 30 minutes), “单曲循环” (repeat one), “深色模式” (dark mode), “暂停” (pause), “下一首” (next track) or “继续播放” (resume) take effect right away, without waiting for the model, and work without one. Local commands are primarily in Chinese, with limited English support for volume. Song requests can name several artists to alternate between them, or chain several songs in one sentence.
 - **Hosts and voices** Each of the six built-in hosts can use any of the free Edge voices, with pitch and rate adjustments and a short preview for each voice. Settings lets you create custom hosts (name, bio, persona, accent color, avatar). Speech can use the built-in voices or an OpenAI-compatible, GPT-SoVITS or Fish Audio service (HTTPS only; keys are encrypted on the device). Character cards can be imported and exported without secrets. The host avatar on the radio tab lip-syncs to announcements and changes expression with the DJ's mood. Radio sound effects can be turned off.
@@ -167,7 +167,7 @@ AIRadio.Desktop.Music/      Standalone music domain library (net10.0, shared by 
                             Native (pure C# NetEase & KuGou clients + HTTPS-first stream transport policy),
                             Providers (Local, OpenSubsonic, Audius, Jamendo, SoundCloud, Radio, Podcast),
                             Adapters, and Playback security (MediaUriPolicy & redirect guard)
-AIRadio.Android/            Standalone Android app (net10.0-android36.0, Avalonia.Android + Media3 ExoPlayer, preview)
+AIRadio.Android/            Standalone Android app (net10.0-android36.0, Avalonia.Android + Media3 ExoPlayer)
   Platform/                 Media3 playback/TTS engines, AndroidKeyStore storage, permissions & settings
   Services/                 Foreground MediaSession service and process-scoped radio host
   UI/                       Dark/Light × 5 palettes, starfield/9-style spectrum/clock-lyrics stage, and 4-tab mobile UI

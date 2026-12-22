@@ -9,7 +9,7 @@
 
 [![Release](https://img.shields.io/github/v/release/chenlianwd/TuanRadio?style=flat-square&color=56F5C4)](https://github.com/chenlianwd/TuanRadio/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D6?style=flat-square)](https://github.com/chenlianwd/TuanRadio/releases)
-[![Android preview](https://img.shields.io/badge/Android%208%2B-ARM64%20preview-237D47?style=flat-square)](#android-独立预览版)
+[![Android](https://img.shields.io/badge/Android%208%2B-ARM64-237D47?style=flat-square)](#android-独立版)
 [![.NET](https://img.shields.io/badge/.NET-10-512BD4?style=flat-square)](https://dotnet.microsoft.com/)
 [![License](https://img.shields.io/badge/license-GPL--3.0--only-blue?style=flat-square)](LICENSE)
 
@@ -21,7 +21,7 @@
 
 TuanRadio 是一款基于 **.NET 10** 与 **Avalonia** 的复古 AI 电台。你可以和 DJ 聊天点歌、收听串场和个性化推荐，也可以直接播放本地音乐、在线歌曲、网络电台和播客。
 
-[Windows 桌面版](#快速开始)支持离线语音点歌、硬件回环频谱和局域网手机遥控。[Android 独立预览版](#android-独立预览版)可以脱离电脑使用，支持文字点歌和后台播放。
+[Windows 桌面版](#快速开始)支持离线语音点歌、硬件回环频谱和局域网手机遥控。[Android 独立版](#android-独立版)可以脱离电脑使用，支持文字点歌和后台播放。
 
 <div align="center">
   <img src="docs/screenshots/zh/demo.gif" alt="TuanRadio 运行效果演示：复古时钟舞台、实时频谱、逐行歌词与 AI DJ 点歌对话" width="520" />
@@ -71,11 +71,11 @@ dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests/AIRadio.Desktop.Tests.cs
 
 ---
 
-## Android 独立预览版
+## Android 独立版
 
-适用于 **Android 8.0 及以上的 ARM64 手机**。预览版已在魅族 20（Android 16）上验证基础播放、歌词、后台暂停和多音源搜索。长时间熄屏播放、来电和蓝牙切换仍在验收中。[查看真机验收记录](docs/plans/2026-12-10-android-port-design.md#32-首轮真机验收与音源修复)
+适用于 **Android 8.0 及以上的 ARM64 手机**。首个正式版 `android-v1.0.0` 已发布。已在魅族 20（Android 16）上验证基础播放、歌词、后台暂停和多音源搜索，长时间熄屏播放、来电和蓝牙切换仍在验收中。[查看真机验收记录](docs/plans/2026-12-10-android-port-design.md#32-首轮真机验收与音源修复)
 
-从 [Android 构建记录](https://github.com/chenlianwd/TuanRadio/actions/workflows/android.yml) 打开一次成功的构建，在 **Artifacts** 下载 `tuanradio-android-arm64`，解压后安装 APK。若系统提示签名不一致，请先保留需要的数据，卸载会清除应用内记录。应用只提示带 APK 的 `android-vX.Y.Z` 正式更新，并显示几条更新内容；点「更新」就在应用里下载安装包并交给系统安装器（第一次要在系统设置里允许「安装未知应用」），也可以从「发布页」自己下载安装；自动检查可在设置里关闭。
+到 [Releases](https://github.com/chenlianwd/TuanRadio/releases) 找标签以 `android-v` 开头的那一版（页面上标着 Latest 的是 Windows 版），下载 `TuanRadio-Android-vX.Y.Z-arm64.apk` 安装。也可以从 [Android 构建记录](https://github.com/chenlianwd/TuanRadio/actions/workflows/android.yml) 打开一次成功的构建，在 **Artifacts** 下载 `tuanradio-android-arm64`，解压后安装 APK。若系统提示签名不一致，请先保留需要的数据，卸载会清除应用内记录。应用只提示带 APK 的 `android-vX.Y.Z` 正式更新，并显示几条更新内容；点「更新」就在应用里下载安装包并交给系统安装器（第一次要在系统设置里允许「安装未知应用」），也可以从「发布页」自己下载安装；自动检查可在设置里关闭。（更新内容、自动检查的开关与应用内下载安装从 v1.0.0 之后的版本起才有，v1.0.0 里发现新版本后只给出发布页入口。）
 
 - **电台与 AI DJ** 支持滑动切歌、循环四档、歌曲反馈和歌曲故事。队列已有待播歌曲时，调整氛围从下次推荐生效。未配置大模型或调用失败时，常用点歌指令由本地规则处理，在线搜歌仍需联网。说「别放某首歌」时，DJ 点的还是这首歌就不会点播，换一首别的歌照常（这条规则两端共用）。歌名旁的心形是收藏开关，收藏时顺带告诉 DJ 你喜欢这首歌。取流或缓冲期间播放键显示等待状态，此时点一下是暂停。让 DJ 调音量、定时、切循环或换深浅色时，当场生效的会在回复下面挂一条可撤销的回执，换主播这类要先点「确认修改」。「音量调到 30」「定时 30 分钟」「单曲循环」「深色模式」，以及「暂停」「下一首」「继续播放」，都直接生效，不用等大模型，没配大模型时也能用。点歌可以说「周杰伦和林俊杰的歌」让两位轮着排，或「放一首晴天，再来一首夜曲」连着点。
 - **主播与音色** 六位内置主播可换音色、调音调和语速，每档音色有一句专属试听。设置页可新建自定义主播（名称、简介、人设、识别色、头像），语音可用内置音色，也可接 OpenAI 兼容、GPT-SoVITS 或 Fish Audio（地址须为 HTTPS，Key 加密保存在手机上）。角色卡可导入导出，卡片里不含密钥。电台页的主播头像随播报开口、按情绪换表情，调频音效可关闭。
@@ -166,7 +166,7 @@ AIRadio.Desktop.Music/      音乐领域独立类库（net10.0，桌面与 Andro
                             Native（纯 C# 原生网易云/酷狗客户端与 HTTPS 优先流传输策略）、
                             Providers（本地/OpenSubsonic/Audius/Jamendo/SoundCloud、Radio/ 网络电台、Podcast/ RSS 与 OPML）、
                             Adapters、Playback（MediaUriPolicy 安全白名单与重定向复检）
-AIRadio.Android/            Android 独立移动版（net10.0-android36.0，Avalonia.Android + Media3 ExoPlayer，预览开发阶段）
+AIRadio.Android/            Android 独立移动版（net10.0-android36.0，Avalonia.Android + Media3 ExoPlayer）
   Platform/                 Media3 播放/TTS 引擎、AndroidKeyStore 安全存储、权限与偏好持久化
   Services/                 MediaSession 前台服务与进程级电台运行时
   UI/                       深浅色 × 5 套主题、星空/9 种频谱/时钟歌词双模舞台与 4 页签移动界面
