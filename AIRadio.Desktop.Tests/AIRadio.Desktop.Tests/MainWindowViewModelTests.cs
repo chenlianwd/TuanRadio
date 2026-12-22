@@ -399,6 +399,47 @@ public class MainWindowViewModelTests
         }
     }
 
+    [Fact]
+    public async Task StartSessionAsync_WithoutStationOpening_NeitherSpeaksNorPlays()
+    {
+        var originalScheduler = RxApp.MainThreadScheduler;
+        RxApp.MainThreadScheduler = CurrentThreadScheduler.Instance;
+
+        var audio = CreateAudioMock(new List<Track>(), () => null);
+        var dj = new Mock<IDJService>();
+        dj.SetupGet(x => x.TtsEnabled).Returns(true);
+        dj.Setup(x => x.GenerateSpeechAsync(It.IsAny<string>()))
+            .ReturnsAsync(Array.Empty<byte>());
+        var recommendations = new Mock<IRecommendationService>();
+        recommendations.SetupGet(x => x.FeedbackHistory).Returns(Array.Empty<UserMusicFeedback>());
+
+        var vm = new MainWindowViewModel(
+            audio.Object,
+            dj.Object,
+            new Mock<ILLMService>().Object,
+            new Mock<ISecureStorage>().Object,
+            new Mock<IMusicSearchService>().Object,
+            new Mock<ISttService>().Object,
+            CreateTempPlaylistFile(),
+            settingsFile: CreateTempSettingsFile(),
+            recommendationService: recommendations.Object);
+
+        try
+        {
+            // 重启更新前是停着的：重启后的这一次只刷新账号状态，不念欢迎语、不自动开播
+            await vm.StartSessionAsync(startStation: false);
+
+            dj.Verify(x => x.GenerateSpeechAsync(It.IsAny<string>()), Times.Never);
+            audio.Verify(x => x.Play(), Times.Never);
+            Assert.Empty(vm.ChatVM.Messages);
+        }
+        finally
+        {
+            vm.Dispose();
+            RxApp.MainThreadScheduler = originalScheduler;
+        }
+    }
+
     private static void SetupStartupSessionMocks(
         Mock<IDJService> dj,
         Mock<IRecommendationService> recommendations)

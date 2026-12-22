@@ -1801,8 +1801,11 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         await RestoreWebRemoteAfterLoadAsync(cancellationToken);
     }
 
-    /// <summary>会话开场：账号状态刷新、欢迎语与开播推荐，依赖音源代理就绪。</summary>
-    public async System.Threading.Tasks.Task StartSessionAsync(CancellationToken cancellationToken = default)
+    /// <summary>
+    /// 会话开场：账号状态刷新、欢迎语与开播推荐，依赖音源代理就绪。
+    /// 不开台（重启更新前是停着的）时只刷新账号状态，不出声、不自动开播。
+    /// </summary>
+    public async System.Threading.Tasks.Task StartSessionAsync(CancellationToken cancellationToken = default, bool startStation = true)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (IsDisposed)
@@ -1813,7 +1816,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
 
         // 在线曲目 v2 歌单不再持久化临时直链：播放前由 AudioService 懒解析，
         // 启动无需批量刷新 URL，避免可播前的额外等待
-        await AnnounceWelcomeAsync(cancellationToken);
+        if (startStation)
+            await AnnounceWelcomeAsync(cancellationToken);
         await accountRefreshTask;
         cancellationToken.ThrowIfCancellationRequested();
         if (IsDisposed)

@@ -29,6 +29,7 @@ public partial class App : Application
     private ThumbnailToolbarService? _thumbnailToolbar;
     private TrayIconService? _trayIconService;
     private IDisposable? _thumbnailFavoriteSub;
+    private readonly UpdateRestartMarker _updateRestartMarker = new(UpdateRestartMarker.DefaultPath);
     private Task? _initializationTask;
     private readonly CancellationTokenSource _lifetimeCts = new();
 
@@ -220,9 +221,13 @@ public partial class App : Application
 #endif
 
             cancellationToken.ThrowIfCancellationRequested();
-            // 会话开场（欢迎语/开播推荐/账号昵称）依赖音源代理就绪，放在代理之后
+            // 会话开场（欢迎语/开播推荐/账号昵称）依赖音源代理就绪，放在代理之后。
+            // 重启更新前是停着的，这一次启动也停在待机、不自动开播；更新前在播的照常开台
+            var stayIdleAfterUpdate = _updateRestartMarker.TryConsume(
+                _serviceProvider?.GetService<IAppUpdateService>()?.CurrentVersion, out var pausedBeforeUpdate)
+                                     && pausedBeforeUpdate;
             if (_mainVm != null)
-                await _mainVm.StartSessionAsync(cancellationToken);
+                await _mainVm.StartSessionAsync(cancellationToken, startStation: !stayIdleAfterUpdate);
 
             Log.Information("AI Radio initialized successfully");
 
@@ -470,6 +475,9 @@ public partial class App : Application
     private void PrepareForUpdateRestart()
     {
         Log.Information("Preparing for Velopack update restart...");
+        // 更新前是不是停着的记下来：重启后的第一次启动照此停在待机，不自动开播（要在停播之前看）
+        var wasPlaying = _serviceProvider?.GetService<IAudioService>() is { IsPlaying: true };
+        _updateRestartMarker?.Save(_mainVm?.SettingsVM.UpdateTargetVersion, paused: !wasPlaying);
         try
         {
             _trayIconService?.Dispose();
