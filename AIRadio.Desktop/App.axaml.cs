@@ -465,7 +465,8 @@ public partial class App : Application
                 podcastStorage: sp.GetRequiredService<IPodcastStorage>(),
                 webRemoteService: sp.GetRequiredService<Services.WebRemote.IWebRemoteService>(),
                 podcastOpmlService: sp.GetRequiredService<IPodcastOpmlService>(),
-                podcastTranscriptionService: sp.GetRequiredService<IPodcastTranscriptionService>());
+                podcastTranscriptionService: sp.GetRequiredService<IPodcastTranscriptionService>(),
+                kugouPlaylistCacheFile: DesktopAppPaths.Instance.GetAppDataPath("kugou-playlists-cache.json"));
             // 本地部署服务在主 VM 建好之后接上：设置页的构造签名不必为它再开一个可选参数
             mainVm.SettingsVM.OllamaLocalSetup = sp.GetRequiredService<IOllamaLocalSetup>();
             return mainVm;

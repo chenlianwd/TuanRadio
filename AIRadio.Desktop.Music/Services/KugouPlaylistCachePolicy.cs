@@ -191,3 +191,80 @@ public sealed class KugouPlaylistCachePolicy
         return AppLanguage.T($"{head} · 缓存{tail}", $"{head} · cached{tail}");
     }
 }
+
+/// <summary>带本地缓存的酷狗歌单读取：除原样转发的两份读取外，还告诉调用方结果是不是从缓存来的。</summary>
+public interface ICachedKugouPlaylistService : IKugouPlaylistService
+{
+    Task<(IReadOnlyList<KugouPlaylistInfo> Playlists, KugouCacheState State)> GetPlaylistsAsync(
+        bool forceRefresh,
+        CancellationToken cancellationToken = default);
+
+    Task<(IReadOnlyList<OnlineTrack> Tracks, KugouCacheState State)> GetTracksAsync(
+        string playlistId,
+        int expectedTrackCount,
+        CancellationToken cancellationToken = default);
+}
+
+/// <summary>
+/// 给酷狗歌单服务套上本地缓存（规则在 <see cref="KugouPlaylistCachePolicy"/>），桌面端用；
+/// 安卓端由宿主按同一套规则自己接。登录状态一变就告诉规则：退出登录或换了账号清掉缓存。
+/// </summary>
+public sealed class CachedKugouPlaylistService : ICachedKugouPlaylistService, IKugouPlaylistTrackPageLoader, IDisposable
+{
+    private readonly IKugouPlaylistService _inner;
+    private readonly MusicAccountStore _accounts;
+    private readonly KugouPlaylistCacheStore _store;
+    private readonly KugouPlaylistCachePolicy _policy;
+
+    public CachedKugouPlaylistService(IKugouPlaylistService inner, MusicAccountStore accounts, string cacheFilePath)
+    {
+        _inner = inner;
+        _accounts = accounts;
+        _store = new KugouPlaylistCacheStore(cacheFilePath);
+        _policy = new KugouPlaylistCachePolicy(_store, () => KugouCookieCodec.Get(accounts.KugouCookie, "userid"));
+        accounts.KugouCredentialChanged += OnKugouCredentialChanged;
+    }
+
+    public bool IsLoggedIn => _inner.IsLoggedIn;
+
+    public Task<IReadOnlyList<KugouPlaylistInfo>> GetUserPlaylistsAsync(CancellationToken cancellationToken = default)
+        => ItemsOf(GetPlaylistsAsync(forceRefresh: false, cancellationToken));
+
+    Task<IReadOnlyList<OnlineTrack>> IKugouPlaylistService.GetPlaylistTracksAsync(
+        string playlistId,
+        CancellationToken cancellationToken)
+        => ItemsOf(GetTracksAsync(playlistId, expectedTrackCount: 0, cancellationToken));
+
+    Task<IReadOnlyList<OnlineTrack>> IKugouPlaylistTrackPageLoader.GetPlaylistTracksAsync(
+        string playlistId,
+        int expectedTrackCount,
+        CancellationToken cancellationToken)
+        => ItemsOf(GetTracksAsync(playlistId, expectedTrackCount, cancellationToken));
+
+    public Task<(IReadOnlyList<KugouPlaylistInfo> Playlists, KugouCacheState State)> GetPlaylistsAsync(
+        bool forceRefresh,
+        CancellationToken cancellationToken = default)
+        => _policy.GetPlaylistsAsync(_inner.GetUserPlaylistsAsync, forceRefresh, cancellationToken);
+
+    public Task<(IReadOnlyList<OnlineTrack> Tracks, KugouCacheState State)> GetTracksAsync(
+        string playlistId,
+        int expectedTrackCount,
+        CancellationToken cancellationToken = default)
+        => _policy.GetTracksAsync(
+            playlistId,
+            ct => _inner is IKugouPlaylistTrackPageLoader pageLoader
+                ? pageLoader.GetPlaylistTracksAsync(playlistId, expectedTrackCount, ct)
+                : _inner.GetPlaylistTracksAsync(playlistId, ct),
+            cancellationToken: cancellationToken);
+
+    public void Dispose()
+    {
+        _accounts.KugouCredentialChanged -= OnKugouCredentialChanged;
+        _store.Dispose();
+    }
+
+    private void OnKugouCredentialChanged(object? sender, EventArgs e) => _policy.NotifyAccountChanged();
+
+    private static async Task<IReadOnlyList<T>> ItemsOf<T>(Task<(IReadOnlyList<T> Items, KugouCacheState State)> read)
+        => (await read.ConfigureAwait(false)).Items;
+}

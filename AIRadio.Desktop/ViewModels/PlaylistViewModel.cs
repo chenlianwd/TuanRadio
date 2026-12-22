@@ -68,6 +68,8 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
     // 在播的酷狗歌单是不是用「随机播放」起的播：队列已被播放核打乱，
     // 全局随机关着时后面按打乱后的顺序走，不是按歌单原序
     private bool _kugouNowPlayingContextShuffled;
+    // 现在看着的这份歌单曲目是不是从本地缓存读出来的：曲目汇总重算（切歌退回汇总、切语言）时标着「缓存」
+    private KugouCacheState _kugouTracksFromCache = KugouCacheState.Network;
     private Func<string>? _localLibraryStatusFactory;
     private Func<string>? _radioStatusFactory;
     private readonly IDisposable _selectedKugouPlaylistSub;
@@ -1269,11 +1271,14 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
             IsKugouLoading = true;
             SetKugouStatus(() => AppLanguage.T("正在同步酷狗歌单...", "Syncing Kugou playlists..."));
 
-            var playlists = await _kugouPlaylistService.GetUserPlaylistsAsync(_lifetimeCts.Token);
+            var (playlists, fromCache) = _kugouPlaylistService is ICachedKugouPlaylistService cachedService
+                ? await cachedService.GetPlaylistsAsync(force, _lifetimeCts.Token)
+                : (await _kugouPlaylistService.GetUserPlaylistsAsync(_lifetimeCts.Token), KugouCacheState.Network);
             SelectedKugouPlaylist = null;
             KugouPlaylistTracks.Clear();
             FilteredKugouPlaylistTracks.Clear();
             KugouPlaylists.Clear();
+            _kugouTracksFromCache = KugouCacheState.Network;
             foreach (var playlist in playlists)
                 KugouPlaylists.Add(playlist);
 
@@ -1287,9 +1292,9 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
                 return;
             }
 
-            SetKugouStatus(() => AppLanguage.T(
+            SetKugouStatus(() => KugouPlaylistCachePolicy.WithCacheMark(AppLanguage.T(
                 $"已同步 {KugouPlaylists.Count} 个酷狗歌单。",
-                $"Synced {KugouPlaylists.Count} Kugou playlist(s)."));
+                $"Synced {KugouPlaylists.Count} Kugou playlist(s)."), fromCache));
             SelectedKugouPlaylist = KugouPlaylists[0];
         }
         catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested)
@@ -1344,15 +1349,19 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
                 $"正在读取《{playlist.Name}》...",
                 $"Loading \"{playlist.Name}\"..."));
 
-            var tracks = _kugouPlaylistService is IKugouPlaylistTrackPageLoader pageLoader
-                ? await pageLoader.GetPlaylistTracksAsync(playlist.Id, playlist.TrackCount, cancellationToken)
-                : await _kugouPlaylistService.GetPlaylistTracksAsync(playlist.Id, cancellationToken);
+            var (tracks, tracksFromCache) = _kugouPlaylistService is ICachedKugouPlaylistService cachedTracks
+                ? await cachedTracks.GetTracksAsync(playlist.Id, playlist.TrackCount, cancellationToken)
+                : (_kugouPlaylistService is IKugouPlaylistTrackPageLoader pageLoader
+                    ? await pageLoader.GetPlaylistTracksAsync(playlist.Id, playlist.TrackCount, cancellationToken)
+                    : await _kugouPlaylistService.GetPlaylistTracksAsync(playlist.Id, cancellationToken),
+                  KugouCacheState.Network);
             if (!string.Equals(SelectedKugouPlaylist?.Id, playlist.Id, StringComparison.Ordinal))
                 return;
 
             KugouPlaylistTracks.Clear();
             foreach (var track in tracks)
                 KugouPlaylistTracks.Add(track);
+            _kugouTracksFromCache = tracksFromCache;
             ApplyKugouFilterAndSort();
             RefreshKugouImportedCount();
             HasKugouPlaylistTracks = KugouPlaylistTracks.Count > 0;
@@ -1933,7 +1942,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
     private void ShowKugouTracksSummary(KugouPlaylistInfo playlist)
     {
         var unavailable = Math.Max(0, playlist.TrackCount - KugouPlaylistTracks.Count);
-        SetKugouStatus(() => KugouPlaylistTracks.Count == 0
+        SetKugouStatus(() => KugouPlaylistCachePolicy.WithCacheMark(KugouPlaylistTracks.Count == 0
             ? AppLanguage.T("这个歌单里没有可导入的歌曲。", "This playlist has no importable tracks.")
             : AppLanguage.T(
                 unavailable == 0
@@ -1941,7 +1950,8 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
                     : $"《{playlist.Name}》读取 {KugouPlaylistTracks.Count}/{playlist.TrackCount} 首，{unavailable} 首暂不可用，其中 {KugouImportedCount} 首已导入。",
                 unavailable == 0
                     ? $"Loaded {KugouPlaylistTracks.Count} track(s) from \"{playlist.Name}\"; {KugouImportedCount} already imported."
-                    : $"Loaded {KugouPlaylistTracks.Count}/{playlist.TrackCount} from \"{playlist.Name}\"; {unavailable} unavailable, {KugouImportedCount} already imported."));
+                    : $"Loaded {KugouPlaylistTracks.Count}/{playlist.TrackCount} from \"{playlist.Name}\"; {unavailable} unavailable, {KugouImportedCount} already imported."),
+            _kugouTracksFromCache));
     }
 
     public void AddExternalTrack(Track track)

@@ -94,6 +94,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     private readonly CancellationTokenSource _lifetimeCts = new();
     private readonly MusicAccountStore? _accountStore;
     private readonly KugouVerificationService? _kugouVerification;
+    // 套在酷狗歌单服务外的本地缓存；没传缓存文件的位置（测试）就是空
+    private readonly CachedKugouPlaylistService? _kugouPlaylistCache;
     private readonly LocalLibraryProvider? _localLibrary;
     private readonly PlaybackPreflightService? _playbackPreflight;
 
@@ -260,7 +262,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         IPodcastOpmlService? podcastOpmlService = null,
         IPodcastTranscriptionService? podcastTranscriptionService = null,
         JamendoProvider? jamendo = null,
-        SoundCloudProvider? soundCloud = null)
+        SoundCloudProvider? soundCloud = null,
+        string? kugouPlaylistCacheFile = null)
     {
         _audioService = audioService;
         _djService = djService;
@@ -277,9 +280,15 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         _listeningProfile = listeningProfile;
 
         PlayerVM = new PlayerViewModel(_audioService);
-        var kugouPlaylistService = accountStore != null && httpClient != null
-            ? new KugouPlaylistService(httpClient, accountStore)
-            : null;
+        IKugouPlaylistService? kugouPlaylistService = null;
+        if (accountStore != null && httpClient != null)
+        {
+            kugouPlaylistService = new KugouPlaylistService(httpClient, accountStore);
+            // 传了缓存文件的位置才套上本地缓存（测试里不传，免得写到真实的用户资料里）
+            if (kugouPlaylistCacheFile != null)
+                kugouPlaylistService = _kugouPlaylistCache =
+                    new CachedKugouPlaylistService(kugouPlaylistService, accountStore, kugouPlaylistCacheFile);
+        }
         PlaylistVM = new PlaylistViewModel(
             _audioService,
             musicSearchService,
@@ -2739,6 +2748,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         ChatVM.AiSetupRequested = null;
         if (_accountStore != null)
             _accountStore.KugouCredentialChanged -= _onKugouCredentialChanged;
+        _kugouPlaylistCache?.Dispose();
         if (_musicSearchService is IMusicSourceBroker configBroker && _onProviderConfigChanged != null)
             configBroker.ProviderConfigurationChanged -= _onProviderConfigChanged;
         _darkModePersistSub?.Dispose();
