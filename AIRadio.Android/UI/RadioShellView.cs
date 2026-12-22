@@ -876,13 +876,8 @@ public sealed class RadioShellView : UserControl
     private void UpdateNavStyles()
     {
         var highlighted = _previewTab ?? _activeTab;
-        var activeBrush = _palette.IsDark
-            ? new SolidColorBrush(Color.FromArgb(
-                0xFF,
-                (byte)Math.Min(255, _palette.Accent.R + (255 - _palette.Accent.R) * 32 / 100),
-                (byte)Math.Min(255, _palette.Accent.G + (255 - _palette.Accent.G) * 32 / 100),
-                (byte)Math.Min(255, _palette.Accent.B + (255 - _palette.Accent.B) * 32 / 100)))
-            : _palette.BrushAccent;
+        // 选中项直接用强调色：深色档的强调色本身已经提亮到在底栏上够清楚，再提一次会发白、看不出是哪套配色
+        var activeBrush = _palette.BrushAccent;
         var inactiveBrush = _palette.BrushTextMuted;
 
         for (var i = 0; i < _navSlots.Length; i++)

@@ -57,14 +57,16 @@ public sealed record AndroidThemePalette(
 
     private static AndroidThemePalette CreatePalette(bool isDark, string key)
     {
-        var (name, accentDark, secondaryDark, peakDark, accentLight, secondaryLight, peakLight, starDark) = key switch
+        // 深色档的界面强调色（accentOnDark / secondaryOnDark）比舞台用的提亮：
+        // 中等明度的强调色压在深色玻璃上，当文字看不清（对比度不到 4.5:1）；舞台里的频谱照旧用饱和的那一版
+        var (name, accentDark, secondaryDark, peakDark, accentOnDark, secondaryOnDark, accentLight, secondaryLight, peakLight, starDark) = key switch
         {
-            "emerald" => ("翡翠黑胶", "#10B981", "#06B6D4", "#34D399", "#059669", "#0891B2", "#0D9488", "#A7F3D0"),
-            "violet" => ("星云霓虹", "#8B5CF6", "#D946EF", "#F472B6", "#7C3AED", "#C026D3", "#D946EF", "#E9D5FF"),
-            "amber" => ("暖金黑胶", "#EAB308", "#F59E0B", "#FEF08A", "#B45309", "#D97706", "#D97706", "#FDE68A"),
+            "emerald" => ("翡翠黑胶", "#10B981", "#06B6D4", "#34D399", "#5EE0B0", "#06B6D4", "#065F46", "#0E7490", "#0D9488", "#A7F3D0"),
+            "violet" => ("星云霓虹", "#8B5CF6", "#D946EF", "#F472B6", "#CFC3FE", "#D946EF", "#6D28D9", "#C026D3", "#D946EF", "#E9D5FF"),
+            "amber" => ("暖金黑胶", "#EAB308", "#F59E0B", "#FEF08A", "#FBBF24", "#F59E0B", "#92400E", "#B45309", "#D97706", "#FDE68A"),
             // 冬日圣诞：深色走壁炉暖香槟金、浅色走冷杉松绿，纯同类色层次，彻底告别红配绿按钮冲突
-            "winter" => ("冬日圣诞", "#F0C674", "#D3943E", "#FFE7B3", "#1B6B46", "#278259", "#C43043", "#F4F9FF"),
-            _ => ("极光午夜", "#3B82F6", "#6366F1", "#38BDF8", "#2563EB", "#4F46E5", "#0284C7", "#BAE6FD"),
+            "winter" => ("冬日圣诞", "#F0C674", "#D3943E", "#FFE7B3", "#F0C674", "#D3943E", "#1B6B46", "#278259", "#C43043", "#F4F9FF"),
+            _ => ("极光午夜", "#3B82F6", "#6366F1", "#38BDF8", "#9FCAFD", "#818CF8", "#1D4ED8", "#4F46E5", "#0284C7", "#BAE6FD"),
         };
 
         // 复古舞台始终是深色夜空/冷杉玻璃底，舞台内频谱一律采用高明度暗色系荧光色，避免浅色全局模式下频谱过暗隐形
@@ -86,17 +88,18 @@ public sealed record AndroidThemePalette(
                 BorderColor: Color.FromArgb(0x32, 0xFF, 0xFF, 0xFF),
                 TextPrimary: Color.Parse("#F8FAFC"),
                 TextSecondary: Color.Parse("#CBD5E1"),
-                TextMuted: Color.Parse("#94A3B8"),
-                Accent: stageAccent,
-                AccentSecondary: stageSecondary,
-                AccentForeground: key is "amber" or "emerald" or "winter" ? Color.Parse("#141008") : Colors.White,
+                // 弱化文字与错误文字要能在玻璃卡片上过 4.5:1（2026-12-22 按对比度报告提亮）
+                TextMuted: Color.Parse("#C0CCDA"),
+                Accent: Color.Parse(accentOnDark),
+                AccentSecondary: Color.Parse(secondaryOnDark),
+                AccentForeground: Color.Parse("#141008"),
                 Peak: stagePeak,
                 StageAccent: stageAccent,
                 StageAccentSecondary: stageSecondary,
                 StagePeak: stagePeak,
                 StarTint: Color.Parse(starDark),
                 LiveBadge: Color.Parse("#4ADE80"),
-                Danger: Color.Parse("#F87171"));
+                Danger: Color.Parse("#FFB4AB"));
         }
 
         return new AndroidThemePalette(
@@ -110,7 +113,8 @@ public sealed record AndroidThemePalette(
             BorderColor: Color.FromArgb(0xCC, 0xFF, 0xFF, 0xFF),
             TextPrimary: Color.Parse("#0F172A"),
             TextSecondary: Color.Parse("#334155"),
-            TextMuted: Color.Parse("#64748B"),
+            // 浅色档反过来：强调色、弱化文字与错误文字压暗一档，落在页面上就过 4.5:1
+            TextMuted: Color.Parse("#475569"),
             Accent: Color.Parse(accentLight),
             AccentSecondary: Color.Parse(secondaryLight),
             AccentForeground: Colors.White,
@@ -120,7 +124,7 @@ public sealed record AndroidThemePalette(
             StagePeak: stagePeak,
             StarTint: Color.Parse(starDark),
             LiveBadge: Color.Parse("#16A34A"),
-            Danger: Color.Parse("#DC2626"));
+            Danger: Color.Parse("#B91C1C"));
     }
 
     private IBrush? _brushPage;
@@ -178,6 +182,8 @@ public sealed record AndroidThemePalette(
     public IBrush BrushLive => _brushLive ??= new ImmutableSolidColorBrush(LiveBadge);
     public IBrush BrushDanger => _brushDanger ??= new ImmutableSolidColorBrush(Danger);
 
+    // 深色档的环境色（氛围背景、底栏、滑块透镜、提示条）用舞台那版饱和强调色：
+    // 界面强调色提亮之后，环境光保持原来的深浅，压在上面的字也不会跟着变淡
     /// <summary>液态玻璃底层氛围背景：深邃极光渐变（暗色）或珠光云雾渐变（浅色），融入当前主题色光晕。</summary>
     public IBrush BrushBackdrop => _brushBackdrop ??= IsDark
         ? new LinearGradientBrush
@@ -186,9 +192,9 @@ public sealed record AndroidThemePalette(
             EndPoint = new RelativePoint(1, 1, RelativeUnit.Relative),
             GradientStops =
             {
-                new GradientStop(Blend(Color.Parse("#091020"), Accent, 0.17), 0.0),
+                new GradientStop(Blend(Color.Parse("#091020"), StageAccent, 0.17), 0.0),
                 new GradientStop(Color.Parse("#0A101E"), 0.44),
-                new GradientStop(Blend(Color.Parse("#070C18"), AccentSecondary, 0.13), 0.80),
+                new GradientStop(Blend(Color.Parse("#070C18"), StageAccentSecondary, 0.13), 0.80),
                 new GradientStop(Color.Parse("#050811"), 1.0)
             }
         }
@@ -242,7 +248,7 @@ public sealed record AndroidThemePalette(
             EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
             GradientStops =
             {
-                new GradientStop(Blend(Color.FromArgb(0xCC, 0x1D, 0x28, 0x3D), Accent, 0.07), 0.0),
+                new GradientStop(Blend(Color.FromArgb(0xCC, 0x1D, 0x28, 0x3D), StageAccent, 0.07), 0.0),
                 new GradientStop(Color.FromArgb(0xDD, 0x0E, 0x15, 0x24), 1.0)
             }
         }
@@ -265,9 +271,9 @@ public sealed record AndroidThemePalette(
             EndPoint = new RelativePoint(0.85, 1, RelativeUnit.Relative),
             GradientStops =
             {
-                new GradientStop(Blend(Color.FromArgb(0x4A, 0xFF, 0xFF, 0xFF), Accent, 0.28), 0.0),
-                new GradientStop(Blend(Color.FromArgb(0x2C, 0xD8, 0xE6, 0xFF), Accent, 0.24), 0.52),
-                new GradientStop(Blend(Color.FromArgb(0x36, 0xC6, 0xDC, 0xFF), AccentSecondary, 0.22), 1.0)
+                new GradientStop(Blend(Color.FromArgb(0x4A, 0xFF, 0xFF, 0xFF), StageAccent, 0.28), 0.0),
+                new GradientStop(Blend(Color.FromArgb(0x2C, 0xD8, 0xE6, 0xFF), StageAccent, 0.24), 0.52),
+                new GradientStop(Blend(Color.FromArgb(0x36, 0xC6, 0xDC, 0xFF), StageAccentSecondary, 0.22), 1.0)
             }
         }
         : new LinearGradientBrush
@@ -291,7 +297,7 @@ public sealed record AndroidThemePalette(
             GradientStops =
             {
                 new GradientStop(Color.FromArgb(0xA8, 0xFF, 0xFF, 0xFF), 0.0),
-                new GradientStop(Color.FromArgb(0x52, Accent.R, Accent.G, Accent.B), 0.5),
+                new GradientStop(Color.FromArgb(0x52, StageAccent.R, StageAccent.G, StageAccent.B), 0.5),
                 new GradientStop(Color.FromArgb(0x42, 0xFF, 0xFF, 0xFF), 1.0)
             }
         }
@@ -399,9 +405,9 @@ public sealed record AndroidThemePalette(
             EndPoint = new RelativePoint(1, 1, RelativeUnit.Relative),
             GradientStops =
             {
-                new GradientStop(Color.FromArgb(0x2A, Accent.R, Accent.G, Accent.B), 0.0),
-                new GradientStop(Color.FromArgb(0x18, Accent.R, Accent.G, Accent.B), 0.55),
-                new GradientStop(Color.FromArgb(0x20, AccentSecondary.R, AccentSecondary.G, AccentSecondary.B), 1.0)
+                new GradientStop(Color.FromArgb(0x2A, StageAccent.R, StageAccent.G, StageAccent.B), 0.0),
+                new GradientStop(Color.FromArgb(0x18, StageAccent.R, StageAccent.G, StageAccent.B), 0.55),
+                new GradientStop(Color.FromArgb(0x20, StageAccentSecondary.R, StageAccentSecondary.G, StageAccentSecondary.B), 1.0)
             }
         }
         : new LinearGradientBrush
@@ -446,7 +452,7 @@ public sealed record AndroidThemePalette(
 
     /// <summary>手指拖动液态玻璃滑块时的抬升立体阴影。</summary>
     public BoxShadows LensDragShadow => _lensDragShadow ??= IsDark
-        ? new BoxShadows(new BoxShadow { OffsetX = 0, OffsetY = 6, Blur = 16, Spread = 0, Color = Color.FromArgb(0x60, Accent.R, Accent.G, Accent.B) })
+        ? new BoxShadows(new BoxShadow { OffsetX = 0, OffsetY = 6, Blur = 16, Spread = 0, Color = Color.FromArgb(0x60, StageAccent.R, StageAccent.G, StageAccent.B) })
         : new BoxShadows(new BoxShadow { OffsetX = 0, OffsetY = 6, Blur = 16, Spread = -1, Color = Color.FromArgb(0x36, Accent.R, Accent.G, Accent.B) });
 
     /// <summary>主播放按钮的柔和主题光晕阴影。</summary>
