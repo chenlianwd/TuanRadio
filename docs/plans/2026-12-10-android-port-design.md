@@ -565,7 +565,7 @@ OpenSubsonic、Jamendo 和 SoundCloud 此前已注册，但设置页没有地方
 ### 23.6 深浅色三态
 
 - **三档**：设置页「主题外观」里原来的一键切换改成三个芯片：跟随系统 / 浅色 / 深色（[界面](../../AIRadio.Android/UI/SettingsTabView.cs#L1252)）。顶部栏的快捷按钮仍是一键切换，点了等于选定固定的一档。
-- **跟随系统**：按系统现在的深浅色显示。启动加载设置后、回到前台时、系统切换深浅色时各对一次，变了就换肤并通知界面（[宿主](../../AIRadio.Android/Services/AndroidRadioHost.Appearance.cs#L17)）。清单里声明了深浅色变化不重建 Activity，系统切换时由[界面层](../../AIRadio.Android/MainActivity.cs#L145)把新的深浅色交给宿主。
+- **跟随系统**：按系统现在的深浅色显示。启动加载设置后、回到前台时、系统切换深浅色时各对一次，变了就换肤并通知界面（[宿主](../../AIRadio.Android/Services/AndroidRadioHost.Appearance.cs#L17)）。清单里声明了深浅色变化不重建 Activity，系统切换时由[界面层](../../AIRadio.Android/MainActivity.cs#L167)把新的深浅色交给宿主。
 - **旧安装不改观感**：设置里没写过这一项的沿用原来的深浅色（[解读](../../AIRadio.Android/Platform/AndroidSettingsStore.cs#L92)）。新安装默认深色，与桌面端一致。
 
 ### 23.7 学习我的口味的开关与黑名单全部移除
@@ -892,7 +892,7 @@ SDK 10.0.404，最终代码：精简构建 0 警告 0 错误；Core 1753 通过�
 
 ### 29.3 启动时申请通知权限（按用户决定去掉）
 
-这批改动在 [Activity 启动](../../AIRadio.Android/MainActivity.cs#L99)时申请了 `POST_NOTIFICATIONS`（安卓 13 起，新装的应用弹「允许发送通知吗」）。它与 §5.3 的裁决相反：媒体会话通知享有豁免，设计里定的是不在运行时申请。向用户说明了两种选择在手机上各是什么样子——要：每台安卓 13 以上的手机装好后第一次启动都会弹这个框；不要：不弹，播放通知按官方文档照常显示——用户决定去掉。清单里那条声明保留（[清单](../../AIRadio.Android/Properties/AndroidManifest.xml#L6)，`d775572` 起就有，只声明不申请不会弹框）。**豁免在真机上还没实测**：验收时若发现没有播放通知，再加回来，并改成第一次点播放时问。
+这批改动在 [Activity 启动](../../AIRadio.Android/MainActivity.cs#L105)时申请了 `POST_NOTIFICATIONS`（安卓 13 起，新装的应用弹「允许发送通知吗」）。它与 §5.3 的裁决相反：媒体会话通知享有豁免，设计里定的是不在运行时申请。向用户说明了两种选择在手机上各是什么样子——要：每台安卓 13 以上的手机装好后第一次启动都会弹这个框；不要：不弹，播放通知按官方文档照常显示——用户决定去掉。清单里那条声明保留（[清单](../../AIRadio.Android/Properties/AndroidManifest.xml#L6)，`d775572` 起就有，只声明不申请不会弹框）。**豁免在真机上还没实测**：验收时若发现没有播放通知，再加回来，并改成第一次点播放时问。
 
 ### 29.4 按现状保留的
 
@@ -1202,7 +1202,7 @@ SDK 10.0.404，命令照 CI，最终代码：
 
 - **一个按钮，按进展换事**：电台页横幅与「关于」页的更新按钮走同一段（[UpdateAction](../../AIRadio.Android/UI/UpdateAction.cs#L13)）。没开始时是「更新」，点了下载安装包；下好了是「安装」，点了拉起系统安装器；系统还没放行「安装未知应用」时是「去设置」；下载失败是「重试」；系统安装器打不开是「发布页」。发布里的附件没登记下载地址（应用内下不了）时仍是「去下载」，打开发布页。状态那一行（横幅文字与「关于」页共用）跟着进展换：「发现新版本 X.Y.Z，点「更新」即可安装。」→「正在下载更新 42%…」→「更新已下载，点「安装」继续。」；失败时如实说「更新包没下载成功，请检查网络与存储空间后重试。」（[状态行](../../AIRadio.Android/Services/AndroidRadioHost.Update.cs#L74)、[按钮文字](../../AIRadio.Android/Services/AndroidRadioHost.Update.cs#L197)）。下载中按钮收起来，进度写在文字里（[横幅](../../AIRadio.Android/UI/RadioTabView.cs#L742)、[关于页](../../AIRadio.Android/UI/SettingsTabView.cs#L999)）。
 - **下载**（[下载](../../AIRadio.Android/Services/AndroidRadioHost.Update.cs#L279)）：安装包下到缓存目录 `cache/AIRadio/updates/`，文件名带版本号；先写成 `.partial`，下完整了才改成正式的文件名；下到的字节数与公布的长度对不上的算没下成，半截文件不留——进度与大小核对用同一个长度：发布里登记的，没登记再看响应头的，以开始下载时记下的为准（响应头里没有长度时照样有百分比）。用的是宿主现成的那个联网客户端——写之前用探针核实过：.NET 10 里 `HttpClient.Timeout` 只管到响应头，正文读多久它不管；另加「60 秒收不到新数据就按失败处理」。已经下好的同一个版本不重复下载（[入口](../../AIRadio.Android/Services/AndroidRadioHost.Update.cs#L232)）；每次检查更新顺手把用不上的包清掉（已经装上的那一版、或又出了更新的版本），正在下载的半截文件不动，应用下载途中被杀留下的半截文件一并清掉（[清理](../../AIRadio.Android/Services/AndroidRadioHost.Update.cs#L392)）。下载途中应用退到后台时，下完不抢着弹安装器（系统不让后台界面自己弹），等听众回来点「安装」（[回到前台](../../AIRadio.Android/Services/AndroidRadioHost.Update.cs#L377)）。
-- **系统安装器**（[真机实现](../../AIRadio.Android/Platform/AndroidUpdateInstaller.cs#L24)）：把下好的包经清单里登记的 FileProvider 交给系统安装器，从当前界面启动，装完或按返回都回到应用；`file_paths.xml` 多暴露一个 `AIRadio/updates/`（[范围](../../AIRadio.Android/Resources/xml/file_paths.xml#L6)）。清单新增 `REQUEST_INSTALL_PACKAGES`（[清单](../../AIRadio.Android/Properties/AndroidManifest.xml#L8)）。平台桥多了一个「启动系统界面」的口子（[桥](../../AIRadio.Android/Platform/AndroidPlatformBridge.cs#L350)），主文件启动时把真机实现接进宿主，界面恢复与退到后台时各知会一声（[接线](../../AIRadio.Android/Services/AndroidRadioHost.cs#L176)、[恢复](../../AIRadio.Android/Services/AndroidRadioHost.cs#L363)、[退后台](../../AIRadio.Android/MainActivity.cs#L128)）。
+- **系统安装器**（[真机实现](../../AIRadio.Android/Platform/AndroidUpdateInstaller.cs#L24)）：把下好的包经清单里登记的 FileProvider 交给系统安装器，从当前界面启动，装完或按返回都回到应用；`file_paths.xml` 多暴露一个 `AIRadio/updates/`（[范围](../../AIRadio.Android/Resources/xml/file_paths.xml#L6)）。清单新增 `REQUEST_INSTALL_PACKAGES`（[清单](../../AIRadio.Android/Properties/AndroidManifest.xml#L8)）。平台桥多了一个「启动系统界面」的口子（[桥](../../AIRadio.Android/Platform/AndroidPlatformBridge.cs#L350)），主文件启动时把真机实现接进宿主，界面恢复与退到后台时各知会一声（[接线](../../AIRadio.Android/Services/AndroidRadioHost.cs#L176)、[恢复](../../AIRadio.Android/Services/AndroidRadioHost.cs#L363)、[退后台](../../AIRadio.Android/MainActivity.cs#L150)）。
 - **「允许安装未知应用」**：这是系统的特殊权限，没有弹窗可申请。第一次在应用内更新、系统还没放行时，下载完从底部弹出说明卡「需要允许安装应用」，主按钮「去设置」带去系统那一页（[去设置](../../AIRadio.Android/Platform/AndroidUpdateInstaller.cs#L17)、[说明卡](../../AIRadio.Android/UI/UpdateAction.cs#L28)）；听众打开开关回到应用，回到前台那一下接着弹安装器。没放行就去点「安装」也是同一条路。已经停在「等放行」时再点横幅上的「去设置」，直接去系统设置，不重复弹说明卡。
 - **发布里的安装包**：更新检查多取出 `.apk` 附件的下载地址与大小（[取值](../../AIRadio.Core/Services/AndroidUpdateCheck.cs#L108)）。侧载只发 arm64 一种，取第一个 `.apk` 附件；附件里混进不是对象的东西时跳过它，不让整个检查炸掉（[挑附件](../../AIRadio.Core/Services/AndroidUpdateCheck.cs#L129)）。
 - **发布页仍在**：「关于」页版本行的按钮改名「发布页」；详情面板（[详情](../../AIRadio.Android/UI/RadioTabView.cs#L1547)）的主按钮随进展换，下载中不弹。
@@ -1281,3 +1281,17 @@ API 36、x86_64、静音，装的是这一批的 x64 包（版本号 0.2.0，正
 没验的：英文界面；读屏；真的装上 v1.0.0 之后能否正常起来；下载途中断网；包下好后清缓存再点「安装」；停在「等放行」时点横幅上的「去设置」；重新打开开关时「该查的话立刻查一次」（当时手机没网，查不成）；其它品牌的系统页与安装器；会出声的各项。
 
 过程中有两件事，都不是应用缺陷。一是手机中途断了网（两张卡的数据连接都没建立、Wi-Fi 没连上），检查如实报失败，网络恢复后照常。二是自动点击和手指的触摸撞在一起过三次——安装器弹出后被点掉一次、电台页被带着滚了一下。系统日志的触摸记录分得清两者：adb 注入的是 `deviceId=-1`，真实触摸是别的编号。
+
+## 37. 界面模式跟深浅色走、色板对比度与酷狗歌单缓存两端共用（2026-12-22）
+
+§36.6 验收之后给出的一份建议清单，用户指示「先按照你的建议修改」。这一节记安卓这一侧的两件（37.1、37.2）与两端共用的一件（37.3）；桌面那一侧「重启更新前是暂停的，重启后停在待机」记在[桌面更新文档 6.5](2026-12-21-desktop-update-notification.md)。
+
+### 37.1 应用自己的界面模式跟着深浅色设置走
+
+针对 §36.6 发现的「系统深色、应用浅色时状态栏图标仍是白色」：
+
+- 新增 [`Platform/AndroidAppNightMode.cs`](../../AIRadio.Android/Platform/AndroidAppNightMode.cs)：Android 12 起，把应用自己的夜间模式设成与设置里的深浅色一致——深色、浅色各设成固定的一档，「跟随系统」交还给系统（[Apply](../../AIRadio.Android/Platform/AndroidAppNightMode.cs#L17)）。系统没有给读回的接口，自己记着上一次设的值，没变就不再设。
+- `MainActivity` 在 `OnStart` 里订阅宿主的 `SettingsUpdated`，设置一变就同步一次，销毁时退订（[订阅](../../AIRadio.Android/MainActivity.cs#L123)）。清单里声明了深浅色变化不重建界面，所以改它不会闪一下重开。
+- 宿主「按系统现在的深浅色对一次」改成看系统的设置、不看当前配置（[SystemIsDark](../../AIRadio.Android/Platform/AndroidAppNightMode.cs#L37)、[调用处](../../AIRadio.Android/Services/AndroidRadioHost.cs#L552)）：系统的深浅色是明确开着或关着时以它为准，系统交给自动切换时才读当前配置。不然应用自己选了「浅色」之后，这一处会把「系统是深色」记错。
+- **为什么这样做**：应用早就按标准接口设了状态栏与导航栏的图标颜色，Flyme 只认导航栏那一条，状态栏不认，窗口上另有它自己的 `MEIZU_FLAG_FORCED_REVERSE_COLOR`。推测它是按应用自己的界面模式决定状态栏图标的颜色，把应用的界面模式也设成浅色之后才会认。
+- **真机验过**（2026-12-22，魅族 20）：系统深色、应用切到「浅色」后，状态栏图标变成深色的（37.4），推测成立。要是不成，准备的退路是「系统深色而应用浅色时，把状态栏那一条画成深色」，用不上；别的机型若仍不认，再按它办。

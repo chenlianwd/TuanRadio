@@ -30,6 +30,7 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
     private ImeInsetsListener? _imeInsetsListener;
     private AppBackPressedCallback? _backCallback;
     private App? _subscribedApp;
+    private AndroidRadioHost? _nightModeHost;
 
     protected override void OnCreate(Bundle? savedInstanceState)
     {
@@ -59,6 +60,11 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
             _subscribedApp.CanHandleBackChanged -= OnAppCanHandleBackChanged;
             _subscribedApp.ThemeDarkChanged -= OnAppThemeDarkChanged;
             _subscribedApp = null;
+        }
+        if (_nightModeHost is not null)
+        {
+            _nightModeHost.SettingsUpdated -= OnHostSettingsUpdated;
+            _nightModeHost = null;
         }
         _backCallback?.Remove();
         _backCallback = null;
@@ -107,10 +113,26 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
         AIRadio.Android.Platform.AndroidHaptics.Attach(this);
         (Avalonia.Application.Current as App)?.AttachHost(host);
         (Avalonia.Application.Current as App)?.SetForegroundActive(true);
+        SyncNightModeSubscription(host);
         ApplySystemBarsAppearance(host.SettingsStore.Current.IsDarkTheme);
         SyncBackCallbackSubscription();
         BindMediaService();
     }
+
+    // 应用自己的界面模式跟着设置里的深浅色走（见 AndroidAppNightMode）：设置一变就同步
+    private void SyncNightModeSubscription(AndroidRadioHost host)
+    {
+        if (ReferenceEquals(_nightModeHost, host))
+            return;
+        if (_nightModeHost is not null)
+            _nightModeHost.SettingsUpdated -= OnHostSettingsUpdated;
+        _nightModeHost = host;
+        host.SettingsUpdated += OnHostSettingsUpdated;
+        OnHostSettingsUpdated();
+    }
+
+    private void OnHostSettingsUpdated()
+        => AIRadio.Android.Platform.AndroidAppNightMode.Apply(_nightModeHost?.ThemeMode);
 
     protected override void OnResume()
     {

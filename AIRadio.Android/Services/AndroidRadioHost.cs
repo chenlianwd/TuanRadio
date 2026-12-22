@@ -545,12 +545,10 @@ public sealed partial class AndroidRadioHost : IDisposable
     }
 
     // 按系统现在的深浅色对一次：跟随系统时实际显示的深浅以系统为准。
-    // 启动加载设置后、回到前台时、系统切换深浅色时各调用一次
+    // 启动加载设置后、回到前台时、系统切换深浅色时各调用一次。
+    // 看系统的设置而不是当前配置：应用自己的界面模式可能已经跟着设置里的深浅色走了（AndroidAppNightMode）
     public void ApplySystemDarkMode()
-        => SetSystemDarkMode(IsSystemDarkMode(_appContext.Resources?.Configuration));
-
-    private static bool IsSystemDarkMode(Configuration? configuration)
-        => configuration is null || (configuration.UiMode & UiMode.NightMask) == UiMode.NightYes;
+        => SetSystemDarkMode(AIRadio.Android.Platform.AndroidAppNightMode.SystemIsDark(_appContext));
 
     // 自定义电台添加前的连通性探测，用到时才建
     private IRadioStreamProbeService? _stationProbe;
