@@ -125,6 +125,7 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
 
     protected override void OnPause()
     {
+        AndroidRadioHost.GetOrCreate(this).NotifyWindowPaused();
         (Avalonia.Application.Current as App)?.SetForegroundActive(false);
         base.OnPause();
     }

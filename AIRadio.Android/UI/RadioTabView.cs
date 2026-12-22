@@ -156,10 +156,16 @@ public sealed class RadioTabView : UserControl
         _aiBanner = MakeBanner(_aiBannerText, _aiBannerAction, _aiBannerDismiss);
 
         _updateBannerText = MakeBannerText();
-        _updateBannerAction = MakeBannerAction(() => AppLanguage.T("去下载", "Get it"), () => _host?.OpenUpdatePage());
+        _updateBannerAction = MakeBannerAction(() => _host?.UpdateActionLabel ?? string.Empty, () => _ = RunUpdateActionAsync());
         _updateBannerDismiss = MakeBannerDismiss(() => { if (_host is { } host) _ = host.DismissUpdateNoticeAsync(); });
         _updateBanner = MakeBanner(_updateBannerText, _updateBannerAction, _updateBannerDismiss);
         _updateBanner.IsVisible = false;
+        // 点横幅的文字看更新内容；「更新」（随进展变成 安装 / 去设置 / 重试）与「×」是按钮，各走各的
+        _updateBanner.Tapped += (_, e) =>
+        {
+            if (!MobileOverlayHost.IsFromButton(e))
+                ShowUpdateDetails();
+        };
 
         _stage.SpectrumStyleCycled += style =>
         {
@@ -732,6 +738,9 @@ public sealed class RadioTabView : UserControl
 
         _updateBanner.IsVisible = host.ShowUpdateBanner;
         _updateBannerText.Text = host.UpdateStatusText;
+        // 下载中按钮藏起来，进度写在文字里
+        _updateBannerAction.IsVisible = host.UpdateInstallState != AndroidUpdateInstallState.Downloading;
+        _updateBannerAction.Content = host.UpdateActionLabel;
 
         _stage.ApplyVisualConfig(s.SpectrumStyle, s.StarfieldEnabled);
 
@@ -1532,6 +1541,31 @@ public sealed class RadioTabView : UserControl
         button.FontSize = 12;
         return button;
     }
+
+    // 更新详情：版本、更新内容（最多三条）与更新按钮（随进展是 更新 / 安装 / 去设置 / 重试）。
+    // 发布没写正文、或正文的语言与界面对不上时，只说去发布页看。下载中不弹：横幅上正显示着进度
+    private void ShowUpdateDetails()
+    {
+        if (_host is not { } host || _overlay is null || host.PendingUpdate?.LatestVersion is not { } version)
+            return;
+        if (host.UpdateInstallState == AndroidUpdateInstallState.Downloading)
+            return;
+
+        var notes = host.UpdateNotesText;
+        _overlay.ShowConfirm(
+            AppLanguage.T($"发现新版本 {version}", $"Version {version} is available"),
+            notes.Length > 0
+                ? notes
+                : AppLanguage.T("更新内容请前往发布页查看。", "See the release page for what's new."),
+            host.UpdateActionLabel,
+            () => _ = RunUpdateActionAsync(),
+            isDestructive: false,
+            cancelLabel: AppLanguage.T("稍后再说", "Later"));
+    }
+
+    // 「更新」按钮：下载、安装、去设置、重试都走这里
+    private Task RunUpdateActionAsync()
+        => _host is { } host ? UpdateAction.RunAsync(host, _overlay) : Task.CompletedTask;
 
     private static Border MakeBanner(TextBlock text, Button action, Button dismiss)
     {

@@ -570,17 +570,9 @@ public partial class SettingsViewModel
 
     private string FormatUpdateSummary(ReleaseNotes? notes)
     {
-        if (notes == null || IsUpdateSummaryLanguageMismatch(notes))
+        if (notes == null || !notes.MatchesUiLanguage(AppLanguage.Current))
             return string.Empty;
         return string.Join("\n", notes.Items.Select(item => "· " + item));
-    }
-
-    // 发布说明与界面语言对不上（现在是中文正文、英文界面）时只显示版本与「查看完整更新日志」
-    private static bool IsUpdateSummaryLanguageMismatch(ReleaseNotes notes)
-    {
-        var text = string.Concat(notes.Items);
-        var hasHan = text.Any(c => c is >= '\u4E00' and <= '\u9FFF');
-        return AppLanguage.Current == "en" ? hasHan : !hasHan;
     }
 
     private void SetUpdateSummaryText(string text)

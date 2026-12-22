@@ -1,5 +1,5 @@
 using System;
-using System.Linq;
+using System.Collections.Generic;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text.Json;
@@ -16,11 +16,18 @@ public sealed record AndroidUpdateInfo(string CurrentVersion, string? LatestVers
 {
     /// <summary>这次是不是真的拿到了发布列表并比过了。</summary>
     public bool Checked { get; init; } = true;
+
+    /// <summary>新版本的更新内容摘要（最多三条纯文本，取自发布正文）；发布没写正文或提炼不出时为空。</summary>
+    public IReadOnlyList<string> ReleaseNotes { get; init; } = [];
+
+    /// <summary>安装包的下载地址与字节数，取自发布里的 .apk 附件；附件没登记地址时为空，应用内下不了，退回到发布页。</summary>
+    public string? ApkUrl { get; init; }
+    public long? ApkSize { get; init; }
 }
 
 /// <summary>
-/// Android 侧载包的更新检查：安装包走 GitHub Release（标签 android-vX.Y.Z），应用内只负责发现新版本并
-/// 带听众去发布页。检查失败一律当作没有新版本——它是锦上添花，不能因为网络不通打断使用。
+/// Android 侧载包的更新检查：安装包走 GitHub Release（标签 android-vX.Y.Z），应用内发现新版本后自己下载安装包、
+/// 交给系统安装器，发布页是后备。检查失败一律当作没有新版本——它是锦上添花，不能因为网络不通打断使用。
 /// </summary>
 public static class AndroidUpdateCheck
 {
@@ -87,15 +94,20 @@ public static class AndroidUpdateCheck
                 if (parsed is null || parsed <= current)
                     continue;
 
-                // 没带安装包的发布不算（比如只发了说明）
-                if (!release.TryGetProperty("assets", out var assets) || assets.ValueKind != JsonValueKind.Array ||
-                    !assets.EnumerateArray().Any(asset => GetString(asset, "name") is { } name &&
-                        name.EndsWith(".apk", StringComparison.OrdinalIgnoreCase)))
+                // 没带安装包的发布不算（比如只发了说明）。侧载只发 arm64 一种，取第一个 .apk 附件
+                if (FindApk(release) is not { } apk)
                     continue;
 
                 if (latest.LatestVersion is null || parsed > ParseVersion(latest.LatestVersion))
                 {
-                    latest = new AndroidUpdateInfo(currentVersion, version, GetString(release, "html_url"));
+                    // 发布列表里就带着正文，更新内容顺手从这里提炼，不用再单独请求
+                    var notes = ReleaseNotesExtractor.Extract(GetString(release, "body"))?.Items ?? [];
+                    latest = new AndroidUpdateInfo(currentVersion, version, GetString(release, "html_url"))
+                    {
+                        ReleaseNotes = notes,
+                        ApkUrl = GetString(apk, "browser_download_url"),
+                        ApkSize = GetLong(apk, "size")
+                    };
                 }
             }
         }
@@ -114,11 +126,30 @@ public static class AndroidUpdateCheck
     internal static Version? ParseVersion(string? text)
         => Version.TryParse(text?.Trim(), out var version) ? version : null;
 
+    private static JsonElement? FindApk(JsonElement release)
+    {
+        if (!release.TryGetProperty("assets", out var assets) || assets.ValueKind != JsonValueKind.Array)
+            return null;
+        foreach (var asset in assets.EnumerateArray())
+        {
+            if (asset.ValueKind == JsonValueKind.Object &&
+                GetString(asset, "name") is { } name && name.EndsWith(".apk", StringComparison.OrdinalIgnoreCase))
+                return asset;
+        }
+        return null;
+    }
+
     private static bool IsTrue(JsonElement element, string property)
         => element.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.True;
 
     private static string? GetString(JsonElement element, string property)
         => element.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.String
             ? value.GetString()
+            : null;
+
+    private static long? GetLong(JsonElement element, string property)
+        => element.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.Number &&
+           value.TryGetInt64(out var number)
+            ? number
             : null;
 }

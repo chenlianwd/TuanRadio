@@ -57,6 +57,9 @@ public sealed class AndroidAppSettings
     // 关掉过更新提示的那个版本；出了更新的版本还会再提示
     public string? DismissedUpdateVersion { get; set; }
 
+    // 自动检查更新：旧配置没有这一项，按开启解读。关掉只停后台检查，手动检查照常
+    public bool AutoCheckUpdates { get; set; } = true;
+
     // 音源的顺序与启停：顺序里没写的音源排在后面，按默认顺序
     public List<string> MusicSourceOrder { get; set; } = new();
     public List<string> DisabledMusicSources { get; set; } = new();

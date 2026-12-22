@@ -345,6 +345,32 @@ public sealed class AndroidPlatformBridge
         }
     }
 
+    // 启动一个系统界面（安装器、「允许安装未知应用」的设置页）：有界面在就从它启动，装完或返回都回到应用；
+    // 没有界面在时从应用上下文另开一栈。系统里没有这个界面时返回 false
+    public bool TryStartActivity(Intent intent, Context appContext)
+    {
+        Activity? activity;
+        lock (_gate)
+            activity = _activityRef is not null && _activityRef.TryGetTarget(out var target) ? target : null;
+
+        try
+        {
+            if (activity is { } live && !live.IsFinishing && !live.IsDestroyed)
+                live.StartActivity(intent);
+            else
+            {
+                intent.AddFlags(ActivityFlags.NewTask);
+                appContext.StartActivity(intent);
+            }
+            return true;
+        }
+        catch (Exception ex)
+        {
+            global::Android.Util.Log.Warn("TuanRadioAndroid", $"Failed to start activity: {ex.GetType().Name}");
+            return false;
+        }
+    }
+
     public bool TryCopyClipboardText(Context context, string label, string text)
     {
         try

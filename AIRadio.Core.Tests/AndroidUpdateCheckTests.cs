@@ -128,6 +128,93 @@ public sealed class AndroidUpdateCheckTests
             () => AndroidUpdateCheck.CheckAsync(client, "0.2.0", cts.Token));
     }
 
+    [Fact]
+    public void FindLatest_CarriesTheReleaseNotesFromTheBody()
+    {
+        var json = """
+        [{"tag_name":"android-v0.5.0","draft":false,"prerelease":false,
+          "html_url":"https://github.com/o/r/releases/tag/android-v0.5.0",
+          "body":"## 本版更新\n- 新增电台流派\n- 修复锁屏歌词\n- 支持深浅色\n- 第四条不显示",
+          "assets":[{"name":"TuanRadio-Android-v0.5.0-arm64.apk"}]}]
+        """;
+
+        var info = AndroidUpdateCheck.FindLatest(json, "0.2.0");
+
+        Assert.Equal("0.5.0", info.LatestVersion);
+        Assert.Equal(new[] { "新增电台流派", "修复锁屏歌词", "支持深浅色" }, info.ReleaseNotes);
+    }
+
+    [Fact]
+    public void FindLatest_NotesBelongToTheNewestRelease_NotAnOlderOne()
+    {
+        var json = """
+        [
+          {"tag_name":"android-v0.3.0","draft":false,"prerelease":false,"html_url":"u3","body":"## 本版更新\n- 旧版本的说明","assets":[{"name":"a.apk"}]},
+          {"tag_name":"android-v0.4.0","draft":false,"prerelease":false,"html_url":"u4","body":null,"assets":[{"name":"b.apk"}]}
+        ]
+        """;
+
+        var info = AndroidUpdateCheck.FindLatest(json, "0.2.0");
+
+        Assert.Equal("0.4.0", info.LatestVersion);
+        Assert.Empty(info.ReleaseNotes);
+    }
+
+    [Fact]
+    public void FindLatest_ReleasesWithoutABody_LeaveNotesEmpty()
+    {
+        var info = AndroidUpdateCheck.FindLatest(ReleasesJson, "0.2.0");
+
+        Assert.Equal("0.4.0", info.LatestVersion);
+        Assert.Empty(info.ReleaseNotes);
+    }
+
+    [Fact]
+    public void FindLatest_CarriesTheApkDownloadAddressAndSize()
+    {
+        var json = """
+        [{"tag_name":"android-v0.5.0","draft":false,"prerelease":false,
+          "html_url":"https://github.com/o/r/releases/tag/android-v0.5.0",
+          "assets":[
+            {"name":"SHA256SUMS.txt","size":120,"browser_download_url":"https://github.com/o/r/releases/download/android-v0.5.0/SHA256SUMS.txt"},
+            {"name":"TuanRadio-Android-v0.5.0-arm64.apk","size":23567890,
+             "browser_download_url":"https://github.com/o/r/releases/download/android-v0.5.0/TuanRadio-Android-v0.5.0-arm64.apk"}]}]
+        """;
+
+        var info = AndroidUpdateCheck.FindLatest(json, "0.2.0");
+
+        Assert.Equal("0.5.0", info.LatestVersion);
+        Assert.Equal("https://github.com/o/r/releases/download/android-v0.5.0/TuanRadio-Android-v0.5.0-arm64.apk", info.ApkUrl);
+        Assert.Equal(23567890, info.ApkSize);
+    }
+
+    [Fact]
+    public void FindLatest_AnApkWithoutADownloadAddress_StillCounts_LeavesTheAddressEmpty()
+    {
+        // 刚上传、接口还没回填地址的附件：照样算带安装包的发布，只是应用内下不了
+        var info = AndroidUpdateCheck.FindLatest(ReleasesJson, "0.2.0");
+
+        Assert.Equal("0.4.0", info.LatestVersion);
+        Assert.Null(info.ApkUrl);
+        Assert.Null(info.ApkSize);
+    }
+
+    [Fact]
+    public void FindLatest_FeedWithANonObjectAsset_SkipsItAndDoesNotThrow()
+    {
+        // 附件列表里混进了不是对象的东西（接口变过、或被截坏的那一条）：跳过它，别让整个检查炸掉
+        var json = """
+        [{"tag_name":"android-v0.5.0","draft":false,"prerelease":false,
+          "html_url":"u5",
+          "assets":["TuanRadio-Android-v0.5.0-arm64.apk",{"name":"TuanRadio-Android-v0.5.0-arm64.apk","size":10,"browser_download_url":"u5apk"}]}]
+        """;
+
+        var info = AndroidUpdateCheck.FindLatest(json, "0.2.0");
+
+        Assert.Equal("0.5.0", info.LatestVersion);
+        Assert.Equal("u5apk", info.ApkUrl);
+    }
+
     private sealed class StubHandler(Func<HttpResponseMessage> respond) : HttpMessageHandler
     {
         public List<HttpRequestMessage> Requests { get; } = new();

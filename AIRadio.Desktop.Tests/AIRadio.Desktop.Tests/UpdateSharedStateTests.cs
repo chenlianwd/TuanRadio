@@ -210,6 +210,35 @@ public sealed class UpdateSharedStateTests : IDisposable
         Assert.False(vm.IsLoadingUpdateSummary);
     }
 
+    // 界面线程上跑：摘要落地的那一步（切回界面线程）在这里是同步执行的
+    [AvaloniaFact]
+    public async Task SummaryInTheOtherLanguage_IsLeftOut_TheUpdateItselfStays()
+    {
+        var service = new FakeUpdateService();
+        var notes = new ScriptedNotes();
+        notes.Scripts["1.7.0"] = () => Task.FromResult<ReleaseNotes?>(new ReleaseNotes(new[] { "新增标题栏更新提醒" }));
+        using var vm = CreateVm(service, notes);
+        await FindAsync(vm, service, "1.7.0");
+
+        // 中文正文配英文界面：只显示版本与「查看完整更新日志」，提醒本身不受影响
+        AppLanguage.Apply("en");
+        try
+        {
+            vm.NotifyUpdateDetailsOpened();
+            Assert.Equal(new[] { "1.7.0" }, notes.Requested);
+
+            Assert.Equal(string.Empty, vm.UpdateSummaryText);
+            Assert.False(vm.HasUpdateSummary);
+            Assert.False(vm.IsLoadingUpdateSummary);
+            Assert.True(vm.HasUpdateAvailable);
+            Assert.Equal("1.7.0", vm.UpdateTargetVersion);
+        }
+        finally
+        {
+            AppLanguage.Apply("zh");
+        }
+    }
+
     // ───────────── 下载与重启 ─────────────
 
     [Fact]

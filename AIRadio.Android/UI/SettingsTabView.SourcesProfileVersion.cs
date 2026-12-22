@@ -436,6 +436,9 @@ public sealed partial class SettingsTabView
         try
         {
             await host.CheckForUpdateAsync(force: true);
+            // 之前已发现更新时状态行照旧说更新的事：这一次没查成要另外说一声
+            if (host.UpdateCheckFailed && host.PendingUpdate is not null)
+                Dispatcher.UIThread.Post(() => _overlay?.ShowToast(host.UpdateCheckFailureText));
         }
         finally
         {

@@ -62,6 +62,8 @@ public sealed partial class AndroidRadioHost : IDisposable
     internal Task Ready => Task.WhenAll(_storesReady, _playbackSessionReady, _charactersReady);
     internal bool IsRestoring => _restoringPlaybackSession;
     internal string CurrentCharacterId => SettingsStore.Current.CharacterId;
+    // 更新检查拿它与发布标签比大小；真机上取自安装包的版本号
+    public string AppVersion { get; internal set; } = "0.2.0";
     private readonly Task _storesReady;
     private readonly IUiDispatcher Dispatcher;
     private readonly IAppPaths Paths;

@@ -115,11 +115,14 @@ public sealed partial class SettingsTabView : UserControl
     private readonly Button _regenerateProfileBtn;
     private readonly ToggleSwitch _tasteLearningSwitch;
     private readonly ToggleSwitch _chatLearningSwitch;
+    private readonly ToggleSwitch _autoCheckSwitch;
     private readonly Border _versionCard;
     private readonly TextBlock _versionText;
     private readonly TextBlock _updateStatusText;
+    private readonly TextBlock _updateNotesText;
     private readonly Button _checkUpdateBtn;
     private readonly Button _openUpdatePageBtn;
+    private readonly Button _installUpdateBtn;
 
     private readonly UiLabels _labels = new();
     private readonly List<Button> _extraSecondaryButtons = [];
@@ -528,8 +531,20 @@ public sealed partial class SettingsTabView : UserControl
         // 9. 版本与关于（移除裸露的 12 行英文诊断日志，保留「分享诊断日志」按需出口）
         _versionText = new TextBlock { FontSize = 13, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
         _updateStatusText = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
+        // 新版本的更新内容（最多三条）：查到新版、且正文的语言与界面对得上才显示
+        _updateNotesText = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap, LineHeight = 18, IsVisible = false };
+        var autoCheckRow = MakeSwitchRow(
+            () => AppLanguage.T("自动检查更新", "Check for updates automatically"),
+            () => AppLanguage.T(
+                "启动与回到前台时（间隔 6 小时）访问一次 GitHub 查看有没有新版本；关闭后仍可手动检查。",
+                "Contacts GitHub at launch and when you come back to the app (every 6 hours) for new versions. You can still check manually when this is off."),
+            enabled => { if (_host is { } h) _ = h.SetAutoCheckUpdatesAsync(enabled); },
+            out _autoCheckSwitch);
         _checkUpdateBtn = MakeButton(() => AppLanguage.T("检查更新", "Check for updates"), () => _ = CheckForUpdateNowAsync());
-        _openUpdatePageBtn = MakeButton(() => AppLanguage.T("去下载", "Get it"), () => _host?.OpenUpdatePage());
+        _openUpdatePageBtn = MakeButton(() => AppLanguage.T("发布页", "Release page"), () => _host?.OpenUpdatePage());
+        // 应用内更新：随进展是 更新 / 安装 / 去设置 / 重试
+        _installUpdateBtn = MakeButton(() => _host?.UpdateActionLabel ?? string.Empty, () => _ = RunUpdateActionAsync());
+        _installUpdateBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
         var versionRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), ColumnSpacing = 8, Children = { _versionText, _checkUpdateBtn, _openUpdatePageBtn } };
         Grid.SetColumn(_checkUpdateBtn, 1);
         Grid.SetColumn(_openUpdatePageBtn, 2);
@@ -545,6 +560,9 @@ public sealed partial class SettingsTabView : UserControl
                 MakeSectionTitle(() => AppLanguage.T("TuanRadio FM", "TuanRadio FM")),
                 versionRow,
                 _updateStatusText,
+                _updateNotesText,
+                _installUpdateBtn,
+                autoCheckRow,
                 MakeDivider(),
                 _shareLogBtn
             }
@@ -878,6 +896,7 @@ public sealed partial class SettingsTabView : UserControl
 
         StylePrimary(_freeVerifyBtn, palette);
         StylePrimary(_llmTestSaveBtn, palette);
+        StylePrimary(_installUpdateBtn, palette);
         StyleSecondary(_fetchModelsBtn, palette);
         StyleSecondary(_diagnoseBtn, palette);
         StyleSecondary(_freeGetKeyBtn, palette);
@@ -895,6 +914,7 @@ public sealed partial class SettingsTabView : UserControl
         _freeStatusText.Foreground = palette.BrushAccent;
         _llmStatusText.Foreground = palette.BrushAccent;
         _updateStatusText.Foreground = palette.BrushAccent;
+        _updateNotesText.Foreground = palette.BrushTextPrimary;
         _versionText.Foreground = palette.BrushTextPrimary;
         _sourcesSignature = _profileSignature = _llmChipsSignature = _appearanceControlsSignature = null;
         _neteaseStatusText.Foreground = palette.BrushTextPrimary;
@@ -949,6 +969,7 @@ public sealed partial class SettingsTabView : UserControl
             _ttsSwitch.IsChecked = s.TtsEnabled;
             _tasteLearningSwitch.IsChecked = host.ListeningProfile.Enabled;
             _chatLearningSwitch.IsChecked = host.ListeningProfile.ChatLearningEnabled;
+            _autoCheckSwitch.IsChecked = s.AutoCheckUpdates;
         }
         finally
         {
@@ -970,13 +991,24 @@ public sealed partial class SettingsTabView : UserControl
 
         _versionText.Text = AppLanguage.T($"当前版本 {host.AppVersion}", $"Version {host.AppVersion}");
         _updateStatusText.Text = host.UpdateStatusText;
+        var updateNotes = host.UpdateNotesText;
+        _updateNotesText.Text = updateNotes;
+        _updateNotesText.IsVisible = updateNotes.Length > 0;
         _openUpdatePageBtn.IsVisible = host.PendingUpdate is not null;
+        // 下载中按钮藏起来，进度写在上面那一行
+        _installUpdateBtn.IsVisible = host.PendingUpdate is not null
+                                     && host.UpdateInstallState != AndroidUpdateInstallState.Downloading;
+        _installUpdateBtn.Content = host.UpdateActionLabel;
         RefreshMusicSources(host);
         RefreshProfile(host);
         RefreshCharacters(host);
         RefreshGroupSummaries(host);
         RebuildPresetAndAccentChips();
     }
+
+    // 「更新」按钮：下载、安装、去设置、重试都走这里
+    private Task RunUpdateActionAsync()
+        => _host is { } host ? UpdateAction.RunAsync(host, _overlay) : Task.CompletedTask;
 
     private void RefreshGroupSummaries(AndroidRadioHost host)
     {

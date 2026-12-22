@@ -296,7 +296,9 @@ internal sealed class MobileOverlayHost : Grid
         ShowSheet(title, stack);
     }
 
-    public void ShowConfirm(string title, string message, string confirmLabel, Action onConfirm, bool isDestructive = true)
+    // cancelLabel 留空时是「取消」；给不取消任何事、只是收起的场合换一个说法
+    public void ShowConfirm(string title, string message, string confirmLabel, Action onConfirm, bool isDestructive = true,
+        string? cancelLabel = null)
     {
         var msg = new TextBlock
         {
@@ -309,7 +311,7 @@ internal sealed class MobileOverlayHost : Grid
 
         var cancelBtn = new Button
         {
-            Content = AppLanguage.T("取消", "Cancel"),
+            Content = cancelLabel ?? AppLanguage.T("取消", "Cancel"),
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Center,
             CornerRadius = new CornerRadius(14),

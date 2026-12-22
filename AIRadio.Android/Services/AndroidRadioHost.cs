@@ -40,9 +40,6 @@ public sealed partial class AndroidRadioHost : IDisposable
     private readonly IMediaVolumeControl MediaVolume;
 
     private CancellationTokenSource? _lyricCts;
-    private readonly SemaphoreSlim _updateGate = new(1, 1);
-    private long _lastUpdateCheckMs;
-    private int _updateCheckState; // 0 = 还没查过，1 = 查成了，2 = 没查成
     private long _trackSelectionVersion;
     private int _disposed;
 
@@ -126,15 +123,6 @@ public sealed partial class AndroidRadioHost : IDisposable
     /// <summary>安装包的版本号，与发布标签 android-v 后面那段一致。</summary>
     public string AppVersion { get; }
 
-    /// <summary>
-    /// 比现在新的 Android 版本；没查到或查不了时为 null。关掉过提示的版本仍在这里，
-    /// 只是电台页不再为它亮横幅，设置页照常如实显示。
-    /// </summary>
-    public AndroidUpdateInfo? PendingUpdate { get; private set; }
-
-    // 电台页的更新横幅：这个版本的提示没被关掉时才亮
-    public bool ShowUpdateBanner
-        => PendingUpdate?.LatestVersion is { } version && version != SettingsStore.Current.DismissedUpdateVersion;
     public string CurrentCharacterId => SettingsStore.Current.CharacterId;
 
     public RadioState CurrentRadioState => RadioOrchestrator.DeriveRadioState(
@@ -185,6 +173,7 @@ public sealed partial class AndroidRadioHost : IDisposable
         Tts = new TtsRouterService(_httpClient, SecureStorage);
         Weather = new WeatherService(_httpClient);
         AppVersion = _appContext.PackageManager?.GetPackageInfo(_appContext.PackageName ?? string.Empty, 0)?.VersionName ?? string.Empty;
+        SetUpdateInstaller(new AndroidUpdateInstaller(appContext, PlatformBridge));
 
         _documentAccess = new AndroidLocalLibraryAccess(appContext);
         _libraryPreferences = appContext.GetSharedPreferences("tuanradio_local_library", FileCreationMode.Private)
@@ -371,7 +360,10 @@ public sealed partial class AndroidRadioHost : IDisposable
     public void NotifyWindowResumed()
     {
         WindowResumed?.Invoke();
+        OnUpdateWindowResumed();
     }
+
+    public void NotifyWindowPaused() => OnUpdateWindowPaused();
 
     public string? TryReadClipboard() => PlatformBridge.TryReadClipboardText(_appContext);
 
@@ -987,98 +979,8 @@ public sealed partial class AndroidRadioHost : IDisposable
         }
     }
 
-    // 更新检查的一句话结果，电台页的横幅与设置页共用
-    public string UpdateStatusText
-    {
-        get
-        {
-            if (PendingUpdate?.LatestVersion is { } version)
-            {
-                return AppLanguage.T(
-                    $"发现新版本 {version}，可前往下载页安装。",
-                    $"Version {version} is available. Open the download page to install.");
-            }
-
-            return Volatile.Read(ref _updateCheckState) switch
-            {
-                1 => AppLanguage.T("已是最新版本。", "You're up to date."),
-                2 => AppLanguage.T("暂时查不到新版本，请检查网络后重试。", "Couldn't check for updates. Check the network and try again."),
-                _ => AppLanguage.T("正在检查更新…", "Checking for updates…")
-            };
-        }
-    }
-
-    // 应用内检查更新：侧载包没有商店可更新，查到新版本只在电台页亮一条横幅，点开去发布页自己装。
-    // 查不了（断网、被限流）不算故障。启动时查一次，回到前台时间隔六小时再查，手动检查不看间隔。
-    // 返回的话给设置页的状态行用。
-    private static readonly long UpdateCheckIntervalMs = (long)TimeSpan.FromHours(6).TotalMilliseconds;
-
-    public async Task<string> CheckForUpdateAsync(bool force = false)
-    {
-        // 已经有一次在查：手动检查等它出结果，后台的这次直接沿用上回的
-        if (!await _updateGate.WaitAsync(force ? -1 : 0).ConfigureAwait(false))
-            return UpdateStatusText;
-        try
-        {
-            var last = Volatile.Read(ref _lastUpdateCheckMs);
-            if (force || last == 0 || Environment.TickCount64 - last >= UpdateCheckIntervalMs)
-            {
-                if (force)
-                {
-                    // 手动检查：状态行先回到「正在检查」，查完再换成结果
-                    Volatile.Write(ref _updateCheckState, 0);
-                    NotifyUpdated();
-                }
-
-                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-                var info = await AndroidUpdateCheck.CheckAsync(_httpClient, AppVersion, timeout.Token).ConfigureAwait(false);
-                Volatile.Write(ref _updateCheckState, info.Checked ? 1 : 2);
-                // 查成才记时间：没查成（断网、被限流）不算查过，下次回到前台再试，不然六小时内不再自动重试
-                if (info.Checked)
-                    Volatile.Write(ref _lastUpdateCheckMs, Environment.TickCount64);
-                PendingUpdate = info.LatestVersion is null ? null : info;
-                AppendLog(info.LatestVersion is not null
-                    ? $"Update available: {info.LatestVersion}"
-                    : info.Checked ? "Update check: up to date" : "Update check: unavailable");
-            }
-        }
-        catch (Exception ex)
-        {
-            Volatile.Write(ref _updateCheckState, 2);
-            AppendLog($"Update check failed: {ex.GetType().Name}");
-        }
-        finally
-        {
-            _updateGate.Release();
-        }
-
-        NotifyUpdated();
-        return UpdateStatusText;
-    }
-
     public void OpenUpdatePage()
         => ExternalLauncher.TryOpenUrl(PendingUpdate?.ReleasePageUrl ?? AndroidUpdateCheck.ReleasesPageUrl);
-
-    // 关掉这个版本的更新横幅，之后出了更新的版本还会再亮。
-    // 与检查串行：免得刚关掉，正在路上的那次检查又把它亮回来。
-    public async Task DismissUpdateNoticeAsync()
-    {
-        await _updateGate.WaitAsync().ConfigureAwait(false);
-        try
-        {
-            if (PendingUpdate?.LatestVersion is { } version)
-            {
-                SettingsStore.Current.DismissedUpdateVersion = version;
-                await SettingsStore.SaveAsync().ConfigureAwait(false);
-            }
-        }
-        finally
-        {
-            _updateGate.Release();
-        }
-
-        NotifyUpdated();
-    }
 
     // 按关键词搜歌并播起来：逐首关键词各取一个结果，不够首数时用兜底关键词（歌手或主题）回填。
     // 第一首解析出来就开播，其余解析一首入队一首，听众不用等整组搜完。
