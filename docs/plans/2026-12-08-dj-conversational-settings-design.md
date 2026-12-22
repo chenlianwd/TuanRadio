@@ -24,7 +24,7 @@
 2. **DJ 看不见当前设置状态**：[BuildStationContextBlock](file:///d:/WorkProject/TuanRadio/AIRadio.Desktop/Services/DJService.cs#L1250-L1331) 注入了时间、在播曲目、天气与近期发言，但没有注入当前播放/外观/语音偏好，DJ 只能靠猜或背提示词默认值。
 3. **两项高频电台偏好目前为硬编码常量**：
    - 默认编排歌单首数：[ChatViewModel.cs](file:///d:/WorkProject/TuanRadio/AIRadio.Desktop/ViewModels/ChatViewModel.cs#L65-L67) 硬编码 `DefaultCuratedSetSize = 5`（允许范围 `2..10`）；
-   - DJ 自动串场频率：[MainWindowViewModel.cs](file:///d:/WorkProject/TuanRadio/AIRadio.Desktop/ViewModels/MainWindowViewModel.cs#L2079) 硬编码 `TransitionSpeechInterval = 4`（每 4 首歌自动开口一次）。
+   - DJ 自动串场频率：[RadioOrchestrator.cs](file:///d:/WorkProject/TuanRadio/AIRadio.Core/Services/RadioOrchestrator.cs#L21) 硬编码 `TransitionSpeechInterval = 4`（每 4 首歌自动开口一次；这个数后来两端共用、搬进了核心库，桌面主窗口里那份只是转发）。
 
 ### 设计目标
 
@@ -174,7 +174,7 @@ IDjSettingController  (由 MainWindowViewModel 装配并注入 ChatViewModel)
 ### 3.4 三个在源码调研中发现的关键工程细节
 
 1. **关闭/开启 `TtsEnabled` 不得清空聊天历史**
-   - 现状：[MainWindowViewModel.cs](file:///d:/WorkProject/TuanRadio/AIRadio.Desktop/ViewModels/MainWindowViewModel.cs#L698-L700) 订阅了 `SettingsVM.WhenAnyValue(x => x.SelectedLanguage, x => x.TtsEnabled)` 并调用 `SwitchCharacter(SelectedCharacter)`，进而触发 `DJService.Initialize()` 清空 `_chatHistory`。
+   - 现状：[MainWindowViewModel.cs](file:///d:/WorkProject/TuanRadio/AIRadio.Desktop/ViewModels/MainWindowViewModel.cs#L726-L731) 订阅了 `SettingsVM.WhenAnyValue(x => x.SelectedLanguage, x => x.TtsEnabled)` 并调用 `SwitchCharacter(SelectedCharacter)`，进而触发 `DJService.Initialize()` 清空 `_chatHistory`（这条后来已按下面的修复拆成两次各自独立的订阅，链接指到的是现在的位置）。
    - 修复：在 `IDJService` 新增轻量方法 `SetTtsEnabled(bool enabled)`，并把 `TtsEnabled` 订阅从 `SelectedLanguage` 拆出，仅同步开关而不重置对话历史。
 
 2. **设置类动作的精确执行时序（不等待 TTS 播完）**
@@ -298,7 +298,7 @@ IDjSettingController  (由 MainWindowViewModel 装配并注入 ChatViewModel)
 
 ### 10.1 本地设置口令
 
-没配置大模型、或调用失败时，桌面早有按本地规则点歌的通道；设置这边此前只能提示去设置页改。现在多一条同口径的通道：规则在核心库（`DjLocalSettingRules`），两端只做接线——桌面在[没配置](../../AIRadio.Desktop/ViewModels/ChatViewModel.cs#L846)与[调用失败](../../AIRadio.Desktop/ViewModels/ChatViewModel.cs#L901)两个分支里先落实，Android 的接法见 Android 设计文档 §30.2。2026-12-20 起配了大模型时整句正好是口令的也先落实（§10.4）。
+没配置大模型、或调用失败时，桌面早有按本地规则点歌的通道；设置这边此前只能提示去设置页改。现在多一条同口径的通道：规则在核心库（`DjLocalSettingRules`），两端只做接线——桌面在[没配置](../../AIRadio.Desktop/ViewModels/ChatViewModel.cs#L845)与[调用失败](../../AIRadio.Desktop/ViewModels/ChatViewModel.cs#L900)两个分支里先落实，Android 的接法见 Android 设计文档 §30.2。2026-12-20 起配了大模型时整句正好是口令的也先落实（§10.4）。
 
 - **认哪些**（[清单](../../AIRadio.Core/Services/DjLocalSettingRules.cs#L57)）：音量与静音（「音量调小一点」「音量调大一点」「帮我静音」「请静音」都认，相对增减按现在的音量算）、睡眠定时（分钟数、「半小时」「一个半小时」、「30 分钟后停」「播完这首停」、取消）、循环（单曲 / 列表 / 顺序 / 电台模式 / 关掉；说「电台」要带「模式 / 连播」，「打开电台」「回到电台」不算）、随机（开 / 关）、深浅色（深 / 浅 / 跟随系统）。一句话按标点分段，一段一条，同一项说了两遍取头一个，至多三项。
 - **怎么守住 §6 第 5 条**（不做启发式补发，宁可漏改）：每条口令都要求整段话正好是那一句（[认法](../../AIRadio.Core/Services/DjLocalSettingRules.cs#L88)）。带问号的不认；「能不能单曲循环」「单曲循环可以吗」这种商量口气的不认；「我喜欢单曲循环」「一直单曲循环挺好的」不认；只说「随机」「自动」「顺序」两个字的也不认；超过 60 字不认。带着「的话 / 如果」的不动音量；在要一组歌的句子里不动音量（「推荐几首有点吵的歌」说的是歌）；点歌的句子里不改设置（[判断](../../AIRadio.Core/Services/DjLocalSettingRules.cs#L97)：「我想听周杰伦的歌，声音大一点」要的是歌），裸歌名不算点歌——「深色模式」「单曲循环」本身就像歌名。改完拿 688 句真实说法查过误触：认出的 50 句全是真口令（提交前复查又查了一遍，早先认可的「回到电台」是误判，已收窄，见 Android 设计文档 §30.8）。
