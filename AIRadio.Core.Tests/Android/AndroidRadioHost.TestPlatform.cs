@@ -25,6 +25,7 @@ public sealed partial class AndroidRadioHost : IDisposable
         Accounts = new MusicAccountStore(storage);
         KugouPlaylists = new KugouPlaylistService(Accounts, KugouPlaylistsClient.Object);
         KugouPlaylistCache = new KugouPlaylistCacheStore(paths);
+        KugouCachePolicy = new KugouPlaylistCachePolicy(KugouPlaylistCache, () => KugouAccountUserId);
         Accounts.KugouCredentialChanged += OnKugouCredentialChangedForCache;
         MusicBroker = CreateMusicBroker(Accounts, netease ?? Mock.Of<INeteaseApiClient>(),
             Mock.Of<IKugouApiClient>(), null, new StreamTransportPolicy());
@@ -127,6 +128,7 @@ public sealed partial class AndroidRadioHost : IDisposable
     internal readonly Mock<IKugouApiClient> KugouPlaylistsClient = new(MockBehavior.Strict);
     internal readonly KugouPlaylistService KugouPlaylists;
     internal readonly KugouPlaylistCacheStore KugouPlaylistCache;
+    internal readonly KugouPlaylistCachePolicy KugouCachePolicy;
     internal readonly StreamTransportPolicy StreamPolicy = new();
     internal readonly Mock<IRadioStreamProbeService> StationProbeMock = new();
     private IRadioStreamProbeService StationProbe => StationProbeMock.Object;

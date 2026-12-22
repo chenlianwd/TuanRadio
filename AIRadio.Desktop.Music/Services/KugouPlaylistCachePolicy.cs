@@ -1,0 +1,193 @@
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+using Serilog;
+
+namespace AIRadio.Desktop.Services;
+
+/// <summary>一份歌单清单或一个歌单的曲目是从哪来的。</summary>
+public enum KugouCacheState
+{
+    /// <summary>刚从酷狗取回来的。</summary>
+    Network,
+
+    /// <summary>缓存存下还没多久，没有问酷狗。</summary>
+    FreshCache,
+
+    /// <summary>缓存放了太久、问酷狗又没及时问到手，先把旧的给出来。</summary>
+    StaleCache,
+}
+
+/// <summary>
+/// 酷狗歌单与歌单曲目的读取规则，两端共用：按登录账号分开存，退出登录或换了账号就清掉；
+/// 缓存存下之后六小时之内直接用、不问酷狗；放久了先问酷狗，最多等四秒，
+/// 等不到或被回绝就先把旧的给出来。缓存本身（落盘）在 <see cref="KugouPlaylistCacheStore"/>，
+/// 这里只管「现在登录的是谁、要不要读缓存、读完存不存」。
+/// </summary>
+public sealed class KugouPlaylistCachePolicy
+{
+    /// <summary>缓存存下之后多久之内直接用、不问酷狗。</summary>
+    public static readonly TimeSpan DefaultMaxAge = TimeSpan.FromHours(6);
+
+    // 缓存放得太久、手里还有旧的可给时，最多问酷狗这么久；等不到先把旧的给界面
+    public static readonly TimeSpan DefaultStaleWait = TimeSpan.FromSeconds(4);
+
+    private readonly KugouPlaylistCacheStore _store;
+    private readonly Func<string?> _userId;
+    private string? _lastSeenUserId;
+
+    /// <param name="store">缓存本身。</param>
+    /// <param name="userId">现在登录的酷狗账号；没登录时回空。</param>
+    public KugouPlaylistCachePolicy(KugouPlaylistCacheStore store, Func<string?> userId)
+    {
+        _store = store;
+        _userId = userId;
+    }
+
+    /// <summary>登录状态变了（登录、续期、换账号、退出登录）时告诉它：退出登录或换了账号就清掉缓存。</summary>
+    public void NotifyAccountChanged()
+    {
+        var currentUserId = _userId();
+        if (string.IsNullOrWhiteSpace(currentUserId) ||
+            (!string.IsNullOrWhiteSpace(_lastSeenUserId) &&
+             !string.Equals(_lastSeenUserId, currentUserId, StringComparison.Ordinal)))
+        {
+            _lastSeenUserId = currentUserId;
+            _ = _store.ClearAsync();
+        }
+        else if (!string.IsNullOrWhiteSpace(currentUserId))
+        {
+            _lastSeenUserId = currentUserId;
+        }
+    }
+
+    /// <param name="askKugou">问酷狗要歌单清单。</param>
+    /// <param name="forceRefresh">不读缓存，一定问酷狗；问到手连同缓存里的曲目一起换掉。</param>
+    public async Task<(IReadOnlyList<KugouPlaylistInfo> Items, KugouCacheState State)> GetPlaylistsAsync(
+        Func<CancellationToken, Task<IReadOnlyList<KugouPlaylistInfo>>> askKugou,
+        bool forceRefresh = false,
+        CancellationToken cancellationToken = default)
+    {
+        var userId = _userId();
+        if (!string.IsNullOrWhiteSpace(userId))
+            _lastSeenUserId = userId;
+
+        // 缓存里一个歌单都没有时存储自己回 null：空列表不当「加载好了」
+        var cached = !forceRefresh && !string.IsNullOrWhiteSpace(userId)
+            ? await _store.LoadPlaylistsAsync(userId, cancellationToken).ConfigureAwait(false)
+            : null;
+
+        return await FromCacheOrKugouAsync(cached, async ct =>
+        {
+            var playlists = await askKugou(ct).ConfigureAwait(false);
+            if (StillSignedInAs(userId))
+            {
+                try
+                {
+                    await _store.SavePlaylistsAsync(
+                        userId!, playlists, clearTrackCache: forceRefresh, ct: ct).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    Log.Debug(ex, "Failed to persist Kugou playlist list cache");
+                }
+            }
+
+            return playlists;
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <param name="askKugou">问酷狗要这个歌单的曲目。</param>
+    /// <param name="forceRefresh">不读缓存，一定问酷狗。</param>
+    public async Task<(IReadOnlyList<OnlineTrack> Items, KugouCacheState State)> GetTracksAsync(
+        string playlistId,
+        Func<CancellationToken, Task<IReadOnlyList<OnlineTrack>>> askKugou,
+        bool forceRefresh = false,
+        CancellationToken cancellationToken = default)
+    {
+        var userId = _userId();
+        var cached = !forceRefresh && !string.IsNullOrWhiteSpace(userId)
+            ? await _store.LoadPlaylistTracksAsync(userId, playlistId, cancellationToken).ConfigureAwait(false)
+            : null;
+
+        return await FromCacheOrKugouAsync(cached, async ct =>
+        {
+            var tracks = await askKugou(ct).ConfigureAwait(false);
+            if (StillSignedInAs(userId))
+            {
+                try
+                {
+                    await _store.SavePlaylistTracksAsync(
+                        userId!, playlistId, tracks, ct: ct).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    Log.Debug(ex, "Failed to persist Kugou playlist tracks cache");
+                }
+            }
+
+            return tracks;
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    // 还没放太久就直接用缓存；放了太久就问酷狗，问到手就换成新的。
+    // 手里有过期的缓存时，酷狗没及时答上来或答不上来，都先把旧的给出去，总比空着强
+    private async Task<(IReadOnlyList<T> Items, KugouCacheState State)> FromCacheOrKugouAsync<T>(
+        KugouCacheEntry<T>? cached,
+        Func<CancellationToken, Task<IReadOnlyList<T>>> askKugou,
+        CancellationToken cancellationToken)
+    {
+        if (cached is { Age: { } age } && age <= DefaultMaxAge)
+            return (cached.Value.Items, KugouCacheState.FreshCache);
+
+        var answer = askKugou(cancellationToken);
+        if (cached is not { } old)
+            return (await answer.ConfigureAwait(false), KugouCacheState.Network);
+
+        var answered = await Task.WhenAny(answer, Task.Delay(DefaultStaleWait, cancellationToken)).ConfigureAwait(false) == answer;
+        if (!answered)
+        {
+            // 调用方不要这一次了：照常报取消，不拿旧数据顶上
+            cancellationToken.ThrowIfCancellationRequested();
+            // 这一份晚些回来照常写进缓存；出了错不让它变成没人观察的异常
+            _ = answer.ContinueWith(
+                static task => _ = task.Exception,
+                CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+            return (old.Items, KugouCacheState.StaleCache);
+        }
+
+        try
+        {
+            return (await answer.ConfigureAwait(false), KugouCacheState.Network);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            // 断网、登录过期、酷狗自己超时……都算没答上来
+            return (old.Items, KugouCacheState.StaleCache);
+        }
+    }
+
+    // 取的路上换了账号或退出了登录：这一次的结果不写，免得顶掉别的账号的缓存，
+    // 或者把换账号时刚清掉的旧缓存又写回去
+    private bool StillSignedInAs(string? userId)
+        => !string.IsNullOrWhiteSpace(userId) &&
+           string.Equals(_userId(), userId, StringComparison.Ordinal);
+
+    /// <summary>
+    /// 从缓存里读出来的歌单与曲目，在提示里标一声「· 缓存」：它可能不是最新的，要最新的点「刷新」。
+    /// 提示以句号收尾的，标在句号前面。
+    /// </summary>
+    public static string WithCacheMark(string text, KugouCacheState state)
+    {
+        if (state == KugouCacheState.Network)
+            return text;
+
+        var endsWithPeriod = text.EndsWith("。", StringComparison.Ordinal) || text.EndsWith(".", StringComparison.Ordinal);
+        var head = endsWithPeriod ? text[..^1] : text;
+        var tail = endsWithPeriod ? text[^1..] : string.Empty;
+        return AppLanguage.T($"{head} · 缓存{tail}", $"{head} · cached{tail}");
+    }
+}

@@ -799,7 +799,7 @@ public sealed partial class DiscoverTabView : UserControl
                 _searchList.Children.Clear();
                 _searchStatus.Text = playlists.Count == 0
                     ? AppLanguage.T("暂无酷狗歌单", "No Kugou playlists found")
-                    : WithCacheMark(
+                    : KugouPlaylistCachePolicy.WithCacheMark(
                         AppLanguage.T($"酷狗歌单 · {playlists.Count} 个", $"Kugou playlists · {playlists.Count}"), state);
                 foreach (var pl in playlists)
                 {
@@ -822,10 +822,6 @@ public sealed partial class DiscoverTabView : UserControl
             });
         }
     }
-
-    // 从缓存里读出来的歌单与曲目，在状态行末尾标一声：它可能不是最新的，要最新的点「刷新」
-    private static string WithCacheMark(string text, KugouCacheState state)
-        => state == KugouCacheState.Network ? text : AppLanguage.T($"{text} · 缓存", $"{text} · cached");
 
     private async Task OpenKugouPlaylistAsync(AndroidRadioHost host, KugouPlaylistInfo playlist, bool forceRefresh)
     {
@@ -850,7 +846,7 @@ public sealed partial class DiscoverTabView : UserControl
             {
                 if (playlistVersion != _searchVersion || !ReferenceEquals(_host, host))
                     return;
-                _searchStatus.Text = WithCacheMark(
+                _searchStatus.Text = KugouPlaylistCachePolicy.WithCacheMark(
                     AppLanguage.T($"「{playlist.Name}」· {tracks.Count} 首", $"“{playlist.Name}” · {tracks.Count}"), state);
                 RenderOnlineTrackList(host, tracks, playAsListContext: true, contextName: playlist.Name);
                 if (forceRefresh)

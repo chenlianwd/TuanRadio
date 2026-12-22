@@ -66,6 +66,7 @@ public sealed partial class AndroidRadioHost : IDisposable
     public KugouAccountService KugouAccount { get; }
     public KugouPlaylistService KugouPlaylists { get; }
     public KugouPlaylistCacheStore KugouPlaylistCache { get; }
+    public KugouPlaylistCachePolicy KugouCachePolicy { get; }
     public MusicSourceBroker MusicBroker { get; }
     public CustomRadioStorage CustomRadio { get; }
     public RadioBrowserClient RadioBrowser { get; }
@@ -198,6 +199,7 @@ public sealed partial class AndroidRadioHost : IDisposable
         KugouAccount = new KugouAccountService(KugouApiClient);
         KugouPlaylists = new KugouPlaylistService(Accounts, KugouApiClient);
         KugouPlaylistCache = new KugouPlaylistCacheStore(Paths);
+        KugouCachePolicy = new KugouPlaylistCachePolicy(KugouPlaylistCache, () => KugouAccountUserId);
         Accounts.KugouCredentialChanged += OnKugouCredentialChangedForCache;
 
         MusicBroker = CreateMusicBroker(Accounts, NeteaseApiClient, KugouApiClient, null, StreamPolicy);
