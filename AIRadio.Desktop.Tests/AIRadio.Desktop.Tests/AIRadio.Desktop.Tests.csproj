@@ -46,6 +46,8 @@
          四个页签直接调用宿主的几十个成员，要先把宿主抽成接口才编得进来，暂不在这里 -->
     <Compile Include="..\..\AIRadio.Android\UI\RetroVisualStageView.cs;..\..\AIRadio.Android\UI\LyricsSheetView.cs;..\..\AIRadio.Android\UI\LyricsSheetLayout.cs;..\..\AIRadio.Android\UI\MobileOverlayHost.cs;..\..\AIRadio.Android\UI\StageSwipeGestureRecognizer.cs;..\..\AIRadio.Android\UI\AndroidThemePalette.cs;..\..\AIRadio.Android\UI\StarfieldCanvas.cs;..\..\AIRadio.Android\UI\SafeToggleSwitch.cs" Link="AndroidUi\%(Filename)%(Extension)" />
     <Compile Include="..\..\AIRadio.Android\Platform\AndroidSpectrumStyles.cs" Link="AndroidUi\%(Filename)%(Extension)" />
+    <!-- 安卓色板的对比度门禁：搭配清单与算法和 tools/contrast 的报告工具共用一份 -->
+    <Compile Include="..\..\tools\contrast\AndroidPaletteContrast.cs" Link="Contrast\%(Filename)%(Extension)" />
   </ItemGroup>
 
 </Project>
