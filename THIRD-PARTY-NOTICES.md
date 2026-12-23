@@ -32,15 +32,6 @@ LGPL-2.1 全文随包附于 [licenses/lgpl-2.1.txt](licenses/lgpl-2.1.txt)。
 
 NuGet 完整依赖图（含传递依赖与精确版本）见各工程 `packages.lock.json`。
 
-## Node.js 代理组件（随包分发 npm 依赖）
-
-| 组件 | 版本 | 许可证 | 上游 |
-|---|---|---|---|
-| NeteaseCloudMusicApi | 4.32.0 | MIT | <https://www.npmjs.com/package/NeteaseCloudMusicApi> |
-| KuGouMusicApi（vendored） | 1.6.2 基线 | MIT | <https://github.com/MakcRe/KuGouMusicApi>（基线 commit 见 `server-kugou/VENDOR.md`） |
-
-npm 依赖的逐包 SBOM（名称/版本/许可证/integrity）由构建时生成的 `providers-manifest.json` 随发布包提供。
-
 ## 代码移植声明
 
 - `AIRadio.Desktop/Services/EdgeTtsService.cs` 中的 Sec-MS-GEC v2 令牌算法移植自
@@ -52,6 +43,4 @@ npm 依赖的逐包 SBOM（名称/版本/许可证/integrity）由构建时生�
 
 | 组件 | 用途 | 许可证 | 来源 |
 |---|---|---|---|
-| Node.js v20.18.3（node.exe） | 网易/酷狗音源本地代理 | MIT | <https://nodejs.org> |
-| yt-dlp（固定版本） | YouTube 音源解析 | Unlicense | <https://github.com/yt-dlp/yt-dlp> |
 | Whisper ggml-base 模型 | 语音识别 | MIT | <https://huggingface.co/sandrohanea/whisper.net> |

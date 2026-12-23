@@ -45,29 +45,31 @@ TuanRadio 是一款基于 **.NET 10** 与 **Avalonia** 的复古 AI 电台。你
 > **运行环境与系统说明**
 > - **最低系统要求**：Windows 10 2004（内部版本 19041）及以上，x64。
 > - **SmartScreen 提示**：应用未购买商用数字签名，首次运行如遇「Windows 已保护你的电脑」，点击「更多信息」→「仍要运行」。
-> - **按需下载说明**：「按住说话」语音识别首次使用时自动下载离线 Whisper 模型（约 140MB，可手动放置 `ggml-base.bin` 至 `%LOCALAPPDATA%\AIRadio\models\ggml-base.bin`）；官方发布包已内置经 SHA256 校验的 Node.js 运行时（`runtime/node/node.exe`），网易/酷狗代理开箱即用；选择「在本机离线运行」时按需下载本地 AI 运行时与模型（约 4.7GB，存放在 `%LOCALAPPDATA%\AIRadio\ollama`，可在「设置 → AI 服务」里一键删除）。
+> - **按需下载说明**：「按住说话」语音识别首次使用时自动下载离线 Whisper 模型（约 140MB，可手动放置 `ggml-base.bin` 至 `%LOCALAPPDATA%\AIRadio\models\ggml-base.bin`）；选择「在本机离线运行」时按需下载本地 AI 运行时与模型（约 4.7GB，存放在 `%LOCALAPPDATA%\AIRadio\ollama`，可在「设置 → AI 服务」里一键删除）。
+
+> **当前源码的公开候选版** 已移除内置网易云、酷狗及其扫码登录、专用代理和自动补词图。Windows 也移除了酷我、咪咕与 YouTube 的旧接入。没有自动下载或启用替代插件。此前发布的 Windows v1.6.1 和 Android v1.0.1 不受本次源码修改影响。绿色版请解压到新目录。
 
 ### 方式二：开发者 3 分钟源码运行
 
-**前置要求**：Windows 10/11 (x64)、[.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)。（Node.js **非必需**，可用下方纯净核心命令完全跳过 Node 代理构建。）
+**前置要求**：Windows 10/11 (x64)、[.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)。
 
 ```bash
 # 1. 克隆仓库
 git clone https://github.com/chenlianwd/TuanRadio.git
 cd TuanRadio
 
-# 2. 完整构建并运行（自动探测本机 Node.js）
+# 2. 构建并运行公开版
 dotnet run --project AIRadio.Desktop/AIRadio.Desktop.csproj
 
-# 或构建不含 Node / 实验性流媒体代理的轻量纯净核心版本：
-dotnet build AIRadio.Desktop/AIRadio.Desktop.csproj -p:TuanRadioEnableNodeProviders=false -v:minimal
+# 验证公开版升级兼容性
+dotnet test tools/PublicHostChecks -c Release
 
 # 3. 运行自动化测试套件（3800+ xUnit 与 Avalonia Headless 测试）
 dotnet test AIRadio.Core.Tests/AIRadio.Core.Tests.csproj -v:minimal
 dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests/AIRadio.Desktop.Tests.csproj -v:minimal -p:UseSharedCompilation=false
 ```
 
-> **提示**：Git Bash 下 MSBuild 属性请统一使用 `-p:` 形式（`/p:` 会被 MSYS 转换）；非标准 Node 安装路径可通过 `-p:TuanRadioNodeDir=<目录>` 指定。VSCode 中按 `F5` 可自动构建并启动。
+> **提示**：Git Bash 下 MSBuild 属性请统一使用 `-p:` 形式（`/p:` 会被 MSYS 转换）。VSCode 中按 `F5` 可自动构建并启动。
 
 ---
 
@@ -80,9 +82,9 @@ dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests/AIRadio.Desktop.Tests.cs
 - **电台与 AI DJ** 支持滑动切歌、循环四档、歌曲反馈和歌曲故事。队列已有待播歌曲时，调整氛围从下次推荐生效。未配置大模型或调用失败时，常用点歌指令由本地规则处理，在线搜歌仍需联网。说「别放某首歌」时，DJ 点的还是这首歌就不会点播，换一首别的歌照常（这条规则两端共用）。歌名旁的心形是收藏开关，收藏时顺带告诉 DJ 你喜欢这首歌。取流或缓冲期间播放键显示等待状态，此时点一下是暂停。让 DJ 调音量、定时、切循环或换深浅色时，当场生效的会在回复下面挂一条可撤销的回执，换主播这类要先点「确认修改」。「音量调到 30」「定时 30 分钟」「单曲循环」「深色模式」，以及「暂停」「下一首」「继续播放」，都直接生效，不用等大模型，没配大模型时也能用。点歌可以说「周杰伦和林俊杰的歌」让两位轮着排，或「放一首晴天，再来一首夜曲」连着点。
 - **主播与音色** 六位内置主播可换音色、调音调和语速，每档音色有一句专属试听。设置页可新建自定义主播（名称、简介、人设、识别色、头像），语音可用内置音色，也可接 OpenAI 兼容、GPT-SoVITS 或 Fish Audio（地址须为 HTTPS，Key 加密保存在手机上）。角色卡可导入导出，卡片里不含密钥。电台页的主播头像随播报开口、按情绪换表情，调频音效可关闭。
 - **真实频谱、歌词与后台播放** 频谱跟着正在播放的音乐和 DJ 的声音起伏。在舞台上向下拉展开整页歌词，点一行从那一行接着唱；列表可以手动翻看，停手几秒后自动跟回当前行，页面底部有上一首、播放暂停和下一首。在线歌曲的专辑封面会自动补上，播客单集用节目自己的图片，都显示在锁屏和通知栏的播放控制里；音质徽标显示实际播放的编码与码率。别的应用短暂打断时自动暂停或压低音量，恢复后接着播。
-- **对话与操作细节** 对话页可一键清空当前聊天（不影响 DJ 已记住的音乐口味），点 DJ 的回复可复制。软键盘弹出后，点聊天区的空白处即可收起键盘，没发出去的草稿保留。清空播放队列、退出网易云或酷狗账号前会先确认。播放、切歌、收藏与拖动排序带轻触感反馈，弹出面板可按住标题向下拖动关闭。
-- **发现与设置** 支持本地曲库、在线歌曲收藏、队列逐首调整与「下一首播放」、网易云和酷狗扫码登录、播客倍速与基于单集简介的 AI 速读。电台可按流派浏览和收藏，添加自定义电台前会先探测地址，也能导入 M3U / M3U8 / PLS 播放列表；播客可退订，订阅可通过 OPML 导入导出。深浅色可选跟随系统、浅色或深色。可调整音源顺序和换源策略，并逐个诊断音源是否连得上。大模型服务可拉取可用模型列表。停用音源后，当前歌曲可播完，队列中的在线歌曲会在开播前重新检查来源。本地文档失效或停用后不会转交在线音源搜索。
-- **网易云搜索与酷狗歌单**　在「发现 → 音乐」可选单一音源搜索。网易云首次搜索可能需要几秒。登录酷狗后，歌单列表和每份歌单的曲目分别缓存 6 小时。看到「· 缓存」表示正在显示本机记录，点「刷新」可立即联网更新。不同专辑中共用同一音频的曲目会分别保留。
+- **对话与操作细节** 对话页可一键清空当前聊天（不影响 DJ 已记住的音乐口味），点 DJ 的回复可复制。软键盘弹出后，点聊天区的空白处即可收起键盘，没发出去的草稿保留。清空播放队列、清理旧账号资料前会先确认。播放、切歌、收藏与拖动排序带轻触感反馈，弹出面板可按住标题向下拖动关闭。
+- **发现与设置** 支持本地曲库、在线歌曲收藏、队列逐首调整与「下一首播放」、播客倍速与基于单集简介的 AI 速读。电台可按流派浏览和收藏，添加自定义电台前会先探测地址，也能导入 M3U / M3U8 / PLS 播放列表；播客可退订，订阅可通过 OPML 导入导出。深浅色可选跟随系统、浅色或深色。可调整音源顺序和换源策略，并逐个诊断音源是否连得上。大模型服务可拉取可用模型列表。停用音源后，当前歌曲可播完，队列中的在线歌曲会在开播前重新检查来源。本地文档失效或停用后不会转交在线音源搜索。
+- **旧版升级** 旧收藏、歌单中的歌曲标识和音源偏好保留。缺少原音源时请手动选择其他歌曲。旧账号凭据不会传给插件，可在设置中确认清理。
 - **音源连接** 在「设置 → 音源」中。OpenSubsonic 需填写 HTTPS 地址和账号密码，连接成功才保存。Jamendo 需要 Client ID，SoundCloud 需要 Client ID 和 Client Secret。凭据加密保存在手机上。停用会保留凭据，点「已配置 → 清除配置」并确认可删除。酷我和咪咕当前未接入 Android。
 - **聊天归纳默认开启**，可在「设置 → 画像 → 从聊天了解我的偏好」关闭。开启时本地最多暂存 20 条消息片段，每条最多 200 字。通常积累 8 条后或手动重新归纳时，片段会交给你配置的 AI 服务。归纳成功会清除已用片段，关闭开关会清除画像中的片段和性格印象，保留听歌偏好。口味学习默认开启，可在同一张卡片关闭；关闭只暂停，已有的记录保留。
 - **天气** 通过公网 IP 估算城市，再向 Open-Meteo 查询该地区的天气。地名和天气可能随 DJ 上下文发送给你配置的 AI 服务。
@@ -117,7 +119,7 @@ dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests/AIRadio.Desktop.Tests.cs
 - 🎧 **播客 RSS / OPML 订阅与 AI 一分钟速读**：曲库抽屉内置精选公开播客与自定义 RSS / Atom 订阅，支持标准 OPML 文件批量导入导出、长音频断点续播持久化以及专属 **0.75x–2.0x 倍速播放与 -15s / +30s 快捷跳转**；每期提供独立「AI 速读」按钮由 AI DJ 基于 Shownotes 语音导听，无文字简介时自动安全截取开头音频经内置 Whisper 转写后再提炼导听。
 - 📱 **局域网 Web 遥控器（Web Remote）**：零第三方依赖内嵌 HTTP/WebSocket 局域网服务与令牌鉴权，同一 Wi-Fi 下手机扫码直连离线 SPA 遥控台；支持播控、音量、进度拖拽、播客倍速与快退快进、专注/睡眠模式切换、实时滚动点击跳转歌词、AI DJ 点歌对话，以及按需浏览点播节目单、歌单、收藏夹、网络电台与播客单集。
 - 🧠 **长期口味画像与防茧房推荐**：Radio Mode 自动续播按收听意图生成会话节目单；本地 30 天半衰期长期收听画像（歌手亲和度、语种配比、分时段偏好、Dislike 黑名单、LLM 口味摘要与性格印象）同时注入推荐与 DJ 对话双链路，并主动引入探索方向防止茧房。
-- 🔀 **高可用多音源自愈中枢（Broker）**：本地曲库、OpenSubsonic 私有云、Audius 开放曲库开箱即用，配置开发者凭据后可接入 Jamendo CC 与 SoundCloud 开放曲库，完整构建另含网易云、酷狗（歌单与曲目缓存 6 小时，支持歌单排序与按当前排序连播）与 YouTube；搜索页并行查询已启用快速音源并按优先级交错展示、保留各源同名版本供按需选择（支持按单源筛选）；播放队列前瞻 3 首预检解析，URL 失效或遇试听截断时自动跨源重搜自愈。
+- 🔀 **多音源搜索** 支持本地曲库、OpenSubsonic 和 Audius，配置开发者凭据后可接入 Jamendo 和 SoundCloud。搜索页并行查询已启用的音源，可按单源筛选。
 - 💎 **真声音质透明呈现**：实时展示音质品级（标准 / 高清 / 无损 / 试听），悬停 ToolTip 可见以 LibVLC 底层解码为准的真实编码（MP3/FLAC/AAC）、码率、采样率与声道。
 - 🎨 **无障碍、多调色板与冬日圣诞主题**：跟随系统 / 浅色 / 深色三态主题 × 五套调色板（薄荷绿 / 暖琥珀 / 蒸汽波紫 / 冰蓝 / **冬日圣诞**），全量通过 WCAG 2.1 自动化对比度门禁测试；冬日圣诞主题内置二维动态起伏积雪与切歌平滑融雪、旋转雪晶、顶部挂灯串、可摇动抖雪的圣诞树、进度条驯鹿雪橇、四品种可点击切换的互动雪橇犬（跑/站/坐/躺/雪地打滚五套连续动作与 2D 脚印）、输入框打字溅雪线及像素主播圣诞帽。
 - 🚀 **现代自动更新与系统整合**：安装版内置 Velopack 差分升级，标题栏提醒新版本、后台每天自动检查（可在设置里关闭），更新前是暂停的话升级重启后不会自动开播；完整支持耳机/键盘媒体键、Windows SMTC 锁屏封面与进度联动及最小化到托盘。
@@ -138,7 +140,7 @@ dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests/AIRadio.Desktop.Tests.cs
 | 分组 | 核心配置内容 |
 | :--- | :--- |
 | **AI 服务** | 主流厂商多端点预设目录（DeepSeek / 智谱 GLM / Kimi / 通义千问 / 硅基流动 / OpenAI / Anthropic / Gemini / 本地 Ollama），支持多协议与专属套餐端点切换、按服务商与计费域独立安全存储凭据、多模型推荐/远端拉取及一键连接诊断；未配置时提供「免费开启」向导（免费模型角标、智谱免费 Key 一键领取，或在本机离线运行：自动检测硬件、断点续传下载并启动本地 AI 运行时与模型，支持卸载） |
-| **音乐音源** | 网易云/酷狗扫码登录与 yt-dlp Cookie（完整构建）、OpenSubsonic / Audius / Jamendo / SoundCloud 配置、逐源启停/排序（含本地曲库；目录导入与重扫位于曲库抽屉内）、全局源策略与逐源健康/权益/风控/版本诊断 |
+| **音乐音源** | OpenSubsonic / Audius / Jamendo / SoundCloud 配置、逐源启停/排序（含本地曲库；目录导入与重扫位于曲库抽屉内）、全局源策略与逐源健康/权益/风控诊断 |
 | **主播与语音** | 内置与自定义 AI 主播创建/管理、静态与多帧口型头像试看及提示词复制、按语言筛选的免费内置 Edge TTS 音色与语速/音调微调、OpenAI 兼容 / GPT-SoVITS / Fish Audio 外部语音引擎、脱敏角色卡导入导出、播报与程序化 FM 杂音/台呼开关及混音方式（压低音乐 / 暂停音乐） |
 | **外观与通用** | 中英文界面与 AI 回复语言、天气城市搜索/自动定位、三态主题 × 五套调色板（含冬日圣诞互动主题）、星空与频谱样式、简洁模式置顶/单行歌词/音量滚轮调节、关闭动作与局域网 Web 遥控器、应用内版本检查与胶囊进度更新 |
 | **收听画像** | 口味学习开关、LLM 口味摘要与性格印象生成、语种配比与时段偏好、喜爱/避开歌手排行、Dislike 黑名单逐项解封与一键清除 |
@@ -159,11 +161,11 @@ AIRadio.Desktop/            Windows 桌面宿主应用（Avalonia 11.3.9 + React
   Services/                 LibVLC 播放引擎、NAudio TTS 输出、WASAPI 频谱、Whisper ASR、播客转写、局域网 Web 遥控器 (WebRemote/)、系统托盘与 SMTC 等
   Themes/                   Colors.axaml 主题 token + Palettes/ 五套调色板叠加层（含冬日圣诞主题）
   ViewModels/ Views/        ReactiveUI ViewModel 与 Avalonia 视图（主界面/设置/简洁模式/曲库抽屉/独立搜索浮层）
-  server/ server-kugou/     网易 / 酷狗 Node.js 代理进程与补丁基线（精简核心构建不打包）
+  server/ server-kugou/     旧版代理源码，仅供历史兼容参考，公开版不构建、不打包
 AIRadio.Desktop.Music/      音乐领域独立类库（net10.0，桌面与 Android 共享）
   Models/                   Track、RadioStation、PodcastFeed、PodcastEpisode、RadioSceneMode 等核心实体
   Services/Music/           Contracts、Broker（中枢聚合、策略编排与解析缓存）、
-                            Native（纯 C# 原生网易云/酷狗客户端与 HTTPS 优先流传输策略）、
+                            通用插件协议与播放传输策略，旧版专用客户端仅供兼容测试，
                             Providers（本地/OpenSubsonic/Audius/Jamendo/SoundCloud、Radio/ 网络电台、Podcast/ RSS 与 OPML）、
                             Adapters、Playback（MediaUriPolicy 安全白名单与重定向复检）
 AIRadio.Android/            Android 独立移动版（net10.0-android36.0，Avalonia.Android + Media3 ExoPlayer）
