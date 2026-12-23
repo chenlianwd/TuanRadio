@@ -173,12 +173,18 @@ public sealed class MusicPluginPanelTests
             Assert.Contains("不再内置网易云和酷狗", cleanup.ExplanationText.Text);
             Assert.Single(plugins.Children);
 
+            // Queue a refresh while attached, but close before the UI dispatcher can run it.
+            var worker = new Thread(() => broker.ConfigureProviders([], ["plugin.demo"]));
+            worker.Start();
+            Assert.True(worker.Join(TimeSpan.FromSeconds(5)));
             window.Close();
 
             AppLanguage.Apply("en");
             Dispatcher.UIThread.RunJobs();
             // 窗口关闭后不应再收到语言变更或音源配置变更通知，避免内存泄漏与无头测试污染
             Assert.Contains("不再内置网易云和酷狗", cleanup.ExplanationText.Text);
+            Assert.Single(plugins.Children);
+            broker.ConfigureProviders([], []);
             broker.ConfigureProviders([], ["plugin.demo"]);
             Assert.Single(plugins.Children);
         }

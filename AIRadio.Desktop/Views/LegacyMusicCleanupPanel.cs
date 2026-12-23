@@ -149,10 +149,13 @@ internal sealed class LegacyMusicCleanupPanel : StackPanel
     {
         if (Avalonia.Application.Current == null)
             return;
-        if (Dispatcher.UIThread.CheckAccess())
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(OnLanguageChanged);
+            return;
+        }
+        if (_subscribedLanguage)
             RefreshLabels();
-        else
-            Dispatcher.UIThread.Post(RefreshLabels);
     }
 
     internal void RefreshLabels()

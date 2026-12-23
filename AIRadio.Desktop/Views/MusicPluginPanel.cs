@@ -85,6 +85,9 @@ internal sealed class MusicPluginPanel : StackPanel
             Dispatcher.UIThread.Post(() => Refresh(sender, args));
             return;
         }
+        // A worker may have queued this refresh before the window closed.
+        if (!_subscribed)
+            return;
         Children.Clear();
         foreach (var plugin in _broker.Plugins)
             if (_broker.IsProviderEnabled(plugin.Descriptor.Id) &&
@@ -130,7 +133,7 @@ internal sealed class MusicPluginPanel : StackPanel
                     if (_hostTopLevel != null)
                         _hostTopLevel.Closed += OnTopLevelClosed;
                 }
-                if (_needsReset)
+                if (_needsReset || _shown != _plugin.Generation)
                 {
                     _needsReset = false;
                     Reset();
@@ -168,7 +171,7 @@ internal sealed class MusicPluginPanel : StackPanel
 
         private void SessionChanged(object? sender, EventArgs args) => Dispatcher.UIThread.Post(() =>
         {
-            if (_active == null && _shown != _plugin.Generation) Reset();
+            if (_subscribedSession && _active == null && _shown != _plugin.Generation) Reset();
         });
 
         private void Reset()

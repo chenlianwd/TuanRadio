@@ -555,7 +555,7 @@ public sealed class SnowDogBadge : Control
         base.OnAttachedToVisualTree(e);
         if (!_subscribedLanguage)
         {
-            AppLanguage.Changed += RefreshAccessibilityName;
+            AppLanguage.Changed += OnLanguageChanged;
             _subscribedLanguage = true;
         }
         var topLevel = TopLevel.GetTopLevel(this);
@@ -583,7 +583,7 @@ public sealed class SnowDogBadge : Control
         CancelPointerTracking(notifyDragCancel: true);
         if (_subscribedLanguage)
         {
-            AppLanguage.Changed -= RefreshAccessibilityName;
+            AppLanguage.Changed -= OnLanguageChanged;
             _subscribedLanguage = false;
         }
         if (_hostTopLevel != null)
@@ -737,15 +737,20 @@ public sealed class SnowDogBadge : Control
         return (double.IsNaN(top) ? 0.0 : top) + h - 2.0 - _hopOffsetY;
     }
 
-    private void RefreshAccessibilityName()
+    private void OnLanguageChanged()
     {
         // 语言变化的通知不一定来自界面线程（别的线程切换语言时这里还挂着）：回到自己所在的线程再改
         if (!Dispatcher.UIThread.CheckAccess())
         {
-            Dispatcher.UIThread.Post(RefreshAccessibilityName);
+            Dispatcher.UIThread.Post(OnLanguageChanged);
             return;
         }
+        if (_subscribedLanguage)
+            RefreshAccessibilityName();
+    }
 
+    private void RefreshAccessibilityName()
+    {
         var name = Breed switch
         {
             SnowDogBreed.Shiba => AppLanguage.T("柴犬", "Shiba Inu"),
