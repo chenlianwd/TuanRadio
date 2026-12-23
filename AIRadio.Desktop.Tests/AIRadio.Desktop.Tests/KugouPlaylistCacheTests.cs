@@ -215,6 +215,77 @@ public class KugouPlaylistCacheTests
         Assert.Equal("《我的歌单》共读取 1 首，其中 0 首已导入 · 缓存。", second.PlaylistVM.KugouStatusMessage);
     }
 
+    [Fact]
+    public async Task SameWindow_RenewalKeepsTracks_AccountChangeClearsThemAndRejectsLateResponses()
+    {
+        var file = NewCacheFile();
+        var accounts = await CreateLoggedInStoreAsync();
+        var block = false;
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var client = new HttpClient(new DelegateHandler(async (request, token) =>
+        {
+            if (block)
+            {
+                started.TrySetResult();
+                await finish.Task;
+            }
+            var body = request.RequestUri!.AbsolutePath == "/user/playlist"
+                ? """{"status":1,"data":{"info":[{"listid":123,"name":"原账号","count":1}]}}"""
+                : """{"status":1,"data":{"songs":[{"hash":"ABC","filename":"歌手 - 歌曲.mp3","duration":123}]}}""";
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body) };
+        }));
+        using var window = CreateMainWindow(Path.GetDirectoryName(file)!, accounts, client, file);
+        var vm = window.PlaylistVM;
+        await vm.LoadKugouPlaylistsAsync();
+        await WaitForTracksAsync(vm, 1);
+        await accounts.SetKugouCookieAsync("token=renew;userid=42");
+        Assert.Single(vm.KugouPlaylistTracks);
+        block = true;
+        var refresh = vm.LoadKugouPlaylistsAsync(force: true);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await accounts.SetKugouCookieAsync("token=other;userid=43");
+        finish.SetResult();
+        await refresh.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Empty(vm.KugouPlaylists);
+        Assert.Empty(vm.KugouPlaylistTracks);
+        Assert.Empty(vm.FilteredKugouPlaylistTracks);
+        Assert.Null(vm.SelectedKugouPlaylist);
+        Assert.DoesNotContain("原账号", vm.KugouStatusMessage);
+        block = false;
+        await vm.LoadKugouPlaylistsAsync();
+        await WaitForTracksAsync(vm, 1);
+        await accounts.SetKugouCookieAsync(null);
+        Assert.Empty(vm.KugouPlaylists);
+        Assert.Empty(vm.KugouPlaylistTracks);
+    }
+
+    [Fact]
+    public async Task LateResponses_CannotReplaceNewerListsOrTracks()
+    {
+        using var store = new KugouPlaylistCacheStore(NewCacheFile());
+        var policy = new KugouPlaylistCachePolicy(store, () => "42");
+        var list = new TaskCompletionSource<IReadOnlyList<KugouPlaylistInfo>>();
+        var tracks = new TaskCompletionSource<IReadOnlyList<OnlineTrack>>();
+        var oldList = policy.GetPlaylistsAsync(_ => list.Task, true);
+        var oldTracks = policy.GetTracksAsync("1", _ => tracks.Task, true);
+        await policy.GetPlaylistsAsync(_ => Task.FromResult<IReadOnlyList<KugouPlaylistInfo>>(
+            [new() { Id = "1", Name = "新版" }]), true);
+        tracks.SetResult([new() { Title = "已淘汰" }]);
+        await oldTracks;
+        Assert.Null(await store.LoadPlaylistTracksAsync("42", "1"));
+        var late = new TaskCompletionSource<IReadOnlyList<OnlineTrack>>();
+        var earlier = policy.GetTracksAsync("1", _ => late.Task, true);
+        await policy.GetTracksAsync("1", _ => Task.FromResult<IReadOnlyList<OnlineTrack>>(
+            [new() { Title = "新曲" }]), true);
+        late.SetResult([new() { Title = "旧曲" }]);
+        await earlier;
+        list.SetResult([new() { Id = "2", Name = "旧版" }]);
+        await oldList;
+        Assert.Equal("新版", Assert.Single((await store.LoadPlaylistsAsync("42"))!.Value.Items).Name);
+        Assert.Equal("新曲", Assert.Single((await store.LoadPlaylistTracksAsync("42", "1"))!.Value.Items).Title);
+    }
+
     private static MainWindowViewModel CreateMainWindow(
         string directory, MusicAccountStore accounts, HttpClient client, string cacheFile)
     {

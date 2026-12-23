@@ -81,6 +81,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
     private readonly IDisposable _favoriteSortSub;
     private readonly IDisposable _podcastFilterSub;
     private readonly SemaphoreSlim _saveGate = new(1, 1);
+    private CancellationTokenSource _kugouAccount = new();
     private readonly SemaphoreSlim _kugouGate = new(1, 1);
     private readonly HashSet<string> _favoriteIds = new();
     // 读取到旧版歌单时记录原版本：首次成功写入当前格式前保留一代备份，之后清零保证幂等
@@ -1236,6 +1237,23 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
         HasMultipleSearchSources = true;
     }
 
+    internal void ResetKugouAccount()
+    {
+        var previous = _kugouAccount;
+        _kugouAccount = new();
+        previous.Cancel();
+        previous.Dispose();
+        SelectedKugouPlaylist = null;
+        KugouPlaylists.Clear();
+        KugouPlaylistTracks.Clear();
+        FilteredKugouPlaylistTracks.Clear();
+        HasKugouPlaylists = HasKugouPlaylistTracks = false;
+        KugouImportedCount = 0;
+        _kugouTracksFromCache = KugouCacheState.Network;
+        _kugouNowPlayingContextShuffled = false;
+        SetKugouStatus(() => string.Empty);
+    }
+
     public async Task LoadKugouPlaylistsAsync(bool force = false)
     {
         if (_kugouPlaylistService == null)
@@ -1248,12 +1266,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
 
         if (!_kugouPlaylistService.IsLoggedIn)
         {
-            KugouPlaylists.Clear();
-            KugouPlaylistTracks.Clear();
-            FilteredKugouPlaylistTracks.Clear();
-            SelectedKugouPlaylist = null;
-            HasKugouPlaylists = false;
-            HasKugouPlaylistTracks = false;
+            ResetKugouAccount();
             SetKugouStatus(() => AppLanguage.T(
                 "请先在设置的音源账号中登录酷狗。",
                 "Sign in to Kugou under Music accounts in Settings first."));
@@ -1263,17 +1276,20 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
         if (!force && KugouPlaylists.Count > 0)
             return;
 
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token, _kugouAccount.Token);
+        var cancellationToken = linkedCts.Token;
         var gateHeld = false;
         try
         {
-            await _kugouGate.WaitAsync(_lifetimeCts.Token);
+            await _kugouGate.WaitAsync(cancellationToken);
             gateHeld = true;
             IsKugouLoading = true;
             SetKugouStatus(() => AppLanguage.T("正在同步酷狗歌单...", "Syncing Kugou playlists..."));
 
             var (playlists, fromCache) = _kugouPlaylistService is ICachedKugouPlaylistService cachedService
-                ? await cachedService.GetPlaylistsAsync(force, _lifetimeCts.Token)
-                : (await _kugouPlaylistService.GetUserPlaylistsAsync(_lifetimeCts.Token), KugouCacheState.Network);
+                ? await cachedService.GetPlaylistsAsync(force, cancellationToken)
+                : (await _kugouPlaylistService.GetUserPlaylistsAsync(cancellationToken), KugouCacheState.Network);
+            cancellationToken.ThrowIfCancellationRequested();
             SelectedKugouPlaylist = null;
             KugouPlaylistTracks.Clear();
             FilteredKugouPlaylistTracks.Clear();
@@ -1297,7 +1313,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
                 $"Synced {KugouPlaylists.Count} Kugou playlist(s)."), fromCache));
             SelectedKugouPlaylist = KugouPlaylists[0];
         }
-        catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested)
+        catch (Exception) when (cancellationToken.IsCancellationRequested)
         {
         }
         catch (OperationCanceledException)
@@ -1334,7 +1350,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
 
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(
             _lifetimeCts.Token,
-            selectionCancellationToken);
+            _kugouAccount.Token, selectionCancellationToken);
         var cancellationToken = linkedCts.Token;
         var gateHeld = false;
         try
@@ -1355,6 +1371,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
                     ? await pageLoader.GetPlaylistTracksAsync(playlist.Id, playlist.TrackCount, cancellationToken)
                     : await _kugouPlaylistService.GetPlaylistTracksAsync(playlist.Id, cancellationToken),
                   KugouCacheState.Network);
+            cancellationToken.ThrowIfCancellationRequested();
             if (!string.Equals(SelectedKugouPlaylist?.Id, playlist.Id, StringComparison.Ordinal))
                 return;
 
@@ -1371,7 +1388,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
             else
                 ShowKugouTracksSummary(playlist);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (Exception) when (cancellationToken.IsCancellationRequested)
         {
         }
         catch (OperationCanceledException)
@@ -1409,12 +1426,14 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
             return;
         }
 
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token, _kugouAccount.Token);
         var gateHeld = false;
         try
         {
-            await _kugouGate.WaitAsync(_lifetimeCts.Token);
+            await _kugouGate.WaitAsync(linked.Token);
             gateHeld = true;
             IsKugouLoading = true;
+            linked.Token.ThrowIfCancellationRequested();
             var imported = new List<Track>();
             foreach (var online in KugouPlaylistTracks)
             {
@@ -1457,6 +1476,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
 
             // 即使本轮全部判为重复也要重试落盘：上一轮可能已经加入内存，但写盘失败。
             var saveSucceeded = await TrySaveAsync();
+            linked.Token.ThrowIfCancellationRequested();
             if (!saveSucceeded)
             {
                 if (_lifetimeCts.IsCancellationRequested)
@@ -1478,7 +1498,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
                     $"已同步本地歌单《{playlist.Name}》：新增 {imported.Count} 首，保留 {skipped} 首已有歌曲。",
                     $"Synced local playlist \"{playlist.Name}\": added {imported.Count}, kept {skipped} existing track(s)."));
         }
-        catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested)
+        catch (OperationCanceledException) when (linked.IsCancellationRequested)
         {
         }
         catch (Exception ex)
@@ -2112,6 +2132,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
         _libraryFilterSub.Dispose();
         _nowPlayingSub.Dispose();
         _selectedKugouPlaylistSub.Dispose();
+        _kugouAccount.Dispose();
         _kugouFilterSub.Dispose();
         _kugouSortSub?.Dispose();
         _selectedSyncedPlaylistSub.Dispose();

@@ -72,6 +72,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     private readonly Action _characterSettingsHandler;
     private readonly Action _onLanguageChanged;
     private readonly EventHandler _onKugouCredentialChanged;
+    private string? _kugouPlaylistOwner;
     private readonly EventHandler? _onProviderConfigChanged;
     private readonly IDisposable _showKugouPromptSub;
     private readonly IDisposable _showAiSetupPromptSub;
@@ -409,14 +410,26 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
                 x => x.HasPlaybackRecoveryFailure,
                 (configured, dismissed, kugouPrompt, hasFailure) => !configured && !dismissed && !kugouPrompt && !hasFailure)
             .Subscribe(show => ShowAiSetupPrompt = show);
-        _onKugouCredentialChanged = (_, _) => RunOnUiThread(() =>
+        _kugouPlaylistOwner = KugouCookieCodec.Get(_accountStore?.KugouCookie, "userid");
+        _onKugouCredentialChanged = (_, _) =>
         {
-            if (!string.IsNullOrEmpty(_accountStore?.KugouCookie))
+            var owner = KugouCookieCodec.Get(_accountStore?.KugouCookie, "userid");
+            RunOnUiThread(() =>
             {
-                IsKugouLoginPromptVisible = false;
-                PlaylistVM.ClearKugouNotSignedInSearchHint();
-            }
-        });
+                if (IsDisposed)
+                    return;
+                if (string.IsNullOrWhiteSpace(owner) || owner != _kugouPlaylistOwner)
+                {
+                    _kugouPlaylistOwner = owner;
+                    PlaylistVM.ResetKugouAccount();
+                }
+                if (!string.IsNullOrEmpty(_accountStore?.KugouCookie))
+                {
+                    IsKugouLoginPromptVisible = false;
+                    PlaylistVM.ClearKugouNotSignedInSearchHint();
+                }
+            });
+        };
         if (_accountStore != null)
             _accountStore.KugouCredentialChanged += _onKugouCredentialChanged;
         if (_musicSearchService is IMusicSourceBroker configBroker)
@@ -1749,6 +1762,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         if (IsDisposed)
             return;
 
+        // 宿主在构造主窗口之后才读回凭据，首次同账号续期也要保留正在看的歌单。
+        _kugouPlaylistOwner ??= KugouCookieCodec.Get(_accountStore?.KugouCookie, "userid");
         await SettingsVM.LoadAsync(cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         if (IsDisposed)

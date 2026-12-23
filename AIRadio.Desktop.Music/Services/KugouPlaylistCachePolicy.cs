@@ -36,6 +36,10 @@ public sealed class KugouPlaylistCachePolicy
     private readonly KugouPlaylistCacheStore _store;
     private readonly Func<string?> _userId;
     private string? _lastSeenUserId;
+    private readonly object _orderGate = new();
+    private long _nextRequest;
+    private long _listRevision;
+    private readonly Dictionary<string, long> _trackRevisions = new(StringComparer.Ordinal);
 
     /// <param name="store">缓存本身。</param>
     /// <param name="userId">现在登录的酷狗账号；没登录时回空。</param>
@@ -48,17 +52,27 @@ public sealed class KugouPlaylistCachePolicy
     /// <summary>登录状态变了（登录、续期、换账号、退出登录）时告诉它：退出登录或换了账号就清掉缓存。</summary>
     public void NotifyAccountChanged()
     {
-        var currentUserId = _userId();
-        if (string.IsNullOrWhiteSpace(currentUserId) ||
-            (!string.IsNullOrWhiteSpace(_lastSeenUserId) &&
-             !string.Equals(_lastSeenUserId, currentUserId, StringComparison.Ordinal)))
+        lock (_orderGate)
         {
-            _lastSeenUserId = currentUserId;
-            _ = _store.ClearAsync();
+            var current = _userId();
+            if (string.IsNullOrWhiteSpace(current) ||
+                (_lastSeenUserId != null && current != _lastSeenUserId))
+            {
+                _listRevision = ++_nextRequest;
+                _trackRevisions.Clear();
+                _ = _store.ClearAsync();
+            }
+            _lastSeenUserId = current;
         }
-        else if (!string.IsNullOrWhiteSpace(currentUserId))
+    }
+
+    private (string? UserId, long Request) BeginRead()
+    {
+        lock (_orderGate)
         {
-            _lastSeenUserId = currentUserId;
+            var userId = _userId();
+            _lastSeenUserId ??= userId;
+            return (userId, ++_nextRequest);
         }
     }
 
@@ -69,9 +83,7 @@ public sealed class KugouPlaylistCachePolicy
         bool forceRefresh = false,
         CancellationToken cancellationToken = default)
     {
-        var userId = _userId();
-        if (!string.IsNullOrWhiteSpace(userId))
-            _lastSeenUserId = userId;
+        var (userId, request) = BeginRead();
 
         // 缓存里一个歌单都没有时存储自己回 null：空列表不当「加载好了」
         var cached = !forceRefresh && !string.IsNullOrWhiteSpace(userId)
@@ -81,18 +93,8 @@ public sealed class KugouPlaylistCachePolicy
         return await FromCacheOrKugouAsync(cached, async ct =>
         {
             var playlists = await askKugou(ct).ConfigureAwait(false);
-            if (StillSignedInAs(userId))
-            {
-                try
-                {
-                    await _store.SavePlaylistsAsync(
-                        userId!, playlists, clearTrackCache: forceRefresh, ct: ct).ConfigureAwait(false);
-                }
-                catch (Exception ex)
-                {
-                    Log.Debug(ex, "Failed to persist Kugou playlist list cache");
-                }
-            }
+            await PersistAsync(userId, request, null, ct, () =>
+                _store.SavePlaylistsAsync(userId!, playlists, clearTrackCache: forceRefresh, ct: ct)).ConfigureAwait(false);
 
             return playlists;
         }, cancellationToken).ConfigureAwait(false);
@@ -106,7 +108,7 @@ public sealed class KugouPlaylistCachePolicy
         bool forceRefresh = false,
         CancellationToken cancellationToken = default)
     {
-        var userId = _userId();
+        var (userId, request) = BeginRead();
         var cached = !forceRefresh && !string.IsNullOrWhiteSpace(userId)
             ? await _store.LoadPlaylistTracksAsync(userId, playlistId, cancellationToken).ConfigureAwait(false)
             : null;
@@ -114,18 +116,8 @@ public sealed class KugouPlaylistCachePolicy
         return await FromCacheOrKugouAsync(cached, async ct =>
         {
             var tracks = await askKugou(ct).ConfigureAwait(false);
-            if (StillSignedInAs(userId))
-            {
-                try
-                {
-                    await _store.SavePlaylistTracksAsync(
-                        userId!, playlistId, tracks, ct: ct).ConfigureAwait(false);
-                }
-                catch (Exception ex)
-                {
-                    Log.Debug(ex, "Failed to persist Kugou playlist tracks cache");
-                }
-            }
+            await PersistAsync(userId, request, playlistId, ct, () =>
+                _store.SavePlaylistTracksAsync(userId!, playlistId, tracks, ct: ct)).ConfigureAwait(false);
 
             return tracks;
         }, cancellationToken).ConfigureAwait(false);
@@ -170,11 +162,42 @@ public sealed class KugouPlaylistCachePolicy
         }
     }
 
-    // 取的路上换了账号或退出了登录：这一次的结果不写，免得顶掉别的账号的缓存，
-    // 或者把换账号时刚清掉的旧缓存又写回去
-    private bool StillSignedInAs(string? userId)
-        => !string.IsNullOrWhiteSpace(userId) &&
-           string.Equals(_userId(), userId, StringComparison.Ordinal);
+    // 在同一把锁内判断顺序并排入存储层的串行写队列，不持锁等待磁盘。
+    // 清单更新可能淘汰曲目，晚到的旧曲目不能再把它们填回去。
+    private async Task PersistAsync(string? userId, long request, string? playlistId,
+        CancellationToken ct, Func<Task> save)
+    {
+        try
+        {
+            Task pending;
+            lock (_orderGate)
+            {
+                if (ct.IsCancellationRequested || string.IsNullOrWhiteSpace(userId) ||
+                    userId != _userId() || request <= _listRevision)
+                    return;
+
+                if (playlistId == null)
+                {
+                    _listRevision = request;
+                    foreach (var key in new List<string>(_trackRevisions.Keys))
+                        if (_trackRevisions[key] <= request)
+                            _trackRevisions.Remove(key);
+                }
+                else
+                {
+                    if (_trackRevisions.TryGetValue(playlistId, out var newer) && request <= newer)
+                        return;
+                    _trackRevisions[playlistId] = request;
+                }
+                pending = save();
+            }
+            await pending.ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            Log.Debug(ex, "Failed to persist Kugou playlist cache");
+        }
+    }
 
     /// <summary>
     /// 从缓存里读出来的歌单与曲目，在提示里标一声「· 缓存」：它可能不是最新的，要最新的点「刷新」。
