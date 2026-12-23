@@ -13,7 +13,7 @@ namespace AIRadio.Android.Platform;
 /// Android 安全凭据存储实现（AndroidKeyStore AES-256-GCM 加密 + 应用私有 SharedPreferences）。
 /// 所有 API Key 与音源凭据仅以密文落盘，绝不写入明文配置或日志。
 /// </summary>
-public sealed class AndroidSecureStorage : ISecureStorage
+public sealed class AndroidSecureStorage : ISecureStorage, ICredentialCleanup
 {
     private const string KeyStoreProvider = "AndroidKeyStore";
     private const string KeyAlias = "fm.tuanradio.android.credentials.v1";
@@ -68,6 +68,18 @@ public sealed class AndroidSecureStorage : ISecureStorage
                 Log.Warn("TuanRadioAndroid", $"Failed to decrypt credential slot '{service}': {ex.GetType().Name}");
                 return Task.FromResult<string?>(null);
             }
+        }
+    }
+
+    public bool TryDeleteCredentials(params string[] services)
+    {
+        lock (_gate)
+        {
+            using var editor = _prefs.Edit();
+            if (editor is null) return false;
+            foreach (var service in services)
+                editor.Remove(service);
+            return editor.Commit();
         }
     }
 

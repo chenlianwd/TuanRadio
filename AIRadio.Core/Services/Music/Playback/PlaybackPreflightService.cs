@@ -43,14 +43,20 @@ public sealed class PlaybackPreflightService : IDisposable
                     Cancel();
             });
         _broker.ProviderConfigurationChanged += OnAccountChanged;
+#if !TUANRADIO_PUBLIC
         if (_accounts != null)
         {
             _accounts.NeteaseCookieChanged += OnAccountChanged;
             _accounts.KugouCredentialChanged += OnAccountChanged;
         }
+#endif
+        if (_broker is MusicSourceBroker sessions)
+            sessions.SessionInvalidated += OnSessionInvalidated;
         if (_openSubsonic != null)
             _openSubsonic.ConfigurationChanged += OnAccountChanged;
     }
+
+    private void OnSessionInvalidated(string _) => OnAccountChanged(null, EventArgs.Empty);
 
     private void OnAccountChanged(object? sender, EventArgs args)
     {
@@ -99,7 +105,8 @@ public sealed class PlaybackPreflightService : IDisposable
         lock (_runGate)
         {
             if (_disposed || generation != _generation) return;
-            upcoming = SelectUpcoming(_audio);
+            upcoming = SelectUpcoming(_audio).Where(t => !MusicSourceBroker.IsPluginTrack(t.SourceId) &&
+                !LegacyMusicData.IsUnavailable(t.SourceId)).ToArray();
             _checkedTracks = upcoming;
             foreach (var track in upcoming) track.Playability = TrackPlayability.Checking;
         }
@@ -213,11 +220,15 @@ public sealed class PlaybackPreflightService : IDisposable
         _disposed = true;
         _stateSubscription.Dispose();
         _broker.ProviderConfigurationChanged -= OnAccountChanged;
+#if !TUANRADIO_PUBLIC
         if (_accounts != null)
         {
             _accounts.NeteaseCookieChanged -= OnAccountChanged;
             _accounts.KugouCredentialChanged -= OnAccountChanged;
         }
+#endif
+        if (_broker is MusicSourceBroker sessions)
+            sessions.SessionInvalidated -= OnSessionInvalidated;
         if (_openSubsonic != null)
             _openSubsonic.ConfigurationChanged -= OnAccountChanged;
         Cancel();

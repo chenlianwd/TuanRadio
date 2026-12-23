@@ -5,7 +5,7 @@ using AIRadio.Desktop.Services.Music;
 
 namespace AIRadio.Android.Services;
 
-internal enum TrackSelectionResult { Superseded, Submitted, Unavailable, Restricted, PreviewOnly, SignIn, Timeout }
+internal enum TrackSelectionResult { Superseded, Submitted, Unavailable, Restricted, PreviewOnly, SignIn, Timeout, MissingSource }
 
 public sealed partial class AndroidRadioHost
 {
@@ -95,6 +95,7 @@ public sealed partial class AndroidRadioHost
     internal static string? SelectionFeedback(TrackSelectionResult result, bool local, string title) => result switch
     {
         TrackSelectionResult.Submitted or TrackSelectionResult.Superseded => null,
+        TrackSelectionResult.MissingSource => LegacyMusicData.MissingMessage,
         _ when local => AppLanguage.T($"「{title}」本地文件无法访问，请检查目录。", $"“{title}” is inaccessible. Check the folder."),
         TrackSelectionResult.Restricted => AppLanguage.T(
             "音源暂时限制了播放请求，请稍后重试或选择其他音源。",

@@ -5,8 +5,6 @@ using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using AIRadio.Desktop.Models;
-using AIRadio.NativeProviders.Common;
-using AIRadio.NativeProviders.Contracts;
 using Serilog;
 
 namespace AIRadio.Desktop.Services.Music;
@@ -16,13 +14,12 @@ namespace AIRadio.Desktop.Services.Music;
 /// 聚合/逐源报告/跨源回退/诊断逻辑自 MultiSourceMusicService 代码平移而来（只平移不重构），
 /// 源列表从 IMusicSearchService 换为 IMusicProvider（经 MusicSearchServiceAdapter 包装）。
 /// 源路由按 Descriptor.Id 匹配（原 FindSource 类型名反射的等价改写，A3 修复）；
-/// 熔断键与逐源报告沿用 Descriptor.DisplayName（= 内层服务 Name，与旧实现完全一致）。
+/// 熔断按来源 ID 隔离，逐源报告沿用 Descriptor.DisplayName。
 /// </summary>
-public class MusicSourceBroker : IMusicSourceBroker
+public partial class MusicSourceBroker : IMusicSourceBroker
 {
     private static readonly TimeSpan PrimarySourceTimeout = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan SourceTimeout = TimeSpan.FromSeconds(5);
-    private readonly IMusicProvider? _nativeNeteaseProvider;
     // yt-dlp 子进程只用于显式搜索/播放，使用独立的有界预算。
     private static readonly TimeSpan SlowSourceTimeout = TimeSpan.FromSeconds(30);
     // 单源筛选显式选中慢源时的前台等待预算：避免前台长时间卡住（可被测试收紧以加速验证）。
@@ -93,7 +90,7 @@ public class MusicSourceBroker : IMusicSourceBroker
     public string Name => "多平台聚合";
 
     public IReadOnlyList<SourceHealthSnapshot> GetHealthSnapshots()
-        => _providers.Select(provider => _healthRegistry.Snapshot(provider.Descriptor.DisplayName)).ToArray();
+        => _providers.Select(provider => _healthRegistry.Snapshot(provider.Descriptor.Id) with { SourceName = provider.Descriptor.DisplayName }).ToArray();
 
     public IReadOnlyList<MusicProviderDescriptor> GetProviderDescriptors()
         => _providers.Select(provider => provider.Descriptor).ToArray();
@@ -102,11 +99,29 @@ public class MusicSourceBroker : IMusicSourceBroker
         => Volatile.Read(ref _activeProviders).Any(provider =>
             provider.Descriptor.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
 
+    // A legacy install may have only the retired sources enabled. Do not start
+    // a DJ session just because an empty library or unconfigured source exists.
+    internal bool HasReadySource => Volatile.Read(ref _activeProviders).Any(provider => provider switch
+    {
+        LocalLibraryProvider library => library.TrackCount > 0,
+        OpenSubsonicProvider server => server.IsConfigured,
+        JamendoProvider jamendo => jamendo.IsConfigured,
+        SoundCloudProvider soundCloud => soundCloud.IsConfigured,
+        PluginMusicProvider => false, // Pilot plugins accept explicit searches only.
+        _ => true
+    });
+
     // 文档曲目的标题可能来自私人文件名。即使用户禁用了本地源，也要按注册信息识别，
     // 不能因活动列表里找不到它，就把文件名和歌手发给其他音源。
     private bool IsDocumentTrack(string trackId)
         => trackId.StartsWith("local:", StringComparison.OrdinalIgnoreCase) &&
            _providers.Any(provider => provider is LocalLibraryProvider { HasDocumentAccess: true });
+
+    // Retain the boundary even when a saved plugin track has no installed provider.
+    internal static bool IsPluginTrack(string? id) =>
+        id?.StartsWith("plugin.", StringComparison.OrdinalIgnoreCase) == true;
+
+    private bool IsSourceBound(string id) => LegacyMusicData.IsUnavailable(id) || IsPluginTrack(id) || IsDocumentTrack(id);
 
     public void ConfigureProviders(IReadOnlyList<string> orderedIds, IReadOnlyCollection<string> disabledIds)
     {
@@ -124,6 +139,8 @@ public class MusicSourceBroker : IMusicSourceBroker
         foreach (var id in disabled)
             _mediaCache.ClearProvider(id);
         Volatile.Write(ref _activeProviders, active);
+        foreach (var plugin in Plugins)
+            plugin.SetEnabled(!disabled.Contains(plugin.Descriptor.Id));
         ProviderConfigurationChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -220,6 +237,12 @@ public class MusicSourceBroker : IMusicSourceBroker
                         "disabled", 0, AppLanguage.T("已在设置中停用", "Disabled in settings")));
                     continue;
                 }
+                if (provider is PluginMusicProvider)
+                {
+                    AddSearchReport(new SourceSearchStatus(provider.Descriptor.DisplayName,
+                        "disabled", 0, AppLanguage.T("插件不参与远程探测", "Remote plugin probes disabled")));
+                    continue;
+                }
                 if (GetUnconfiguredDiagnosticReason(provider) is { } reason)
                 {
                     AddSearchReport(new SourceSearchStatus(provider.Descriptor.DisplayName,
@@ -242,142 +265,29 @@ public class MusicSourceBroker : IMusicSourceBroker
     /// <summary>按 Provider 列表组装（数组顺序即源优先级）。</summary>
     public MusicSourceBroker(params IMusicProvider[] providers)
     {
-        _providers = providers.ToList();
+        foreach (var plugin in providers.OfType<PluginMusicProvider>())
+            if (providers.Count(p => p.Descriptor.Id.Equals(plugin.Descriptor.Id, StringComparison.OrdinalIgnoreCase) ||
+                    p.Descriptor.DisplayName.Equals(plugin.Descriptor.DisplayName, StringComparison.OrdinalIgnoreCase)) != 1)
+                throw new ArgumentException("Duplicate plugin identity", nameof(providers));
+        _providers = providers.ToArray();
+        Plugins = Array.AsReadOnly(providers.OfType<PluginMusicProvider>().ToArray());
+        foreach (var plugin in Plugins)
+            plugin.SessionChanged += (_, _) => InvalidateProvider(plugin.Descriptor.Id);
         _activeProviders = _providers.ToArray();
         SubscribeToPrivateProviders(_providers);
     }
 
-    public MusicSourceBroker(HttpClient httpClient, params IMusicSearchService[] extraSources)
-        : this(httpClient, accounts: null, extraSources)
-    {
-    }
+    internal IReadOnlyList<PluginMusicProvider> Plugins { get; }
+    internal event Action<string>? SessionInvalidated;
 
-    public MusicSourceBroker(HttpClient httpClient, MusicAccountStore? accounts, params IMusicSearchService[] extraSources)
-        : this(httpClient, accounts, kugouVerification: null, extraSources)
+    private void InvalidateProvider(string id)
     {
-    }
-
-    /// <summary>与原 MultiSourceMusicService 兼容的默认五源组装（自壳构造函数平移）。</summary>
-    public MusicSourceBroker(HttpClient httpClient, MusicAccountStore? accounts,
-        KugouVerificationService? kugouVerification, params IMusicSearchService[] extraSources)
-        : this(httpClient, accounts, kugouVerification, Array.Empty<IMusicProvider>(), extraSources)
-    {
-    }
-
-    /// <summary>生产组合根可将本地曲库和用户配置的私有服务器排在在线源前面。</summary>
-    public MusicSourceBroker(HttpClient httpClient, MusicAccountStore? accounts,
-        KugouVerificationService? kugouVerification, IEnumerable<IMusicProvider> preferredProviders,
-        params IMusicSearchService[] extraSources)
-        : this(httpClient, accounts, kugouVerification, preferredProviders,
-            Array.Empty<IMusicProvider>(), extraSources)
-    {
-    }
-
-    /// <summary>开放曲库等补充源排在成熟在线源后、慢源前，避免改变既有默认优先级。</summary>
-    public MusicSourceBroker(HttpClient httpClient, MusicAccountStore? accounts,
-        KugouVerificationService? kugouVerification, IEnumerable<IMusicProvider> preferredProviders,
-        IEnumerable<IMusicProvider> supplementalProviders, params IMusicSearchService[] extraSources)
-    {
-        var kugouSource = new KugouMusicService(httpClient, accounts, kugouVerification);
-        var neteaseProvider = MusicSearchServiceAdapter.CreateWithPlaybackHeaderProfile(new NeteaseMusicService(httpClient, accounts));
-        var kugouProvider = MusicSearchServiceAdapter.CreateWithPlaybackHeaderProfile(kugouSource);
-        var providers = new List<IMusicProvider>(preferredProviders)
-        {
-            neteaseProvider,
-            kugouProvider
-        };
-        if (accounts != null)
-        {
-            // 凭据变化：重置酷狗熔断（订阅归属随聚合体落在 Broker，docs/plans §3.5）+
-            // 清空对应 Provider 的解析缓存（防旧凭据解析出的签名直链残留）
-            accounts.KugouCredentialChanged += (_, _) =>
-            {
-                _healthRegistry.Reset(kugouSource.Name);
-                _mediaCache.ClearProvider(kugouProvider.Descriptor.Id);
-            };
-            accounts.NeteaseCookieChanged += (_, _) =>
-                _mediaCache.ClearProvider(neteaseProvider.Descriptor.Id);
-        }
-        // 酷我/咪咕当前依赖易失网页接口，默认不进入用户请求；仅供诊断和适配器开发显式开启。
-        if (string.Equals(
-                Environment.GetEnvironmentVariable("AIRADIO_ENABLE_LEGACY_WEB_SOURCES"),
-                "1",
-                StringComparison.Ordinal))
-        {
-            providers.Add(MusicSearchServiceAdapter.CreateWithPlaybackHeaderProfile(
-                new KuwoMusicService(httpClient), isExperimental: true));
-            providers.Add(MusicSearchServiceAdapter.CreateWithPlaybackHeaderProfile(
-                new MiguMusicService(httpClient), isExperimental: true));
-        }
-        providers.AddRange(supplementalProviders);
-        // YouTube 等额外源作为最低优先级；档案按派生 ProviderId 查表（youtube → 浏览器 UA）
-        providers.AddRange(extraSources.Select(source =>
-            MusicSearchServiceAdapter.CreateWithPlaybackHeaderProfile(source)));
-        SubscribeToPrivateProviders(providers);
-        _providers = providers;
-        _activeProviders = _providers.ToArray();
-    }
-
-    /// <summary>
-    /// 纯原生 C# 音源组合根（Android / 无 Node 代理环境）：使用原生网易云与酷狗客户端，
-    /// 保留与桌面代理版完全一致的凭据变更熔断重置与缓存清理纪律，并可选强制 HTTPS 流传输策略。
-    /// </summary>
-    public static MusicSourceBroker CreateNative(
-        MusicAccountStore? accounts,
-        INeteaseApiClient neteaseClient,
-        IKugouApiClient kugouClient,
-        KugouVerificationService? kugouVerification = null,
-        IEnumerable<IMusicProvider>? preferredProviders = null,
-        IEnumerable<IMusicProvider>? supplementalProviders = null,
-        StreamTransportPolicy? streamPolicy = null,
-        params IMusicSearchService[] extraSources)
-    {
-        ArgumentNullException.ThrowIfNull(neteaseClient);
-        ArgumentNullException.ThrowIfNull(kugouClient);
-
-        var neteaseSource = new NeteaseMusicService(accounts, neteaseClient, streamPolicy);
-        var kugouSource = new KugouMusicService(kugouClient, accounts, kugouVerification, streamPolicy);
-        return new MusicSourceBroker(
-            neteaseSource,
-            kugouSource,
-            accounts,
-            preferredProviders ?? Array.Empty<IMusicProvider>(),
-            supplementalProviders ?? Array.Empty<IMusicProvider>(),
-            extraSources);
-    }
-
-    private MusicSourceBroker(
-        NeteaseMusicService neteaseSource,
-        KugouMusicService kugouSource,
-        MusicAccountStore? accounts,
-        IEnumerable<IMusicProvider> preferredProviders,
-        IEnumerable<IMusicProvider> supplementalProviders,
-        IMusicSearchService[] extraSources)
-    {
-        var neteaseProvider = MusicSearchServiceAdapter.CreateWithPlaybackHeaderProfile(neteaseSource);
-        _nativeNeteaseProvider = neteaseProvider;
-        var kugouProvider = MusicSearchServiceAdapter.CreateWithPlaybackHeaderProfile(kugouSource);
-        var providers = new List<IMusicProvider>(preferredProviders)
-        {
-            neteaseProvider,
-            kugouProvider
-        };
-        if (accounts != null)
-        {
-            accounts.KugouCredentialChanged += (_, _) =>
-            {
-                _healthRegistry.Reset(kugouSource.Name);
-                _mediaCache.ClearProvider(kugouProvider.Descriptor.Id);
-            };
-            accounts.NeteaseCookieChanged += (_, _) =>
-                _mediaCache.ClearProvider(neteaseProvider.Descriptor.Id);
-        }
-        providers.AddRange(supplementalProviders);
-        providers.AddRange(extraSources.Select(source =>
-            MusicSearchServiceAdapter.CreateWithPlaybackHeaderProfile(source)));
-        SubscribeToPrivateProviders(providers);
-        _providers = providers;
-        _activeProviders = _providers.ToArray();
+        var descriptor = _providers.FirstOrDefault(p =>
+            string.Equals(p.Descriptor.Id, id, StringComparison.OrdinalIgnoreCase))?.Descriptor;
+        if (descriptor == null) return;
+        _mediaCache.ClearProvider(descriptor.Id);
+        _healthRegistry.Reset(descriptor.Id);
+        SessionInvalidated?.Invoke(descriptor.Id);
     }
 
     private void SubscribeToPrivateProviders(IEnumerable<IMusicProvider> providers)
@@ -389,7 +299,7 @@ public class MusicSourceBroker : IMusicSourceBroker
             jamendo.ConfigurationChanged += (_, _) =>
             {
                 _mediaCache.ClearProvider(jamendo.Descriptor.Id);
-                _healthRegistry.Reset(jamendo.Descriptor.DisplayName);
+                _healthRegistry.Reset(jamendo.Descriptor.Id);
             };
         }
         foreach (var soundCloud in providers.OfType<SoundCloudProvider>())
@@ -397,7 +307,7 @@ public class MusicSourceBroker : IMusicSourceBroker
             soundCloud.ConfigurationChanged += (_, _) =>
             {
                 _mediaCache.ClearProvider(soundCloud.Descriptor.Id);
-                _healthRegistry.Reset(soundCloud.Descriptor.DisplayName);
+                _healthRegistry.Reset(soundCloud.Descriptor.Id);
             };
         }
     }
@@ -464,7 +374,7 @@ public class MusicSourceBroker : IMusicSourceBroker
 
             // 原生网易云首次查询还要建立匿名会话，单源显式搜索也给足多源搜索的预算。
             var singleTimeout = selected.Descriptor.IsSlowSource ? SingleSlowSourceTimeout
-                : ReferenceEquals(selected, _nativeNeteaseProvider) ? SourceTimeout : PrimarySourceTimeout;
+                : CapBudget(selected.Descriptor.SearchBudget ?? PrimarySourceTimeout, SourceTimeout);
             var hits = await SearchWithFallback(
                 selected,
                 keyword,
@@ -478,10 +388,21 @@ public class MusicSourceBroker : IMusicSourceBroker
         if (fastProviders.Length == 0)
             return new List<OnlineTrack>();
 
+        // A fast plugin may finish before another source. Its account can change
+        // while the aggregate search is still waiting for that other source.
+        var generations = fastProviders.Select(p => (p as PluginMusicProvider)?.Generation).ToArray();
         var tasks = fastProviders
             .Select(p => SearchWithFallback(p, keyword, perSource, SourceTimeout, cancellationToken))
             .ToArray();
         var buckets = await Task.WhenAll(tasks);
+        cancellationToken.ThrowIfCancellationRequested();
+        var active = Volatile.Read(ref _activeProviders);
+        for (var i = 0; i < fastProviders.Length; i++)
+        {
+            var provider = fastProviders[i];
+            if (!active.Contains(provider) || (provider as PluginMusicProvider)?.Generation != generations[i])
+                buckets[i] = [];
+        }
 
         // 按用户音源优先级轮询交错合并，确保多个有结果的音源都能展示在前排供用户选择
         var merged = new List<OnlineTrack>();
@@ -522,7 +443,9 @@ public class MusicSourceBroker : IMusicSourceBroker
         cancellationToken.ThrowIfCancellationRequested();
         var providers = Volatile.Read(ref _activeProviders);
         // 慢源即使被用户排到最前，也只能在显式搜索的独立预算阶段执行。
-        var fastProviders = providers.Where(provider => !provider.Descriptor.IsSlowSource).ToArray();
+        // The pilot only accepts user searches, never implicit DJ queries or playability probes.
+        var fastProviders = providers.Where(provider => provider is not PluginMusicProvider &&
+            !provider.Descriptor.IsSlowSource).ToArray();
         // 快速源优先使用 8s 整体 deadline；后续慢源只能使用其剩余部分
         var deadline = DateTimeOffset.UtcNow + SearchOverallDeadline;
         using var searchCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -651,6 +574,8 @@ public class MusicSourceBroker : IMusicSourceBroker
         var deadline = DateTimeOffset.UtcNow + ResolveOverallDeadline;
         // trackId format: "source:id"：Descriptor.Id OrdinalIgnoreCase 匹配（自 FindSource 平移改写）
         var prefixedProvider = FindProvider(trackId);
+        // The legacy string-only API cannot carry the expiry of a plugin grant.
+        if (IsPluginTrack(trackId) || LegacyMusicData.IsUnavailable(trackId)) return null;
         if (prefixedProvider == null && trackId.Contains(':') &&
             _providers.Any(provider => trackId.StartsWith(provider.Descriptor.Id + ":", StringComparison.OrdinalIgnoreCase)))
             return null;
@@ -669,6 +594,7 @@ public class MusicSourceBroker : IMusicSourceBroker
         // 否则 "kugou:abc" 整串被喂给网易等源拼出无意义请求
         foreach (var provider in Volatile.Read(ref _activeProviders))
         {
+            if (provider is PluginMusicProvider) continue;
             var budget = CapBudget(SourceTimeout, RemainingBudget(deadline));
             if (budget < MinSourceBudget)
             {
@@ -699,7 +625,8 @@ public class MusicSourceBroker : IMusicSourceBroker
     /// （AudioService 的播放刷新委托只在刷新/恢复语境调用，拿旧缓存会重试刚失败的 URL）。
     /// </summary>
     public async Task<string?> GetPlayUrlAsync(OnlineTrack track, CancellationToken cancellationToken)
-        => (await GetPlayUrlCoreAsync(track, forceRefresh: false, cancellationToken).ConfigureAwait(false))?.Url;
+        => IsPluginTrack(track.Id) ? null :
+            (await GetPlayUrlCoreAsync(track, forceRefresh: false, cancellationToken).ConfigureAwait(false))?.Url;
 
     /// <summary>
     /// Broker 级曲目解析入口（docs/plans §3.1/§3.5）：结果显式携带（可能已回退的）实际
@@ -739,12 +666,21 @@ public class MusicSourceBroker : IMusicSourceBroker
     {
         var inputKey = ProviderTrackRef.FromSourceId(track.Id);
         var preferred = FindProvider(track.Id);
-        var localDocumentLibrary = IsDocumentTrack(track.Id);
-        if (localDocumentLibrary && preferred is null)
+        // One-shot grants: never reuse by provider/song alone across sessions, editions or quality.
+        if (LegacyMusicData.IsUnavailable(track.Id))
+        {
+            CurrentResolutionCapture.Value?.Record(PlaybackFailureKind.SourceUnavailable);
             return null;
+        }
+        var sourceBound = IsSourceBound(track.Id);
+        if (sourceBound && preferred is null)
+        {
+            CurrentResolutionCapture.Value?.Record(PlaybackFailureKind.SourceUnavailable);
+            return null;
+        }
         if (inputKey != null)
         {
-            if (!forceRefresh && !localDocumentLibrary &&
+            if (!forceRefresh && !sourceBound &&
                 Volatile.Read(ref _activeProviders).Any(provider =>
                     provider.Descriptor.Id.Equals(inputKey.ProviderId, StringComparison.OrdinalIgnoreCase)) &&
                 _mediaCache.TryGet(inputKey, out var cached) && cached != null)
@@ -776,7 +712,7 @@ public class MusicSourceBroker : IMusicSourceBroker
         var url = preferred != null && resolved != null ? ToPlayableUrl(preferred, resolved) : null;
         if (string.IsNullOrWhiteSpace(url))
         {
-            if (localDocumentLibrary)
+            if (sourceBound)
                 return null;
             var fallback = await ResolveFallbackAsync(track, preferred, deadline, cancellationToken).ConfigureAwait(false);
             if (fallback == null)
@@ -789,8 +725,8 @@ public class MusicSourceBroker : IMusicSourceBroker
 
         // 回退（身份被改写）的结果不入缓存；首选源命中（身份未变）的结果入缓存
         var result = BuildResolveResult(url, track, beforeId, resolved);
-        if (!localDocumentLibrary && inputKey != null && string.Equals(beforeId, track.Id, StringComparison.Ordinal))
-            _mediaCache.Set(inputKey, result, expiresAt: null);
+        if (!sourceBound && inputKey != null && string.Equals(beforeId, track.Id, StringComparison.Ordinal))
+            _mediaCache.Set(inputKey, result, result.ExpiresAt);
 
         return result;
     }
@@ -809,7 +745,8 @@ public class MusicSourceBroker : IMusicSourceBroker
             Codec: declaredMedia?.Codec,
             BitrateKbps: declaredMedia?.BitrateKbps,
             IsPreview: declaredMedia?.IsPreview ?? false,
-            Headers: declaredMedia?.Headers);
+            Headers: declaredMedia?.Headers,
+            ExpiresAt: declaredMedia?.ExpiresAt) { Grant = declaredMedia?.Grant };
 
     /// <summary>
     /// 当前音源已经提前结束时，跳过该音源并按歌曲元数据寻找替代播放地址。
@@ -845,7 +782,7 @@ public class MusicSourceBroker : IMusicSourceBroker
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (IsDocumentTrack(track.Id))
+        if (IsSourceBound(track.Id))
             return null;
 
         var excludedProvider = FindProvider(track.Id);
@@ -929,7 +866,7 @@ public class MusicSourceBroker : IMusicSourceBroker
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (IsDocumentTrack(track.Id))
+        if (IsSourceBound(track.Id))
             return null;
 
         var query = string.IsNullOrWhiteSpace(track.Artist)
@@ -939,7 +876,8 @@ public class MusicSourceBroker : IMusicSourceBroker
         // 快速源共享同一段搜索预算并发查询；按策略重排命中即停的尝试序（覆盖优先=用户序）。
         // 这样单个坏源不会在串行链路里吃光总预算；重排只影响解析顺序，搜索仍全源并发零额外成本。
         var fastSources = ApplySourcePolicyOrder(Volatile.Read(ref _activeProviders)
-            .Where(provider => !ReferenceEquals(provider, excludedProvider) && !provider.Descriptor.IsSlowSource)
+            .Where(provider => provider is not PluginMusicProvider &&
+                !ReferenceEquals(provider, excludedProvider) && !provider.Descriptor.IsSlowSource)
             .ToArray());
         var fastSearchBudget = CapBudget(SourceTimeout, RemainingBudget(deadline));
         if (fastSources.Length > 0 && fastSearchBudget >= MinSourceBudget)
@@ -1112,6 +1050,8 @@ public class MusicSourceBroker : IMusicSourceBroker
         TimeSpan timeout,
         CancellationToken cancellationToken)
     {
+        var plugin = provider as PluginMusicProvider;
+        var generation = plugin?.Generation;
         if (!Volatile.Read(ref _activeProviders).Contains(provider))
             return new List<OnlineTrack>();
         if (GetUnconfiguredDiagnosticReason(provider) is { } reason)
@@ -1120,7 +1060,7 @@ public class MusicSourceBroker : IMusicSourceBroker
                 "disabled", 0, reason));
             return new List<OnlineTrack>();
         }
-        if (!_healthRegistry.CanRequest(provider.Descriptor.DisplayName, out var remaining))
+        if (!_healthRegistry.CanRequest(provider.Descriptor.Id, out var remaining))
         {
             var note = AppLanguage.T(
                 $"连续接口故障，暂停请求 {Math.Ceiling(remaining.TotalSeconds):0} 秒",
@@ -1136,23 +1076,24 @@ public class MusicSourceBroker : IMusicSourceBroker
         {
             var list = await provider.SearchAsync(keyword, limit, timeoutCts.Token)
                 .WaitAsync(timeout, cancellationToken);
-            if (!Volatile.Read(ref _activeProviders).Contains(provider))
+            if (generation != plugin?.Generation || !Volatile.Read(ref _activeProviders).Contains(provider))
                 return new List<OnlineTrack>();
-            _healthRegistry.RecordSuccess(provider.Descriptor.DisplayName, SourceOperation.Search);
+            _healthRegistry.RecordSuccess(provider.Descriptor.Id, SourceOperation.Search);
             AddSearchReport(new SourceSearchStatus(provider.Descriptor.DisplayName, "ok", list.Count, null));
             return list;
         }
         catch (TimeoutException)
         {
             timeoutCts.Cancel();
-            _healthRegistry.RecordTransportFailure(provider.Descriptor.DisplayName, SourceOperation.Search);
+            _healthRegistry.RecordTransportFailure(provider.Descriptor.Id, SourceOperation.Search);
             AddSearchReport(new SourceSearchStatus(provider.Descriptor.DisplayName, "timeout", 0, AppLanguage.T($"超时({timeout.TotalSeconds}s)", $"timed out ({timeout.TotalSeconds}s)")));
             Log.Warning("Source {Name} search timed out after {Seconds}s", provider.Descriptor.DisplayName, timeout.TotalSeconds);
             return new List<OnlineTrack>();
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            _healthRegistry.RecordTransportFailure(provider.Descriptor.DisplayName, SourceOperation.Search);
+            if (plugin != null && (generation != plugin.Generation || plugin.IsSuspended)) return [];
+            _healthRegistry.RecordTransportFailure(provider.Descriptor.Id, SourceOperation.Search);
             AddSearchReport(new SourceSearchStatus(provider.Descriptor.DisplayName, "timeout", 0, AppLanguage.T($"超时({timeout.TotalSeconds}s)", $"timed out ({timeout.TotalSeconds}s)")));
             Log.Warning("Source {Name} search timed out after {Seconds}s", provider.Descriptor.DisplayName, timeout.TotalSeconds);
             return new List<OnlineTrack>();
@@ -1164,7 +1105,7 @@ public class MusicSourceBroker : IMusicSourceBroker
         }
         catch (Exception ex)
         {
-            RecordSourceOutcome(provider.Descriptor.DisplayName, ex, SourceOperation.Search);
+            RecordSourceOutcome(provider.Descriptor.Id, ex, SourceOperation.Search);
             AddSearchReport(new SourceSearchStatus(
                 provider.Descriptor.DisplayName, "failed", 0, ex.Message, FailureKind: ClassifyFailure(ex)));
             Log.Warning(ex, "Source {Name} search failed", provider.Descriptor.DisplayName);
@@ -1225,7 +1166,7 @@ public class MusicSourceBroker : IMusicSourceBroker
     {
         if (!Volatile.Read(ref _activeProviders).Contains(provider))
             return new List<OnlineTrack>();
-        if (!_healthRegistry.CanRequest(provider.Descriptor.DisplayName, out var remaining))
+        if (!_healthRegistry.CanRequest(provider.Descriptor.Id, out var remaining))
         {
             Log.Debug(
                 "Playback fallback search skipped {Source}: circuit open for {Seconds}s",
@@ -1242,19 +1183,19 @@ public class MusicSourceBroker : IMusicSourceBroker
                 .WaitAsync(budget, cancellationToken);
             if (!Volatile.Read(ref _activeProviders).Contains(provider))
                 return new List<OnlineTrack>();
-            _healthRegistry.RecordSuccess(provider.Descriptor.DisplayName, SourceOperation.Search);
+            _healthRegistry.RecordSuccess(provider.Descriptor.Id, SourceOperation.Search);
             return results;
         }
         catch (TimeoutException)
         {
             timeoutCts.Cancel();
-            _healthRegistry.RecordTransportFailure(provider.Descriptor.DisplayName, SourceOperation.Search);
+            _healthRegistry.RecordTransportFailure(provider.Descriptor.Id, SourceOperation.Search);
             Log.Debug("Playback fallback search timed out for source {Source}", provider.Descriptor.DisplayName);
             return new List<OnlineTrack>();
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            _healthRegistry.RecordTransportFailure(provider.Descriptor.DisplayName, SourceOperation.Search);
+            _healthRegistry.RecordTransportFailure(provider.Descriptor.Id, SourceOperation.Search);
             Log.Debug("Playback fallback search timed out for source {Source}", provider.Descriptor.DisplayName);
             return new List<OnlineTrack>();
         }
@@ -1265,7 +1206,7 @@ public class MusicSourceBroker : IMusicSourceBroker
         }
         catch (Exception ex)
         {
-            RecordSourceOutcome(provider.Descriptor.DisplayName, ex, SourceOperation.Search);
+            RecordSourceOutcome(provider.Descriptor.Id, ex, SourceOperation.Search);
             Log.Debug(ex, "Playback fallback search failed for source {Source}", provider.Descriptor.DisplayName);
             return new List<OnlineTrack>();
         }
@@ -1289,6 +1230,10 @@ public class MusicSourceBroker : IMusicSourceBroker
     /// <summary>重定向每跳校验器：私有源要求跳转后仍逐字来自配置服务器；其余按公网策略校验。</summary>
     private Func<Uri, CancellationToken, Task<bool>> BuildRedirectHopValidator(IMusicProvider provider)
     {
+        if (provider is PluginMusicProvider plugin)
+            return (uri, token) => plugin.Allows(uri)
+                ? MediaUriValidator(ProviderNetworkScope.PublicInternet, uri, token)
+                : Task.FromResult(false);
         if (provider.Descriptor.NetworkScope == ProviderNetworkScope.UserConfiguredPrivateNetwork &&
             provider is IPrivateMediaOriginPolicy privateOrigin)
         {
@@ -1307,9 +1252,11 @@ public class MusicSourceBroker : IMusicSourceBroker
         CancellationToken cancellationToken,
         bool verifyRedirects = true)
     {
+        var plugin = provider as PluginMusicProvider;
+        var generation = plugin?.Generation;
         if (!Volatile.Read(ref _activeProviders).Contains(provider))
             return null;
-        if (!_healthRegistry.CanRequest(provider.Descriptor.DisplayName, out var remaining))
+        if (!_healthRegistry.CanRequest(provider.Descriptor.Id, out var remaining))
         {
             CurrentResolutionCapture.Value?.Record(PlaybackFailureKind.SourceUnavailable);
             Log.Debug("Source {Name} play URL skipped while circuit is open for {Seconds}s", provider.Descriptor.DisplayName, remaining.TotalSeconds);
@@ -1332,10 +1279,10 @@ public class MusicSourceBroker : IMusicSourceBroker
             {
                 CurrentResolutionCapture.Value?.Record(resolution.Failure);
                 if (resolution.Failure is PlaybackFailureKind.SourceUnavailable or PlaybackFailureKind.Timeout)
-                    _healthRegistry.RecordTransportFailure(provider.Descriptor.DisplayName, SourceOperation.Resolution);
+                    _healthRegistry.RecordTransportFailure(provider.Descriptor.Id, SourceOperation.Resolution);
                 else
                     // 曲目不存在、需登录或仅试听仍说明接口有正常响应，不能延续传输故障熔断计数。
-                    _healthRegistry.RecordBusinessResponse(provider.Descriptor.DisplayName);
+                    _healthRegistry.RecordBusinessResponse(provider.Descriptor.Id);
                 return null;
             }
             // 播放 URL 进 LibVLC 前统一过 MediaUriPolicy（docs/plans §3.4）：
@@ -1403,7 +1350,8 @@ public class MusicSourceBroker : IMusicSourceBroker
                         probeCts.Token)
                     .WaitAsync(budget, cancellationToken).ConfigureAwait(false);
 
-                if (redirectWalk == RedirectWalkResult.Rejected)
+                if (redirectWalk == RedirectWalkResult.Rejected ||
+                    (plugin != null && redirectWalk != RedirectWalkResult.Verified))
                 {
                     // 与初始策略拒绝同口径：策略事件不是音源健康事件，不记熔断，让回退链继续
                     CurrentResolutionCapture.Value?.Record(PlaybackFailureKind.TransportRejected);
@@ -1413,21 +1361,32 @@ public class MusicSourceBroker : IMusicSourceBroker
                 }
             }
 
-            _healthRegistry.RecordSuccess(provider.Descriptor.DisplayName, SourceOperation.Resolution);
+            if (plugin != null && (!IsProviderEnabled(provider.Descriptor.Id) ||
+                media.Grant?.ValidFor(media.Track.ToSourceId(), media.RawUrl) != true))
+            {
+                CurrentResolutionCapture.Value?.Record(PlaybackFailureKind.TransportRejected);
+                return null;
+            }
+            _healthRegistry.RecordSuccess(provider.Descriptor.Id, SourceOperation.Resolution);
             return media;
         }
         catch (TimeoutException)
         {
             CurrentResolutionCapture.Value?.Record(PlaybackFailureKind.Timeout);
             timeoutCts.Cancel();
-            _healthRegistry.RecordTransportFailure(provider.Descriptor.DisplayName, SourceOperation.Resolution);
+            _healthRegistry.RecordTransportFailure(provider.Descriptor.Id, SourceOperation.Resolution);
             Log.Warning("Source {Name} play URL timed out after {Seconds}s for {Id}", provider.Descriptor.DisplayName, budget.TotalSeconds, bareTrackId);
             return null;
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
+            if (plugin != null && (generation != plugin.Generation || plugin.IsSuspended))
+            {
+                CurrentResolutionCapture.Value?.Record(PlaybackFailureKind.SourceUnavailable);
+                return null;
+            }
             CurrentResolutionCapture.Value?.Record(PlaybackFailureKind.Timeout);
-            _healthRegistry.RecordTransportFailure(provider.Descriptor.DisplayName, SourceOperation.Resolution);
+            _healthRegistry.RecordTransportFailure(provider.Descriptor.Id, SourceOperation.Resolution);
             Log.Warning("Source {Name} play URL timed out after {Seconds}s for {Id}", provider.Descriptor.DisplayName, budget.TotalSeconds, bareTrackId);
             return null;
         }
@@ -1439,19 +1398,19 @@ public class MusicSourceBroker : IMusicSourceBroker
         catch (Exception ex)
         {
             CurrentResolutionCapture.Value?.Record(PlaybackFailureKind.SourceUnavailable);
-            RecordSourceOutcome(provider.Descriptor.DisplayName, ex, SourceOperation.Resolution);
+            RecordSourceOutcome(provider.Descriptor.Id, ex, SourceOperation.Resolution);
             Log.Debug(ex, "Source {Name} play URL failed for {Id}", provider.Descriptor.DisplayName, bareTrackId);
             return null;
         }
     }
 
-    private void RecordSourceOutcome(string sourceName, Exception exception, SourceOperation operation)
+    private void RecordSourceOutcome(string providerId, Exception exception, SourceOperation operation)
     {
         // 业务拒绝仍证明请求/响应链路健康，应打断此前的连续传输失败计数。
         if (exception is MusicSourceBusinessException)
-            _healthRegistry.RecordBusinessResponse(sourceName);
+            _healthRegistry.RecordBusinessResponse(providerId);
         else
-            _healthRegistry.RecordTransportFailure(sourceName, operation);
+            _healthRegistry.RecordTransportFailure(providerId, operation);
     }
 
     private static MusicSourceFailureKind ClassifyFailure(Exception exception)

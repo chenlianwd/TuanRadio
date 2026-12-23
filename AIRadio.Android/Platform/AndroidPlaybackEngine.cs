@@ -584,7 +584,7 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
         _ => mime.Replace("audio/", string.Empty, StringComparison.OrdinalIgnoreCase).ToUpperInvariant()
     };
 
-    private void RunOnMainAndWait(Action action, TimeSpan timeout)
+    private void RunOnMainAndWait(Action action)
     {
         if (ReferenceEquals(Looper.MyLooper(), Looper.MainLooper))
         {
@@ -593,21 +593,20 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
         }
 
         using var done = new ManualResetEventSlim(false);
-        _mainHandler.Post(() =>
+        // AudioService already bounds the UI thread's wait. Never release the listener's
+        // Java peer while a posted RemoveListener is still waiting on that same looper.
+        if (!_mainHandler.Post(() =>
         {
             try { action(); }
             finally { done.Set(); }
-        });
-        done.Wait(timeout);
+        })) return;
+        done.Wait();
     }
 
     protected override void Dispose(bool disposing)
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
-        {
-            base.Dispose(disposing);
             return;
-        }
 
         if (disposing)
         {
@@ -630,7 +629,7 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
                 _positionPollRunnable.Dispose();
                 _noisyReceiver.Dispose();
                 _mainHandler.Dispose();
-            }, TimeSpan.FromSeconds(2));
+            });
         }
 
         base.Dispose(disposing);

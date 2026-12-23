@@ -1,0 +1,151 @@
+using System;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using AIRadio.Desktop.Models;
+using AIRadio.Desktop.Services;
+using AIRadio.Desktop.Services.Music;
+using AIRadio.Desktop.Views;
+using Avalonia.Controls;
+using Avalonia.Headless.XUnit;
+using Avalonia.Interactivity;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
+using Moq;
+using TuanRadio.Plugins;
+using Xunit;
+
+namespace AIRadio.Desktop.Tests;
+
+public sealed class MusicPluginPanelTests
+{
+    private sealed class Channel : IMusicChannel
+    {
+        public int Calls;
+        public Operation Last;
+        public bool SignedIn;
+
+        public Task<byte[]> ExchangeAsync(byte[] bytes, CancellationToken token)
+        {
+            var r = MusicProtocol.ReadRequest(bytes);
+            Calls++;
+            Last = r.Operation;
+            var reply = new Reply(r.Version, r.RequestId, r.Generation, r.Operation, Status.Ok);
+            return Task.FromResult(MusicProtocol.Encode(r.Operation switch
+            {
+                Operation.Hello => reply with { Provider = "plugin.demo",
+                    Capabilities = Capability.Playlists | Capability.Resolve | Capability.Account },
+                Operation.Account => reply with { Account = SignedIn
+                    ? new(LoginState.SignedIn, DisplayName: "Demo User", Session: "sess-1")
+                    : new(LoginState.SignedOut) },
+                Operation.SignOut => reply with { Account = new(LoginState.SignedOut) },
+                Operation.CancelLogin => reply with { Account = new(LoginState.SignedOut) },
+                Operation.BeginLogin => reply with { Account = new(LoginState.Waiting,
+                    Challenge: "login", QrUrl: "https://login.example.invalid/qr") },
+                Operation.Playlists => reply with { Lists = [new("one", "List 1")] },
+                Operation.Tracks => reply with { Songs = [new("one", "Song 1", "Artist", "", 5000),
+                    new("two", "Song 2", "Artist", "", 4000)] },
+                _ => throw new InvalidOperationException()
+            }));
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task SignOutConfirmationHasNoDuplicateCancelAndUpdatesLanguage()
+    {
+        var previousLanguage = AppLanguage.Current;
+        var channel = new Channel { SignedIn = true };
+        var plugin = await PluginMusicProvider.ConnectAsync(new("plugin.demo", "Demo", "publisher", "pkg",
+            "media.example.invalid", Capability.Playlists | Capability.Resolve | Capability.Account,
+            "login.example.invalid"), "publisher", "pkg", channel, default);
+        var broker = new MusicSourceBroker(plugin);
+        var audio = new Mock<IAudioService>();
+        var panel = new MusicPluginPanel(broker, audio.Object);
+        var window = new Window { Content = panel, Width = 400, Height = 700 };
+        string[] Labels() => panel.GetVisualDescendants().OfType<Button>()
+            .Select(b => (b.Content as TextBlock)?.Text ?? string.Empty).ToArray();
+        void Click(string label)
+        {
+            var button = panel.GetVisualDescendants().OfType<Button>()
+                .Single(b => (b.Content as TextBlock)?.Text == label);
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+        }
+
+        try
+        {
+            AppLanguage.Apply("zh");
+            window.Show();
+            Dispatcher.UIThread.RunJobs();
+            Assert.Contains("查看账号", Labels());
+
+            AppLanguage.Apply("en");
+            Dispatcher.UIThread.RunJobs();
+            Assert.Contains("Account", Labels());
+
+            Click("Account");
+            await Task.Delay(20);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Contains("Sign out", Labels());
+            Click("Sign out");
+            Assert.Equal(new[] { "Confirm", "Back" }, Labels());
+
+            Click("Confirm");
+            await Task.Delay(20);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(Operation.SignOut, channel.Last);
+        }
+        finally
+        {
+            window.Close();
+            AppLanguage.Apply(previousLanguage);
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task LibraryIsLazyCancelsQrAndQueuesTheSelectedTrackWithoutUrls()
+    {
+        var channel = new Channel();
+        var plugin = await PluginMusicProvider.ConnectAsync(new("plugin.demo", "Demo", "publisher", "pkg",
+            "media.example.invalid", Capability.Playlists | Capability.Resolve | Capability.Account,
+            "login.example.invalid"), "publisher", "pkg", channel, default);
+        var broker = new MusicSourceBroker(plugin);
+        var audio = new Mock<IAudioService>();
+        var panel = new MusicPluginPanel(broker, audio.Object);
+        var window = new Window { Content = panel, Width = 400, Height = 700 };
+        void Click(string label)
+        {
+            var button = panel.GetVisualDescendants().OfType<Button>()
+                .Single(b => (b.Content as TextBlock)?.Text == label);
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+        }
+
+        try
+        {
+            window.Show();
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(1, channel.Calls);
+            Click(AppLanguage.T("查看账号", "Account"));
+            Click(AppLanguage.T("扫码登录", "Scan to sign in"));
+            Assert.Single(panel.GetVisualDescendants().OfType<Image>());
+            Click(AppLanguage.T("取消", "Cancel"));
+            await Task.Yield();
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(Operation.CancelLogin, channel.Last);
+            Assert.Empty(panel.GetVisualDescendants().OfType<Image>());
+            Click(AppLanguage.T("我的歌单", "Playlists"));
+            Click("List 1");
+            Click("▶ Song 2 · Artist");
+            audio.Verify(a => a.StartPlaybackContext(It.Is<System.Collections.Generic.IEnumerable<Track>>(tracks =>
+                tracks.Count() == 2 && tracks.Last().SourceId == "plugin.demo:two" &&
+                tracks.All(t => t.FilePath == "")), 1, false, "List 1"), Times.Once);
+            broker.ConfigureProviders([], ["plugin.demo"]);
+            Assert.Empty(panel.Children);
+            broker.ConfigureProviders([], []);
+            Assert.Single(panel.Children);
+            Assert.Equal(Operation.Tracks, channel.Last);
+        }
+        finally { window.Close(); }
+    }
+}

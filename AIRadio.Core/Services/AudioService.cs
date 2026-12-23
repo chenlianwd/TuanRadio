@@ -20,7 +20,10 @@ public sealed record TrackUrlResolution(
     string? Codec = null,
     int? BitrateKbps = null,
     bool IsPreview = false,
-    AIRadio.Desktop.Services.Music.PlaybackHeaders? Headers = null);
+    AIRadio.Desktop.Services.Music.PlaybackHeaders? Headers = null)
+{
+    internal Music.PluginGrant? PluginGrant { get; init; }
+}
 
 /// <summary>LibVLC 解析得到的实际播放轨道技术信息；采集尽力而为，任何字段可为空。</summary>
 public sealed record TrackMediaInfo(
@@ -2130,9 +2133,11 @@ public partial class AudioService : IAudioService, IDisposable
                     CurrentTrack is not { } track)
                     return;
 
-                // 唤醒后解码时钟可能仍在走，输出却一直静音。沿用当前地址和进度重开一次。
+                // 唤醒后解码时钟可能仍在走，输出却一直静音。沿用当前地址和进度重开一次；
+                // 插件曲目使用一次性授权，唤醒重开需重新申请有效授权后再从原进度续播。
                 var position = track.IsLiveStream ? 0 : GetLastKnownPositionMs();
-                PlayTrackCore(_currentIndex, isRetry: true, skipUrlRefresh: true, resumeAfterWakeMs: position);
+                var skipRefresh = !Music.MusicSourceBroker.IsPluginTrack(track.SourceId);
+                PlayTrackCore(_currentIndex, isRetry: true, skipUrlRefresh: skipRefresh, resumeAfterWakeMs: position);
             }
         };
     }
@@ -2171,6 +2176,17 @@ public partial class AudioService : IAudioService, IDisposable
         try
         {
             string filePath = track.FilePath;
+            if (LegacyMusicData.IsUnavailable(track.SourceId))
+            {
+                // Keep the original queue slot. Never use a stale URL or search again by title.
+                TryPlayerOperation(() => _engine.Stop());
+                SetState(PlaybackState.Stopped);
+                track.SetPlaybackFailure(Music.PlaybackFailureKind.SourceUnavailable);
+                NotifyTrackChanged();
+                var notice = _automaticSkipGuard.Record(track.Title, "source unavailable");
+                _playbackRecoverySubject.OnNext(notice with { IsBlocked = true, Message = LegacyMusicData.MissingMessage });
+                return;
+            }
 
             // Online tracks may have stale URLs — always refresh before playing to avoid 403.
             // Fire-and-forget refresh only applies when we're in a retry path; normal
@@ -2179,10 +2195,15 @@ public partial class AudioService : IAudioService, IDisposable
             var disabledSource = IsMusicProviderEnabled is { } enabled &&
                 !track.IsLiveStream && !track.IsPodcastEpisode &&
                 ProviderTrackRef.FromSourceId(track.SourceId) is { } source && !enabled(source.ProviderId);
-            if (disabledSource && (skipUrlRefresh || _trackUrlResolver == null))
+            var pluginTrack = Music.MusicSourceBroker.IsPluginTrack(track.SourceId);
+            var needsGrant = pluginTrack && track.PluginGrant?.ValidFor(track.SourceId, filePath) != true;
+            if ((disabledSource || needsGrant) && (skipUrlRefresh || _trackUrlResolver == null))
             {
                 // 刷新在途时音源也可能被关掉；不反复重试同一地址。
-                ScheduleNextTrack(requestId, "music source disabled");
+                if (!isRetry)
+                    TryPlayerOperation(() => _engine.Stop());
+                SetState(PlaybackState.Stopped);
+                ScheduleNextTrack(requestId, disabledSource ? "music source disabled" : "plugin authorization expired");
                 return;
             }
             if (!skipUrlRefresh &&
@@ -2192,7 +2213,7 @@ public partial class AudioService : IAudioService, IDisposable
                 var isOnlineUrl = filePath.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
                                   filePath.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
                 // 文档曲目 ID 保持稳定，目录重新授权后同一曲目可能使用另一条内容 URI。
-                if (disabledSource || isRetry || string.IsNullOrWhiteSpace(filePath) || filePath.StartsWith("content://", StringComparison.Ordinal))
+                if (disabledSource || needsGrant || isRetry || string.IsNullOrWhiteSpace(filePath) || filePath.StartsWith("content://", StringComparison.Ordinal))
                 {
                     // 恢复歌单的在线曲目（FilePath 懒解析）非重试点播时旧曲可能仍在出声：
                     // 先停播放器再进刷新流程，避免最长 8s 的"声音与 Stopped 状态/新曲信息不一致"
@@ -2200,14 +2221,14 @@ public partial class AudioService : IAudioService, IDisposable
                         TryPlayerOperation(() => _engine.Stop());
                     SetState(PlaybackState.Stopped);
                     NotifyTrackChanged();
-                    _ = RefreshAndPlayTrackAsync(index, track, requestId, isRetry);
+                    _ = RefreshAndPlayTrackCoreAsync(index, track, requestId, isRetry, resumeAfterWakeMs);
                     return;
                 }
                 // For online tracks with an existing URL, refresh the URL in the background
                 // to get a fresh link, but still play immediately with the current URL.
                 // Only skip if the URL looks like a local file path; freshly resolved
                 // tracks (ResolvedAtUtc within window) skip the redundant background resolve.
-                if (isOnlineUrl && !track.IsLiveStream && !track.IsPodcastEpisode && !IsRecentlyResolved(track))
+                if (!pluginTrack && isOnlineUrl && !track.IsLiveStream && !track.IsPodcastEpisode && !IsRecentlyResolved(track))
                 {
                     _ = RefreshTrackUrlAsync(track, requestId);
                 }
@@ -2247,7 +2268,7 @@ public partial class AudioService : IAudioService, IDisposable
                 IsUrl: isUrl,
                 IsLiveStream: track.IsLiveStream,
                 ResumePositionMs: resumePositionMs,
-                Headers: track.PlaybackHeaders,
+                Headers: pluginTrack ? null : track.PlaybackHeaders,
                 CollectMediaInfo: !isUrl || CollectMediaInfoForOnlineTracks,
                 TrackArtist: track.Artist,
                 TrackAlbum: track.Album,
@@ -2257,6 +2278,14 @@ public partial class AudioService : IAudioService, IDisposable
                 MusicProviderId = ProviderTrackRef.FromSourceId(track.SourceId)?.ProviderId
             };
 
+            if (pluginTrack && track.PluginGrant?.TryConsume(track.SourceId, filePath) != true)
+            {
+                if (!isRetry)
+                    TryPlayerOperation(() => _engine.Stop());
+                SetState(PlaybackState.Stopped);
+                ScheduleNextTrack(requestId, "plugin authorization expired");
+                return;
+            }
             if (!TryPlayerOperation(() => _engine.OpenAndPlay(request)))
             {
                 return;
@@ -2373,6 +2402,8 @@ public partial class AudioService : IAudioService, IDisposable
 
     internal static EarlyEndRecoveryAction GetRecoveryActionForTrack(Track track, int completedRecoveryCount)
     {
+        // An engine error cannot distinguish a denied stream from a transport failure.
+        if (Music.MusicSourceBroker.IsPluginTrack(track.SourceId)) return EarlyEndRecoveryAction.Advance;
         var action = GetEarlyEndRecoveryAction(completedRecoveryCount);
         if ((track.IsLiveStream || track.IsPodcastEpisode) && action == EarlyEndRecoveryAction.TryAlternativeSource)
             return EarlyEndRecoveryAction.Advance;
@@ -2509,24 +2540,37 @@ public partial class AudioService : IAudioService, IDisposable
         }
     }
 
-    private async System.Threading.Tasks.Task RefreshAndPlayTrackAsync(
+    private System.Threading.Tasks.Task RefreshAndPlayTrackAsync(
         int index,
         Track track,
         int requestId,
         bool isRetry)
+        => RefreshAndPlayTrackCoreAsync(index, track, requestId, isRetry, resumeAfterWakeMs: null);
+
+    private async System.Threading.Tasks.Task RefreshAndPlayTrackCoreAsync(
+        int index,
+        Track track,
+        int requestId,
+        bool isRetry,
+        long? resumeAfterWakeMs)
     {
         try
         {
             var resolution = await ResolveUrlWithTimeoutAsync(track);
             lock (_playerOperationGate)
             {
+                // Even a custom resolver must not change the identity of a plugin item.
+                if (Music.MusicSourceBroker.IsPluginTrack(track.SourceId) &&
+                    (resolution?.SourceId != track.SourceId ||
+                     resolution?.PluginGrant?.ValidFor(track.SourceId, resolution.Url) != true))
+                    resolution = null;
                 if (resolution != null &&
                     requestId == Volatile.Read(ref _playRequestId) &&
                     IsPlaylistEntryAt(index, track))
                 {
                     if (ApplyTrackUrlResolution(track, resolution))
                         Log.Debug("Refreshed URL before play for track {Track}", track.Title);
-                    PlayTrackCore(index, isRetry, skipUrlRefresh: true);
+                    PlayTrackCore(index, isRetry, skipUrlRefresh: true, resumeAfterWakeMs: resumeAfterWakeMs);
                     return;
                 }
             }
@@ -2766,6 +2810,7 @@ public partial class AudioService : IAudioService, IDisposable
         track.DeclaredBitrateKbps = resolution.BitrateKbps;
         track.IsPreviewStream = resolution.IsPreview;
         track.PlaybackHeaders = resolution.Headers;
+        track.PluginGrant = resolution.PluginGrant;
         // 刷新本身即一次新解析：标记新鲜，播放时跳过后台同源预刷新
         track.ResolvedAtUtc = DateTimeOffset.UtcNow;
         if (resolution.ProviderMetadata != null)
@@ -2984,6 +3029,7 @@ public partial class AudioService : IAudioService, IDisposable
 
     private bool TryStartSlowBackgroundRecovery(int index, Track track, int requestId, string fallbackFailureReason)
     {
+        if (Music.MusicSourceBroker.IsPluginTrack(track.SourceId)) return false;
         var resolver = _slowFallbackTrackUrlResolver;
         if (resolver == null ||
             IsDisposed ||
@@ -3085,6 +3131,30 @@ public partial class AudioService : IAudioService, IDisposable
     }
 
     internal Func<string, bool>? IsMusicProviderEnabled { get; set; }
+
+    private readonly object _sessionBrokerGate = new();
+    private Music.MusicSourceBroker? _sessionBroker;
+
+    public void BindMusicSessions(Music.MusicSourceBroker broker)
+    {
+        lock (_sessionBrokerGate)
+        {
+            if (IsDisposed) return;
+            if (_sessionBroker != null) _sessionBroker.SessionInvalidated -= OnSessionInvalidated;
+            _sessionBroker = broker;
+            broker.SessionInvalidated += OnSessionInvalidated;
+        }
+    }
+
+    private void OnSessionInvalidated(string provider)
+    {
+        if (!Music.MusicSourceBroker.IsPluginTrack(provider)) return;
+        lock (_playbackIntentGate)
+        {
+            if (CurrentTrack?.SourceId?.StartsWith(provider + ":", StringComparison.OrdinalIgnoreCase) == true)
+                Stop();
+        }
+    }
 
     public void SetTrackUrlResolver(Func<Track, CancellationToken, Task<TrackUrlResolution?>> resolver)
     {
@@ -3219,6 +3289,14 @@ public partial class AudioService : IAudioService, IDisposable
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
 
+        lock (_sessionBrokerGate)
+        {
+            if (_sessionBroker != null)
+            {
+                _sessionBroker.SessionInvalidated -= OnSessionInvalidated;
+                _sessionBroker = null;
+            }
+        }
         // 先切断所有会触碰原生播放器的入口。尤其是位置定时器必须在
         // WASAPI/LibVLC 释放前停止，否则关闭期间会不断堆积 get_Time 线程。
         CancelPendingPlayback();

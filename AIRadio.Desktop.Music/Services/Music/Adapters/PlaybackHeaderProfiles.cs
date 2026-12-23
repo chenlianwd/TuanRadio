@@ -21,6 +21,7 @@ public static class PlaybackHeaderProfiles
     private static readonly IReadOnlyDictionary<string, PlaybackHeaders> Profiles =
         new Dictionary<string, PlaybackHeaders>
         {
+#if !TUANRADIO_PUBLIC
             // 酷我 API 防盗链要求 Referer www.kuwo.cn（KuwoMusicService 搜索/取链同源值）；
             // 直链是否校验未证实，Referer 尽力投递
             ["kuwo"] = new PlaybackHeaders(Referer: new Uri("https://www.kuwo.cn/")),
@@ -32,6 +33,7 @@ public static class PlaybackHeaderProfiles
             // googlevideo 直链可能按 UA 节流/拒绝非浏览器客户端；yt-dlp 取流时自带 UA，
             // LibVLC 播放同一 URL 时此前是裸 VLC UA
             ["youtube"] = new PlaybackHeaders(UserAgent: DesktopBrowserUserAgent),
+#endif
         };
 
     /// <summary>按 Descriptor.Id 查播放头档案；网易/酷狗（签名 URL 鉴权）无档案返回 false。</summary>

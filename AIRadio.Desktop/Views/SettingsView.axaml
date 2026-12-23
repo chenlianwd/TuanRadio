@@ -637,39 +637,7 @@
                         <StackPanel Spacing="6">
                             <TextBlock Text="{DynamicResource S_Accounts}" FontWeight="700" Foreground="{DynamicResource C_FFFFFFFF}" FontSize="13"/>
 
-                            <StackPanel Spacing="4" IsVisible="{Binding HasExperimentalProviders}">
-                                <TextBlock Text="{DynamicResource S_NeteaseTitle}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="12"/>
-                                <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <Button Command="{Binding NeteaseQrLoginCommand}" Content="{DynamicResource S_QrLogin}"
-                                            Padding="14,6" FontSize="12" Background="{DynamicResource C_FF9B59B0}"
-                                            Foreground="{DynamicResource C_FF000000}"/>
-                                    <Button Command="{Binding NeteaseLogoutCommand}" Content="{DynamicResource S_Logout}"
-                                            Padding="14,6" FontSize="12"/>
-                                </StackPanel>
-                                <TextBlock Text="{Binding NeteaseAccountStatus}" Foreground="{DynamicResource C_FFFFC86B}" FontSize="12"
-                                           TextWrapping="Wrap"/>
-                                <Image Source="{Binding NeteaseQrImage}" IsVisible="{Binding IsNeteaseQrVisible}"
-                                       Width="180" Height="180" Stretch="Uniform"/>
-                                <TextBlock Text="{DynamicResource S_NeteaseHint}" Foreground="{DynamicResource C_FF666666}" FontSize="11" TextWrapping="Wrap"/>
-                            </StackPanel>
-
-                            <StackPanel Spacing="4" Margin="0,6,0,0" IsVisible="{Binding HasExperimentalProviders}">
-                                <TextBlock Text="{DynamicResource S_KugouTitle}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="12"/>
-                                <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <Button Command="{Binding KugouQrLoginCommand}" Content="{DynamicResource S_QrLogin}"
-                                            Padding="14,6" FontSize="12" Background="{DynamicResource C_FF9B59B0}"
-                                            Foreground="{DynamicResource C_FF000000}"/>
-                                    <Button Command="{Binding KugouVerifyCommand}" Content="{DynamicResource S_KugouVerify}"
-                                            Padding="14,6" FontSize="12"/>
-                                    <Button Command="{Binding KugouLogoutCommand}" Content="{DynamicResource S_Logout}"
-                                            Padding="14,6" FontSize="12"/>
-                                </StackPanel>
-                                <TextBlock Text="{Binding KugouAccountStatus}" Foreground="{DynamicResource C_FFFFC86B}" FontSize="12"
-                                           TextWrapping="Wrap"/>
-                                <Image Source="{Binding KugouQrImage}" IsVisible="{Binding IsKugouQrVisible}"
-                                       Width="180" Height="180" Stretch="Uniform"/>
-                                <TextBlock Text="{DynamicResource S_KugouHint}" Foreground="{DynamicResource C_FF666666}" FontSize="11" TextWrapping="Wrap"/>
-                            </StackPanel>
+                            <StackPanel x:Name="MusicAccountsHost" Spacing="6"/>
 
                             <!-- 私有曲库收纳：永远默认折叠（自建 Navidrome/Subsonic 服务器才用得上），
                                  设置弹层每次打开时重置折叠；标题挪进 Expander.Header -->
@@ -806,6 +774,7 @@
                             </StackPanel>
 
                             <StackPanel Spacing="4" Margin="0,6,0,0">
+                                <StackPanel x:Name="PluginLibraryHost" IsVisible="False"/>
                                 <TextBlock Text="{DynamicResource S_MusicProviderPriority}" Foreground="{DynamicResource C_FFB3B3B3}" FontSize="12"/>
                                 <TextBlock Text="{DynamicResource S_MusicProviderPriorityHint}" Foreground="{DynamicResource C_FF666666}"
                                            FontSize="11" TextWrapping="Wrap"/>

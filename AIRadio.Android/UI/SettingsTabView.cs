@@ -75,6 +75,7 @@ public sealed partial class SettingsTabView : UserControl
     private readonly Button _fetchModelsBtn;
 
     private readonly Border _accountsCard;
+#if !TUANRADIO_PUBLIC
     private readonly TextBlock _neteaseStatusText;
     private readonly TextBlock _neteaseQrHintText;
     private readonly Border _neteaseQrFrame;
@@ -91,6 +92,9 @@ public sealed partial class SettingsTabView : UserControl
     private readonly Image _kugouQrImage;
     private readonly Button _kugouLoginBtn;
     private readonly Button _kugouLogoutBtn;
+#else
+    private readonly AIRadio.Desktop.Views.LegacyMusicCleanupPanel _legacyCleanupPanel;
+#endif
 
     private readonly Border _themeCard;
     private readonly TextBlock _themeModeCaption;
@@ -147,16 +151,20 @@ public sealed partial class SettingsTabView : UserControl
     private bool _syncingSwitches;
     private string? _llmChipsSignature;
     private string? _appearanceControlsSignature;
+#if !TUANRADIO_PUBLIC
     private string? _accountCookieSignature;
+#endif
     private string _selectedPresetId = LlmProviderCatalog.FreeCloudPresetId;
     private string _selectedEndpointId = LlmProviderCatalog.FreeCloudEndpointId;
     private string _selectedProtocol = "openai";
     private bool _awaitingFreeKeyClipboard;
+#if !TUANRADIO_PUBLIC
     private string? _activeNeteaseQrUrl;
     private Bitmap? _neteaseQrBitmap;
     private Bitmap? _kugouQrBitmap;
     private CancellationTokenSource? _neteaseQrCts;
     private CancellationTokenSource? _kugouQrCts;
+#endif
 
     private sealed class SettingsPage
     {
@@ -319,6 +327,7 @@ public sealed partial class SettingsTabView : UserControl
             Child = new StackPanel { Children = { llmHeaderBtn, _llmAdvancedBody } }
         };
 
+#if !TUANRADIO_PUBLIC
         // 3. 音乐账号（网易云 + 酷狗原生扫码）
         var accountsHeader = MakeSectionTitle(() => AppLanguage.T("音乐账号", "Music accounts"));
         // 账号状态行的初值：挂载后由 RefreshAccountStatusAsync 按实际登录状态改写
@@ -426,6 +435,16 @@ public sealed partial class SettingsTabView : UserControl
                 _kugouQrFrame
             }
         });
+#else
+        _legacyCleanupPanel = new AIRadio.Desktop.Views.LegacyMusicCleanupPanel(
+            () => _host?.SecureStorage,
+            () => _host?.Paths);
+        _accountsCard = WrapCard(new StackPanel { Spacing = 10, Children =
+        {
+            MakeSectionTitle(() => AppLanguage.T("旧版音乐账号", "Previous music accounts")),
+            _legacyCleanupPanel
+        } });
+#endif
 
         // 4. 音源顺序、凭据入口与偏好。凭据配置并入对应音源行，连通性诊断收进底部抽屉
         _sourcesList = new StackPanel { Spacing = 6 };
@@ -729,7 +748,9 @@ public sealed partial class SettingsTabView : UserControl
         SetLlmAdvancedExpanded(false);
         SyncFormFromSettings(host);
         Refresh();
+#if !TUANRADIO_PUBLIC
         _ = RefreshAccountStatusAsync();
+#endif
         _ = RefreshWhenHostReadyAsync(host);
     }
 
@@ -761,9 +782,12 @@ public sealed partial class SettingsTabView : UserControl
         if (_host != null)
             _host.WindowResumed -= OnWindowResumed;
         _host = null;
+#if !TUANRADIO_PUBLIC
         _accountCookieSignature = null;
+#endif
         UnlockPageScroll();
         CancelDiagnosisSafe();
+#if !TUANRADIO_PUBLIC
         CancelNeteaseQrPolling();
         CancelKugouQrPolling();
         SetNeteaseQrBitmap(null);
@@ -771,6 +795,7 @@ public sealed partial class SettingsTabView : UserControl
         _neteaseQrFrame.IsVisible = false;
         _neteaseQrActions.IsVisible = false;
         _kugouQrFrame.IsVisible = false;
+#endif
     }
 
     public void ExpandFreeAiSetup()
@@ -813,6 +838,9 @@ public sealed partial class SettingsTabView : UserControl
     private void CloseSubpage()
     {
         UnlockPageScroll();
+#if TUANRADIO_PUBLIC
+        _legacyCleanupPanel.ResetPending();
+#endif
         if (_activePage is null)
             return;
         _activePage = null;
@@ -905,10 +933,17 @@ public sealed partial class SettingsTabView : UserControl
         StyleSecondary(_fetchModelsBtn, palette);
         StyleSecondary(_diagnoseBtn, palette);
         StyleSecondary(_freeGetKeyBtn, palette);
+#if !TUANRADIO_PUBLIC
         StyleSecondary(_neteaseLoginBtn, palette);
         StyleSecondary(_neteaseLogoutBtn, palette);
         StyleSecondary(_kugouLoginBtn, palette);
         StyleSecondary(_kugouLogoutBtn, palette);
+#else
+        _legacyCleanupPanel.ExplanationText.Foreground = palette.BrushTextSecondary;
+        StyleSecondary(_legacyCleanupPanel.StartButton, palette);
+        StylePrimary(_legacyCleanupPanel.ConfirmButton, palette);
+        StyleSecondary(_legacyCleanupPanel.CancelButton, palette);
+#endif
         StyleSecondary(_shareLogBtn, palette);
         StyleSecondary(_regenerateProfileBtn, palette);
         StyleSecondary(_checkUpdateBtn, palette);
@@ -922,9 +957,11 @@ public sealed partial class SettingsTabView : UserControl
         _updateNotesText.Foreground = palette.BrushTextPrimary;
         _versionText.Foreground = palette.BrushTextPrimary;
         _sourcesSignature = _profileSignature = _llmChipsSignature = _appearanceControlsSignature = null;
+#if !TUANRADIO_PUBLIC
         _neteaseStatusText.Foreground = palette.BrushTextPrimary;
         _neteaseQrHintText.Foreground = palette.BrushTextSecondary;
         _kugouStatusText.Foreground = palette.BrushTextPrimary;
+#endif
         _languageCaption.Foreground = palette.BrushTextSecondary;
         _themeModeCaption.Foreground = palette.BrushTextSecondary;
         _accentCaption.Foreground = palette.BrushTextSecondary;
@@ -947,10 +984,16 @@ public sealed partial class SettingsTabView : UserControl
             "API Base URL（如 https://api.openai.com/v1）", "API base URL (e.g. https://api.openai.com/v1)");
         _modelBox.Watermark = AppLanguage.T("模型名称", "Model name");
         _apiKeyBox.Watermark = AppLanguage.T("API Key（本机加密保存）", "API key (stored encrypted)");
+#if !TUANRADIO_PUBLIC
         _neteaseCookieBox.Watermark = AppLanguage.T("粘贴 MUSIC_U 值或完整 Cookie", "Paste MUSIC_U value or full cookie");
+#else
+        _legacyCleanupPanel.RefreshLabels();
+#endif
         _sourcesSignature = _profileSignature = _llmChipsSignature = _appearanceControlsSignature = null;
         Refresh();
+#if !TUANRADIO_PUBLIC
         _ = RefreshAccountStatusAsync();
+#endif
     }
 
     public void Refresh()
@@ -981,6 +1024,7 @@ public sealed partial class SettingsTabView : UserControl
             _syncingSwitches = false;
         }
 
+#if !TUANRADIO_PUBLIC
         _neteaseLogoutBtn.IsVisible = !string.IsNullOrEmpty(host.Accounts.NeteaseCookie);
         _kugouLogoutBtn.IsVisible = !string.IsNullOrEmpty(host.Accounts.KugouCookie);
         var cookieSig = $"{host.Accounts.NeteaseCookie}\u0001{host.Accounts.KugouCookie}";
@@ -993,6 +1037,7 @@ public sealed partial class SettingsTabView : UserControl
                 _neteaseStatusText.Text = AppLanguage.T("网易云音乐：已登录", "NetEase Cloud Music: signed in");
             _ = RefreshAccountStatusAsync();
         }
+#endif
 
         _versionText.Text = AppLanguage.T($"当前版本 {host.AppVersion}", $"Version {host.AppVersion}");
         _updateStatusText.Text = host.UpdateStatusText;
@@ -1026,6 +1071,7 @@ public sealed partial class SettingsTabView : UserControl
             $"已开启 {enabledSources} 个音源",
             $"{enabledSources} active sources");
 
+#if !TUANRADIO_PUBLIC
         var accounts = new List<string>();
         if (!string.IsNullOrEmpty(host.Accounts.NeteaseCookie))
             accounts.Add(AppLanguage.T("网易云", "NetEase"));
@@ -1034,6 +1080,9 @@ public sealed partial class SettingsTabView : UserControl
         _accountsPage.RowSummary.Text = accounts.Count > 0
             ? AppLanguage.T($"{string.Join(" / ", accounts)}已登录", $"{string.Join(" / ", accounts)} signed in")
             : AppLanguage.T("未登录音乐账号", "Not signed in");
+#else
+        _accountsPage.RowSummary.Text = AppLanguage.T("管理旧版本地凭据", "Manage previous local credentials");
+#endif
 
         var preset = LlmProviderCatalog.FindPreset(s.LlmPresetId);
         var modelLabel = string.IsNullOrWhiteSpace(s.LlmModel)
@@ -1409,6 +1458,7 @@ public sealed partial class SettingsTabView : UserControl
         }
     }
 
+#if !TUANRADIO_PUBLIC
     private async Task RefreshAccountStatusAsync()
     {
         if (_host is not { } host)
@@ -1769,6 +1819,7 @@ public sealed partial class SettingsTabView : UserControl
         });
         await RefreshAccountStatusAsync();
     }
+#endif
 
     private Grid MakeSwitchRow(Func<string> titleFactory, Func<string>? subtitleFactory, Action<bool> onChanged, out ToggleSwitch toggle)
     {
@@ -1849,6 +1900,7 @@ public sealed partial class SettingsTabView : UserControl
         container.Child = grid;
     }
 
+#if !TUANRADIO_PUBLIC
     private void SetNeteaseQrBitmap(Bitmap? next)
     {
         var previous = _neteaseQrBitmap;
@@ -1878,6 +1930,7 @@ public sealed partial class SettingsTabView : UserControl
         _kugouQrCts = null;
         pending?.Cancel();
     }
+#endif
 
     private static bool LooksLikeApiKey(string text)
         => text.Length is >= 24 and <= 200 &&

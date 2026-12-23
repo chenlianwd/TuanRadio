@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-android36.0</TargetFramework>
+    <SupportedOSPlatformVersion>28</SupportedOSPlatformVersion>
+    <OutputType>Exe</OutputType>
+    <ApplicationId>fm.tuanradio.probe.source</ApplicationId>
+    <ApplicationTitle>TuanRadio Plugin source</ApplicationTitle>
+    <AndroidPackageFormats>apk</AndroidPackageFormats>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../../Protocol/MusicProtocol.cs;../../ExampleSource.cs;../Peer.cs" />
+  </ItemGroup>
+</Project>

@@ -7,7 +7,9 @@ namespace AIRadio.Desktop.Services;
 /// <summary>
 /// 音乐域默认（紧凑、PascalCase）JSON 源生成上下文，消除裁剪模式下的反射序列化（IL2026）。
 /// </summary>
+#if !TUANRADIO_PUBLIC
 [JsonSerializable(typeof(KugouDeviceIdentity))]
+#endif
 [JsonSerializable(typeof(LocalLibraryProvider.LocalLibraryIndex))]
 [JsonSerializable(typeof(OpenSubsonicProvider.ServerConfig))]
 internal sealed partial class MusicCompactJsonContext : JsonSerializerContext
@@ -20,7 +22,9 @@ internal sealed partial class MusicCompactJsonContext : JsonSerializerContext
 [JsonSourceGenerationOptions(WriteIndented = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(PodcastStorage.PodcastStoreSnapshot))]
 [JsonSerializable(typeof(List<CustomRadioStorage.CustomStationRecord>))]
+#if !TUANRADIO_PUBLIC
 [JsonSerializable(typeof(KugouPlaylistCacheStore.KugouPlaylistCacheSnapshot))]
+#endif
 internal sealed partial class MusicIndentedCamelJsonContext : JsonSerializerContext
 {
 }

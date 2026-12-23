@@ -5,6 +5,7 @@ using Avalonia.ReactiveUI;
 using Avalonia.Threading;
 using System;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -179,9 +180,11 @@ public partial class App : Application
         {
             cancellationToken.ThrowIfCancellationRequested();
 
+#if !TUANRADIO_PUBLIC
             // 先恢复已保存的音源登录态，再启动代理：设置页扫码与音源请求共用同一份内存副本
             if (_serviceProvider != null)
                 await _serviceProvider.GetRequiredService<MusicAccountStore>().LoadAsync();
+#endif
 
             // 本地状态（设置/歌单/主题/简洁模式）恢复不依赖网络，先于音乐代理执行：
             // 设置页在窗口可交互时即显示真实配置，而不是等待 Node 代理就绪期间的空默认值。
@@ -227,7 +230,11 @@ public partial class App : Application
                 _serviceProvider?.GetService<IAppUpdateService>()?.CurrentVersion, out var pausedBeforeUpdate)
                                      && pausedBeforeUpdate;
             if (_mainVm != null)
-                await _mainVm.StartSessionAsync(cancellationToken, startStation: !stayIdleAfterUpdate);
+            {
+                var broker = _serviceProvider?.GetService<Services.Music.MusicSourceBroker>();
+                var hasSources = broker?.HasReadySource == true;
+                await _mainVm.StartSessionAsync(cancellationToken, startStation: !stayIdleAfterUpdate && hasSources);
+            }
 
             Log.Information("AI Radio initialized successfully");
 
@@ -297,7 +304,7 @@ public partial class App : Application
     }
 #endif
 
-    private void ConfigureServices(IServiceCollection services)
+    internal void ConfigureServices(IServiceCollection services)
     {
 #if TUANRADIO_SLIM_CORE
         var http = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(30) };
@@ -336,10 +343,12 @@ public partial class App : Application
         services.AddSingleton<ISecureStorage, WindowsSecureStorage>();
         services.AddSingleton<MusicAccountStore>(sp =>
             new MusicAccountStore(sp.GetRequiredService<ISecureStorage>()));
+#if !TUANRADIO_PUBLIC
         services.AddSingleton(sp =>
             new KugouVerificationService(
                 sp.GetRequiredService<System.Net.Http.HttpClient>(),
                 sp.GetRequiredService<IExternalLauncher>()));
+#endif
         services.AddSingleton(sp =>
             new Services.Music.LocalLibraryProvider(sp.GetRequiredService<IAppPaths>()));
         services.AddSingleton<Services.Music.JamendoProvider>(sp =>
@@ -352,13 +361,14 @@ public partial class App : Application
             new Services.Music.OpenSubsonicProvider(sp.GetRequiredService<ISecureStorage>()));
         services.AddSingleton<Services.Music.MusicSourceBroker>(sp =>
         {
+            var plugins = sp.GetServices<Services.Music.PluginMusicProvider>();
 #if TUANRADIO_SLIM_CORE
-            return new Services.Music.MusicSourceBroker(
+            return new Services.Music.MusicSourceBroker([
                 sp.GetRequiredService<Services.Music.LocalLibraryProvider>(),
                 sp.GetRequiredService<Services.Music.OpenSubsonicProvider>(),
                 sp.GetRequiredService<Services.Music.AudiusProvider>(),
                 sp.GetRequiredService<Services.Music.JamendoProvider>(),
-                sp.GetRequiredService<Services.Music.SoundCloudProvider>());
+                sp.GetRequiredService<Services.Music.SoundCloudProvider>(), .. plugins]);
 #else
             var accounts = sp.GetRequiredService<MusicAccountStore>();
             var ytdlpPath = YtdlpManager.GetYtdlpPath();
@@ -372,12 +382,11 @@ public partial class App : Application
                     sp.GetRequiredService<Services.Music.LocalLibraryProvider>(),
                     sp.GetRequiredService<Services.Music.OpenSubsonicProvider>()
                 },
-                new Services.Music.IMusicProvider[]
-                {
+                [
                     sp.GetRequiredService<Services.Music.AudiusProvider>(),
                     sp.GetRequiredService<Services.Music.JamendoProvider>(),
-                    sp.GetRequiredService<Services.Music.SoundCloudProvider>()
-                },
+                    sp.GetRequiredService<Services.Music.SoundCloudProvider>(), .. plugins
+                ],
                 ytSource);
 #endif
         });
@@ -402,8 +411,12 @@ public partial class App : Application
                 sp.GetRequiredService<ILLMService>(),
                 sp.GetRequiredService<IAppPaths>()));
         services.AddSingleton<ISttService, WhisperSttService>();
+#if !TUANRADIO_PUBLIC
         services.AddSingleton<ILyricService>(sp =>
             new LyricService(sp.GetRequiredService<System.Net.Http.HttpClient>()));
+#else
+        services.AddSingleton<ILyricService, NoOnlineLyrics>();
+#endif
         services.AddSingleton<IWeatherService>(sp =>
             new WeatherService(sp.GetRequiredService<System.Net.Http.HttpClient>()));
         services.AddSingleton<IAppUpdateService>(sp =>
@@ -445,7 +458,9 @@ public partial class App : Application
                 SettingsViewModel.DefaultSettingsFile,
                 accountStore: sp.GetRequiredService<MusicAccountStore>(),
                 httpClient: sp.GetRequiredService<System.Net.Http.HttpClient>(),
+#if !TUANRADIO_PUBLIC
                 kugouVerification: sp.GetRequiredService<KugouVerificationService>(),
+#endif
                 lyricService: sp.GetRequiredService<ILyricService>(),
                 listeningProfile: sp.GetRequiredService<IListeningProfileService>(),
                 weatherService: sp.GetRequiredService<IWeatherService>(),
@@ -465,8 +480,12 @@ public partial class App : Application
                 podcastStorage: sp.GetRequiredService<IPodcastStorage>(),
                 webRemoteService: sp.GetRequiredService<Services.WebRemote.IWebRemoteService>(),
                 podcastOpmlService: sp.GetRequiredService<IPodcastOpmlService>(),
+#if !TUANRADIO_PUBLIC
                 podcastTranscriptionService: sp.GetRequiredService<IPodcastTranscriptionService>(),
                 kugouPlaylistCacheFile: DesktopAppPaths.Instance.GetAppDataPath("kugou-playlists-cache.json"));
+#else
+                podcastTranscriptionService: sp.GetRequiredService<IPodcastTranscriptionService>());
+#endif
             // 本地部署服务在主 VM 建好之后接上：设置页的构造签名不必为它再开一个可选参数
             mainVm.SettingsVM.OllamaLocalSetup = sp.GetRequiredService<IOllamaLocalSetup>();
             return mainVm;

@@ -882,6 +882,8 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
                             : new Dictionary<string, string>(item.Provider.Metadata, StringComparer.OrdinalIgnoreCase),
                         IsFavorite = _favoriteIds.Contains(item.Id) || item.IsFavorite
                     };
+                    if (LegacyMusicData.IsUnavailable(sourceId))
+                        track.SetPlaybackFailure(Services.Music.PlaybackFailureKind.SourceUnavailable);
                     if (track.ProviderMetadata.TryGetValue("codec", out var codecVal) && !string.IsNullOrWhiteSpace(codecVal))
                         track.DeclaredCodec = codecVal.ToUpperInvariant();
                     if (track.ProviderMetadata.TryGetValue("bitrate", out var brVal) && int.TryParse(brVal, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var br) && br > 0)
@@ -1163,9 +1165,15 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
             return false;
 
         return MusicIdentity.IsSameSource(track.SourceId, online.Id) ||
-               (MusicIdentity.IsSameSongLoose(track.Title, track.Artist, online.Title, online.Artist) &&
+               (!RequiresExactSource(track.SourceId) && !RequiresExactSource(online.Id) &&
+                MusicIdentity.IsSameSongLoose(track.Title, track.Artist, online.Title, online.Artist) &&
                 AreDurationsCompatible(track.Duration, TimeSpan.FromMilliseconds(online.DurationMs)));
     }
+
+    // A user can save a playable edition while keeping an unavailable favorite.
+    // Never toggle an unrelated favorite just because title and duration match.
+    private static bool RequiresExactSource(string? id)
+        => LegacyMusicData.IsUnavailable(id) || Services.Music.MusicSourceBroker.IsPluginTrack(id);
 
     private async Task<(List<OnlineTrack> Tracks, IReadOnlyList<Services.SourceSearchStatus> Report)> SearchMusicAsync(
         string keyword,
@@ -1231,7 +1239,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
         foreach (var d in enabled)
         {
             var isSelected = string.Equals(SelectedSearchProviderId, d.Id, StringComparison.OrdinalIgnoreCase);
-            list.Add(new SearchSourceFilterOption(d.Id, AppLanguage.MusicSourceName(d.Id), isSelected));
+            list.Add(new SearchSourceFilterOption(d.Id, d.LocalizedName, isSelected));
         }
         SearchSourceFilters = list;
         HasMultipleSearchSources = true;
@@ -1308,7 +1316,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
                 return;
             }
 
-            SetKugouStatus(() => KugouPlaylistCachePolicy.WithCacheMark(AppLanguage.T(
+            SetKugouStatus(() => PlaylistCacheLabel.WithCacheMark(AppLanguage.T(
                 $"已同步 {KugouPlaylists.Count} 个酷狗歌单。",
                 $"Synced {KugouPlaylists.Count} Kugou playlist(s)."), fromCache));
             SelectedKugouPlaylist = KugouPlaylists[0];
@@ -1962,7 +1970,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
     private void ShowKugouTracksSummary(KugouPlaylistInfo playlist)
     {
         var unavailable = Math.Max(0, playlist.TrackCount - KugouPlaylistTracks.Count);
-        SetKugouStatus(() => KugouPlaylistCachePolicy.WithCacheMark(KugouPlaylistTracks.Count == 0
+        SetKugouStatus(() => PlaylistCacheLabel.WithCacheMark(KugouPlaylistTracks.Count == 0
             ? AppLanguage.T("这个歌单里没有可导入的歌曲。", "This playlist has no importable tracks.")
             : AppLanguage.T(
                 unavailable == 0
@@ -2008,14 +2016,18 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
         if (byReference != null)
             return byReference;
 
+        var exactOnly = RequiresExactSource(track.SourceId);
         return Tracks.FirstOrDefault(t =>
-            MusicIdentity.IsSameSource(t.SourceId, track.SourceId) ||
-            (!string.IsNullOrWhiteSpace(track.FilePath) && t.FilePath == track.FilePath) ||
-            (!string.IsNullOrWhiteSpace(track.Id) && t.Id == track.Id) ||
-            (!string.IsNullOrWhiteSpace(t.SourceId) &&
-             !string.IsNullOrWhiteSpace(track.SourceId) &&
-             MusicIdentity.IsSameSongLoose(t.Title, t.Artist, track.Title, track.Artist) &&
-             AreDurationsCompatible(t.Duration, track.Duration)));
+        {
+            if (MusicIdentity.IsSameSource(t.SourceId, track.SourceId)) return true;
+            if (exactOnly || RequiresExactSource(t.SourceId)) return false;
+            return (!string.IsNullOrWhiteSpace(track.FilePath) && t.FilePath == track.FilePath) ||
+                   (!string.IsNullOrWhiteSpace(track.Id) && t.Id == track.Id) ||
+                   (!string.IsNullOrWhiteSpace(t.SourceId) &&
+                    !string.IsNullOrWhiteSpace(track.SourceId) &&
+                    MusicIdentity.IsSameSongLoose(t.Title, t.Artist, track.Title, track.Artist) &&
+                    AreDurationsCompatible(t.Duration, track.Duration));
+        });
     }
 
     private static bool AreDurationsCompatible(TimeSpan left, TimeSpan right)

@@ -42,6 +42,7 @@ internal static class AndroidLyricsClient
         CancellationToken cancellationToken)
     {
         var sourceId = track.SourceId ?? string.Empty;
+        if (AIRadio.Desktop.Services.Music.MusicSourceBroker.IsPluginTrack(sourceId)) return null;
 
         if (sourceId.StartsWith("netease:", StringComparison.OrdinalIgnoreCase))
         {

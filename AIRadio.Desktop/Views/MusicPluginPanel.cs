@@ -1,0 +1,277 @@
+using System;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using AIRadio.Android.UI;
+using AIRadio.Desktop.Services;
+using AIRadio.Desktop.Services.Music;
+using Avalonia.Controls;
+using Button = Avalonia.Controls.Button;
+using Avalonia.Media;
+using Avalonia.Threading;
+using TuanRadio.Plugins;
+using static AIRadio.Desktop.Services.AppLanguage;
+
+namespace AIRadio.Desktop.Views;
+
+// Both hosts use this view. It never starts a request just because settings opened.
+internal sealed class MusicPluginPanel : StackPanel
+{
+    private readonly MusicSourceBroker _broker;
+    private readonly IAudioService _audio;
+
+    public MusicPluginPanel(MusicSourceBroker broker, IAudioService audio)
+    {
+        _broker = broker;
+        _audio = audio;
+        Spacing = 8;
+        AttachedToVisualTree += (_, _) =>
+        {
+            broker.ProviderConfigurationChanged += Refresh;
+            AppLanguage.Changed += OnLanguageChanged;
+            Refresh(this, EventArgs.Empty);
+        };
+        DetachedFromVisualTree += (_, _) =>
+        {
+            broker.ProviderConfigurationChanged -= Refresh;
+            AppLanguage.Changed -= OnLanguageChanged;
+        };
+    }
+
+    private void OnLanguageChanged() => Refresh(this, EventArgs.Empty);
+
+    private void Refresh(object? sender, EventArgs args)
+    {
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(() => Refresh(sender, args));
+            return;
+        }
+        Children.Clear();
+        foreach (var plugin in _broker.Plugins)
+            if (_broker.IsProviderEnabled(plugin.Descriptor.Id) &&
+                (plugin.Granted & (Capability.Account | Capability.Playlists)) != 0)
+                Children.Add(new Library(plugin, _audio));
+    }
+
+    private sealed class Library : StackPanel
+    {
+        private readonly PluginMusicProvider _plugin;
+        private readonly IAudioService _audio;
+        private readonly TextBlock _state = new() { TextWrapping = TextWrapping.Wrap };
+        private readonly StackPanel _actions = new() { Spacing = 5 };
+        private CancellationTokenSource? _active;
+        private long _shown;
+        private bool _needsReset;
+        private bool _pendingSignOut;
+
+        public Library(PluginMusicProvider plugin, IAudioService audio)
+        {
+            _plugin = plugin;
+            _audio = audio;
+            Spacing = 6;
+            Children.Add(new TextBlock { Text = plugin.Descriptor.DisplayName + " · " + plugin.Publisher,
+                TextWrapping = TextWrapping.Wrap });
+            Children.Add(_state);
+            Children.Add(_actions);
+            AttachedToVisualTree += (_, _) =>
+            {
+                plugin.SessionChanged += SessionChanged;
+                if (_needsReset)
+                {
+                    _needsReset = false;
+                    Reset();
+                }
+            };
+            DetachedFromVisualTree += (_, _) =>
+            {
+                plugin.SessionChanged -= SessionChanged;
+                // Avalonia is traversing the subtree. Only cancel here, rebuild on attach.
+                if (_active != null || _pendingSignOut)
+                    _needsReset = true;
+                _active?.Cancel();
+                _active = null;
+                _pendingSignOut = false;
+            };
+            EffectiveViewportChanged += (_, e) =>
+            {
+                if (!IsEffectivelyVisible && (_active != null || _pendingSignOut)) Reset();
+            };
+            Reset();
+        }
+
+        private void SessionChanged(object? sender, EventArgs args) => Dispatcher.UIThread.Post(() =>
+        {
+            if (_active == null && _shown != _plugin.Generation) Reset();
+        });
+
+        private void Reset()
+        {
+            _pendingSignOut = false;
+            _active?.Cancel();
+            _active = null;
+            Home(null);
+        }
+
+        private void Home(AccountInfo? account)
+        {
+            _pendingSignOut = false;
+            _shown = _plugin.Generation;
+            _actions.Children.Clear();
+            _state.Text = account?.State switch
+            {
+                LoginState.SignedIn => account.DisplayName ?? T("已登录", "Signed in"),
+                LoginState.Expired => T("二维码已过期", "QR code expired"),
+                LoginState.SignedOut => T("未登录", "Signed out"),
+                _ => ""
+            };
+            if (_plugin.Granted.HasFlag(Capability.Account))
+            {
+                if (account == null)
+                    Add(T("查看账号", "Account"), ct => AccountAsync(Operation.Account, ct));
+                else if (account.State == LoginState.SignedIn)
+                {
+                    var generation = _shown;
+                    AddButton(T("退出登录", "Sign out"), () =>
+                    {
+                        if (generation != _plugin.Generation) { Reset(); return; }
+                        _pendingSignOut = true;
+                        _actions.Children.Clear();
+                        _state.Text = T("确认退出此账号？", "Sign out of this account?");
+                        Add(T("确认退出", "Confirm"), ct => AccountAsync(Operation.SignOut, ct));
+                        Back();
+                    });
+                }
+                else Add(T("扫码登录", "Scan to sign in"), LoginAsync);
+            }
+            if (_plugin.Granted.HasFlag(Capability.Playlists))
+                Add(T("我的歌单", "Playlists"), ct => ListsAsync(null, ct));
+        }
+
+        private async Task AccountAsync(Operation operation, CancellationToken token)
+        {
+            var account = await _plugin.AccountAsync(operation, token);
+            token.ThrowIfCancellationRequested();
+            Home(account);
+        }
+
+        private void Back() => AddButton(T("返回", "Back"), Reset);
+
+        private void AddButton(string title, Action click)
+        {
+            var button = new Button { Content = new TextBlock { Text = title, TextWrapping = TextWrapping.Wrap } };
+            button.Click += (_, _) => click();
+            _actions.Children.Add(button);
+        }
+
+        private void Add(string title, Func<CancellationToken, Task> action)
+        {
+            var generation = _shown;
+            AddButton(title, () => _ = RunAsync(generation, action));
+        }
+
+        private async Task RunAsync(long generation, Func<CancellationToken, Task> action)
+        {
+            if (generation != _plugin.Generation) { Reset(); return; }
+            using var request = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+            _active = request;
+            _state.Text = T("正在连接…", "Connecting…");
+            _actions.Children.Clear();
+            AddButton(T("取消", "Cancel"), Reset);
+            try { await action(request.Token); }
+            catch (Exception)
+            {
+                if (_active == request)
+                {
+                    Home(null);
+                    _state.Text = T("操作未完成，请检查登录状态并重试。", "Check sign-in and try again.");
+                }
+            }
+            finally
+            {
+                if (_active == request)
+                {
+                    _active = null;
+                    if (_shown != _plugin.Generation) Reset();
+                }
+            }
+        }
+
+        private async Task LoginAsync(CancellationToken token)
+        {
+            var response = await _plugin.AccountAsync(Operation.BeginLogin, token);
+            token.ThrowIfCancellationRequested();
+            if (response.QrUrl == null) { Home(response); return; }
+            var challenge = response.Challenge;
+            Image? qrImage = null;
+            Avalonia.Media.Imaging.WriteableBitmap? qr = null;
+            try
+            {
+                qr = QrCodeBitmapRenderer.Render(response.QrUrl) ?? throw new InvalidOperationException();
+                qrImage = new Image { Source = qr, Width = qr.PixelSize.Width, Height = qr.PixelSize.Height };
+                _actions.Children.Insert(0, qrImage);
+                while (response.State is LoginState.Waiting or LoginState.Confirming)
+                {
+                    _state.Text = response.State == LoginState.Waiting
+                        ? T("请扫码登录", "Scan to sign in") : T("请在手机上确认", "Confirm on your phone");
+                    await Task.Delay(2000, token);
+                    response = await _plugin.AccountAsync(Operation.PollLogin, token, challenge);
+                    token.ThrowIfCancellationRequested();
+                }
+                challenge = null;
+                Home(response);
+            }
+            finally
+            {
+                if (qrImage != null)
+                {
+                    qrImage.Source = null;
+                    _actions.Children.Remove(qrImage);
+                }
+                qr?.Dispose();
+                if (challenge != null)
+                {
+                    try { await _plugin.AccountAsync(Operation.CancelLogin, CancellationToken.None, challenge); }
+                    catch (Exception) { /* The session may already have been removed. */ }
+                }
+            }
+        }
+
+        private async Task ListsAsync(string? cursor, CancellationToken token)
+        {
+            var page = await _plugin.PlaylistsAsync(cursor, _shown, token);
+            token.ThrowIfCancellationRequested();
+            _actions.Children.Clear();
+            _state.Text = T("我的歌单", "Playlists");
+            Back();
+            foreach (var item in page.Items)
+                Add(item.Title, ct => TracksAsync(item, null, ct));
+            if (page.NextCursor != null)
+                Add(T("下一页", "Next page"), ct => ListsAsync(page.NextCursor, ct));
+        }
+
+        private async Task TracksAsync(Playlist list, string? cursor, CancellationToken token)
+        {
+            var page = await _plugin.TracksAsync(list.Id, cursor, _shown, token);
+            token.ThrowIfCancellationRequested();
+            _actions.Children.Clear();
+            _state.Text = list.Title;
+            Add(T("返回歌单", "Back to playlists"), ct => ListsAsync(null, ct));
+            for (int i = 0; i < page.Items.Count; i++)
+            {
+                var index = i;
+                var song = page.Items[index];
+                var title = song.Title + " · " + song.Artist;
+                if (!_plugin.Granted.HasFlag(Capability.Resolve))
+                    _actions.Children.Add(new TextBlock { Text = title });
+                else AddButton("▶ " + title, () =>
+                {
+                    if (page.Generation != _plugin.Generation) { Reset(); return; }
+                    _audio.StartPlaybackContext(page.Items.Select(t => t.ToTrack("")), index, contextName: list.Title);
+                });
+            }
+            if (page.NextCursor != null)
+                Add(T("下一页", "Next page"), ct => TracksAsync(list, page.NextCursor, ct));
+        }
+    }
+}

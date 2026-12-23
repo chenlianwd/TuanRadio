@@ -89,6 +89,9 @@ public class Track : System.ComponentModel.INotifyPropertyChanged
     [System.Text.Json.Serialization.JsonIgnore]
     public DateTimeOffset? ResolvedAtUtc { get; set; }
 
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal AIRadio.Desktop.Services.Music.PluginGrant? PluginGrant { get; set; }
+
     /// <summary>
     /// 是否为 24/7 直播电台流（无固定时长、不可 Seek、跳过单曲网络预解析与画像完播率统计）。
     /// </summary>
@@ -159,6 +162,8 @@ public class Track : System.ComponentModel.INotifyPropertyChanged
         },
         TrackPlayability.Failed => PlaybackFailure switch
         {
+            PlaybackFailureKind.SourceUnavailable when LegacyMusicData.IsUnavailable(SourceId)
+                => AppLanguage.T("原音源未安装", "Source not installed"),
             PlaybackFailureKind.Timeout => AppLanguage.T("音源超时", "Source timed out"),
             PlaybackFailureKind.TransportRejected => AppLanguage.T("地址不安全", "Unsafe media address"),
             PlaybackFailureKind.NotFound => AppLanguage.T("未找到音频", "Media not found"),

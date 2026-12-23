@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-android36.0</TargetFramework>
+    <SupportedOSPlatformVersion>28</SupportedOSPlatformVersion>
+    <OutputType>Exe</OutputType>
+    <ApplicationId>fm.tuanradio.probe.host</ApplicationId>
+    <AssemblyName>TuanRadio.PlaybackProbe</AssemblyName>
+    <WarningsNotAsErrors>$(WarningsNotAsErrors);IL2104</WarningsNotAsErrors>
+    <ApplicationTitle>TuanRadio Plugin host</ApplicationTitle>
+    <AndroidPackageFormats>apk</AndroidPackageFormats>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../../../AIRadio.Core/AIRadio.Core.csproj" GlobalPropertiesToRemove="RuntimeIdentifier;SelfContained" />
+    <PackageReference Include="Xamarin.AndroidX.Core.Core.Ktx" Version="1.19.0.1" />
+    <PackageReference Include="Xamarin.AndroidX.Media3.ExoPlayer" Version="1.11.1" />
+    <PackageReference Include="Xamarin.AndroidX.Media3.Session" Version="1.11.1" />
+    <Compile Include="../../../../AIRadio.Android/Platform/AndroidPlaybackEngine.cs;../../../../AIRadio.Android/Platform/AndroidSpectrumTap.cs;../../../../AIRadio.Android/Platform/AndroidCheckedMediaDataSource.cs" />
+    <Compile Include="../../Probe.cs;../../ToneServer.cs;../Peer.cs" />
+  </ItemGroup>
+</Project>

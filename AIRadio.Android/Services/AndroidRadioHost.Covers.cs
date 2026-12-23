@@ -44,11 +44,15 @@ public sealed partial class AndroidRadioHost
         {
             var bytes = track.IsPodcastEpisode
                 ? await LoadPodcastCoverBytesAsync(track, cts.Token).ConfigureAwait(false)
+#if !TUANRADIO_PUBLIC
                 : await AndroidCoverArtClient.FetchAsync(
                     _httpClient,
                     track,
                     neteaseEnabled: MusicBroker.IsProviderEnabled("netease"),
                     cts.Token).ConfigureAwait(false);
+#else
+                : null;
+#endif
 
             if (bytes is not { Length: > 0 })
                 return;

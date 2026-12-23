@@ -90,6 +90,7 @@ public class OnlineTrack
         track.DeclaredBitrateKbps = resolution.BitrateKbps;
         track.IsPreviewStream = resolution.IsPreview;
         track.PlaybackHeaders = resolution.Headers;
+        track.PluginGrant = resolution.Grant;
         if (!resolution.FellBack)
             track.ResolvedAtUtc = DateTimeOffset.UtcNow;
         return track;

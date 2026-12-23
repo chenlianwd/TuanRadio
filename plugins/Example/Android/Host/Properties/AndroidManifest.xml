@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <uses-permission android:name="fm.tuanradio.probe.source.BIND" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+  <queries><package android:name="fm.tuanradio.probe.source" /></queries>
+  <uses-permission android:name="android.permission.INTERNET" />
+  <application android:allowBackup="false" android:networkSecurityConfig="@xml/probe_network" />
+</manifest>

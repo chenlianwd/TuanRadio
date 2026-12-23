@@ -106,7 +106,8 @@ public sealed class MusicProviderOption : ReactiveObject
     private bool _enabled;
     private bool _needsQrLogin;
     public string Id { get; }
-    public string DisplayName => AppLanguage.MusicSourceName(Id);
+    private readonly string? _pluginName;
+    public string DisplayName => _pluginName ?? AppLanguage.MusicSourceName(Id);
     public bool Enabled
     {
         get => _enabled;
@@ -130,8 +131,9 @@ public sealed class MusicProviderOption : ReactiveObject
     public string StatusBadge => _needsQrLogin ? AppLanguage.T("需扫码", "QR required") : string.Empty;
     public bool HasStatusBadge => _needsQrLogin;
 
-    public MusicProviderOption(string id, bool enabled)
+    public MusicProviderOption(string id, bool enabled, string? pluginName = null)
     {
+        _pluginName = pluginName;
         Id = id;
         _enabled = enabled;
     }
@@ -164,6 +166,8 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
     private readonly ILLMService _llmService;
     private readonly ISecureStorage _secureStorage;
     private readonly string _settingsDir;
+    internal ISecureStorage AccountStorage => _secureStorage;
+    internal IAppPaths AccountPaths => new FixedAppPaths(_settingsDir);
     private readonly string _settingsFile;
     private readonly SemaphoreSlim _saveGate = new(1, 1);
     private readonly object _uiSaveQueueLock = new();
@@ -180,9 +184,11 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
     private readonly CancellationTokenSource _lifetimeCts = new();
     private bool _isLoading;
     private readonly MusicAccountStore _accounts;
+#if !TUANRADIO_PUBLIC
     private readonly NeteaseAccountService _neteaseAccount;
     private readonly KugouAccountService _kugouAccount;
     private readonly KugouVerificationService? _kugouVerification;
+#endif
     private readonly IListeningProfileService? _listeningProfile;
     private readonly IRecommendationService? _recommendationService;
     private readonly IMusicSearchService? _musicSearch;
@@ -195,6 +201,8 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
     // 音色试听：合成与播放都复用生产链（null 时试听按钮静默无动作）
     private readonly ITtsService? _tts;
     private readonly IAudioService? _audio;
+    internal MusicSourceBroker? PluginBroker => _musicSearch as MusicSourceBroker;
+    internal IAudioService? PluginAudio => _audio;
     private readonly IDisposable _weatherCitySearchSub;
     // 已落定地点的标准名（加载/点选/定位写入）：手输文本与它一致视为确认态，
     // 不弹联想不清坐标；改写为不同文本才触发搜索（节流回调晚于程序赋值，
@@ -210,8 +218,10 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
     private Func<string>? _jamendoStatusFactory;
     private Func<string>? _soundCloudStatusFactory;
     private Func<string>? _openSubsonicStatusFactory;
+#if !TUANRADIO_PUBLIC
     private NeteaseAccountSnapshot? _lastNeteaseSnapshot;
     private KugouAccountSnapshot? _lastKugouSnapshot;
+#endif
     private readonly IDisposable _listenerProfileToggleSub;
     private readonly IDisposable _localModelSettingsSub;
     private readonly IDisposable _llmProfileSwapSub;
@@ -227,9 +237,11 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
     private int _listenerProfileResetArmed;
     private int _resetArmVersion;
     private Func<string>? _sourceDiagnosticsFactory;
+#if !TUANRADIO_PUBLIC
     private bool _kugouVerifyRunning;
     private bool _neteaseQrRunning;
     private bool _kugouQrRunning;
+#endif
     private bool _loadingYtdlpBrowser;
     private bool _loadingOpenSubsonicQuality;
     private bool _loadingMusicSourcePolicy;
@@ -268,15 +280,19 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
     private readonly IDisposable _webRemoteTokenSub;
     // 常驻文案/选项列表随语言切换重建；静态事件必须持委托在 Dispose 退订
     private readonly Action _onLanguageChanged;
+#if !TUANRADIO_PUBLIC
     private readonly EventHandler _onKugouCredentialChanged;
+#endif
     private string? _lastCharacterSignature;
     private bool _lastSaveSucceeded;
     // 本会话是否完整跑完过一次设置加载（LoadCoreAsync try 尾部置位，异常中断会跳过）：
     // SaveAsync 据此拒绝在"从未加载/加载异常"状态下把 VM 默认值整体覆盖到盘上已有配置
     private bool _settingsStateLoaded;
     private Func<string>? _statusMessageFactory;
+#if !TUANRADIO_PUBLIC
     private Func<string>? _neteaseAccountStatusFactory;
     private Func<string>? _kugouAccountStatusFactory;
+#endif
     private Func<string>? _voicePreviewStatusFactory;
     // 打开外部链接的注入点：宿主可在构造时指定（默认调系统浏览器）；测试在构造后替换，
     // 避免界面用例真的弹出浏览器（同聊天区录音设备注入点的手法）
@@ -481,6 +497,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
     // 瞬态 UI 状态，不持久化到 settings.json。
     [Reactive] public partial int TabIndex { get; set; }
 
+#if !TUANRADIO_PUBLIC
     // 音源账号（网易扫码/酷狗扫码/yt-dlp cookies）
     [Reactive] public partial string NeteaseAccountStatus { get; set; } = FormatNeteaseSignedOutStatus();
     [Reactive] public partial IImage? NeteaseQrImage { get; set; }
@@ -488,6 +505,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
     [Reactive] public partial string KugouAccountStatus { get; set; } = FormatKugouSignedOutStatus();
     [Reactive] public partial IImage? KugouQrImage { get; set; }
     [Reactive] public partial bool IsKugouQrVisible { get; set; }
+#endif
     [Reactive] public partial VoiceOption? SelectedYtdlpBrowser { get; set; }
     // 首次启用浏览器 Cookies 的隐私提示（每次会话提示一次）
     [Reactive] public partial string YtdlpCookieNotice { get; set; } = string.Empty;
@@ -579,11 +597,13 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
     public ReactiveCommand<Unit, Unit> ClearSoundCloudCredentialsCommand { get; }
     public ReactiveCommand<GeoPlace, Unit> SelectWeatherCityCommand { get; }
     public ReactiveCommand<Unit, Unit> LocateWeatherCityCommand { get; }
+#if !TUANRADIO_PUBLIC
     public ReactiveCommand<Unit, Unit> NeteaseQrLoginCommand { get; }
     public ReactiveCommand<Unit, Unit> NeteaseLogoutCommand { get; }
     public ReactiveCommand<Unit, Unit> KugouQrLoginCommand { get; }
     public ReactiveCommand<Unit, Unit> KugouLogoutCommand { get; }
     public ReactiveCommand<Unit, Unit> KugouVerifyCommand { get; }
+#endif
 
     // 设置页侧边导航切页命令（同 PlaylistViewModel.ShowPlaylistCommand 族的无参切 tab 模式）
     public ReactiveCommand<Unit, Unit> ShowAiTabCommand { get; }
@@ -605,7 +625,9 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         string settingsFile,
         MusicAccountStore? accountStore = null,
         System.Net.Http.HttpClient? httpClient = null,
+#if !TUANRADIO_PUBLIC
         KugouVerificationService? kugouVerification = null,
+#endif
         IListeningProfileService? listeningProfile = null,
         IMusicSearchService? musicSearch = null,
         OpenSubsonicProvider? openSubsonic = null,
@@ -628,9 +650,11 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         _accounts = accountStore ?? new MusicAccountStore(secureStorage);
         var http = httpClient ?? new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(30) };
         _weather = weatherService ?? new WeatherService(http);
+#if !TUANRADIO_PUBLIC
         _neteaseAccount = new NeteaseAccountService(http);
         _kugouAccount = new KugouAccountService(http);
         _kugouVerification = kugouVerification;
+#endif
         _listeningProfile = listeningProfile;
         _recommendationService = recommendationService;
         _musicSearch = musicSearch;
@@ -645,10 +669,12 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         OpenExternalUrl = openExternalUrl ?? OpenExternalUrlSafe;
         InitializeCustomCharacters(customCharacterStore);
         RefreshUpdateTexts();
+#if !TUANRADIO_PUBLIC
         SetNeteaseAccountStatus(FormatNeteaseSignedOutStatus);
         SetKugouAccountStatus(FormatKugouSignedOutStatus);
         _onKugouCredentialChanged = (_, _) => RunOnUiThread(RefreshMusicProviderBadges);
         _accounts.KugouCredentialChanged += _onKugouCredentialChanged;
+#endif
 
         TestConnectionCommand = ReactiveCommand.CreateFromTask(TestConnectionAsync);
         OpenActiveKeyPageCommand = ReactiveCommand.Create(() =>
@@ -782,8 +808,10 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                 if (!_loadingWebRemote)
                     _webRemoteTokenDirty = true;
             });
+#if !TUANRADIO_PUBLIC
         NeteaseQrLoginCommand = ReactiveCommand.CreateFromTask(() => RunNeteaseQrLoginAsync());
         NeteaseLogoutCommand = ReactiveCommand.CreateFromTask(() => LogoutNeteaseAsync());
+#endif
         ApplyLlmPresetCommand = ReactiveCommand.Create<string>(ApplyLlmPreset);
         RefreshModelsCommand = ReactiveCommand.CreateFromTask(
             () => RefreshLocalModelsAsync(debounce: false, userInitiated: true),
@@ -796,9 +824,11 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         ShowHostTabCommand = ReactiveCommand.Create(() => { TabIndex = 2; });
         ShowAppearanceTabCommand = ReactiveCommand.Create(() => { TabIndex = 3; });
         ShowProfileTabCommand = ReactiveCommand.Create(() => { TabIndex = 4; RefreshProfileCard(); });
+#if !TUANRADIO_PUBLIC
         KugouQrLoginCommand = ReactiveCommand.CreateFromTask(() => RunKugouQrLoginAsync());
         KugouLogoutCommand = ReactiveCommand.CreateFromTask(() => LogoutKugouAsync());
         KugouVerifyCommand = ReactiveCommand.CreateFromTask(() => RunKugouVerifyAsync());
+#endif
 
         // When character selection changes, load its overrides
         _selectedCharacterSub = this.WhenAnyValue(x => x.SelectedCharacter)
@@ -1005,10 +1035,12 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
             RelocalizeCharacterPersonality();
             if (_statusMessageFactory != null)
                 StatusMessage = _statusMessageFactory();
+#if !TUANRADIO_PUBLIC
             if (_neteaseAccountStatusFactory != null)
                 NeteaseAccountStatus = _neteaseAccountStatusFactory();
             if (_kugouAccountStatusFactory != null)
                 KugouAccountStatus = _kugouAccountStatusFactory();
+#endif
             if (_sourceDiagnosticsFactory != null)
                 SourceDiagnosticsText = _sourceDiagnosticsFactory();
             if (_openSubsonicStatusFactory != null)
@@ -1042,8 +1074,13 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         RebuildMusicProviders(Array.Empty<string>(), Array.Empty<string>());
     }
 
+    private string[] _savedProviderOrder = [];
+    private string[] _savedDisabledProviders = [];
+
     private void RebuildMusicProviders(IReadOnlyList<string> orderedIds, IReadOnlyCollection<string> disabledIds)
     {
+        _savedProviderOrder = orderedIds.ToArray();
+        _savedDisabledProviders = disabledIds.ToArray();
         if (_musicSearch is not IMusicSourceBroker broker) return;
         var order = orderedIds.Select((id, index) => (id, index))
             .Where(item => !string.IsNullOrWhiteSpace(item.id))
@@ -1054,19 +1091,23 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
             .Select((descriptor, index) => (descriptor, index))
             .OrderBy(item => order.TryGetValue(item.descriptor.Id, out var rank) ? rank : int.MaxValue)
             .ThenBy(item => item.index)
-            .Select(item => new MusicProviderOption(item.descriptor.Id, !disabled.Contains(item.descriptor.Id)))
+            .Select(item => new MusicProviderOption(item.descriptor.Id, !disabled.Contains(item.descriptor.Id),
+                MusicSourceBroker.IsPluginTrack(item.descriptor.Id) ? item.descriptor.DisplayName : null))
             .ToList();
         broker.ConfigureProviders(MusicProviders.Select(item => item.Id).ToArray(),
             MusicProviders.Where(item => !item.Enabled).Select(item => item.Id).ToArray());
         RefreshMusicProviderBadges();
     }
 
+#if !TUANRADIO_PUBLIC
     public bool IsKugouProviderEnabled
         => HasExperimentalProviders &&
            MusicProviders.Any(item => item.Id.Equals("Kugou", StringComparison.OrdinalIgnoreCase) && item.Enabled);
+#endif
 
     private void RefreshMusicProviderBadges()
     {
+#if !TUANRADIO_PUBLIC
         var kugouNeedsQr = HasExperimentalProviders && string.IsNullOrEmpty(_accounts.KugouCookie);
         foreach (var option in MusicProviders)
         {
@@ -1074,6 +1115,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                                   option.Enabled &&
                                   option.Id.Equals("Kugou", StringComparison.OrdinalIgnoreCase);
         }
+#endif
     }
 
     private void RunOnUiThread(Action action)
@@ -1094,6 +1136,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         action();
     }
 
+#if !TUANRADIO_PUBLIC
     private static string FormatNeteaseSignedOutStatus()
         => AppLanguage.T(
             "未登录 · 仅免费曲库",
@@ -1103,6 +1146,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         => AppLanguage.T(
             "未登录 · 未生效",
             "Not signed in · inactive");
+#endif
 
     public async Task ApplyMusicProviderOptionsAsync()
     {
@@ -1451,6 +1495,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         StatusMessage = messageFactory();
     }
 
+#if !TUANRADIO_PUBLIC
     private void SetNeteaseAccountStatus(Func<string> messageFactory)
     {
         _neteaseAccountStatusFactory = messageFactory;
@@ -1462,6 +1507,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         _kugouAccountStatusFactory = messageFactory;
         KugouAccountStatus = messageFactory();
     }
+#endif
 
     /// <summary>打开设置时将主播编辑表单对齐到当前生效主播，丢弃上次关闭前未保存的切换或草稿。</summary>
     public void SyncCharacterEditor(CharacterProfile? activeCharacter)
@@ -1995,12 +2041,14 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
 
             ConfigureLlm();
 
+#if !TUANRADIO_PUBLIC
             // 账号昵称查询依赖本地音乐代理，就绪后由 RefreshAccountStatusAsync 刷新；
             // 加载期只按 cookie 有无恢复基础状态，避免误显示"未登录"，也不发网络请求
             if (!string.IsNullOrEmpty(_accounts.NeteaseCookie))
                 SetNeteaseAccountStatus(() => AppLanguage.T("已登录", "Signed in"));
             if (!string.IsNullOrEmpty(_accounts.KugouCookie))
                 SetKugouAccountStatus(() => AppLanguage.T("已登录", "Signed in"));
+#endif
 
             if (_audius != null)
             {
@@ -2575,17 +2623,23 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         IsDiagnosingSources = true;
         try
         {
+#if !TUANRADIO_PUBLIC
             if (HasExperimentalProviders)
                 await RefreshAccountStatusAsync();
+#endif
             var report = (await multi.DiagnoseAsync(_lifetimeCts.Token)).ToList();
             var health = multi.GetHealthSnapshots()
-                .ToDictionary(item => item.SourceName, StringComparer.OrdinalIgnoreCase);
+                .GroupBy(item => item.SourceName, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
             var activeIds = MusicProviders.Where(p => p.Enabled)
                 .Select(p => p.Id)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
             var descriptorByName = multi.GetProviderDescriptors()
-                .ToDictionary(d => d.DisplayName, StringComparer.OrdinalIgnoreCase);
+                .GroupBy(d => d.DisplayName, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
+#if !TUANRADIO_PUBLIC
             var manifest = ProviderManifest.LoadFromBaseDirectory();
+#endif
             // 文案在工厂里现算：语言切换时经 _onLanguageChanged 重建成当前语言
             SetSourceDiagnostics(() =>
             {
@@ -2600,15 +2654,23 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                             ? desc.Id
                             : item.Name;
                         var enabled = descriptorByName.Count == 0 || MusicProviders.Count == 0 || activeIds.Contains(providerId);
+#if !TUANRADIO_PUBLIC
                         var detail = FormatProviderDiagnosticDetail(providerId, enabled, manifest);
+#else
+                        var detail = FormatProviderDiagnosticDetail(providerId, enabled);
+#endif
                         if (!string.IsNullOrWhiteSpace(detail))
                             lines.Add("  " + SensitiveDataSanitizer.Sanitize(detail));
                         return string.Join("\n", lines);
                     }));
+#if !TUANRADIO_PUBLIC
                 if (!HasExperimentalProviders) return sourceLines;
                 return sourceLines + "\n" + AppLanguage.T("网易云账号：", "NetEase account: ") +
                     NeteaseAccountStatus + "\n" +
                     AppLanguage.T("酷狗账号：", "Kugou account: ") + KugouAccountStatus;
+#else
+                return sourceLines;
+#endif
             });
         }
         catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested)
@@ -2646,7 +2708,11 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
             $"Valid API responses {snapshot.RecentSuccessCount}/{snapshot.RecentRequestCount} in recent 20 records; search success {search}; media resolution success {resolution}; {circuit}");
     }
 
+#if !TUANRADIO_PUBLIC
     private string FormatProviderDiagnosticDetail(string providerId, bool enabled, ProviderManifest manifest)
+#else
+    private string FormatProviderDiagnosticDetail(string providerId, bool enabled)
+#endif
     {
         var enabledLabel = enabled
             ? AppLanguage.T("启用状态：已启用", "Enabled: yes")
@@ -2658,9 +2724,13 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
             "audius" => FormatAudiusDiagnostics(),
             "jamendo" => FormatJamendoDiagnostics(),
             "soundcloud" => FormatSoundCloudDiagnostics(),
+#if !TUANRADIO_PUBLIC
             "netease" => FormatNeteaseDiagnostics(manifest),
             "kugou" => FormatKugouDiagnostics(manifest),
+#endif
+#if !TUANRADIO_PUBLIC
             "youtube" => FormatYouTubeDiagnostics(),
+#endif
             _ => string.Empty
         };
         return string.IsNullOrWhiteSpace(specific) ? enabledLabel : $"{enabledLabel}；{specific}";
@@ -2697,6 +2767,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
             ? AppLanguage.T("账号：已配置 OAuth 凭据", "account: OAuth credentials configured")
             : AppLanguage.T("账号：未配置 Client ID / Secret", "account: Client ID & Secret not configured");
 
+#if !TUANRADIO_PUBLIC
     private string FormatNeteaseDiagnostics(ProviderManifest manifest)
     {
         var accountPart = string.IsNullOrEmpty(_accounts.NeteaseCookie)
@@ -2792,7 +2863,9 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                 $"{label} {installed}（与固定版本 {report.ExpectedVersion} 不一致）",
                 $"{label} {installed} (differs from pinned {report.ExpectedVersion})");
     }
+#endif
 
+#if !TUANRADIO_PUBLIC
     private string FormatYouTubeDiagnostics()
     {
         var hasBrowserCookie = !string.IsNullOrWhiteSpace(_accounts.YtdlpCookieBrowser);
@@ -2829,6 +2902,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
 
         return $"{accountRisk}；{versionPart}";
     }
+#endif
 
     /// <summary>
     /// 刷新「DJ 对你的印象」展示卡。四态：服务未注入 → 整卡隐藏；学习暂停（开关关，GetSnapshot
@@ -3473,6 +3547,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
     internal static string GetVoicePreviewText(string voiceId)
         => EdgeVoiceCatalog.GetPreviewText(voiceId);
 
+#if !TUANRADIO_PUBLIC
     /// <summary>刷新音源账号昵称状态；依赖本地音乐代理已就绪，代理启动完成后调用。</summary>
     public async Task RefreshAccountStatusAsync()
     {
@@ -3873,6 +3948,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         (KugouQrImage as IDisposable)?.Dispose();
         KugouQrImage = image;
     }
+#endif
 
     /// <summary>
     /// 请求一次轻量 UI 状态持久化（不写 LLM 字段与凭据）。
@@ -4193,9 +4269,9 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                 ytdlp_cookie_browser = _accounts.YtdlpCookieBrowser ?? "",
                 open_subsonic_quality = NormalizeOpenSubsonicQuality(SelectedOpenSubsonicQuality),
                 music_source_policy = NormalizeMusicSourcePolicy(SelectedMusicSourcePolicy),
-                music_provider_order = MusicProviders.Select(item => item.Id).ToArray(),
-                music_provider_disabled = MusicProviders.Where(item => !item.Enabled)
-                    .Select(item => item.Id).ToArray(),
+                music_provider_order = LegacyMusicData.MergeOrder(_savedProviderOrder, MusicProviders.Select(item => item.Id)),
+                music_provider_disabled = LegacyMusicData.MergeDisabled(_savedDisabledProviders,
+                    MusicProviders.Select(item => item.Id), MusicProviders.Where(item => !item.Enabled).Select(item => item.Id)),
                 selected_character_id = selectedCharacterIdToWrite,
                 character_overrides = overridesJson
             };
@@ -4457,7 +4533,9 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         _llmEndpointSub.Dispose();
         _llmModelSelectionSub.Dispose();
         AppLanguage.Changed -= _onLanguageChanged;
+#if !TUANRADIO_PUBLIC
         _accounts.KugouCredentialChanged -= _onKugouCredentialChanged;
+#endif
         Task diskIoTask;
         lock (_diskIoLock)
         {

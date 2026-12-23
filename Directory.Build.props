@@ -1,0 +1,20 @@
+<Project>
+  <!-- Shipping builds never opt into the old clients. Only the compatibility tests
+       request the historical implementation, with separate build outputs. -->
+  <PropertyGroup>
+    <TuanRadioPublic Condition="'$(TuanRadioPublic)' == '' and ('$(MSBuildProjectName)' == 'AIRadio.Core.Tests' or '$(MSBuildProjectName)' == 'AIRadio.Desktop.Tests')">false</TuanRadioPublic>
+    <TuanRadioPublic Condition="'$(TuanRadioPublic)' == ''">true</TuanRadioPublic>
+    <DefineConstants Condition="'$(TuanRadioPublic)' == 'true'">$(DefineConstants);TUANRADIO_PUBLIC</DefineConstants>
+    <TuanRadioEnableNodeProviders Condition="'$(TuanRadioPublic)' == 'true'">false</TuanRadioEnableNodeProviders>
+  </PropertyGroup>
+  <!-- Old full desktop builds left proxy directories and manifests under
+       bin/Release and bin/Debug. Never reuse those folders for a public host. -->
+  <PropertyGroup Condition="'$(TuanRadioPublic)' == 'true' and '$(MSBuildProjectName)' == 'AIRadio.Desktop'">
+    <BaseOutputPath>bin/public/</BaseOutputPath>
+    <IntermediateOutputPath>obj/public/$(Configuration)/</IntermediateOutputPath>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(TuanRadioPublic)' == 'false'">
+    <BaseOutputPath>bin/compat/</BaseOutputPath>
+    <IntermediateOutputPath>obj/compat/$(Configuration)/</IntermediateOutputPath>
+  </PropertyGroup>
+</Project>

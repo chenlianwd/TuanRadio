@@ -23,7 +23,7 @@ public sealed class MusicSearchServiceAdapter : IMusicProvider
         IMusicSearchService inner,
         ProviderNetworkScope networkScope = ProviderNetworkScope.PublicInternet,
         bool isExperimental = false,
-        PlaybackHeaders? playbackHeaders = null)
+        PlaybackHeaders? playbackHeaders = null, TimeSpan? searchBudget = null)
     {
         _inner = inner;
         _playbackHeaders = playbackHeaders;
@@ -32,7 +32,7 @@ public sealed class MusicSearchServiceAdapter : IMusicProvider
             DisplayName: inner.Name,
             NetworkScope: networkScope,
             IsSlowSource: inner.IsSlowSource,
-            IsExperimental: isExperimental);
+            IsExperimental: isExperimental, SearchBudget: searchBudget);
     }
 
     /// <summary>
@@ -42,10 +42,10 @@ public sealed class MusicSearchServiceAdapter : IMusicProvider
     internal static MusicSearchServiceAdapter CreateWithPlaybackHeaderProfile(
         IMusicSearchService inner,
         ProviderNetworkScope networkScope = ProviderNetworkScope.PublicInternet,
-        bool isExperimental = false)
+        bool isExperimental = false, TimeSpan? searchBudget = null)
     {
         _ = PlaybackHeaderProfiles.TryGet(DeriveProviderId(inner.GetType().Name), out var headers);
-        return new MusicSearchServiceAdapter(inner, networkScope, isExperimental, playbackHeaders: headers);
+        return new MusicSearchServiceAdapter(inner, networkScope, isExperimental, playbackHeaders: headers, searchBudget: searchBudget);
     }
 
     public Task<List<OnlineTrack>> SearchAsync(string keyword, int limit, CancellationToken cancellationToken)

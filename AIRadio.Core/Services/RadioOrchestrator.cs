@@ -397,7 +397,10 @@ public sealed class RadioOrchestrator : IDisposable
             return;
 
         var current = currentOverride ?? _audioService.CurrentTrack;
-        if (current == null || current.IsLiveStream || current.IsPodcastEpisode)
+        if (current == null || current.IsLiveStream || current.IsPodcastEpisode ||
+            LegacyMusicData.IsUnavailable(current.SourceId))
+            return;
+        if (_audioService.HasRestoredPlayback && !_audioService.IsPlaying)
             return;
 
         if (!TryBuildLowWatermarkPrefetchExclusions(_audioService, out var upcomingQueueTracks))

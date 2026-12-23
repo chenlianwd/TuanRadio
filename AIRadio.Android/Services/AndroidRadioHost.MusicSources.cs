@@ -1,7 +1,9 @@
 using AIRadio.Desktop.Services;
 using AIRadio.Desktop.Services.Music;
+#if !TUANRADIO_PUBLIC
 using AIRadio.NativeProviders.Common;
 using AIRadio.NativeProviders.Contracts;
+#endif
 
 namespace AIRadio.Android.Services;
 
@@ -10,12 +12,19 @@ public sealed partial class AndroidRadioHost
     private int _musicSourcesVersion;
     internal AndroidSourceCredentials SourceCredentials { get; }
 
+#if !TUANRADIO_PUBLIC
     private MusicSourceBroker CreateMusicBroker(MusicAccountStore accounts, INeteaseApiClient netease,
-        IKugouApiClient kugou, KugouVerificationService? verification, StreamTransportPolicy policy)
+        IKugouApiClient kugou, KugouVerificationService? verification, StreamTransportPolicy policy,
+        IReadOnlyList<PluginMusicProvider> plugins)
         => MusicSourceBroker.CreateNative(accounts, netease, kugou, verification,
             preferredProviders: [LocalLibrary, SourceCredentials.OpenSubsonic],
-            supplementalProviders: [Audius, SourceCredentials.Jamendo, SourceCredentials.SoundCloud],
+            supplementalProviders: [Audius, SourceCredentials.Jamendo, SourceCredentials.SoundCloud, .. plugins],
             streamPolicy: policy);
+#else
+    private MusicSourceBroker CreateMusicBroker(IReadOnlyList<PluginMusicProvider> plugins)
+        => new([LocalLibrary, SourceCredentials.OpenSubsonic, Audius, SourceCredentials.Jamendo,
+            SourceCredentials.SoundCloud, .. plugins]);
+#endif
 
     // 撤销凭据后，队列里的旧直链也必须经过音源重新解析。
     private bool IsPlayableSource(string id) => MusicBroker.IsProviderEnabled(id) &&
@@ -84,7 +93,7 @@ public sealed partial class AndroidRadioHost
             return;
 
         (order[index], order[target]) = (order[target], order[index]);
-        SettingsStore.Current.MusicSourceOrder = order;
+        SettingsStore.Current.MusicSourceOrder = LegacyMusicData.MergeOrder(SettingsStore.Current.MusicSourceOrder, order).ToList();
         await ApplyMusicSourcesAsync().ConfigureAwait(false);
     }
 
@@ -102,7 +111,7 @@ public sealed partial class AndroidRadioHost
         var item = order[index];
         order.RemoveAt(index);
         order.Insert(clamped, item);
-        SettingsStore.Current.MusicSourceOrder = order;
+        SettingsStore.Current.MusicSourceOrder = LegacyMusicData.MergeOrder(SettingsStore.Current.MusicSourceOrder, order).ToList();
         await ApplyMusicSourcesAsync().ConfigureAwait(false);
     }
 
@@ -138,7 +147,9 @@ public sealed partial class AndroidRadioHost
         Interlocked.Increment(ref _musicSourcesVersion);
     }
 
+#if !TUANRADIO_PUBLIC
     private static readonly string[] DefaultMusicSourceOrder = ["kugou", "netease"];
+#endif
 
     private int RankOf(string id)
     {
@@ -149,10 +160,14 @@ public sealed partial class AndroidRadioHost
             return savedIndex < 0 ? int.MaxValue : savedIndex;
         }
 
-        // 未手动排过序时默认把酷狗与网易云排在第一、第二，其余音源保持原顺序跟在后面
+#if TUANRADIO_PUBLIC
+        return int.MaxValue;
+#else
+        // 兼容测试仍保留旧版排序。
         var defaultIndex = Array.FindIndex(
             DefaultMusicSourceOrder,
             item => string.Equals(item, id, StringComparison.OrdinalIgnoreCase));
         return defaultIndex < 0 ? int.MaxValue : defaultIndex;
+#endif
     }
 }

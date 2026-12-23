@@ -19,6 +19,7 @@ public sealed class MusicAccountStore
 
     private readonly ISecureStorage _storage;
 
+#if !TUANRADIO_PUBLIC
     public string? NeteaseCookie { get; private set; }
     public string? KugouCookie { get; private set; }
     public bool HasKugouDfid => KugouCookieCodec.HasUsableDfid(KugouCookie);
@@ -28,6 +29,7 @@ public sealed class MusicAccountStore
     /// <summary>网易 Cookie 变化（含登出）：ResolvedMediaCache 据此清空网易缓存，
     /// 防止登出后 VIP 直链残留（docs/plans 2026-09-20 §3.5）。</summary>
     public event EventHandler? NeteaseCookieChanged;
+#endif
 
     /// <summary>yt-dlp --cookies-from-browser 的浏览器标识；空表示不使用浏览器 cookies。</summary>
     public string YtdlpCookieBrowser { get; set; } = "";
@@ -37,6 +39,7 @@ public sealed class MusicAccountStore
         _storage = storage;
     }
 
+#if !TUANRADIO_PUBLIC
     public async Task LoadAsync()
     {
         try
@@ -185,4 +188,5 @@ public sealed class MusicAccountStore
 
     private static string? Sanitize(string? cookie)
         => string.IsNullOrWhiteSpace(cookie) ? null : cookie.Trim();
+#endif
 }

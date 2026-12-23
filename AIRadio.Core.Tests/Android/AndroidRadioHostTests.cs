@@ -7,6 +7,8 @@ using AIRadio.Desktop.Services;
 using AIRadio.Desktop.Services.Music;
 using AIRadio.NativeProviders.Contracts;
 using Moq;
+using TuanRadio.Plugins;
+using TuanRadio.Plugins.Example;
 
 namespace AIRadio.Core.Tests.Android;
 
@@ -28,6 +30,36 @@ public sealed class AndroidRadioHostTests : IDisposable
 
     private AndroidRadioHost Create(INeteaseApiClient? netease = null, IUiDispatcher? dispatcher = null, bool preload = true)
         => new(Paths, _storage, _client, netease, dispatcher, preload);
+
+    [Fact]
+    public async Task PluginSnapshot_UsesHostOrderingAndRestoresDisabledStateOnRestart()
+    {
+        static Task<PluginMusicProvider> Connect()
+        {
+            var channel = new Mock<IMusicChannel>();
+            channel.Setup(c => c.ExchangeAsync(It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
+                .Returns<byte[], CancellationToken>((request, _) => Task.FromResult(ExampleSource.Handle(request)));
+            return PluginMusicProvider.ConnectAsync(
+                new(ExampleSource.Id, "Demo", "dev", "test", "media.example.invalid", Capability.Search),
+                "dev", "test", channel.Object, default);
+        }
+
+        using (var host = new AndroidRadioHost(Paths, _storage, _client, plugins: [await Connect()]))
+        {
+            await host.Ready;
+            await host.MoveMusicSourceToIndexAsync(ExampleSource.Id, 0);
+            Assert.Equal("Demo", host.GetMusicSources()[0].Descriptor.LocalizedName);
+            var song = Assert.Single(await host.MusicBroker.SearchAcrossProvidersAsync("tone", 1, ExampleSource.Id, default));
+            Assert.Equal("plugin.example:tone", song.Id);
+            Assert.Null(await host.SetMusicSourceEnabledAsync(ExampleSource.Id, false));
+        }
+
+        using var restarted = new AndroidRadioHost(Paths, _storage, _client, plugins: [await Connect()]);
+        await restarted.Ready;
+        Assert.Equal(ExampleSource.Id, restarted.GetMusicSources()[0].Descriptor.Id);
+        Assert.False(restarted.IsMusicSourceAvailable(ExampleSource.Id));
+        Assert.Empty(await restarted.MusicBroker.SearchAcrossProvidersAsync("tone", 1, ExampleSource.Id, default));
+    }
 
     [Fact]
     public async Task PausingPodcast_PersistsLatestSeekEvenWithinWriteThrottle()

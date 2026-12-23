@@ -49,6 +49,11 @@
     <PackageReference Include="Xamarin.AndroidX.Media3.Session" Version="1.11.1" />
   </ItemGroup>
 
+  <ItemGroup Condition="'$(TuanRadioPublic)' == 'true'">
+    <Compile Remove="Services/AndroidLyricsClient.cs;Services/AndroidRadioHost.KugouPlaylists.cs" />
+    <Compile Include="..\AIRadio.Desktop\Views\LegacyMusicCleanupPanel.cs" Link="UI\LegacyMusicCleanupPanel.cs" />
+  </ItemGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\AIRadio.Core\AIRadio.Core.csproj" GlobalPropertiesToRemove="RuntimeIdentifier;SelfContained" />
     <ProjectReference Include="..\AIRadio.Desktop.Music\AIRadio.Desktop.Music.csproj" GlobalPropertiesToRemove="RuntimeIdentifier;SelfContained" />
@@ -58,6 +63,7 @@
     <!-- 复用桌面端 7 种复古频谱渲染器、主播像素头像与冬日圣诞全套自绘特效，保持双端视觉风格一致且无重复代码。
          头像与雪景用到的同名配色类在安卓工程里另有一份只回答「是不是冬日圣诞」的垫片 -->
     <Compile Include="..\AIRadio.Desktop\Views\SpectrumRenderer.cs" Link="UI\SpectrumRenderer.cs" />
+    <Compile Include="..\AIRadio.Desktop\Views\MusicPluginPanel.cs" Link="UI\MusicPluginPanel.cs" />
     <Compile Include="..\AIRadio.Desktop\Views\DjPixelAvatarView.cs" Link="UI\DjPixelAvatarView.cs" />
     <Compile Include="..\AIRadio.Desktop\Views\StarfieldView.axaml.cs" Link="UI\StarfieldView.axaml.cs" />
     <Compile Include="..\AIRadio.Desktop\Views\FairyLightsOverlay.cs" Link="UI\FairyLightsOverlay.cs" />

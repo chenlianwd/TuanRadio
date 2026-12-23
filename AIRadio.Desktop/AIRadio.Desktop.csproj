@@ -32,10 +32,18 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="AIRadio.Desktop.Tests" />
+    <InternalsVisibleTo Include="PublicHostChecks" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(TuanRadioPublic)' == 'true'">
+    <Compile Remove="Services/MusicApiServer.cs;Services/EnvironmentManager.cs;Services/LocalProxyResilienceHandler.cs" />
+    <Compile Remove="Services/YouTubeMusicService.cs;Services/YtdlpManager.cs" />
+    <AvaloniaXaml Remove="Views/LegacyMusicAccounts.axaml" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\AIRadio.Core\AIRadio.Core.csproj" />
+    <Compile Include="..\AIRadio.Android\UI\QrMatrixEncoder.cs;..\AIRadio.Android\UI\QrCodeBitmapRenderer.cs" Link="Views\%(Filename)%(Extension)" />
     <ProjectReference Include="..\AIRadio.Desktop.Music\AIRadio.Desktop.Music.csproj" />
   </ItemGroup>
 

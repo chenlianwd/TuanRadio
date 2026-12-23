@@ -20,7 +20,7 @@ public enum ProviderNetworkScope
 /// <summary>
 /// Provider 描述符。由宿主注册时给定，不从 Provider 自身响应提权：
 /// Id 即持久化 SourceId 的 "source:" 前缀（路由键）；DisplayName 沿用
-/// IMusicSearchService.Name——逐源报告、熔断键与既有测试断言依赖该显示名。
+/// IMusicSearchService.Name。逐源报告用显示名，熔断和启停使用稳定 Id。
 /// </summary>
 public sealed record MusicProviderDescriptor(
     string Id,
@@ -29,7 +29,10 @@ public sealed record MusicProviderDescriptor(
     bool IsSlowSource = false,
     bool IsExperimental = false,
     TimeSpan? SearchBudget = null,
-    TimeSpan? ResolveBudget = null);
+    TimeSpan? ResolveBudget = null)
+{
+    public string LocalizedName => MusicSourceBroker.IsPluginTrack(Id) ? DisplayName : AppLanguage.MusicSourceName(Id);
+}
 
 /// <summary>
 /// 音源 Provider 契约（docs/plans/2026-09-20-music-source-broker-phase1-design.md §3.1）：

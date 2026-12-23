@@ -107,7 +107,8 @@ public class LiveStreamPlaybackTests
             Id = "1",
             SourceId = "radio-browser:public-stream",
             Title = "Public Radio",
-            FilePath = "https://ice1.somafm.com/groovesalad-128-mp3"
+            // 只验证公网/私网策略，避免测试结果受真实电台 DNS 可用性影响。
+            FilePath = "https://93.184.216.34/example.mp3"
         };
         var privateLiveTrack = new Track
         {

@@ -6,18 +6,7 @@ using Serilog;
 
 namespace AIRadio.Desktop.Services;
 
-/// <summary>一份歌单清单或一个歌单的曲目是从哪来的。</summary>
-public enum KugouCacheState
-{
-    /// <summary>刚从酷狗取回来的。</summary>
-    Network,
 
-    /// <summary>缓存存下还没多久，没有问酷狗。</summary>
-    FreshCache,
-
-    /// <summary>缓存放了太久、问酷狗又没及时问到手，先把旧的给出来。</summary>
-    StaleCache,
-}
 
 /// <summary>
 /// 酷狗歌单与歌单曲目的读取规则，两端共用：按登录账号分开存，退出登录或换了账号就清掉；
@@ -204,28 +193,7 @@ public sealed class KugouPlaylistCachePolicy
     /// 提示以句号收尾的，标在句号前面。
     /// </summary>
     public static string WithCacheMark(string text, KugouCacheState state)
-    {
-        if (state == KugouCacheState.Network)
-            return text;
-
-        var endsWithPeriod = text.EndsWith("。", StringComparison.Ordinal) || text.EndsWith(".", StringComparison.Ordinal);
-        var head = endsWithPeriod ? text[..^1] : text;
-        var tail = endsWithPeriod ? text[^1..] : string.Empty;
-        return AppLanguage.T($"{head} · 缓存{tail}", $"{head} · cached{tail}");
-    }
-}
-
-/// <summary>带本地缓存的酷狗歌单读取：除原样转发的两份读取外，还告诉调用方结果是不是从缓存来的。</summary>
-public interface ICachedKugouPlaylistService : IKugouPlaylistService
-{
-    Task<(IReadOnlyList<KugouPlaylistInfo> Playlists, KugouCacheState State)> GetPlaylistsAsync(
-        bool forceRefresh,
-        CancellationToken cancellationToken = default);
-
-    Task<(IReadOnlyList<OnlineTrack> Tracks, KugouCacheState State)> GetTracksAsync(
-        string playlistId,
-        int expectedTrackCount,
-        CancellationToken cancellationToken = default);
+        => PlaylistCacheLabel.WithCacheMark(text, state);
 }
 
 /// <summary>

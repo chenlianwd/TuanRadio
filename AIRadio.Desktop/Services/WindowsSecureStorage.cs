@@ -6,7 +6,7 @@ using Serilog;
 
 namespace AIRadio.Desktop.Services;
 
-public class WindowsSecureStorage : ISecureStorage
+public class WindowsSecureStorage : ISecureStorage, ICredentialCleanup
 {
     private const string Prefix = "AIRadio:";
 
@@ -96,6 +96,21 @@ public class WindowsSecureStorage : ISecureStorage
         }
 
         return Task.FromResult<string?>(null);
+    }
+
+    public bool TryDeleteCredentials(params string[] services)
+    {
+        const int ErrorNotFound = 1168;
+        var complete = true;
+        foreach (var service in services)
+        {
+            if (CredDelete(Prefix + service, CredentialType.Generic, 0)) continue;
+            var error = Marshal.GetLastWin32Error();
+            if (error == ErrorNotFound) continue; // New installation or retry after partial cleanup.
+            complete = false;
+            Log.Warning("Credential cleanup failed (win32 error {Error})", error);
+        }
+        return complete;
     }
 
     public void DeleteApiKey(string service)

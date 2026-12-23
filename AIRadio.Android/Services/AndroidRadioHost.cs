@@ -8,8 +8,10 @@ using AIRadio.Desktop.Models;
 using AIRadio.Desktop.Services;
 using AIRadio.Desktop.Services.Music;
 using AIRadio.NativeProviders.Common;
+#if !TUANRADIO_PUBLIC
 using AIRadio.NativeProviders.Kugou;
 using AIRadio.NativeProviders.Netease;
+#endif
 using Serilog;
 
 namespace AIRadio.Android.Services;
@@ -35,7 +37,9 @@ public sealed partial class AndroidRadioHost : IDisposable
     private readonly ConcurrentDictionary<string, LyricResult?> _lyricCache = new(StringComparer.OrdinalIgnoreCase);
 
     private readonly HttpClient _httpClient;
+#if !TUANRADIO_PUBLIC
     private readonly HttpClient _neteaseHttpClient;
+#endif
     private readonly HttpClient _llmHttpClient;
     private readonly IMediaVolumeControl MediaVolume;
 
@@ -58,8 +62,11 @@ public sealed partial class AndroidRadioHost : IDisposable
     public WeatherService Weather { get; }
     public LocalLibraryProvider LocalLibrary { get; }
     public AudiusProvider Audius { get; }
+#if !TUANRADIO_PUBLIC
     public MusicAccountStore Accounts { get; }
+#endif
     public StreamTransportPolicy StreamPolicy { get; }
+#if !TUANRADIO_PUBLIC
     public NativeNeteaseApiClient NeteaseApiClient { get; }
     public NativeKugouApiClient KugouApiClient { get; }
     public NeteaseAccountService NeteaseAccount { get; }
@@ -67,6 +74,7 @@ public sealed partial class AndroidRadioHost : IDisposable
     public KugouPlaylistService KugouPlaylists { get; }
     public KugouPlaylistCacheStore KugouPlaylistCache { get; }
     public KugouPlaylistCachePolicy KugouCachePolicy { get; }
+#endif
     public MusicSourceBroker MusicBroker { get; }
     public CustomRadioStorage CustomRadio { get; }
     public RadioBrowserClient RadioBrowser { get; }
@@ -140,18 +148,21 @@ public sealed partial class AndroidRadioHost : IDisposable
     public event Action? WindowResumed;
 
     public static AndroidRadioHost GetOrCreate(Context context)
+        => GetOrCreate(context, []);
+
+    internal static AndroidRadioHost GetOrCreate(Context context, IReadOnlyList<PluginMusicProvider> plugins)
     {
         lock (SingletonGate)
         {
             if (_instance is { _disposed: 0 })
                 return _instance;
 
-            _instance = new AndroidRadioHost(context.ApplicationContext ?? context);
+            _instance = new AndroidRadioHost(context.ApplicationContext ?? context, plugins);
             return _instance;
         }
     }
 
-    private AndroidRadioHost(Context appContext)
+    private AndroidRadioHost(Context appContext, IReadOnlyList<PluginMusicProvider> plugins)
     {
         _appContext = appContext;
         UiDispatchers.RegisterDefault(AndroidUiDispatcher.Instance);
@@ -183,8 +194,11 @@ public sealed partial class AndroidRadioHost : IDisposable
         SourceCredentials = new AndroidSourceCredentials(SecureStorage);
         Audius = new AudiusProvider(storage: SecureStorage);
 
+#if !TUANRADIO_PUBLIC
         Accounts = new MusicAccountStore(SecureStorage);
+#endif
         StreamPolicy = new StreamTransportPolicy();
+#if !TUANRADIO_PUBLIC
         // 网易云原生请求自行维护会话，避免系统 HTTP 栈和其他服务附加 Cookie。
         _neteaseHttpClient = new HttpClient(new SocketsHttpHandler { UseCookies = false })
         {
@@ -202,7 +216,10 @@ public sealed partial class AndroidRadioHost : IDisposable
         KugouCachePolicy = new KugouPlaylistCachePolicy(KugouPlaylistCache, () => KugouAccountUserId);
         Accounts.KugouCredentialChanged += OnKugouCredentialChangedForCache;
 
-        MusicBroker = CreateMusicBroker(Accounts, NeteaseApiClient, KugouApiClient, null, StreamPolicy);
+        MusicBroker = CreateMusicBroker(Accounts, NeteaseApiClient, KugouApiClient, null, StreamPolicy, plugins);
+#else
+        MusicBroker = CreateMusicBroker(plugins);
+#endif
         ApplyMusicSources();
 
         CustomRadio = new CustomRadioStorage(Paths);
@@ -237,6 +254,7 @@ public sealed partial class AndroidRadioHost : IDisposable
         _playbackSessionStore = new PlaybackSessionStore(Paths.GetAppDataPath("playback-session.json"));
         BindPlaybackSession();
         Audio.SetUrlResolver(id => MusicBroker.GetPlayUrlAsync(id));
+        Audio.BindMusicSessions(MusicBroker);
         Audio.SetTrackUrlResolver((track, ct) => ResolveTrackUrlForAudioAsync(track, requireAlternative: false, ct));
         Audio.SetFallbackTrackUrlResolver((track, ct) => ResolveTrackUrlForAudioAsync(track, requireAlternative: true, ct));
 
@@ -271,7 +289,7 @@ public sealed partial class AndroidRadioHost : IDisposable
 
         _subscriptions.Add(Audio.TrackChanged.Subscribe(track =>
         {
-            PlaybackSessionError = null;
+            PlaybackSessionError = LegacyMusicData.IsUnavailable(track?.SourceId) ? LegacyMusicData.MissingMessage : null;
             LastLiveMetadata = string.Empty;
             CurrentMediaInfo = null;
             CurrentLyrics = null;
@@ -794,7 +812,8 @@ public sealed partial class AndroidRadioHost : IDisposable
                     AppendLog(error is null
                         ? $"Resolve URL failed: {failure}"
                         : $"Play online error: {error.GetType().Name}");
-                    result = SelectionFailure(failure);
+                    result = LegacyMusicData.IsUnavailable(selectedOnline.Id)
+                        ? TrackSelectionResult.MissingSource : SelectionFailure(failure);
                 }
                 else
                 {
@@ -858,7 +877,8 @@ public sealed partial class AndroidRadioHost : IDisposable
                     AppendLog(error is null
                         ? $"Resolve URL failed: {failure}"
                         : $"Play online error: {error.GetType().Name}");
-                    result = SelectionFailure(failure);
+                    result = LegacyMusicData.IsUnavailable(onlineTrack.Id)
+                        ? TrackSelectionResult.MissingSource : SelectionFailure(failure);
                 }
                 else if ((queueGuard = Audio.TryPlayTrackSelection(track, activeVersion)).HasValue)
                 {
@@ -934,6 +954,7 @@ public sealed partial class AndroidRadioHost : IDisposable
             FilePath = resolved.Url,
             ResolvedAtUtc = resolved.FellBack ? null : DateTimeOffset.UtcNow,
             PlaybackHeaders = resolved.Headers,
+            PluginGrant = resolved.Grant,
             ProviderMetadata = resolved.ProviderMetadata is null
                 ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
                 : new Dictionary<string, string>(resolved.ProviderMetadata, StringComparer.OrdinalIgnoreCase),
@@ -1285,12 +1306,16 @@ public sealed partial class AndroidRadioHost : IDisposable
 
         try
         {
+#if !TUANRADIO_PUBLIC
             var result = await AndroidLyricsClient.FetchAsync(
                 _httpClient,
                 track,
                 neteaseEnabled: MusicBroker.IsProviderEnabled("netease"),
                 kugouEnabled: MusicBroker.IsProviderEnabled("kugou"),
                 cts.Token).ConfigureAwait(false);
+#else
+            var result = await new NoOnlineLyrics().GetLyricsAsync(track, cts.Token).ConfigureAwait(false);
+#endif
 
             if (result is not null)
             {
@@ -1424,7 +1449,7 @@ public sealed partial class AndroidRadioHost : IDisposable
                 resolved.Codec,
                 resolved.BitrateKbps,
                 resolved.IsPreview,
-                resolved.Headers);
+                resolved.Headers) { PluginGrant = resolved.Grant };
         }
         finally
         {
@@ -1432,12 +1457,14 @@ public sealed partial class AndroidRadioHost : IDisposable
         }
     }
 
+#if !TUANRADIO_PUBLIC
     private static KugouDeviceProfile ToKugouDeviceProfile(KugouDeviceIdentity identity)
         => KugouDeviceProfile.FromRawGuid(
             identity.DeviceGuid,
             identity.DeviceDev,
             mac: null,
             webGl: identity.DeviceWebGl);
+#endif
 
     private static string FormatLlmError(Exception ex)
     {
@@ -1480,10 +1507,12 @@ public sealed partial class AndroidRadioHost : IDisposable
                 });
             }
 
+#if !TUANRADIO_PUBLIC
             await Accounts.LoadAsync().ConfigureAwait(false);
             // 若酷狗已登录，启动后在后台刷新登录态与 auth 授权（与桌面端口径一致，避免跨天 auth 过期）
             if (!string.IsNullOrEmpty(Accounts.KugouCookie))
                 _ = WarmupKugouSessionAsync(Accounts.KugouCookie);
+#endif
             await LocalLibrary.LoadAsync().ConfigureAwait(false);
             MigrateLocalTrackPreferences();
             await ResumeLocalFolderImportAsync().ConfigureAwait(false);
@@ -1496,6 +1525,7 @@ public sealed partial class AndroidRadioHost : IDisposable
         }
     }
 
+#if !TUANRADIO_PUBLIC
     private async Task WarmupKugouSessionAsync(string baselineCookie)
     {
         try
@@ -1519,6 +1549,7 @@ public sealed partial class AndroidRadioHost : IDisposable
             AppendLog($"Kugou warmup skipped: {ex.GetType().Name}");
         }
     }
+#endif
 
     private void AppendLog(string message)
     {
@@ -1561,11 +1592,15 @@ public sealed partial class AndroidRadioHost : IDisposable
         Podcasts.Dispose();
         RadioBrowser.Dispose();
         CustomRadio.Dispose();
+#if !TUANRADIO_PUBLIC
         Accounts.KugouCredentialChanged -= OnKugouCredentialChangedForCache;
         KugouPlaylistCache.Dispose();
+#endif
         ListeningProfile.Dispose();
         _llmHttpClient.Dispose();
+#if !TUANRADIO_PUBLIC
         _neteaseHttpClient.Dispose();
+#endif
         _httpClient.Dispose();
         // 各服务收尾时的日志也要落盘，所以放在最后
         Log.CloseAndFlush();

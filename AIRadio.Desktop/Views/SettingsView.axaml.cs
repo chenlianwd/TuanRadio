@@ -30,6 +30,13 @@ public partial class SettingsView : UserControl
     public SettingsView()
     {
         InitializeComponent();
+#if !TUANRADIO_PUBLIC
+        MusicAccountsHost.Children.Add(new LegacyMusicAccounts());
+#else
+        MusicAccountsHost.Children.Add(new LegacyMusicCleanupPanel(
+            () => (DataContext as SettingsViewModel)?.AccountStorage,
+            () => (DataContext as SettingsViewModel)?.AccountPaths));
+#endif
 
         MusicProvidersHost.AddHandler(InputElement.PointerPressedEvent, OnMusicProviderPointerPressed, RoutingStrategies.Tunnel);
         MusicProvidersHost.AddHandler(InputElement.PointerMovedEvent, OnMusicProviderPointerMoved, RoutingStrategies.Tunnel);
@@ -46,10 +53,17 @@ public partial class SettingsView : UserControl
     {
         _tabIndexSub?.Dispose();
         _tabIndexSub = null;
+        PluginLibraryHost.Children.Clear();
+        PluginLibraryHost.IsVisible = false;
 
         if (DataContext is not SettingsViewModel vm)
             return;
 
+        if (vm.PluginBroker is { Plugins.Count: > 0 } broker && vm.PluginAudio is { } audio)
+        {
+            PluginLibraryHost.Children.Add(new MusicPluginPanel(broker, audio));
+            PluginLibraryHost.IsVisible = true;
+        }
         _tabIndexSub = vm.WhenAnyValue(x => x.TabIndex)
             .Subscribe(_ => PagesScroller.Offset = default);
     }

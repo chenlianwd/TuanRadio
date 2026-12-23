@@ -291,6 +291,46 @@ public class AudioServiceEngineContractTests
         };
 
     [Fact]
+    public void PluginTrack_ResolverCannotChangeSourceOrStartAlternativePlayback()
+    {
+        var engine = new FakePlaybackEngine();
+        using var audio = new AudioService(engine, new FakeTtsOutput());
+        var queued = MakeSessionTrack("plugin.example:tone");
+        var slowCalls = 0;
+        audio.SetTrackUrlResolver((_, _) => Task.FromResult<TrackUrlResolution?>(
+            new TrackUrlResolution("https://other.invalid/song", "other:1")));
+        audio.SetSlowFallbackTrackUrlResolver((_, _) =>
+        {
+            slowCalls++;
+            return Task.FromResult<TrackUrlResolution?>(null);
+        });
+        audio.PlayTrack(queued);
+        Assert.Empty(engine.OpenedRequests);
+        Assert.Equal("plugin.example:tone", queued.SourceId);
+        Assert.Equal(0, slowCalls);
+    }
+
+    [Fact]
+    public void PluginTrack_MissingGrantMustReResolveEvenWhenUrlLooksFresh()
+    {
+        var engine = new FakePlaybackEngine();
+        using var audio = new AudioService(engine, new FakeTtsOutput());
+        var queued = MakeSessionTrack("plugin.example:tone");
+        queued.ResolvedAtUtc = DateTimeOffset.UtcNow;
+        var pending = new TaskCompletionSource<TrackUrlResolution?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        audio.SetTrackUrlResolver((_, _) =>
+        {
+            calls++;
+            return pending.Task;
+        });
+        audio.PlayTrack(queued);
+        Assert.Equal(1, calls);
+        Assert.Empty(engine.OpenedRequests);
+        pending.TrySetResult(null);
+    }
+
+    [Fact]
     public void PlaybackSession_RestoresExactQueueAndSeeksOnlyAfterExplicitPlay()
     {
         var originalEngine = new FakePlaybackEngine();

@@ -1,0 +1,126 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using TuanRadio.Plugins;
+
+namespace AIRadio.Desktop.Services.Music;
+
+internal sealed record PluginPage<T>(IReadOnlyList<T> Items, string? NextCursor, long Generation);
+
+internal sealed partial class PluginMusicProvider
+{
+    private string? _accountSession;
+    private readonly SemaphoreSlim _accountGate = new(1, 1);
+    private int _disabled;
+    private int _signingOut;
+    internal bool IsSuspended => Volatile.Read(ref _disabled) != 0 || Volatile.Read(ref _signingOut) != 0;
+
+    internal void SetEnabled(bool enabled)
+    {
+        if (Interlocked.Exchange(ref _disabled, enabled ? 0 : 1) == 0 && !enabled)
+            InvalidateSession();
+    }
+
+    internal async Task<AccountInfo> AccountAsync(Operation operation, CancellationToken token,
+        string? challenge = null)
+    {
+        if (!Granted.HasFlag(Capability.Account) ||
+            operation is not (Operation.Account or Operation.BeginLogin or Operation.PollLogin or
+                Operation.CancelLogin or Operation.SignOut) ||
+            (operation is Operation.PollLogin or Operation.CancelLogin && !ValidId(challenge)))
+            throw new InvalidOperationException("Unsupported account operation");
+        var generation = Generation;
+        await _accountGate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            if (Volatile.Read(ref _disabled) != 0)
+                throw new OperationCanceledException("Plugin disabled");
+            if (operation != Operation.SignOut && generation != Generation)
+                throw new OperationCanceledException();
+            if (operation == Operation.SignOut)
+            {
+                Volatile.Write(ref _signingOut, 1);
+                _accountSession = null;
+                InvalidateSession();
+            }
+            var reply = await SendAsync(operation, challenge ?? "", 0, token).ConfigureAwait(false);
+            var account = reply.Account;
+            if (reply.Status != Status.Ok || account == null || !Enum.IsDefined(account.State) ||
+                account.DisplayName is { Length: > 128 } || account.DisplayName?.Any(char.IsControl) == true ||
+                (account.State == LoginState.SignedIn && !ValidId(account.Session)) ||
+                (operation == Operation.SignOut && account.State != LoginState.SignedOut) ||
+                (operation == Operation.CancelLogin && account.State == LoginState.SignedIn))
+                throw new InvalidDataException("Invalid account response");
+
+            if (account.State is LoginState.Waiting or LoginState.Confirming)
+            {
+                if (!ValidId(account.Challenge) ||
+                    (operation == Operation.PollLogin && account.Challenge != challenge) ||
+                    (operation == Operation.BeginLogin && account.QrUrl == null))
+                    throw new InvalidDataException("Invalid challenge");
+            }
+            if (account.QrUrl is { } url)
+            {
+                if (account.State is not (LoginState.Waiting or LoginState.Confirming) ||
+                    System.Text.Encoding.UTF8.GetByteCount(url) > 271 || HasUnsafeUriChars(url) ||
+                    !Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps ||
+                    !uri.IsDefaultPort || uri.UserInfo.Length != 0 ||
+                    !uri.IdnHost.Equals(_binding.LoginHost, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("Invalid login origin");
+                var canonicalQr = uri.AbsoluteUri;
+                if (System.Text.Encoding.UTF8.GetByteCount(canonicalQr) > 271)
+                    throw new InvalidDataException("Invalid login origin");
+                account = account with { QrUrl = canonicalQr };
+            }
+
+            if (account.State is LoginState.SignedIn or LoginState.SignedOut)
+            {
+                var session = account.State == LoginState.SignedIn ? account.Session : null;
+                if (_accountSession != session)
+                {
+                    _accountSession = session;
+                    InvalidateSession();
+                }
+            }
+            return account;
+        }
+        finally
+        {
+            Volatile.Write(ref _signingOut, 0);
+            _accountGate.Release();
+        }
+    }
+
+    private async Task<Reply> ReadPageAsync(Operation op, string id, string? cursor, long generation,
+        CancellationToken token)
+    {
+        if (!Granted.HasFlag(Capability.Playlists) || (cursor != null && !ValidId(cursor)) ||
+            (op == Operation.Tracks && !ValidId(id))) throw new InvalidOperationException("Unsupported playlist request");
+        if (Generation != generation) throw new OperationCanceledException();
+        var reply = await SendAsync(op, id, MusicProtocol.MaxSongs, token, cursor).ConfigureAwait(false);
+        if (Generation != generation || reply.Generation != generation) throw new OperationCanceledException();
+        if (reply.Status != Status.Ok || (reply.NextCursor is { } next && (!ValidId(next) || next == cursor)))
+            throw new InvalidDataException("Invalid page");
+        return reply;
+    }
+
+    internal async Task<PluginPage<Playlist>> PlaylistsAsync(string? cursor, long generation, CancellationToken token)
+    {
+        var reply = await ReadPageAsync(Operation.Playlists, "", cursor, generation, token).ConfigureAwait(false);
+        if (reply.Lists is not { Length: <= MusicProtocol.MaxSongs } lists ||
+            lists.Any(p => p == null || !ValidId(p.Id) || string.IsNullOrWhiteSpace(p.Title) ||
+                p.Title.Length > 512 || p.Title.Any(char.IsControl)))
+            throw new InvalidDataException("Invalid playlist");
+        return new(lists, reply.NextCursor, generation);
+    }
+
+    internal async Task<PluginPage<OnlineTrack>> TracksAsync(string playlist, string? cursor, long generation,
+        CancellationToken token)
+    {
+        var reply = await ReadPageAsync(Operation.Tracks, playlist, cursor, generation, token).ConfigureAwait(false);
+        return new(ReadSongs(reply, MusicProtocol.MaxSongs), reply.NextCursor, generation);
+    }
+}

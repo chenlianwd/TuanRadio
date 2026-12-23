@@ -12,34 +12,7 @@ using Serilog;
 
 namespace AIRadio.Desktop.Services;
 
-/// <summary>酷狗云端歌单的只读摘要。</summary>
-public sealed class KugouPlaylistInfo
-{
-    public string Id { get; init; } = string.Empty;
-    public string Name { get; init; } = string.Empty;
-    public int TrackCount { get; init; }
-}
 
-public interface IKugouPlaylistService
-{
-    bool IsLoggedIn { get; }
-    Task<IReadOnlyList<KugouPlaylistInfo>> GetUserPlaylistsAsync(CancellationToken cancellationToken = default);
-    Task<IReadOnlyList<OnlineTrack>> GetPlaylistTracksAsync(
-        string playlistId,
-        CancellationToken cancellationToken = default);
-}
-
-/// <summary>
-/// 可利用远端歌单声明的歌曲总数优化分页的实现。单纯实现
-/// <see cref="IKugouPlaylistService"/> 的插件仍走原有串行兼容路径。
-/// </summary>
-public interface IKugouPlaylistTrackPageLoader
-{
-    Task<IReadOnlyList<OnlineTrack>> GetPlaylistTracksAsync(
-        string playlistId,
-        int expectedTrackCount,
-        CancellationToken cancellationToken = default);
-}
 
 /// <summary>
 /// 读取已登录账号的酷狗歌单。Cookie 只通过 Authorization 头交给本地代理，

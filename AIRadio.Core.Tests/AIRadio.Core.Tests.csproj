@@ -23,6 +23,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="../plugins/Example/ExampleSource.cs" Link="Plugins/ExampleSource.cs" />
     <Using Include="Xunit" />
   </ItemGroup>
 

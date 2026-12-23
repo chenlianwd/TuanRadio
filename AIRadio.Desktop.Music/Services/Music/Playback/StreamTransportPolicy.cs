@@ -46,8 +46,10 @@ public sealed class StreamTransportPolicy
 
     private static readonly string[] DefaultHttpsUpgradeSuffixes =
     [
+#if !TUANRADIO_PUBLIC
         ".music.126.net",
         ".tx.kugou.com",
+#endif
         ".srg-ssr.ch",
     ];
 

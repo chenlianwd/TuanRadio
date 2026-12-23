@@ -21,6 +21,7 @@ internal static class AndroidCoverArtClient
     private const int MaxCoverBytes = 512 * 1024;
     private const string BrowserUa = "Mozilla/5.0 (Linux; Android 14) TuanRadio/0.2";
 
+#if !TUANRADIO_PUBLIC
     public static async Task<byte[]?> FetchAsync(
         HttpClient httpClient,
         Track track,
@@ -31,6 +32,7 @@ internal static class AndroidCoverArtClient
             return null;
 
         var sourceId = track.SourceId ?? string.Empty;
+        if (AIRadio.Desktop.Services.Music.MusicSourceBroker.IsPluginTrack(sourceId)) return null;
         if (sourceId.StartsWith("local:", StringComparison.OrdinalIgnoreCase))
             return null;
 
@@ -52,6 +54,7 @@ internal static class AndroidCoverArtClient
         return await DownloadImageBytesAsync(httpClient, NormalizeHttpsCoverUrl(imageUrl), cancellationToken).ConfigureAwait(false);
     }
 
+#endif
     /// <summary>按地址取一张图（订阅里给播客记的节目图片）。给的是 http 时按 https 试；失败或超时返回 null。</summary>
     public static Task<byte[]?> FetchImageAsync(
         HttpClient httpClient,
@@ -60,6 +63,7 @@ internal static class AndroidCoverArtClient
         // 失败与超时在下载方法里已经兜住，这里不用再包一层
         => DownloadImageBytesAsync(httpClient, ToHttps(imageUrl), cancellationToken);
 
+#if !TUANRADIO_PUBLIC
     private static async Task<string?> TryResolveNeteasePicUrlByIdAsync(
         HttpClient httpClient,
         string songId,
@@ -137,6 +141,7 @@ internal static class AndroidCoverArtClient
         return trimmed;
     }
 
+#endif
     // 封面只走 HTTPS：网易云给的 http 地址换成 https 再取
     private static string ToHttps(string rawUrl)
     {

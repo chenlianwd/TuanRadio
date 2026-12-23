@@ -85,7 +85,7 @@ public sealed partial class SettingsTabView
             };
             var name = new TextBlock
             {
-                Text = $"{i + 1}. {AppLanguage.MusicSourceName(captured.Descriptor.Id)}",
+                Text = $"{i + 1}. {captured.Descriptor.LocalizedName}",
                 FontSize = 13,
                 FontWeight = FontWeight.Medium,
                 Foreground = _palette.BrushTextPrimary,
@@ -232,6 +232,9 @@ public sealed partial class SettingsTabView
 
             _sourcesList.Children.Add(rowBorder);
         }
+
+        if (host.MusicBroker.Plugins.Count != 0)
+            _sourcesList.Children.Add(new AIRadio.Desktop.Views.MusicPluginPanel(host.MusicBroker, host.Audio));
 
         PopulateSegmentedBar(_sourcePolicyBar,
         [
