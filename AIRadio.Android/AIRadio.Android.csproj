@@ -49,8 +49,7 @@
     <PackageReference Include="Xamarin.AndroidX.Media3.Session" Version="1.11.1" />
   </ItemGroup>
 
-  <ItemGroup Condition="'$(TuanRadioPublic)' == 'true'">
-    <Compile Remove="Services/AndroidLyricsClient.cs;Services/AndroidRadioHost.KugouPlaylists.cs" />
+  <ItemGroup>
     <Compile Include="..\AIRadio.Desktop\Views\LegacyMusicCleanupPanel.cs" Link="UI\LegacyMusicCleanupPanel.cs" />
   </ItemGroup>
 

@@ -151,11 +151,7 @@ public sealed record ProfileBlacklistItem(string Title, string Artist, string Di
 
 public partial class SettingsViewModel : ViewModelBase, IDisposable
 {
-#if TUANRADIO_SLIM_CORE
     public bool HasExperimentalProviders => false;
-#else
-    public bool HasExperimentalProviders => true;
-#endif
     private const string LlmCredentialService = "llm";
     private const string LegacyMinimaxCredentialService = "minimax";
     private const string WebRemoteTokenCredentialService = "web-remote-token-v1";
@@ -184,11 +180,6 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
     private readonly CancellationTokenSource _lifetimeCts = new();
     private bool _isLoading;
     private readonly MusicAccountStore _accounts;
-#if !TUANRADIO_PUBLIC
-    private readonly NeteaseAccountService _neteaseAccount;
-    private readonly KugouAccountService _kugouAccount;
-    private readonly KugouVerificationService? _kugouVerification;
-#endif
     private readonly IListeningProfileService? _listeningProfile;
     private readonly IRecommendationService? _recommendationService;
     private readonly IMusicSearchService? _musicSearch;
@@ -218,10 +209,6 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
     private Func<string>? _jamendoStatusFactory;
     private Func<string>? _soundCloudStatusFactory;
     private Func<string>? _openSubsonicStatusFactory;
-#if !TUANRADIO_PUBLIC
-    private NeteaseAccountSnapshot? _lastNeteaseSnapshot;
-    private KugouAccountSnapshot? _lastKugouSnapshot;
-#endif
     private readonly IDisposable _listenerProfileToggleSub;
     private readonly IDisposable _localModelSettingsSub;
     private readonly IDisposable _llmProfileSwapSub;
@@ -237,11 +224,6 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
     private int _listenerProfileResetArmed;
     private int _resetArmVersion;
     private Func<string>? _sourceDiagnosticsFactory;
-#if !TUANRADIO_PUBLIC
-    private bool _kugouVerifyRunning;
-    private bool _neteaseQrRunning;
-    private bool _kugouQrRunning;
-#endif
     private bool _loadingYtdlpBrowser;
     private bool _loadingOpenSubsonicQuality;
     private bool _loadingMusicSourcePolicy;
@@ -280,19 +262,12 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
     private readonly IDisposable _webRemoteTokenSub;
     // 常驻文案/选项列表随语言切换重建；静态事件必须持委托在 Dispose 退订
     private readonly Action _onLanguageChanged;
-#if !TUANRADIO_PUBLIC
-    private readonly EventHandler _onKugouCredentialChanged;
-#endif
     private string? _lastCharacterSignature;
     private bool _lastSaveSucceeded;
     // 本会话是否完整跑完过一次设置加载（LoadCoreAsync try 尾部置位，异常中断会跳过）：
     // SaveAsync 据此拒绝在"从未加载/加载异常"状态下把 VM 默认值整体覆盖到盘上已有配置
     private bool _settingsStateLoaded;
     private Func<string>? _statusMessageFactory;
-#if !TUANRADIO_PUBLIC
-    private Func<string>? _neteaseAccountStatusFactory;
-    private Func<string>? _kugouAccountStatusFactory;
-#endif
     private Func<string>? _voicePreviewStatusFactory;
     // 打开外部链接的注入点：宿主可在构造时指定（默认调系统浏览器）；测试在构造后替换，
     // 避免界面用例真的弹出浏览器（同聊天区录音设备注入点的手法）
@@ -497,15 +472,6 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
     // 瞬态 UI 状态，不持久化到 settings.json。
     [Reactive] public partial int TabIndex { get; set; }
 
-#if !TUANRADIO_PUBLIC
-    // 音源账号（网易扫码/酷狗扫码/yt-dlp cookies）
-    [Reactive] public partial string NeteaseAccountStatus { get; set; } = FormatNeteaseSignedOutStatus();
-    [Reactive] public partial IImage? NeteaseQrImage { get; set; }
-    [Reactive] public partial bool IsNeteaseQrVisible { get; set; }
-    [Reactive] public partial string KugouAccountStatus { get; set; } = FormatKugouSignedOutStatus();
-    [Reactive] public partial IImage? KugouQrImage { get; set; }
-    [Reactive] public partial bool IsKugouQrVisible { get; set; }
-#endif
     [Reactive] public partial VoiceOption? SelectedYtdlpBrowser { get; set; }
     // 首次启用浏览器 Cookies 的隐私提示（每次会话提示一次）
     [Reactive] public partial string YtdlpCookieNotice { get; set; } = string.Empty;
@@ -597,13 +563,6 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
     public ReactiveCommand<Unit, Unit> ClearSoundCloudCredentialsCommand { get; }
     public ReactiveCommand<GeoPlace, Unit> SelectWeatherCityCommand { get; }
     public ReactiveCommand<Unit, Unit> LocateWeatherCityCommand { get; }
-#if !TUANRADIO_PUBLIC
-    public ReactiveCommand<Unit, Unit> NeteaseQrLoginCommand { get; }
-    public ReactiveCommand<Unit, Unit> NeteaseLogoutCommand { get; }
-    public ReactiveCommand<Unit, Unit> KugouQrLoginCommand { get; }
-    public ReactiveCommand<Unit, Unit> KugouLogoutCommand { get; }
-    public ReactiveCommand<Unit, Unit> KugouVerifyCommand { get; }
-#endif
 
     // 设置页侧边导航切页命令（同 PlaylistViewModel.ShowPlaylistCommand 族的无参切 tab 模式）
     public ReactiveCommand<Unit, Unit> ShowAiTabCommand { get; }
@@ -625,9 +584,6 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         string settingsFile,
         MusicAccountStore? accountStore = null,
         System.Net.Http.HttpClient? httpClient = null,
-#if !TUANRADIO_PUBLIC
-        KugouVerificationService? kugouVerification = null,
-#endif
         IListeningProfileService? listeningProfile = null,
         IMusicSearchService? musicSearch = null,
         OpenSubsonicProvider? openSubsonic = null,
@@ -650,11 +606,6 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         _accounts = accountStore ?? new MusicAccountStore(secureStorage);
         var http = httpClient ?? new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(30) };
         _weather = weatherService ?? new WeatherService(http);
-#if !TUANRADIO_PUBLIC
-        _neteaseAccount = new NeteaseAccountService(http);
-        _kugouAccount = new KugouAccountService(http);
-        _kugouVerification = kugouVerification;
-#endif
         _listeningProfile = listeningProfile;
         _recommendationService = recommendationService;
         _musicSearch = musicSearch;
@@ -669,12 +620,6 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         OpenExternalUrl = openExternalUrl ?? OpenExternalUrlSafe;
         InitializeCustomCharacters(customCharacterStore);
         RefreshUpdateTexts();
-#if !TUANRADIO_PUBLIC
-        SetNeteaseAccountStatus(FormatNeteaseSignedOutStatus);
-        SetKugouAccountStatus(FormatKugouSignedOutStatus);
-        _onKugouCredentialChanged = (_, _) => RunOnUiThread(RefreshMusicProviderBadges);
-        _accounts.KugouCredentialChanged += _onKugouCredentialChanged;
-#endif
 
         TestConnectionCommand = ReactiveCommand.CreateFromTask(TestConnectionAsync);
         OpenActiveKeyPageCommand = ReactiveCommand.Create(() =>
@@ -808,10 +753,6 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                 if (!_loadingWebRemote)
                     _webRemoteTokenDirty = true;
             });
-#if !TUANRADIO_PUBLIC
-        NeteaseQrLoginCommand = ReactiveCommand.CreateFromTask(() => RunNeteaseQrLoginAsync());
-        NeteaseLogoutCommand = ReactiveCommand.CreateFromTask(() => LogoutNeteaseAsync());
-#endif
         ApplyLlmPresetCommand = ReactiveCommand.Create<string>(ApplyLlmPreset);
         RefreshModelsCommand = ReactiveCommand.CreateFromTask(
             () => RefreshLocalModelsAsync(debounce: false, userInitiated: true),
@@ -824,11 +765,6 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         ShowHostTabCommand = ReactiveCommand.Create(() => { TabIndex = 2; });
         ShowAppearanceTabCommand = ReactiveCommand.Create(() => { TabIndex = 3; });
         ShowProfileTabCommand = ReactiveCommand.Create(() => { TabIndex = 4; RefreshProfileCard(); });
-#if !TUANRADIO_PUBLIC
-        KugouQrLoginCommand = ReactiveCommand.CreateFromTask(() => RunKugouQrLoginAsync());
-        KugouLogoutCommand = ReactiveCommand.CreateFromTask(() => LogoutKugouAsync());
-        KugouVerifyCommand = ReactiveCommand.CreateFromTask(() => RunKugouVerifyAsync());
-#endif
 
         // When character selection changes, load its overrides
         _selectedCharacterSub = this.WhenAnyValue(x => x.SelectedCharacter)
@@ -1035,12 +971,6 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
             RelocalizeCharacterPersonality();
             if (_statusMessageFactory != null)
                 StatusMessage = _statusMessageFactory();
-#if !TUANRADIO_PUBLIC
-            if (_neteaseAccountStatusFactory != null)
-                NeteaseAccountStatus = _neteaseAccountStatusFactory();
-            if (_kugouAccountStatusFactory != null)
-                KugouAccountStatus = _kugouAccountStatusFactory();
-#endif
             if (_sourceDiagnosticsFactory != null)
                 SourceDiagnosticsText = _sourceDiagnosticsFactory();
             if (_openSubsonicStatusFactory != null)
@@ -1099,23 +1029,9 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         RefreshMusicProviderBadges();
     }
 
-#if !TUANRADIO_PUBLIC
-    public bool IsKugouProviderEnabled
-        => HasExperimentalProviders &&
-           MusicProviders.Any(item => item.Id.Equals("Kugou", StringComparison.OrdinalIgnoreCase) && item.Enabled);
-#endif
 
     private void RefreshMusicProviderBadges()
     {
-#if !TUANRADIO_PUBLIC
-        var kugouNeedsQr = HasExperimentalProviders && string.IsNullOrEmpty(_accounts.KugouCookie);
-        foreach (var option in MusicProviders)
-        {
-            option.NeedsQrLogin = kugouNeedsQr &&
-                                  option.Enabled &&
-                                  option.Id.Equals("Kugou", StringComparison.OrdinalIgnoreCase);
-        }
-#endif
     }
 
     private void RunOnUiThread(Action action)
@@ -1136,17 +1052,6 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         action();
     }
 
-#if !TUANRADIO_PUBLIC
-    private static string FormatNeteaseSignedOutStatus()
-        => AppLanguage.T(
-            "未登录 · 仅免费曲库",
-            "Not signed in · free catalog");
-
-    private static string FormatKugouSignedOutStatus()
-        => AppLanguage.T(
-            "未登录 · 未生效",
-            "Not signed in · inactive");
-#endif
 
     public async Task ApplyMusicProviderOptionsAsync()
     {
@@ -1495,19 +1400,6 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         StatusMessage = messageFactory();
     }
 
-#if !TUANRADIO_PUBLIC
-    private void SetNeteaseAccountStatus(Func<string> messageFactory)
-    {
-        _neteaseAccountStatusFactory = messageFactory;
-        NeteaseAccountStatus = messageFactory();
-    }
-
-    private void SetKugouAccountStatus(Func<string> messageFactory)
-    {
-        _kugouAccountStatusFactory = messageFactory;
-        KugouAccountStatus = messageFactory();
-    }
-#endif
 
     /// <summary>打开设置时将主播编辑表单对齐到当前生效主播，丢弃上次关闭前未保存的切换或草稿。</summary>
     public void SyncCharacterEditor(CharacterProfile? activeCharacter)
@@ -2041,14 +1933,6 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
 
             ConfigureLlm();
 
-#if !TUANRADIO_PUBLIC
-            // 账号昵称查询依赖本地音乐代理，就绪后由 RefreshAccountStatusAsync 刷新；
-            // 加载期只按 cookie 有无恢复基础状态，避免误显示"未登录"，也不发网络请求
-            if (!string.IsNullOrEmpty(_accounts.NeteaseCookie))
-                SetNeteaseAccountStatus(() => AppLanguage.T("已登录", "Signed in"));
-            if (!string.IsNullOrEmpty(_accounts.KugouCookie))
-                SetKugouAccountStatus(() => AppLanguage.T("已登录", "Signed in"));
-#endif
 
             if (_audius != null)
             {
@@ -2623,10 +2507,6 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         IsDiagnosingSources = true;
         try
         {
-#if !TUANRADIO_PUBLIC
-            if (HasExperimentalProviders)
-                await RefreshAccountStatusAsync();
-#endif
             var report = (await multi.DiagnoseAsync(_lifetimeCts.Token)).ToList();
             var health = multi.GetHealthSnapshots()
                 .GroupBy(item => item.SourceName, StringComparer.OrdinalIgnoreCase)
@@ -2637,9 +2517,6 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
             var descriptorByName = multi.GetProviderDescriptors()
                 .GroupBy(d => d.DisplayName, StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
-#if !TUANRADIO_PUBLIC
-            var manifest = ProviderManifest.LoadFromBaseDirectory();
-#endif
             // 文案在工厂里现算：语言切换时经 _onLanguageChanged 重建成当前语言
             SetSourceDiagnostics(() =>
             {
@@ -2654,23 +2531,12 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                             ? desc.Id
                             : item.Name;
                         var enabled = descriptorByName.Count == 0 || MusicProviders.Count == 0 || activeIds.Contains(providerId);
-#if !TUANRADIO_PUBLIC
-                        var detail = FormatProviderDiagnosticDetail(providerId, enabled, manifest);
-#else
                         var detail = FormatProviderDiagnosticDetail(providerId, enabled);
-#endif
                         if (!string.IsNullOrWhiteSpace(detail))
                             lines.Add("  " + SensitiveDataSanitizer.Sanitize(detail));
                         return string.Join("\n", lines);
                     }));
-#if !TUANRADIO_PUBLIC
-                if (!HasExperimentalProviders) return sourceLines;
-                return sourceLines + "\n" + AppLanguage.T("网易云账号：", "NetEase account: ") +
-                    NeteaseAccountStatus + "\n" +
-                    AppLanguage.T("酷狗账号：", "Kugou account: ") + KugouAccountStatus;
-#else
                 return sourceLines;
-#endif
             });
         }
         catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested)
@@ -2708,11 +2574,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
             $"Valid API responses {snapshot.RecentSuccessCount}/{snapshot.RecentRequestCount} in recent 20 records; search success {search}; media resolution success {resolution}; {circuit}");
     }
 
-#if !TUANRADIO_PUBLIC
-    private string FormatProviderDiagnosticDetail(string providerId, bool enabled, ProviderManifest manifest)
-#else
     private string FormatProviderDiagnosticDetail(string providerId, bool enabled)
-#endif
     {
         var enabledLabel = enabled
             ? AppLanguage.T("启用状态：已启用", "Enabled: yes")
@@ -2724,13 +2586,6 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
             "audius" => FormatAudiusDiagnostics(),
             "jamendo" => FormatJamendoDiagnostics(),
             "soundcloud" => FormatSoundCloudDiagnostics(),
-#if !TUANRADIO_PUBLIC
-            "netease" => FormatNeteaseDiagnostics(manifest),
-            "kugou" => FormatKugouDiagnostics(manifest),
-#endif
-#if !TUANRADIO_PUBLIC
-            "youtube" => FormatYouTubeDiagnostics(),
-#endif
             _ => string.Empty
         };
         return string.IsNullOrWhiteSpace(specific) ? enabledLabel : $"{enabledLabel}；{specific}";
@@ -2767,142 +2622,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
             ? AppLanguage.T("账号：已配置 OAuth 凭据", "account: OAuth credentials configured")
             : AppLanguage.T("账号：未配置 Client ID / Secret", "account: Client ID & Secret not configured");
 
-#if !TUANRADIO_PUBLIC
-    private string FormatNeteaseDiagnostics(ProviderManifest manifest)
-    {
-        var accountPart = string.IsNullOrEmpty(_accounts.NeteaseCookie)
-            ? AppLanguage.T("账号：未登录（仅免费曲库）；权益：无会员", "account: signed out (free catalog only); rights: free")
-            : _lastNeteaseSnapshot is { IsValid: true } snap
-                ? (snap.VipType > 0
-                    ? AppLanguage.T($"账号：{snap.Nickname}；权益：黑胶 VIP（类型 {snap.VipType}）", $"account: {snap.Nickname}; rights: Vinyl VIP (type {snap.VipType})")
-                    : AppLanguage.T($"账号：{snap.Nickname}；权益：免费账号（付费曲目仅试听）", $"account: {snap.Nickname}; rights: free tier (VIP tracks preview-only)"))
-                : AppLanguage.T("账号：登录态待刷新或已失效", "account: session expired or unverified");
 
-        var proxyVer = FormatBundledVersion(
-            "NeteaseCloudMusicApi",
-            manifest.EvaluateNetease(),
-            MusicApiServer.ReadBundledProxyVersion("server", "NeteaseCloudMusicApi"));
-        var nodeSummary = EnvironmentManager.GetNodeRuntimeSummary();
-        return AppLanguage.T(
-            $"{accountPart}；版本：{proxyVer}（{nodeSummary}）",
-            $"{accountPart}; version: {proxyVer} ({nodeSummary})");
-    }
-
-    private string FormatKugouDiagnostics(ProviderManifest manifest)
-    {
-        string accountPart;
-        if (string.IsNullOrEmpty(_accounts.KugouCookie))
-        {
-            accountPart = AppLanguage.T("账号：未登录；权益：未激活", "account: signed out; rights: inactive");
-        }
-        else if (_lastKugouSnapshot != null)
-        {
-            var rights = _lastKugouSnapshot.VipType > 0
-                ? AppLanguage.T($"会员类型 {_lastKugouSnapshot.VipType}", $"VIP type {_lastKugouSnapshot.VipType}")
-                : AppLanguage.T("免费账号", "free tier");
-            var authState = _lastKugouSnapshot.HasAuth
-                ? AppLanguage.T("播放授权就绪", "auth ready")
-                : AppLanguage.T("播放授权未就绪", "auth pending");
-            accountPart = AppLanguage.T($"账号：已登录；权益：{rights}（{authState}）", $"account: signed in; rights: {rights} ({authState})");
-        }
-        else
-        {
-            accountPart = AppLanguage.T("账号：已登录（权益待刷新）", "account: signed in (rights unverified)");
-        }
-
-        var dfidReady = _accounts.HasKugouDfid;
-        var devicePart = dfidReady
-            ? AppLanguage.T("设备：稳定设备身份与 dfid 已注册", "device: stable identity & dfid registered")
-            : AppLanguage.T("设备：稳定设备身份已就绪（dfid 待注册）", "device: stable identity ready (dfid pending)");
-
-        string riskPart;
-        if (_kugouVerification == null)
-        {
-            riskPart = AppLanguage.T("风控：无验证记录", "risk: no challenge recorded");
-        }
-        else
-        {
-            var risk = _kugouVerification.GetRiskStatus();
-            riskPart = risk.VerificationInProgress
-                ? AppLanguage.T("风控：滑块验证进行中", "risk: verification in progress")
-                : risk.HasRecentChallenge
-                    ? (risk.AutoTriggerCooldownRemaining > TimeSpan.Zero
-                        ? AppLanguage.T($"风控：近期命中 20028（自动弹窗冷却 {Math.Ceiling(risk.AutoTriggerCooldownRemaining.TotalSeconds):0} 秒）",
-                            $"risk: recent 20028 challenge (auto-prompt cooldown {Math.Ceiling(risk.AutoTriggerCooldownRemaining.TotalSeconds):0}s)")
-                        : AppLanguage.T("风控：近期命中 20028，可点击滑块验证", "risk: recent 20028 challenge; captcha available"))
-                    : AppLanguage.T("风控：正常", "risk: clear");
-        }
-
-        var proxyVer = FormatBundledVersion(
-            "KuGouMusicApi",
-            manifest.EvaluateKugou(),
-            MusicApiServer.ReadBundledProxyVersion("server-kugou"));
-        var nodeSummary = EnvironmentManager.GetNodeRuntimeSummary();
-        return AppLanguage.T(
-            $"{accountPart}；{devicePart}；{riskPart}；版本：{proxyVer}（{nodeSummary}）",
-            $"{accountPart}; {devicePart}; {riskPart}; version: {proxyVer} ({nodeSummary})");
-    }
-
-    /// <summary>
-    /// 随包 Node 代理版本文案：优先取构建清单，清单缺失时回退读包内 package.json；
-    /// 两者都没有则如实显示“未知”，不再臆造默认版本号。
-    /// </summary>
-    internal static string FormatBundledVersion(string label, ProviderVersionReport report, string? packageJsonFallback)
-    {
-        var installed = report.InstalledVersion ?? (string.IsNullOrWhiteSpace(packageJsonFallback) ? null : packageJsonFallback.Trim());
-        if (installed == null)
-        {
-            return AppLanguage.T(
-                $"{label} 未知（缺少随包组件清单）",
-                $"{label} unknown (bundled component manifest missing)");
-        }
-
-        return string.Equals(installed, report.ExpectedVersion, StringComparison.Ordinal)
-            ? AppLanguage.T($"{label} {installed}（固定版本）", $"{label} {installed} (pinned)")
-            : AppLanguage.T(
-                $"{label} {installed}（与固定版本 {report.ExpectedVersion} 不一致）",
-                $"{label} {installed} (differs from pinned {report.ExpectedVersion})");
-    }
-#endif
-
-#if !TUANRADIO_PUBLIC
-    private string FormatYouTubeDiagnostics()
-    {
-        var hasBrowserCookie = !string.IsNullOrWhiteSpace(_accounts.YtdlpCookieBrowser);
-        var accountRisk = hasBrowserCookie
-            ? AppLanguage.T($"账号/风控：已启用 {_accounts.YtdlpCookieBrowser} 浏览器 Cookie", $"account/risk: {_accounts.YtdlpCookieBrowser} browser cookies enabled")
-            : AppLanguage.T("账号/风控：匿名模式（未配置浏览器 Cookie，可能触发人机验证）", "account/risk: anonymous mode (no browser cookies; bot check may occur)");
-
-        var status = YtdlpManager.GetStatus();
-        string versionPart;
-        if (!status.Installed)
-        {
-            versionPart = AppLanguage.T(
-                $"版本：yt-dlp 未安装（固定版本 {YtdlpManager.PinnedVersion}）",
-                $"version: yt-dlp not installed (pinned {YtdlpManager.PinnedVersion})");
-        }
-        else if (!status.MeetsMinimumSupportedVersion)
-        {
-            versionPart = AppLanguage.T(
-                $"版本：yt-dlp {status.Version ?? "未知"}（低于最低支持版本 {YtdlpManager.MinimumSupportedVersion}，需更新至 {YtdlpManager.PinnedVersion}）",
-                $"version: yt-dlp {status.Version ?? "unknown"} (below minimum {YtdlpManager.MinimumSupportedVersion}; update to {YtdlpManager.PinnedVersion})");
-        }
-        else if (!string.Equals(status.Version, YtdlpManager.PinnedVersion, StringComparison.Ordinal))
-        {
-            versionPart = AppLanguage.T(
-                $"版本：yt-dlp {status.Version}（有可用更新：{YtdlpManager.PinnedVersion}）",
-                $"version: yt-dlp {status.Version} (update available: {YtdlpManager.PinnedVersion})");
-        }
-        else
-        {
-            versionPart = AppLanguage.T(
-                $"版本：yt-dlp {status.Version}（已是固定版本）",
-                $"version: yt-dlp {status.Version} (up to date)");
-        }
-
-        return $"{accountRisk}；{versionPart}";
-    }
-#endif
 
     /// <summary>
     /// 刷新「DJ 对你的印象」展示卡。四态：服务未注入 → 整卡隐藏；学习暂停（开关关，GetSnapshot
@@ -3547,408 +3267,6 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
     internal static string GetVoicePreviewText(string voiceId)
         => EdgeVoiceCatalog.GetPreviewText(voiceId);
 
-#if !TUANRADIO_PUBLIC
-    /// <summary>刷新音源账号昵称状态；依赖本地音乐代理已就绪，代理启动完成后调用。</summary>
-    public async Task RefreshAccountStatusAsync()
-    {
-        try
-        {
-            if (!string.IsNullOrEmpty(_accounts.NeteaseCookie))
-            {
-                var neteaseSnap = await _neteaseAccount.GetAccountSnapshotAsync(_accounts.NeteaseCookie!, _lifetimeCts.Token);
-                _lastNeteaseSnapshot = neteaseSnap;
-                SetNeteaseAccountStatus(() => neteaseSnap.IsValid
-                    ? (neteaseSnap.VipType > 0
-                        ? AppLanguage.T($"已登录：{neteaseSnap.Nickname}（黑胶 VIP）", $"Signed in: {neteaseSnap.Nickname} (Vinyl VIP)")
-                        : AppLanguage.T($"已登录：{neteaseSnap.Nickname}（免费账号）", $"Signed in: {neteaseSnap.Nickname} (Free tier)"))
-                    : AppLanguage.T("已登录（昵称获取失败，登录态可能过期）", "Signed in (nickname unavailable; login may have expired)"));
-            }
-            else
-            {
-                _lastNeteaseSnapshot = null;
-            }
-
-            if (!string.IsNullOrEmpty(_accounts.KugouCookie))
-            {
-                var baseline = _accounts.KugouCookie!;
-                var refreshed = await _kugouAccount.RefreshCredentialAsync(
-                    baseline,
-                    forceSessionRefresh: true,
-                    cancellationToken: _lifetimeCts.Token) ?? baseline;
-                // 刷新期间（数秒级网络往返）用户可能登出/重新扫码：store 值一旦变化就
-                // 不再回写旧会话，否则会把登出/新登录静默覆盖（与播放路径同口径）
-                var latest = _accounts.KugouCookie;
-                if (!string.Equals(latest, baseline, StringComparison.Ordinal))
-                {
-                    Log.Information("Kugou credential changed during status refresh; keeping the newer stored value");
-                    if (latest == null)
-                    {
-                        // 刷新期间用户登出：按登出口径显示，不拿旧会话再查快照
-                        _lastKugouSnapshot = null;
-                        SetKugouAccountStatus(FormatKugouSignedOutStatus);
-                        RefreshMusicProviderBadges();
-                        return;
-                    }
-                    refreshed = latest;
-                }
-                else if (!string.Equals(baseline, refreshed, StringComparison.Ordinal))
-                {
-                    await _accounts.SetKugouCookieAsync(refreshed);
-                }
-
-                var snapshot = await _kugouAccount.GetAccountSnapshotAsync(refreshed, _lifetimeCts.Token);
-                _lastKugouSnapshot = snapshot;
-                SetKugouAccountStatus(() => BuildKugouAccountStatus(snapshot));
-            }
-            else
-            {
-                _lastKugouSnapshot = null;
-            }
-            RefreshMusicProviderBadges();
-        }
-        catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            Log.Debug(ex, "Account status refresh failed");
-        }
-    }
-
-    private async Task RunNeteaseQrLoginAsync()
-    {
-        if (_neteaseQrRunning)
-            return;
-        _neteaseQrRunning = true;
-        try
-        {
-            SetNeteaseAccountStatus(() => AppLanguage.T("正在获取二维码...", "Fetching QR code..."));
-            var createResult = await _neteaseAccount.CreateQrSessionWithResultAsync(_lifetimeCts.Token);
-            var session = createResult.Session;
-            if (session == null)
-            {
-                if (createResult.Failure == QrSessionCreateFailure.ServiceUnavailable)
-                {
-                    SetNeteaseAccountStatus(() => AppLanguage.T(
-                        "二维码创建失败：本地音乐服务未就绪，请稍后重试",
-                        "Failed to create QR code: local music service not ready, try again later"));
-                }
-                else
-                {
-                    SetNeteaseAccountStatus(() => AppLanguage.T(
-                        "二维码创建失败：网易云接口暂不可用或网络超时，请稍后重试",
-                        "Failed to create QR code: NetEase API unavailable or timed out, try again later"));
-                }
-                return;
-            }
-
-            SetNeteaseQrImage(CreateBitmap(session.QrPng));
-            IsNeteaseQrVisible = true;
-            SetNeteaseAccountStatus(() => AppLanguage.T("请用网易云音乐 App 扫码", "Scan with the NetEase Cloud Music app"));
-
-            for (int i = 0; i < 100; i++)
-            {
-                await Task.Delay(1500, _lifetimeCts.Token);
-                var result = await _neteaseAccount.CheckQrAsync(session.Key, _lifetimeCts.Token);
-                switch (result.State)
-                {
-                    case QrState.Waiting:
-                        break;
-                    case QrState.Scanned:
-                        SetNeteaseAccountStatus(() => AppLanguage.T("已扫码，请在手机上确认", "Scanned; confirm on your phone"));
-                        break;
-                    case QrState.Confirmed when !string.IsNullOrEmpty(result.Cookie):
-                        await _accounts.SetNeteaseCookieAsync(result.Cookie!);
-                        IsNeteaseQrVisible = false;
-                        SetNeteaseQrImage(null);
-                        var neteaseSnap = await _neteaseAccount.GetAccountSnapshotAsync(result.Cookie!, _lifetimeCts.Token);
-                        _lastNeteaseSnapshot = neteaseSnap;
-                        SetNeteaseAccountStatus(() => neteaseSnap.IsValid
-                            ? (neteaseSnap.VipType > 0
-                                ? AppLanguage.T($"已登录：{neteaseSnap.Nickname}（黑胶 VIP）", $"Signed in: {neteaseSnap.Nickname} (Vinyl VIP)")
-                                : AppLanguage.T($"已登录：{neteaseSnap.Nickname}（免费账号）", $"Signed in: {neteaseSnap.Nickname} (Free tier)"))
-                            : AppLanguage.T("已登录：未知昵称", "Signed in: unknown"));
-                        return;
-                    case QrState.Expired:
-                        SetNeteaseAccountStatus(() => AppLanguage.T("二维码已过期，请重新扫码", "QR code expired; scan again"));
-                        return;
-                    case QrState.ServiceUnavailable:
-                        SetNeteaseAccountStatus(() => AppLanguage.T(
-                            "本地音乐服务不可用，请稍后重试或重启应用",
-                            "Local music service is unavailable; retry later or restart the app"));
-                        return;
-                    default:
-                        SetNeteaseAccountStatus(() => AppLanguage.T("登录失败：接口返回异常，请重试", "Login failed: unexpected API response, try again"));
-                        return;
-                }
-            }
-            SetNeteaseAccountStatus(() => AppLanguage.T("等待扫码超时，请重试", "Timed out waiting for the scan; try again"));
-        }
-        catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested)
-        {
-        }
-        catch (Exception ex)
-        {
-            Log.Warning(ex, "Netease QR login failed");
-            // 异常消息可能携带含 QR key/userid 的请求 URL：进 UI 前统一脱敏
-            var detail = Services.SensitiveDataSanitizer.Sanitize(ex.Message);
-            SetNeteaseAccountStatus(() => AppLanguage.T($"登录失败：{detail}", $"Login failed: {detail}"));
-        }
-        finally
-        {
-            _neteaseQrRunning = false;
-        }
-    }
-
-    private async Task RunKugouQrLoginAsync()
-    {
-        if (_kugouQrRunning)
-            return;
-        _kugouQrRunning = true;
-        try
-        {
-            SetKugouAccountStatus(() => AppLanguage.T("正在获取二维码...", "Fetching QR code..."));
-            var createResult = await _kugouAccount.CreateQrSessionWithResultAsync(_lifetimeCts.Token);
-            var session = createResult.Session;
-            if (session == null)
-            {
-                if (createResult.Failure == QrSessionCreateFailure.ServiceUnavailable)
-                {
-                    SetKugouAccountStatus(() => AppLanguage.T(
-                        "二维码创建失败：本地酷狗服务未就绪，请稍后重试",
-                        "Failed to create QR code: local Kugou service not ready, try again later"));
-                }
-                else
-                {
-                    SetKugouAccountStatus(() => AppLanguage.T(
-                        "二维码创建失败：酷狗接口暂不可用或网络超时，请稍后重试",
-                        "Failed to create QR code: Kugou API unavailable or timed out, try again later"));
-                }
-                return;
-            }
-
-            SetKugouQrImage(CreateBitmap(session.QrPng));
-            IsKugouQrVisible = true;
-            SetKugouAccountStatus(() => AppLanguage.T("请用酷狗音乐 App 扫码", "Scan with the Kugou Music app"));
-
-            for (int i = 0; i < 100; i++)
-            {
-                await Task.Delay(1500, _lifetimeCts.Token);
-                var result = await _kugouAccount.CheckQrAsync(session.Key, _lifetimeCts.Token);
-                switch (result.State)
-                {
-                    case QrState.Waiting:
-                        break;
-                    case QrState.Scanned:
-                        SetKugouAccountStatus(() => AppLanguage.T("已扫码，请在手机上确认", "Scanned; confirm on your phone"));
-                        break;
-                    case QrState.Confirmed when !string.IsNullOrEmpty(result.Cookie):
-                        await _accounts.SetKugouCookieAsync(result.Cookie!);
-                        IsKugouQrVisible = false;
-                        SetKugouQrImage(null);
-                        var snapshot = await _kugouAccount.GetAccountSnapshotAsync(
-                            result.Cookie!, _lifetimeCts.Token);
-                        _lastKugouSnapshot = snapshot;
-                        SetKugouAccountStatus(() => BuildKugouAccountStatus(snapshot));
-                        return;
-                    case QrState.Expired:
-                        SetKugouAccountStatus(() => AppLanguage.T("二维码已过期，请重新扫码", "QR code expired; scan again"));
-                        return;
-                    case QrState.ServiceUnavailable:
-                        SetKugouAccountStatus(() => AppLanguage.T(
-                            "本地酷狗服务不可用，请稍后重试或重启应用",
-                            "Local Kugou service is unavailable; retry later or restart the app"));
-                        return;
-                    default:
-                        SetKugouAccountStatus(() => AppLanguage.T("登录失败：接口返回异常，请重试", "Login failed: unexpected API response, try again"));
-                        return;
-                }
-            }
-            SetKugouAccountStatus(() => AppLanguage.T("等待扫码超时，请重试", "Timed out waiting for the scan; try again"));
-        }
-        catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested)
-        {
-        }
-        catch (Exception ex)
-        {
-            Log.Warning(ex, "Kugou QR login failed");
-            var detail = Services.SensitiveDataSanitizer.Sanitize(ex.Message);
-            SetKugouAccountStatus(() => AppLanguage.T($"登录失败：{detail}", $"Login failed: {detail}"));
-        }
-        finally
-        {
-            _kugouQrRunning = false;
-        }
-    }
-
-    private static string BuildKugouAccountStatus(KugouAccountSnapshot snapshot)
-    {
-        var account = snapshot.Nickname ?? AppLanguage.T("未知昵称", "unknown");
-        if (snapshot.Nickname == null)
-        {
-            return AppLanguage.T(
-                "登录态验证失败，请重新扫码或检查酷狗代理",
-                "Sign-in validation failed; scan again or check the Kugou proxy");
-        }
-
-        if (!snapshot.HasAuth)
-        {
-            return AppLanguage.T(
-                $"账号有效：{account}（播放授权未就绪，请稍后重试或重新扫码）",
-                $"Account valid: {account} (playback authorization is not ready; retry later or scan again)");
-        }
-
-        if (snapshot.VipType > 0)
-        {
-            return AppLanguage.T(
-                $"已登录：{account}（会员类型 {snapshot.VipType}）",
-                $"Signed in: {account} (VIP type {snapshot.VipType})");
-        }
-
-        return AppLanguage.T(
-            $"已登录：{account}（免费账号）",
-            $"Signed in: {account} (Free tier)");
-    }
-
-    private async Task LogoutNeteaseAsync()
-    {
-        await _accounts.SetNeteaseCookieAsync(null);
-        _lastNeteaseSnapshot = null;
-        IsNeteaseQrVisible = false;
-        SetNeteaseQrImage(null);
-        SetNeteaseAccountStatus(FormatNeteaseSignedOutStatus);
-    }
-
-    /// <summary>
-    /// 酷狗滑块验证（手动入口）：先校验登录态（token 过期时滑块解决不了），
-    /// 再探测风控状态；命中挑战则经会话桥打开浏览器验证页并轮询等待恢复。
-    /// </summary>
-    private async Task RunKugouVerifyAsync()
-    {
-        var verification = _kugouVerification;
-        if (verification == null || _kugouVerifyRunning)
-            return;
-        _kugouVerifyRunning = true;
-        try
-        {
-            var cookie = _accounts.KugouCookie;
-            if (string.IsNullOrEmpty(cookie))
-            {
-                SetKugouAccountStatus(() => AppLanguage.T("酷狗未登录，请先扫码登录", "Kugou is not signed in; scan the QR code first"));
-                return;
-            }
-
-            if (!verification.TryBeginManual())
-            {
-                SetKugouAccountStatus(() => AppLanguage.T("已有验证进行中，请稍候", "A verification is already running; wait a moment"));
-                return;
-            }
-
-            try
-            {
-                // token 有效性预检：过期（如 20018）时昵称拿不到，滑块也无法恢复播放
-                var nickname = await _kugouAccount.GetNicknameAsync(cookie, _lifetimeCts.Token);
-                if (string.IsNullOrEmpty(nickname))
-                {
-                    SetKugouAccountStatus(() => AppLanguage.T(
-                        "登录态校验失败，请重新扫码登录",
-                        "Sign-in check failed; please scan the QR code again"));
-                    return;
-                }
-
-                var probeHash = verification.LastChallenge?.Hash;
-                var probe = await verification.DetectChallengeAsync(cookie, probeHash, _lifetimeCts.Token);
-                if (probe.Status == KugouProbeStatus.Playable)
-                {
-                    SetKugouAccountStatus(() => AppLanguage.T("无需验证，酷狗当前可正常获取播放地址", "No verification needed; Kugou playback URLs work"));
-                    return;
-                }
-                if (probe.Challenge?.EventId == null)
-                {
-                    SetKugouAccountStatus(() => AppLanguage.T(
-                        "未能获取验证会话（可能需重新登录或稍后再试）",
-                        "Could not obtain a verification session; re-login or retry later"));
-                    return;
-                }
-
-                var outcome = await verification.RunVerificationAsync(
-                    cookie,
-                    probe.Challenge.Hash,
-                    _lifetimeCts.Token,
-                    () => SetKugouAccountStatus(() => AppLanguage.T(
-                        "已打开验证页面，请在浏览器完成滑块验证…",
-                        "Verification page opened; complete the slider in your browser...")));
-
-                SetKugouAccountStatus(outcome switch
-                {
-                    KugouVerifyOutcome.Verified => () => AppLanguage.T("验证成功，酷狗播放已恢复", "Verified; Kugou playback recovered"),
-                    KugouVerifyOutcome.VerifiedButUnavailable => () => AppLanguage.T(
-                        "验证已完成；若歌曲仍不可播，可能需要 VIP 或重新登录",
-                        "Verification done; if tracks stay unplayable, VIP or re-login may be required"),
-                    KugouVerifyOutcome.NeedsRelogin => () => AppLanguage.T(
-                        "酷狗要求重新确认登录身份，请重新扫码登录",
-                        "Kugou asks to re-confirm your identity; please scan the QR code again"),
-                    KugouVerifyOutcome.Timeout => () => AppLanguage.T("等待验证超时，可重试", "Timed out waiting for verification; retry"),
-                    _ => () => AppLanguage.T("验证未完成，可重试", "Verification not completed; retry"),
-                });
-            }
-            finally
-            {
-                verification.EndVerification();
-            }
-        }
-        catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested)
-        {
-        }
-        catch (Exception ex)
-        {
-            Log.Warning(ex, "Kugou verification failed");
-            var detail = Services.SensitiveDataSanitizer.Sanitize(ex.Message);
-            SetKugouAccountStatus(() => AppLanguage.T($"验证失败：{detail}", $"Verification failed: {detail}"));
-        }
-        finally
-        {
-            _kugouVerifyRunning = false;
-        }
-    }
-
-    private async Task LogoutKugouAsync()
-    {
-        await _accounts.SetKugouCookieAsync(null);
-        _lastKugouSnapshot = null;
-        IsKugouQrVisible = false;
-        SetKugouQrImage(null);
-        SetKugouAccountStatus(FormatKugouSignedOutStatus);
-    }
-
-    private static IImage? CreateBitmap(byte[] png)
-    {
-        try
-        {
-            using var stream = new MemoryStream(png);
-            return new Avalonia.Media.Imaging.Bitmap(stream);
-        }
-        catch (Exception ex)
-        {
-            Log.Debug(ex, "Failed to decode QR image");
-            return null;
-        }
-    }
-
-    private void SetNeteaseQrImage(IImage? image)
-    {
-        // Bitmap 持非托管内存：覆盖/置空前 Dispose 旧图，仅靠终结器回收会随反复扫码累积
-        (NeteaseQrImage as IDisposable)?.Dispose();
-        NeteaseQrImage = image;
-    }
-
-    private void SetKugouQrImage(IImage? image)
-    {
-        (KugouQrImage as IDisposable)?.Dispose();
-        KugouQrImage = image;
-    }
-#endif
 
     /// <summary>
     /// 请求一次轻量 UI 状态持久化（不写 LLM 字段与凭据）。
@@ -4533,9 +3851,6 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         _llmEndpointSub.Dispose();
         _llmModelSelectionSub.Dispose();
         AppLanguage.Changed -= _onLanguageChanged;
-#if !TUANRADIO_PUBLIC
-        _accounts.KugouCredentialChanged -= _onKugouCredentialChanged;
-#endif
         Task diskIoTask;
         lock (_diskIoLock)
         {

@@ -217,20 +217,11 @@ public static class AppLanguage
         ["S_AutoSaveHint"] = "连接测试成功后会自动保存服务、模型、地址和 API Key",
         ["S_Accounts"] = "音源账号",
         ["S_MusicBehaviorSub"] = "源偏好与诊断",
-#if !TUANRADIO_PUBLIC
-        ["S_NeteaseTitle"] = "网易云音乐（可选扫码）",
-#endif
         ["S_QrLogin"] = "扫码登录",
         ["S_GoToQrLogin"] = "去扫码登录",
         ["S_GoToQrLoginShort"] = "去扫码",
         ["S_Dismiss"] = "关闭提示",
         ["S_Logout"] = "退出登录",
-#if !TUANRADIO_PUBLIC
-        ["S_NeteaseHint"] = "登录后免费账号仍只能试听 VIP 歌曲的片段，黑胶会员可完整播放",
-        ["S_KugouTitle"] = "酷狗音乐（需扫码启用）",
-        ["S_KugouHint"] = "酷狗音源必须登录后才能播放；在官方 App 每日看广告领到的会员在这里同样有效",
-        ["S_KugouVerify"] = "滑块验证",
-#endif
         ["S_YtdlpTitle"] = "YouTube 音源（yt-dlp 登录态）",
         ["S_YtdlpHint"] = "YouTube 会拦截未登录请求（not a bot 风控）；选择已登录过 YouTube 的浏览器可复用其 Cookies",
         ["S_LanguageTitle"] = "界面与 AI 回复语言",
@@ -575,20 +566,11 @@ public static class AppLanguage
         ["S_AutoSaveHint"] = "Automatically saves provider, model, URL and API key after a successful connection test",
         ["S_Accounts"] = "Music accounts",
         ["S_MusicBehaviorSub"] = "Source preferences & diagnostics",
-#if !TUANRADIO_PUBLIC
-        ["S_NeteaseTitle"] = "NetEase Cloud Music (optional QR login)",
-#endif
         ["S_QrLogin"] = "Scan QR code",
         ["S_GoToQrLogin"] = "Sign in",
         ["S_GoToQrLoginShort"] = "Sign in",
         ["S_Dismiss"] = "Dismiss",
         ["S_Logout"] = "Log out",
-#if !TUANRADIO_PUBLIC
-        ["S_NeteaseHint"] = "Logged-in free accounts can still only preview VIP tracks; Vinyl members get full playback",
-        ["S_KugouTitle"] = "Kugou Music (QR login required)",
-        ["S_KugouHint"] = "Kugou requires login for playback; membership earned from daily ads in the official app also works here",
-        ["S_KugouVerify"] = "Captcha verify",
-#endif
         ["S_YtdlpTitle"] = "YouTube source (yt-dlp cookies)",
         ["S_YtdlpHint"] = "YouTube blocks anonymous requests (bot check); pick a browser signed in to YouTube to reuse its cookies",
         ["S_LanguageTitle"] = "Interface & AI language",

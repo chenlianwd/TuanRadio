@@ -30,9 +30,6 @@ public sealed partial class DiscoverTabView : UserControl
     private readonly StackPanel _sourceFilterRow;
     private readonly StackPanel _quickShortcutsRow;
     private readonly Button _favoritesShortcutBtn;
-#if !TUANRADIO_PUBLIC
-    private readonly Button _kugouShortcutBtn;
-#endif
     private readonly Button _localShortcutBtn;
     private readonly Border _searchAlertBanner;
     private readonly TextBlock _searchAlertText;
@@ -64,17 +61,10 @@ public sealed partial class DiscoverTabView : UserControl
     private readonly List<Button> _staticSecondaryButtons = [];
     private readonly Button _searchPrimaryButton;
 
-#if !TUANRADIO_PUBLIC
-    private enum MusicViewMode { Search, KugouPlaylists, KugouPlaylistTracks, LocalLibrary, Favorites }
-#else
     private enum MusicViewMode { Search, LocalLibrary, Favorites }
-#endif
 
     private int _activeSubTab;
     private MusicViewMode _musicViewMode = MusicViewMode.Search;
-#if !TUANRADIO_PUBLIC
-    private KugouPlaylistInfo? _openedKugouPlaylist;
-#endif
     private bool _libraryBusy;
     private string? _libraryError;
     private int _searchVersion;
@@ -83,18 +73,12 @@ public sealed partial class DiscoverTabView : UserControl
     private string? _sourceFilterSignature;
     private string? _lastSearchQuery;
     private long _lastSearchTicks;
-#if !TUANRADIO_PUBLIC
-    private string? _kugouAutoSyncKey;
-#endif
     private const int LocalPageSize = 20;
     private const int MaxOnlineSearchRenderCount = 30;
     private const int PlaylistRenderChunkSize = 40;
 
     internal event Action? BackStateChanged;
     internal bool CanHandleBack =>
-#if !TUANRADIO_PUBLIC
-        (_activeSubTab == 0 && _musicViewMode == MusicViewMode.KugouPlaylistTracks) ||
-#endif
         (_activeSubTab == 2 && _activePodcastFeed is not null);
 
     public DiscoverTabView()
@@ -177,20 +161,13 @@ public sealed partial class DiscoverTabView : UserControl
             Content = _sourceFilterRow
         };
 
-#if !TUANRADIO_PUBLIC
-        _kugouShortcutBtn = MakeLocalizedButton(() => AppLanguage.T("♫ 酷狗歌单", "♫ Kugou playlists"), () => _ = LoadKugouPlaylistsAsync(forceRefresh: false));
-#endif
         _favoritesShortcutBtn = MakeLocalizedButton(() => AppLanguage.T("♥ 我的收藏", "♥ Favorites"), () => _ = ShowFavoritesAsync());
         _localShortcutBtn = MakeLocalizedButton(() => AppLanguage.T("📁 本地音乐", "📁 Local music"), () => _ = OpenLocalLibraryViewAsync());
         _quickShortcutsRow = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             Spacing = 6,
-#if !TUANRADIO_PUBLIC
-            Children = { _kugouShortcutBtn, _favoritesShortcutBtn, _localShortcutBtn }
-#else
             Children = { _favoritesShortcutBtn, _localShortcutBtn }
-#endif
         };
         var shortcutsScroller = new ScrollViewer
         {
@@ -337,13 +314,6 @@ public sealed partial class DiscoverTabView : UserControl
 
     internal bool TryHandleBack()
     {
-#if !TUANRADIO_PUBLIC
-        if (_activeSubTab == 0 && _musicViewMode == MusicViewMode.KugouPlaylistTracks)
-        {
-            _ = LoadKugouPlaylistsAsync(forceRefresh: false);
-            return true;
-        }
-#endif
         if (_activeSubTab == 2 && _activePodcastFeed is not null)
         {
             ClosePodcastEpisodes();
@@ -416,32 +386,11 @@ public sealed partial class DiscoverTabView : UserControl
             _listHeaderActions.Children.Clear();
             _searchAlertBanner.IsVisible = false;
             _musicViewMode = MusicViewMode.Search;
-#if !TUANRADIO_PUBLIC
-            _openedKugouPlaylist = null;
-#endif
             _searchStatus.Text = AppLanguage.T("输入歌名或歌手开始搜索", "Search by song or artist");
-#if !TUANRADIO_PUBLIC
-            _kugouAutoSyncKey = null;
-#endif
             BackStateChanged?.Invoke();
         }
 
         RebuildSourceFilterChips(_host);
-#if !TUANRADIO_PUBLIC
-        var kugouReady = _host.KugouPlaylists.IsLoggedIn && _host.MusicBroker.IsProviderEnabled("kugou");
-        _kugouShortcutBtn.IsVisible = kugouReady;
-
-        // 登录酷狗后进入发现页自动展示我的歌单（优先读本地持久化缓存）；不覆盖用户已有搜索/收藏视图
-        var autoSyncKey = kugouReady ? (_host.KugouAccountUserId ?? "logged_in") : null;
-        if (!string.IsNullOrEmpty(autoSyncKey) && autoSyncKey != _kugouAutoSyncKey &&
-            _searchList.Children.Count == 0 && _musicViewMode == MusicViewMode.Search)
-        {
-            _kugouAutoSyncKey = autoSyncKey;
-            _ = LoadKugouPlaylistsAsync(forceRefresh: false);
-        }
-        if (!kugouReady)
-            _kugouAutoSyncKey = null;
-#endif
 
         UpdateShortcutStyles();
         if (_activeSubTab == 1) _ = EnsureRadioListAsync();
@@ -477,9 +426,6 @@ public sealed partial class DiscoverTabView : UserControl
 
     private void UpdateShortcutStyles()
     {
-#if !TUANRADIO_PUBLIC
-        StyleShortcut(_kugouShortcutBtn, _musicViewMode is MusicViewMode.KugouPlaylists or MusicViewMode.KugouPlaylistTracks);
-#endif
         StyleShortcut(_favoritesShortcutBtn, _musicViewMode == MusicViewMode.Favorites);
         StyleShortcut(_localShortcutBtn, _musicViewMode == MusicViewMode.LocalLibrary);
     }
@@ -492,16 +438,9 @@ public sealed partial class DiscoverTabView : UserControl
         btn.BorderThickness = new Thickness(1);
     }
 
-#if !TUANRADIO_PUBLIC
-    private void SetMusicViewMode(MusicViewMode mode, KugouPlaylistInfo? openedPlaylist = null)
-#else
     private void SetMusicViewMode(MusicViewMode mode)
-#endif
     {
         _musicViewMode = mode;
-#if !TUANRADIO_PUBLIC
-        _openedKugouPlaylist = openedPlaylist;
-#endif
         UpdateShortcutStyles();
         BackStateChanged?.Invoke();
     }
@@ -550,11 +489,6 @@ public sealed partial class DiscoverTabView : UserControl
                     _ = DoSearchAsync(force: true);
                 else if (string.Equals(providerId, "local", StringComparison.OrdinalIgnoreCase))
                     _ = OpenLocalLibraryViewAsync();
-#if !TUANRADIO_PUBLIC
-                else if (host.KugouPlaylists.IsLoggedIn && host.MusicBroker.IsProviderEnabled("kugou") &&
-                         (providerId is null || string.Equals(providerId, "kugou", StringComparison.OrdinalIgnoreCase)))
-                    _ = LoadKugouPlaylistsAsync(forceRefresh: false);
-#endif
                 else
                 {
                     _searchVersion++;
@@ -816,95 +750,6 @@ public sealed partial class DiscoverTabView : UserControl
         _searchList.Children.Add(pages);
     }
 
-#if !TUANRADIO_PUBLIC
-    private async Task LoadKugouPlaylistsAsync(bool forceRefresh = false)
-    {
-        if (_host is not { } host || !host.KugouPlaylists.IsLoggedIn)
-            return;
-        var version = ++_searchVersion;
-        SetMusicViewMode(MusicViewMode.KugouPlaylists);
-        _searchAlertBanner.IsVisible = false;
-        _listHeaderActions.Children.Clear();
-
-        var refreshBtn = MakeCompactButton(AppLanguage.T("刷新", "Refresh"), () => _ = LoadKugouPlaylistsAsync(forceRefresh: true));
-        StyleAsSecondary(refreshBtn);
-        _listHeaderActions.Children.Add(refreshBtn);
-
-        _searchStatus.Text = AppLanguage.T("正在加载酷狗歌单…", "Loading Kugou playlists…");
-        try
-        {
-            var (playlists, state) = await host.GetKugouPlaylistsAsync(forceRefresh);
-            Dispatcher.UIThread.Post(() =>
-            {
-                if (version != _searchVersion || !ReferenceEquals(_host, host))
-                    return;
-                _searchList.Children.Clear();
-                _searchStatus.Text = playlists.Count == 0
-                    ? AppLanguage.T("暂无酷狗歌单", "No Kugou playlists found")
-                    : KugouPlaylistCachePolicy.WithCacheMark(
-                        AppLanguage.T($"酷狗歌单 · {playlists.Count} 个", $"Kugou playlists · {playlists.Count}"), state);
-                foreach (var pl in playlists)
-                {
-                    var captured = pl;
-                    _searchList.Children.Add(MakeNavigableCard(
-                        $"♫ {captured.Name}",
-                        AppLanguage.T($"共 {captured.TrackCount} 首", $"{captured.TrackCount} tracks"),
-                        () => _ = OpenKugouPlaylistAsync(host, captured, forceRefresh: false)));
-                }
-                if (forceRefresh)
-                    _overlay?.ShowToast(AppLanguage.T("歌单已更新", "Playlists refreshed"));
-            });
-        }
-        catch (Exception)
-        {
-            Dispatcher.UIThread.Post(() =>
-            {
-                if (version == _searchVersion && ReferenceEquals(_host, host))
-                    _searchStatus.Text = AppLanguage.T("酷狗歌单加载失败，请稍后重试。", "Couldn't load Kugou playlists. Try again later.");
-            });
-        }
-    }
-
-    private async Task OpenKugouPlaylistAsync(AndroidRadioHost host, KugouPlaylistInfo playlist, bool forceRefresh)
-    {
-        var playlistVersion = ++_searchVersion;
-        SetMusicViewMode(MusicViewMode.KugouPlaylistTracks, playlist);
-        _searchAlertBanner.IsVisible = false;
-        _listHeaderActions.Children.Clear();
-
-        var backBtn = MakeCompactButton(AppLanguage.T("← 歌单", "← Back"), () => _ = LoadKugouPlaylistsAsync(forceRefresh: false));
-        var refreshBtn = MakeCompactButton(AppLanguage.T("刷新", "Refresh"), () => _ = OpenKugouPlaylistAsync(host, playlist, forceRefresh: true));
-        StyleAsSecondary(backBtn);
-        StyleAsSecondary(refreshBtn);
-        _listHeaderActions.Children.Add(backBtn);
-        _listHeaderActions.Children.Add(refreshBtn);
-
-        _searchStatus.Text = AppLanguage.T($"正在打开「{playlist.Name}」…", $"Opening “{playlist.Name}”…");
-        _searchList.Children.Clear();
-        try
-        {
-            var (tracks, state) = await host.GetKugouPlaylistTracksAsync(playlist.Id, playlist.TrackCount, forceRefresh);
-            Dispatcher.UIThread.Post(() =>
-            {
-                if (playlistVersion != _searchVersion || !ReferenceEquals(_host, host))
-                    return;
-                _searchStatus.Text = KugouPlaylistCachePolicy.WithCacheMark(
-                    AppLanguage.T($"「{playlist.Name}」· {tracks.Count} 首", $"“{playlist.Name}” · {tracks.Count}"), state);
-                RenderOnlineTrackList(host, tracks, playAsListContext: true, contextName: playlist.Name);
-                if (forceRefresh)
-                    _overlay?.ShowToast(AppLanguage.T("歌单歌曲已更新", "Playlist refreshed"));
-            });
-        }
-        catch (Exception)
-        {
-            Dispatcher.UIThread.Post(() =>
-            {
-                if (playlistVersion == _searchVersion && ReferenceEquals(_host, host))
-                    _searchStatus.Text = AppLanguage.T($"「{playlist.Name}」加载失败，请稍后重试。", $"Couldn't load “{playlist.Name}”.");
-            });
-        }
-    }
-#endif
 
     private void RenderOnlineTrackList(
         AndroidRadioHost host,

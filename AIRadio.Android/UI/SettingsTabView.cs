@@ -75,26 +75,7 @@ public sealed partial class SettingsTabView : UserControl
     private readonly Button _fetchModelsBtn;
 
     private readonly Border _accountsCard;
-#if !TUANRADIO_PUBLIC
-    private readonly TextBlock _neteaseStatusText;
-    private readonly TextBlock _neteaseQrHintText;
-    private readonly Border _neteaseQrFrame;
-    private readonly Image _neteaseQrImage;
-    private readonly StackPanel _neteaseQrActions;
-    private readonly Button _neteaseLoginBtn;
-    private readonly Button _neteaseCookieToggleBtn;
-    private readonly Button _neteaseLogoutBtn;
-    private readonly StackPanel _neteaseCookiePanel;
-    private readonly TextBox _neteaseCookieBox;
-    private readonly Button _neteaseCookieSubmitBtn;
-    private readonly TextBlock _kugouStatusText;
-    private readonly Border _kugouQrFrame;
-    private readonly Image _kugouQrImage;
-    private readonly Button _kugouLoginBtn;
-    private readonly Button _kugouLogoutBtn;
-#else
     private readonly AIRadio.Desktop.Views.LegacyMusicCleanupPanel _legacyCleanupPanel;
-#endif
 
     private readonly Border _themeCard;
     private readonly TextBlock _themeModeCaption;
@@ -151,20 +132,10 @@ public sealed partial class SettingsTabView : UserControl
     private bool _syncingSwitches;
     private string? _llmChipsSignature;
     private string? _appearanceControlsSignature;
-#if !TUANRADIO_PUBLIC
-    private string? _accountCookieSignature;
-#endif
     private string _selectedPresetId = LlmProviderCatalog.FreeCloudPresetId;
     private string _selectedEndpointId = LlmProviderCatalog.FreeCloudEndpointId;
     private string _selectedProtocol = "openai";
     private bool _awaitingFreeKeyClipboard;
-#if !TUANRADIO_PUBLIC
-    private string? _activeNeteaseQrUrl;
-    private Bitmap? _neteaseQrBitmap;
-    private Bitmap? _kugouQrBitmap;
-    private CancellationTokenSource? _neteaseQrCts;
-    private CancellationTokenSource? _kugouQrCts;
-#endif
 
     private sealed class SettingsPage
     {
@@ -327,115 +298,6 @@ public sealed partial class SettingsTabView : UserControl
             Child = new StackPanel { Children = { llmHeaderBtn, _llmAdvancedBody } }
         };
 
-#if !TUANRADIO_PUBLIC
-        // 3. 音乐账号（网易云 + 酷狗原生扫码）
-        var accountsHeader = MakeSectionTitle(() => AppLanguage.T("音乐账号", "Music accounts"));
-        // 账号状态行的初值：挂载后由 RefreshAccountStatusAsync 按实际登录状态改写
-        _neteaseStatusText = new TextBlock
-        {
-            Text = AppLanguage.T("网易云音乐：未登录（匿名可搜歌）", "NetEase Cloud Music: not signed in (anonymous search works)"),
-            FontSize = 13,
-            TextWrapping = TextWrapping.Wrap
-        };
-        _neteaseLoginBtn = MakeButton(() => AppLanguage.T("网易云扫码登录", "Sign in to NetEase with QR code"), () => _ = StartNeteaseQrLoginAsync());
-        _neteaseLogoutBtn = MakeButton(() => AppLanguage.T("退出网易云", "Sign out of NetEase"), PromptLogoutNetease);
-        _neteaseCookieBox = new TextBox { PasswordChar = '•' };
-        _neteaseCookieSubmitBtn = MakeButton(() => AppLanguage.T("验证并保存 Cookie", "Verify and save cookie"), () => _ = SaveNeteaseCookieAsync());
-        _extraSecondaryButtons.Add(_neteaseCookieSubmitBtn);
-        _neteaseCookiePanel = new StackPanel
-        {
-            Spacing = 6,
-            IsVisible = false,
-            Children =
-            {
-                MakeNote(() => AppLanguage.T(
-                    "若扫码提示「设备环境异常」（常见于代理或海外网络），可在浏览器登录 music.163.com 后复制 MUSIC_U 值或完整 Cookie 粘贴到此处验证登录。",
-                    "If QR sign-in is blocked by NetEase risk checks (common on VPN/overseas networks), sign in at music.163.com in a browser and paste the MUSIC_U value or full cookie here.")),
-                _neteaseCookieBox,
-                _neteaseCookieSubmitBtn
-            }
-        };
-        _neteaseCookieToggleBtn = MakeButton(() => AppLanguage.T("Cookie 登录", "Sign in with cookie"), () =>
-        {
-            _neteaseCookiePanel.IsVisible = !_neteaseCookiePanel.IsVisible;
-        });
-        _extraSecondaryButtons.Add(_neteaseCookieToggleBtn);
-        _neteaseQrHintText = new TextBlock { FontSize = 11, TextWrapping = TextWrapping.Wrap, IsVisible = false };
-        _neteaseQrImage = new Image { Width = 176, Height = 176 };
-        _neteaseQrFrame = new Border
-        {
-            IsVisible = false,
-            Background = Brushes.White,
-            CornerRadius = new CornerRadius(16),
-            Padding = new Thickness(8),
-            HorizontalAlignment = HorizontalAlignment.Center,
-            Child = _neteaseQrImage
-        };
-        var copyNeteaseUrlBtn = MakeButton(() => AppLanguage.T("复制登录链接", "Copy sign-in link"), () =>
-        {
-            if (_host != null && !string.IsNullOrEmpty(_activeNeteaseQrUrl))
-            {
-                _host.TryCopyClipboard("NetEase Login URL", _activeNeteaseQrUrl);
-                _neteaseQrHintText.Text = AppLanguage.T(
-                    "已复制登录链接，可发给另一设备或用网易云 App 扫码确认。",
-                    "Sign-in link copied. Send it to another device or confirm with the NetEase app.");
-            }
-        });
-        var openNeteaseUrlBtn = MakeButton(() => AppLanguage.T("在浏览器打开", "Open in browser"), () =>
-        {
-            if (_host != null && !string.IsNullOrEmpty(_activeNeteaseQrUrl))
-                _host.ExternalLauncher.TryOpenUrl(_activeNeteaseQrUrl);
-        });
-        _extraSecondaryButtons.Add(copyNeteaseUrlBtn);
-        _extraSecondaryButtons.Add(openNeteaseUrlBtn);
-        _neteaseQrActions = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 8,
-            IsVisible = false,
-            Children = { copyNeteaseUrlBtn, openNeteaseUrlBtn }
-        };
-        var neteaseRow = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 6, Children = { _neteaseLoginBtn, _neteaseCookieToggleBtn, _neteaseLogoutBtn } };
-
-        _kugouStatusText = new TextBlock
-        {
-            Text = AppLanguage.T("酷狗音乐：未登录", "Kugou Music: not signed in"),
-            FontSize = 13,
-            TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 8, 0, 0)
-        };
-        _kugouLoginBtn = MakeButton(() => AppLanguage.T("酷狗扫码登录", "Sign in to Kugou with QR code"), () => _ = StartKugouQrLoginAsync());
-        _kugouLogoutBtn = MakeButton(() => AppLanguage.T("退出酷狗", "Sign out of Kugou"), PromptLogoutKugou);
-        _kugouQrImage = new Image { Width = 176, Height = 176 };
-        _kugouQrFrame = new Border
-        {
-            IsVisible = false,
-            Background = Brushes.White,
-            CornerRadius = new CornerRadius(16),
-            Padding = new Thickness(8),
-            HorizontalAlignment = HorizontalAlignment.Center,
-            Child = _kugouQrImage
-        };
-        var kugouRow = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 6, Children = { _kugouLoginBtn, _kugouLogoutBtn } };
-
-        _accountsCard = WrapCard(new StackPanel
-        {
-            Spacing = 8,
-            Children =
-            {
-                accountsHeader,
-                _neteaseStatusText,
-                neteaseRow,
-                _neteaseCookiePanel,
-                _neteaseQrFrame,
-                _neteaseQrHintText,
-                _neteaseQrActions,
-                _kugouStatusText,
-                kugouRow,
-                _kugouQrFrame
-            }
-        });
-#else
         _legacyCleanupPanel = new AIRadio.Desktop.Views.LegacyMusicCleanupPanel(
             () => _host?.SecureStorage,
             () => _host?.Paths);
@@ -444,7 +306,6 @@ public sealed partial class SettingsTabView : UserControl
             MakeSectionTitle(() => AppLanguage.T("旧版音乐账号", "Previous music accounts")),
             _legacyCleanupPanel
         } });
-#endif
 
         // 4. 音源顺序、凭据入口与偏好。凭据配置并入对应音源行，连通性诊断收进底部抽屉
         _sourcesList = new StackPanel { Spacing = 6 };
@@ -748,9 +609,6 @@ public sealed partial class SettingsTabView : UserControl
         SetLlmAdvancedExpanded(false);
         SyncFormFromSettings(host);
         Refresh();
-#if !TUANRADIO_PUBLIC
-        _ = RefreshAccountStatusAsync();
-#endif
         _ = RefreshWhenHostReadyAsync(host);
     }
 
@@ -782,20 +640,8 @@ public sealed partial class SettingsTabView : UserControl
         if (_host != null)
             _host.WindowResumed -= OnWindowResumed;
         _host = null;
-#if !TUANRADIO_PUBLIC
-        _accountCookieSignature = null;
-#endif
         UnlockPageScroll();
         CancelDiagnosisSafe();
-#if !TUANRADIO_PUBLIC
-        CancelNeteaseQrPolling();
-        CancelKugouQrPolling();
-        SetNeteaseQrBitmap(null);
-        SetKugouQrBitmap(null);
-        _neteaseQrFrame.IsVisible = false;
-        _neteaseQrActions.IsVisible = false;
-        _kugouQrFrame.IsVisible = false;
-#endif
     }
 
     public void ExpandFreeAiSetup()
@@ -838,9 +684,7 @@ public sealed partial class SettingsTabView : UserControl
     private void CloseSubpage()
     {
         UnlockPageScroll();
-#if TUANRADIO_PUBLIC
         _legacyCleanupPanel.ResetPending();
-#endif
         if (_activePage is null)
             return;
         _activePage = null;
@@ -933,17 +777,10 @@ public sealed partial class SettingsTabView : UserControl
         StyleSecondary(_fetchModelsBtn, palette);
         StyleSecondary(_diagnoseBtn, palette);
         StyleSecondary(_freeGetKeyBtn, palette);
-#if !TUANRADIO_PUBLIC
-        StyleSecondary(_neteaseLoginBtn, palette);
-        StyleSecondary(_neteaseLogoutBtn, palette);
-        StyleSecondary(_kugouLoginBtn, palette);
-        StyleSecondary(_kugouLogoutBtn, palette);
-#else
         _legacyCleanupPanel.ExplanationText.Foreground = palette.BrushTextSecondary;
         StyleSecondary(_legacyCleanupPanel.StartButton, palette);
         StylePrimary(_legacyCleanupPanel.ConfirmButton, palette);
         StyleSecondary(_legacyCleanupPanel.CancelButton, palette);
-#endif
         StyleSecondary(_shareLogBtn, palette);
         StyleSecondary(_regenerateProfileBtn, palette);
         StyleSecondary(_checkUpdateBtn, palette);
@@ -957,11 +794,6 @@ public sealed partial class SettingsTabView : UserControl
         _updateNotesText.Foreground = palette.BrushTextPrimary;
         _versionText.Foreground = palette.BrushTextPrimary;
         _sourcesSignature = _profileSignature = _llmChipsSignature = _appearanceControlsSignature = null;
-#if !TUANRADIO_PUBLIC
-        _neteaseStatusText.Foreground = palette.BrushTextPrimary;
-        _neteaseQrHintText.Foreground = palette.BrushTextSecondary;
-        _kugouStatusText.Foreground = palette.BrushTextPrimary;
-#endif
         _languageCaption.Foreground = palette.BrushTextSecondary;
         _themeModeCaption.Foreground = palette.BrushTextSecondary;
         _accentCaption.Foreground = palette.BrushTextSecondary;
@@ -984,16 +816,9 @@ public sealed partial class SettingsTabView : UserControl
             "API Base URL（如 https://api.openai.com/v1）", "API base URL (e.g. https://api.openai.com/v1)");
         _modelBox.Watermark = AppLanguage.T("模型名称", "Model name");
         _apiKeyBox.Watermark = AppLanguage.T("API Key（本机加密保存）", "API key (stored encrypted)");
-#if !TUANRADIO_PUBLIC
-        _neteaseCookieBox.Watermark = AppLanguage.T("粘贴 MUSIC_U 值或完整 Cookie", "Paste MUSIC_U value or full cookie");
-#else
         _legacyCleanupPanel.RefreshLabels();
-#endif
         _sourcesSignature = _profileSignature = _llmChipsSignature = _appearanceControlsSignature = null;
         Refresh();
-#if !TUANRADIO_PUBLIC
-        _ = RefreshAccountStatusAsync();
-#endif
     }
 
     public void Refresh()
@@ -1024,20 +849,6 @@ public sealed partial class SettingsTabView : UserControl
             _syncingSwitches = false;
         }
 
-#if !TUANRADIO_PUBLIC
-        _neteaseLogoutBtn.IsVisible = !string.IsNullOrEmpty(host.Accounts.NeteaseCookie);
-        _kugouLogoutBtn.IsVisible = !string.IsNullOrEmpty(host.Accounts.KugouCookie);
-        var cookieSig = $"{host.Accounts.NeteaseCookie}\u0001{host.Accounts.KugouCookie}";
-        if (!string.Equals(cookieSig, _accountCookieSignature, StringComparison.Ordinal))
-        {
-            _accountCookieSignature = cookieSig;
-            if (!string.IsNullOrEmpty(host.Accounts.KugouCookie) && _kugouQrCts is null)
-                _kugouStatusText.Text = AppLanguage.T("酷狗音乐：已登录", "Kugou Music: signed in");
-            if (!string.IsNullOrEmpty(host.Accounts.NeteaseCookie) && _neteaseQrCts is null)
-                _neteaseStatusText.Text = AppLanguage.T("网易云音乐：已登录", "NetEase Cloud Music: signed in");
-            _ = RefreshAccountStatusAsync();
-        }
-#endif
 
         _versionText.Text = AppLanguage.T($"当前版本 {host.AppVersion}", $"Version {host.AppVersion}");
         _updateStatusText.Text = host.UpdateStatusText;
@@ -1071,18 +882,7 @@ public sealed partial class SettingsTabView : UserControl
             $"已开启 {enabledSources} 个音源",
             $"{enabledSources} active sources");
 
-#if !TUANRADIO_PUBLIC
-        var accounts = new List<string>();
-        if (!string.IsNullOrEmpty(host.Accounts.NeteaseCookie))
-            accounts.Add(AppLanguage.T("网易云", "NetEase"));
-        if (!string.IsNullOrEmpty(host.Accounts.KugouCookie))
-            accounts.Add(AppLanguage.T("酷狗", "Kugou"));
-        _accountsPage.RowSummary.Text = accounts.Count > 0
-            ? AppLanguage.T($"{string.Join(" / ", accounts)}已登录", $"{string.Join(" / ", accounts)} signed in")
-            : AppLanguage.T("未登录音乐账号", "Not signed in");
-#else
         _accountsPage.RowSummary.Text = AppLanguage.T("管理旧版本地凭据", "Manage previous local credentials");
-#endif
 
         var preset = LlmProviderCatalog.FindPreset(s.LlmPresetId);
         var modelLabel = string.IsNullOrWhiteSpace(s.LlmModel)
@@ -1458,368 +1258,6 @@ public sealed partial class SettingsTabView : UserControl
         }
     }
 
-#if !TUANRADIO_PUBLIC
-    private async Task RefreshAccountStatusAsync()
-    {
-        if (_host is not { } host)
-            return;
-
-        var neteaseCookie = host.Accounts.NeteaseCookie;
-        if (!string.IsNullOrEmpty(neteaseCookie))
-        {
-            var snap = await host.NeteaseAccount.GetAccountSnapshotAsync(neteaseCookie);
-            Dispatcher.UIThread.Post(() =>
-            {
-                var neteaseVip = snap.VipType > 0 ? " · VIP" : string.Empty;
-                _neteaseStatusText.Text = snap.IsValid
-                    ? AppLanguage.T(
-                        $"网易云音乐：已登录（{snap.Nickname}{neteaseVip}）",
-                        $"NetEase Cloud Music: signed in ({snap.Nickname}{neteaseVip})")
-                    : AppLanguage.T("网易云音乐：已保存凭据（状态待刷新）", "NetEase Cloud Music: credentials saved (status pending)");
-            });
-        }
-        else
-        {
-            Dispatcher.UIThread.Post(() => _neteaseStatusText.Text =
-                AppLanguage.T("网易云音乐：未登录（匿名可搜歌）", "NetEase Cloud Music: not signed in (anonymous search works)"));
-        }
-
-        var kugouCookie = host.Accounts.KugouCookie;
-        if (_kugouQrCts != null)
-            return;
-        if (!string.IsNullOrEmpty(kugouCookie))
-        {
-            var snap = await host.KugouAccount.GetAccountSnapshotAsync(kugouCookie);
-            Dispatcher.UIThread.Post(() =>
-            {
-                if (_kugouQrCts != null || !string.Equals(host.Accounts.KugouCookie, kugouCookie, StringComparison.Ordinal))
-                    return;
-                var name = string.IsNullOrWhiteSpace(snap.Nickname) ? AppLanguage.T("已登录", "signed in") : snap.Nickname;
-                var kugouVip = snap.VipType > 0 ? " · VIP" : string.Empty;
-                _kugouStatusText.Text = AppLanguage.T($"酷狗音乐：{name}{kugouVip}", $"Kugou Music: {name}{kugouVip}");
-            });
-        }
-        else
-        {
-            Dispatcher.UIThread.Post(() =>
-            {
-                if (_kugouQrCts == null && string.IsNullOrEmpty(host.Accounts.KugouCookie))
-                    _kugouStatusText.Text = AppLanguage.T("酷狗音乐：未登录", "Kugou Music: not signed in");
-            });
-        }
-    }
-
-    private async Task StartNeteaseQrLoginAsync()
-    {
-        if (_host is not { } host)
-            return;
-
-        CancelNeteaseQrPolling();
-        using var cts = _neteaseQrCts = new CancellationTokenSource(TimeSpan.FromMinutes(3));
-        _neteaseQrActions.IsVisible = false;
-        _neteaseQrFrame.IsVisible = false;
-        SetNeteaseQrBitmap(null);
-        _neteaseQrHintText.IsVisible = true;
-        _neteaseQrHintText.Text = AppLanguage.T("正在向网易云申请登录会话...", "Requesting a sign-in session from NetEase...");
-
-        try
-        {
-            var session = await host.NeteaseAccount.CreateQrUrlSessionAsync(cts.Token);
-            cts.Token.ThrowIfCancellationRequested();
-            if (session == null)
-            {
-                Dispatcher.UIThread.Post(() => _neteaseQrHintText.Text =
-                    AppLanguage.T("创建网易云登录会话失败，请检查网络。", "Couldn't create a NetEase sign-in session. Check the network."));
-                return;
-            }
-
-            _activeNeteaseQrUrl = session.LoginUrl;
-            var qrBitmap = QrCodeBitmapRenderer.Render(session.LoginUrl);
-            Dispatcher.UIThread.Post(() =>
-            {
-                SetNeteaseQrBitmap(qrBitmap);
-                _neteaseQrFrame.IsVisible = qrBitmap is not null;
-                _neteaseQrHintText.Text = AppLanguage.T(
-                    "请用另一台设备的网易云 App 扫上方二维码（等待扫码中…）。若网易云提示设备环境异常，请先关闭代理重试或改用上方「Cookie 登录」。",
-                    "Scan the QR code above with the NetEase app on another device (waiting…). If NetEase blocks it due to network/device risk checks, disable VPN or use “Sign in with cookie” above.");
-                _neteaseQrActions.IsVisible = true;
-            });
-
-            while (true)
-            {
-                await Task.Delay(2200, cts.Token);
-                var poll = await host.NeteaseAccount.CheckQrAsync(session.Key, cts.Token);
-                cts.Token.ThrowIfCancellationRequested();
-                if (poll.State == QrState.Scanned)
-                {
-                    Dispatcher.UIThread.Post(() => _neteaseQrHintText.Text =
-                        AppLanguage.T("已扫码，请在网易云 App 内点击确认登录...", "Scanned. Confirm the sign-in in the NetEase app..."));
-                }
-                else if (poll.State == QrState.Confirmed && !string.IsNullOrWhiteSpace(poll.Cookie))
-                {
-                    await host.Accounts.SetNeteaseCookieAsync(poll.Cookie);
-                    Dispatcher.UIThread.Post(() =>
-                    {
-                        _neteaseQrHintText.Text = AppLanguage.T("网易云登录成功，凭据已加密保存！", "Signed in to NetEase. Credentials are stored encrypted.");
-                        _neteaseQrActions.IsVisible = false;
-                        _neteaseQrFrame.IsVisible = false;
-                        SetNeteaseQrBitmap(null);
-                        Refresh();
-                    });
-                    await RefreshAccountStatusAsync();
-                    return;
-                }
-                else if (poll.State is QrState.Expired or QrState.Failed)
-                {
-                    Dispatcher.UIThread.Post(() =>
-                    {
-                        _neteaseQrHintText.Text = AppLanguage.T("登录二维码已过期或失败，请重新点击登录。", "The sign-in QR code expired or failed. Tap sign-in again.");
-                        _neteaseQrActions.IsVisible = false;
-                        _neteaseQrFrame.IsVisible = false;
-                        SetNeteaseQrBitmap(null);
-                    });
-                    return;
-                }
-            }
-        }
-        catch (OperationCanceledException) when (cts.IsCancellationRequested)
-        {
-            if (ReferenceEquals(_neteaseQrCts, cts))
-            {
-                Dispatcher.UIThread.Post(() =>
-                {
-                    _neteaseQrHintText.Text = AppLanguage.T("登录已超时，请重新点击登录。", "Sign-in timed out. Tap sign-in again.");
-                    _neteaseQrActions.IsVisible = false;
-                    _neteaseQrFrame.IsVisible = false;
-                    SetNeteaseQrBitmap(null);
-                });
-            }
-        }
-        catch (Exception ex)
-        {
-            // 原话不进界面，异常类型记进诊断日志
-            Serilog.Log.Warning("NetEase QR sign-in failed: {Error}", ex.GetType().Name);
-            Dispatcher.UIThread.Post(() =>
-            {
-                _neteaseQrHintText.Text = AppLanguage.T("网易云登录异常，请检查网络后重试。", "NetEase sign-in failed. Check your network and try again.");
-                _neteaseQrActions.IsVisible = false;
-                _neteaseQrFrame.IsVisible = false;
-                SetNeteaseQrBitmap(null);
-            });
-        }
-        finally
-        {
-            if (ReferenceEquals(_neteaseQrCts, cts))
-                _neteaseQrCts = null;
-        }
-    }
-
-    private async Task SaveNeteaseCookieAsync()
-    {
-        if (_host is not { } host)
-            return;
-
-        var normalized = NeteaseAccountService.NormalizeCookieInput(_neteaseCookieBox.Text);
-        _neteaseQrHintText.IsVisible = true;
-        if (normalized is null)
-        {
-            _neteaseQrHintText.Text = AppLanguage.T(
-                "未识别到有效的 MUSIC_U，请粘贴浏览器中的 MUSIC_U 值或包含 MUSIC_U= 的完整 Cookie。",
-                "No valid MUSIC_U found. Paste the MUSIC_U value or a full cookie containing MUSIC_U=.");
-            return;
-        }
-
-        _neteaseCookieSubmitBtn.IsEnabled = false;
-        _neteaseQrHintText.Text = AppLanguage.T("正在验证网易云 Cookie...", "Verifying NetEase cookie...");
-        try
-        {
-            var snap = await host.NeteaseAccount.GetAccountSnapshotAsync(normalized);
-            if (!snap.IsValid)
-            {
-                Dispatcher.UIThread.Post(() => _neteaseQrHintText.Text = AppLanguage.T(
-                    "Cookie 无效或已过期，请确认已复制最新登录后的 MUSIC_U。",
-                    "The cookie is invalid or expired. Make sure you copied a fresh MUSIC_U after signing in."));
-                return;
-            }
-
-            CancelNeteaseQrPolling();
-            await host.Accounts.SetNeteaseCookieAsync(normalized);
-            Dispatcher.UIThread.Post(() =>
-            {
-                _neteaseCookieBox.Text = string.Empty;
-                _neteaseCookiePanel.IsVisible = false;
-                _neteaseQrActions.IsVisible = false;
-                _neteaseQrFrame.IsVisible = false;
-                SetNeteaseQrBitmap(null);
-                _neteaseQrHintText.Text = AppLanguage.T("网易云 Cookie 登录成功，凭据已加密保存！", "Signed in to NetEase with cookie. Credentials are stored encrypted.");
-                Refresh();
-            });
-            await RefreshAccountStatusAsync();
-        }
-        finally
-        {
-            Dispatcher.UIThread.Post(() => _neteaseCookieSubmitBtn.IsEnabled = true);
-        }
-    }
-
-    private void PromptLogoutNetease()
-    {
-        if (_overlay is null)
-        {
-            _ = LogoutNeteaseAsync();
-            return;
-        }
-        _overlay.ShowConfirm(
-            AppLanguage.T("退出网易云账号", "Sign out of NetEase"),
-            AppLanguage.T("退出后将清除本机保存的网易云登录凭据。", "This removes your saved NetEase session from this device."),
-            AppLanguage.T("退出登录", "Sign out"),
-            () => _ = LogoutNeteaseAsync());
-    }
-
-    private async Task LogoutNeteaseAsync()
-    {
-        if (_host is not { } host)
-            return;
-        CancelNeteaseQrPolling();
-        await host.Accounts.SetNeteaseCookieAsync(null);
-        Dispatcher.UIThread.Post(() =>
-        {
-            _neteaseQrHintText.IsVisible = false;
-            _neteaseQrActions.IsVisible = false;
-            _neteaseQrFrame.IsVisible = false;
-            SetNeteaseQrBitmap(null);
-            _overlay?.ShowToast(AppLanguage.T("已退出网易云账号", "Signed out of NetEase"));
-            Refresh();
-        });
-        await RefreshAccountStatusAsync();
-    }
-
-    private async Task StartKugouQrLoginAsync()
-    {
-        if (_host is not { } host)
-            return;
-
-        CancelKugouQrPolling();
-        using var cts = _kugouQrCts = new CancellationTokenSource(TimeSpan.FromMinutes(3));
-        _kugouQrFrame.IsVisible = false;
-        SetKugouQrBitmap(null);
-        _kugouStatusText.Text = AppLanguage.T("正在获取酷狗登录二维码...", "Fetching the Kugou sign-in QR code...");
-
-        try
-        {
-            var createResult = await host.KugouAccount.CreateQrSessionWithResultAsync(cts.Token);
-            cts.Token.ThrowIfCancellationRequested();
-            if (createResult.Session == null)
-            {
-                Dispatcher.UIThread.Post(() => _kugouStatusText.Text =
-                    AppLanguage.T("酷狗二维码获取失败，请稍后重试。", "Couldn't fetch the Kugou QR code. Try again later."));
-                return;
-            }
-
-            var session = createResult.Session;
-            Dispatcher.UIThread.Post(() =>
-            {
-                using var ms = new MemoryStream(session.QrPng);
-                SetKugouQrBitmap(new Bitmap(ms));
-                _kugouQrFrame.IsVisible = true;
-                _kugouStatusText.Text = AppLanguage.T("请使用酷狗音乐 App 扫描下方二维码登录...", "Scan the QR code below with the Kugou Music app to sign in...");
-            });
-
-            while (true)
-            {
-                await Task.Delay(2200, cts.Token);
-                var poll = await host.KugouAccount.CheckQrAsync(session.Key, cts.Token);
-                cts.Token.ThrowIfCancellationRequested();
-                if (poll.State == QrState.Scanned)
-                {
-                    Dispatcher.UIThread.Post(() => _kugouStatusText.Text =
-                        AppLanguage.T("酷狗已扫码，请在手机确认登录...", "Kugou scanned. Confirm the sign-in on your phone..."));
-                }
-                else if (poll.State == QrState.Confirmed && !string.IsNullOrWhiteSpace(poll.Cookie))
-                {
-                    await host.Accounts.SetKugouCookieAsync(poll.Cookie);
-                    Dispatcher.UIThread.Post(() =>
-                    {
-                        _kugouQrFrame.IsVisible = false;
-                        SetKugouQrBitmap(null);
-                        _kugouStatusText.Text = AppLanguage.T("酷狗登录成功，完整会话已加密保存！", "Signed in to Kugou. The session is stored encrypted.");
-                        Refresh();
-                    });
-                    await RefreshAccountStatusAsync();
-                    return;
-                }
-                else if (poll.State is QrState.Expired or QrState.Failed)
-                {
-                    Dispatcher.UIThread.Post(() =>
-                    {
-                        _kugouQrFrame.IsVisible = false;
-                        SetKugouQrBitmap(null);
-                        _kugouStatusText.Text = AppLanguage.T("酷狗二维码已过期或失败，请重试。", "The Kugou QR code expired or failed. Try again.");
-                    });
-                    return;
-                }
-            }
-        }
-        catch (OperationCanceledException) when (cts.IsCancellationRequested)
-        {
-            if (ReferenceEquals(_kugouQrCts, cts))
-            {
-                Dispatcher.UIThread.Post(() =>
-                {
-                    _kugouQrFrame.IsVisible = false;
-                    SetKugouQrBitmap(null);
-                    _kugouStatusText.Text = AppLanguage.T("登录已超时，请重新点击登录。", "Sign-in timed out. Tap sign-in again.");
-                });
-            }
-        }
-        catch (Exception ex)
-        {
-            // 原话不进界面，异常类型记进诊断日志
-            Serilog.Log.Warning("Kugou QR sign-in failed: {Error}", ex.GetType().Name);
-            Dispatcher.UIThread.Post(() =>
-            {
-                _kugouQrFrame.IsVisible = false;
-                SetKugouQrBitmap(null);
-                _kugouStatusText.Text = AppLanguage.T("酷狗登录异常，请检查网络后重试。", "Kugou sign-in failed. Check your network and try again.");
-            });
-        }
-        finally
-        {
-            if (ReferenceEquals(_kugouQrCts, cts))
-                _kugouQrCts = null;
-        }
-    }
-
-    private void PromptLogoutKugou()
-    {
-        if (_overlay is null)
-        {
-            _ = LogoutKugouAsync();
-            return;
-        }
-        _overlay.ShowConfirm(
-            AppLanguage.T("退出酷狗账号", "Sign out of Kugou"),
-            AppLanguage.T("退出后将清除本机保存的酷狗登录会话与歌单缓存。", "This removes your saved Kugou session and playlist cache from this device."),
-            AppLanguage.T("退出登录", "Sign out"),
-            () => _ = LogoutKugouAsync());
-    }
-
-    private async Task LogoutKugouAsync()
-    {
-        if (_host is not { } host)
-            return;
-        CancelKugouQrPolling();
-        await host.Accounts.SetKugouCookieAsync(null);
-        Dispatcher.UIThread.Post(() =>
-        {
-            _kugouQrFrame.IsVisible = false;
-            SetKugouQrBitmap(null);
-            _overlay?.ShowToast(AppLanguage.T("已退出酷狗账号", "Signed out of Kugou"));
-            Refresh();
-        });
-        await RefreshAccountStatusAsync();
-    }
-#endif
 
     private Grid MakeSwitchRow(Func<string> titleFactory, Func<string>? subtitleFactory, Action<bool> onChanged, out ToggleSwitch toggle)
     {
@@ -1900,37 +1338,6 @@ public sealed partial class SettingsTabView : UserControl
         container.Child = grid;
     }
 
-#if !TUANRADIO_PUBLIC
-    private void SetNeteaseQrBitmap(Bitmap? next)
-    {
-        var previous = _neteaseQrBitmap;
-        _neteaseQrBitmap = next;
-        _neteaseQrImage.Source = next;
-        previous?.Dispose();
-    }
-
-    private void SetKugouQrBitmap(Bitmap? next)
-    {
-        var previous = _kugouQrBitmap;
-        _kugouQrBitmap = next;
-        _kugouQrImage.Source = next;
-        previous?.Dispose();
-    }
-
-    private void CancelNeteaseQrPolling()
-    {
-        var pending = _neteaseQrCts;
-        _neteaseQrCts = null;
-        pending?.Cancel();
-    }
-
-    private void CancelKugouQrPolling()
-    {
-        var pending = _kugouQrCts;
-        _kugouQrCts = null;
-        pending?.Cancel();
-    }
-#endif
 
     private static bool LooksLikeApiKey(string text)
         => text.Length is >= 24 and <= 200 &&

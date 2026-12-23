@@ -30,13 +30,9 @@ public partial class SettingsView : UserControl
     public SettingsView()
     {
         InitializeComponent();
-#if !TUANRADIO_PUBLIC
-        MusicAccountsHost.Children.Add(new LegacyMusicAccounts());
-#else
         MusicAccountsHost.Children.Add(new LegacyMusicCleanupPanel(
             () => (DataContext as SettingsViewModel)?.AccountStorage,
             () => (DataContext as SettingsViewModel)?.AccountPaths));
-#endif
 
         MusicProvidersHost.AddHandler(InputElement.PointerPressedEvent, OnMusicProviderPointerPressed, RoutingStrategies.Tunnel);
         MusicProvidersHost.AddHandler(InputElement.PointerMovedEvent, OnMusicProviderPointerMoved, RoutingStrategies.Tunnel);

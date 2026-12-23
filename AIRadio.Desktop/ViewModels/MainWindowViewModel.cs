@@ -21,11 +21,7 @@ namespace AIRadio.Desktop.ViewModels;
 
 public partial class MainWindowViewModel : ViewModelBase, IDisposable
 {
-#if TUANRADIO_SLIM_CORE
     public bool HasExperimentalProviders => false;
-#else
-    public bool HasExperimentalProviders => true;
-#endif
     private readonly IAudioService _audioService;
     private readonly IDJService _djService;
     private readonly ILLMService _llmService;
@@ -71,18 +67,10 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     private string? _preSleepMoodBias;
     private readonly Action _characterSettingsHandler;
     private readonly Action _onLanguageChanged;
-#if !TUANRADIO_PUBLIC
-    private readonly EventHandler _onKugouCredentialChanged;
-    private string? _kugouPlaylistOwner;
-    private readonly EventHandler? _onProviderConfigChanged;
-#endif
     private readonly IDisposable _showKugouPromptSub;
     private readonly IDisposable _showAiSetupPromptSub;
     private readonly IDisposable _winterThemeSub;
     private readonly IDisposable _stageDarkSub;
-#if !TUANRADIO_PUBLIC
-    private int _kugouLoginPromptShownThisSession;
-#endif
     private int _autoRadioAdvancing;
     private int _disposed;
     private readonly SemaphoreSlim _ttsLock = new(1, 1);
@@ -97,12 +85,6 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     private readonly SemaphoreSlim _advanceGate = new(1, 1);
     private readonly SemaphoreSlim _programLoadGate = new(1, 1);
     private readonly CancellationTokenSource _lifetimeCts = new();
-#if !TUANRADIO_PUBLIC
-    private readonly MusicAccountStore? _accountStore;
-    private readonly KugouVerificationService? _kugouVerification;
-    // 套在酷狗歌单服务外的本地缓存；没传缓存文件的位置（测试）就是空
-    private readonly CachedKugouPlaylistService? _kugouPlaylistCache;
-#endif
     private readonly LocalLibraryProvider? _localLibrary;
     private readonly PlaybackPreflightService? _playbackPreflight;
 
@@ -248,9 +230,6 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         IRecommendationService? recommendationService = null,
         MusicAccountStore? accountStore = null,
         System.Net.Http.HttpClient? httpClient = null,
-#if !TUANRADIO_PUBLIC
-        KugouVerificationService? kugouVerification = null,
-#endif
         ILyricService? lyricService = null,
         IListeningProfileService? listeningProfile = null,
         IWeatherService? weatherService = null,
@@ -271,12 +250,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         IPodcastOpmlService? podcastOpmlService = null,
         IPodcastTranscriptionService? podcastTranscriptionService = null,
         JamendoProvider? jamendo = null,
-#if !TUANRADIO_PUBLIC
-        SoundCloudProvider? soundCloud = null,
-        string? kugouPlaylistCacheFile = null)
-#else
         SoundCloudProvider? soundCloud = null)
-#endif
     {
         _audioService = audioService;
         _djService = djService;
@@ -284,10 +258,6 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         _llmService = llmService;
         _musicSearchService = musicSearchService;
         _recommendationService = recommendationService ?? new RecommendationService(llmService, musicSearchService);
-#if !TUANRADIO_PUBLIC
-        _accountStore = accountStore;
-        _kugouVerification = kugouVerification;
-#endif
         _localLibrary = localLibrary;
         _radioBrowserService = radioBrowserService;
         _podcastStorage = podcastStorage;
@@ -296,16 +266,6 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
 
         PlayerVM = new PlayerViewModel(_audioService);
         IKugouPlaylistService? kugouPlaylistService = null;
-#if !TUANRADIO_PUBLIC
-        if (accountStore != null && httpClient != null)
-        {
-            kugouPlaylistService = new KugouPlaylistService(httpClient, accountStore);
-            // 传了缓存文件的位置才套上本地缓存（测试里不传，免得写到真实的用户资料里）
-            if (kugouPlaylistCacheFile != null)
-                kugouPlaylistService = _kugouPlaylistCache =
-                    new CachedKugouPlaylistService(kugouPlaylistService, accountStore, kugouPlaylistCacheFile);
-        }
-#endif
         PlaylistVM = new PlaylistViewModel(
             _audioService,
             musicSearchService,
@@ -324,11 +284,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             _playbackPreflight = new PlaybackPreflightService(_audioService, broker, accountStore, openSubsonic);
         ChatVM = new ChatViewModel(_djService, _audioService, musicSearchService, sttService,
             recommendationService: _recommendationService, listeningProfile: listeningProfile);
-#if !TUANRADIO_PUBLIC
-        SettingsVM = new SettingsViewModel(_llmService, secureStorage, settingsFile, accountStore, httpClient, kugouVerification,
-#else
         SettingsVM = new SettingsViewModel(_llmService, secureStorage, settingsFile, accountStore, httpClient,
-#endif
             listeningProfile, musicSearchService, openSubsonic, audius, recommendationService: _recommendationService,
             weatherService: weatherService, ttsService: ttsService, audioService: _audioService,
             appUpdateService: appUpdateService, jamendo: jamendo, soundCloud: soundCloud, localLibrary: localLibrary);
@@ -340,11 +296,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             weatherService ?? new WeatherService(httpClient ?? new System.Net.Http.HttpClient()));
         LyricsVM = new LyricsViewModel(
             _audioService,
-#if !TUANRADIO_PUBLIC
-            lyricService ?? new LyricService(httpClient ?? new System.Net.Http.HttpClient()));
-#else
             lyricService ?? new NoOnlineLyrics());
-#endif
 
         // 设置页城市/坐标变更即重新取天气（含清空回到 IP 定位）。
         // TextBox 逐键更新源：直接订阅会每个按键发一次请求，先节流；
@@ -392,11 +344,6 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         // 天气快照推给 DJ 串场的环境感知（时间/天气上下文，见 DJService.BuildTransitionPrompt）
         WeatherVM.WeatherSnapshotChanged += OnWeatherSnapshotChanged;
 
-#if !TUANRADIO_PUBLIC
-        // 酷狗 20028 风控：命中挑战时自动弹浏览器滑块验证（冷却限频），完成后播放自然恢复
-        if (_kugouVerification != null)
-            _kugouVerification.ChallengeDetected += OnKugouChallengeDetected;
-#endif
 
         // Set URL resolver for re-fresh of online track URLs (prevents 403 from expired links)
         if (_audioService is Services.AudioService audioSvc)
@@ -437,39 +384,6 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
                 x => x.HasPlaybackRecoveryFailure,
                 (configured, dismissed, kugouPrompt, hasFailure) => !configured && !dismissed && !kugouPrompt && !hasFailure)
             .Subscribe(show => ShowAiSetupPrompt = show);
-#if !TUANRADIO_PUBLIC
-        _kugouPlaylistOwner = KugouCookieCodec.Get(_accountStore?.KugouCookie, "userid");
-        _onKugouCredentialChanged = (_, _) =>
-        {
-            var owner = KugouCookieCodec.Get(_accountStore?.KugouCookie, "userid");
-            RunOnUiThread(() =>
-            {
-                if (IsDisposed)
-                    return;
-                if (string.IsNullOrWhiteSpace(owner) || owner != _kugouPlaylistOwner)
-                {
-                    _kugouPlaylistOwner = owner;
-                    PlaylistVM.ResetKugouAccount();
-                }
-                if (!string.IsNullOrEmpty(_accountStore?.KugouCookie))
-                {
-                    IsKugouLoginPromptVisible = false;
-                    PlaylistVM.ClearKugouNotSignedInSearchHint();
-                }
-            });
-        };
-        if (_accountStore != null)
-            _accountStore.KugouCredentialChanged += _onKugouCredentialChanged;
-        if (_musicSearchService is IMusicSourceBroker configBroker)
-        {
-            _onProviderConfigChanged = (_, _) => RunOnUiThread(() =>
-            {
-                if (!SettingsVM.IsKugouProviderEnabled)
-                    IsKugouLoginPromptVisible = false;
-            });
-            configBroker.ProviderConfigurationChanged += _onProviderConfigChanged;
-        }
-#endif
         ConfirmCloseDialogCommand = ReactiveCommand.Create(() =>
         {
             IsCloseConfirmOpen = false;
@@ -786,10 +700,6 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             UpdateFocusModeTooltip();
             UpdateSleepTimerState();
             UpdateCanStopAfterCurrentTrack(_audioService.CurrentTrack);
-#if !TUANRADIO_PUBLIC
-            if (IsKugouLoginPromptVisible)
-                KugouLoginPromptMessage = BuildKugouLoginPromptMessage();
-#endif
             AiSetupPromptMessage = BuildAiSetupPromptMessage();
             RefreshWebRemoteUiState();
             UpdateWebRemoteSnapshot(immediate: true);
@@ -925,10 +835,6 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             {
                 HasPlaybackRecoveryFailure = notice.IsBlocked;
                 PlaybackRecoveryMessage = notice.Message;
-#if !TUANRADIO_PUBLIC
-                if (notice.ConsecutiveFailures > 0)
-                    TryShowKugouLoginPrompt(_audioService.CurrentTrack);
-#endif
             });
 
         // 统一电台状态机：从子 VM flags 派生 CurrentState（spec §5.2）。
@@ -1060,9 +966,6 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             var directUrl = await _musicSearchService.GetPlayUrlAsync(sourceId, cancellationToken);
             if (string.IsNullOrWhiteSpace(directUrl))
             {
-#if !TUANRADIO_PUBLIC
-                TryShowKugouLoginPrompt(track);
-#endif
                 return null;
             }
             return new TrackUrlResolution(directUrl, sourceId, track.ProviderMetadata);
@@ -1102,9 +1005,6 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
 
         if (string.IsNullOrWhiteSpace(url))
         {
-#if !TUANRADIO_PUBLIC
-            TryShowKugouLoginPrompt(track);
-#endif
             return null;
         }
 
@@ -1250,44 +1150,6 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     private static string BuildAiSetupPromptMessage()
         => AppLanguage.T("AI 功能未开启，可免费启用", "AI features are off — enable for free");
 
-#if !TUANRADIO_PUBLIC
-    internal void TryShowKugouLoginPrompt(Track? failedTrack)
-    {
-        if (IsDisposed || !SettingsVM.HasExperimentalProviders)
-            return;
-
-        if (_accountStore == null || !string.IsNullOrEmpty(_accountStore.KugouCookie))
-            return;
-
-        if (!SettingsVM.IsKugouProviderEnabled)
-            return;
-
-        if (failedTrack != null &&
-            (failedTrack.IsLiveStream ||
-             failedTrack.IsPodcastEpisode ||
-             (string.IsNullOrWhiteSpace(failedTrack.SourceId) && !string.IsNullOrWhiteSpace(failedTrack.FilePath))))
-        {
-            return;
-        }
-
-        if (Interlocked.CompareExchange(ref _kugouLoginPromptShownThisSession, 1, 0) != 0)
-            return;
-
-        RunOnUiThread(() =>
-        {
-            if (!string.IsNullOrEmpty(_accountStore?.KugouCookie))
-                return;
-
-            KugouLoginPromptMessage = BuildKugouLoginPromptMessage();
-            IsKugouLoginPromptVisible = true;
-        });
-    }
-
-    private static string BuildKugouLoginPromptMessage()
-        => AppLanguage.T(
-            "部分曲目受版权限制已跳过；扫码登录酷狗（免费账号即可）可扩充曲库",
-            "Some tracks were skipped due to rights; sign in to Kugou (free account works) to expand playback");
-#endif
 
     private void RunOnUiThread(Action action)
     {
@@ -1767,11 +1629,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         new DJService(new LLMService(new System.Net.Http.HttpClient()), new EdgeTtsService(new System.Net.Http.HttpClient())),
         new LLMService(new System.Net.Http.HttpClient()),
         new WindowsSecureStorage(),
-#if !TUANRADIO_PUBLIC
-        new MusicSourceBroker(new System.Net.Http.HttpClient()),
-#else
         new MusicSourceBroker(),
-#endif
         new WhisperSttService(),
         PlaylistViewModel.DefaultPlaylistFile,
         SettingsViewModel.DefaultSettingsFile)
@@ -1806,9 +1664,6 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             return;
 
         // 宿主在构造主窗口之后才读回凭据，首次同账号续期也要保留正在看的歌单。
-#if !TUANRADIO_PUBLIC
-        _kugouPlaylistOwner ??= KugouCookieCodec.Get(_accountStore?.KugouCookie, "userid");
-#endif
         await SettingsVM.LoadAsync(cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         if (IsDisposed)
@@ -1880,18 +1735,11 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         if (IsDisposed)
             return;
 
-#if !TUANRADIO_PUBLIC
-        // 账号昵称刷新（网易/酷狗数次网络往返）与开台欢迎语并行执行，不阻塞欢迎语出场
-        var accountRefreshTask = SettingsVM.RefreshAccountStatusAsync();
-#endif
 
         // 在线曲目 v2 歌单不再持久化临时直链：播放前由 AudioService 懒解析，
         // 启动无需批量刷新 URL，避免可播前的额外等待
         if (startStation)
             await AnnounceWelcomeAsync(cancellationToken);
-#if !TUANRADIO_PUBLIC
-        await accountRefreshTask;
-#endif
         cancellationToken.ThrowIfCancellationRequested();
         if (IsDisposed)
             return;
@@ -2652,39 +2500,6 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             linkedCts.Token);
     }
 
-#if !TUANRADIO_PUBLIC
-    /// <summary>
-    /// 酷狗 20028 风控挑战回调：冷却与互斥通过后，后台运行验证流程
-    /// （打开浏览器滑块页 + 轮询恢复）。不阻塞当前曲目的跳过/回退逻辑；
-    /// 验证通过后后续曲目自然恢复播放。
-    /// </summary>
-    private void OnKugouChallengeDetected(KugouChallenge challenge)
-    {
-        var verification = _kugouVerification;
-        if (verification == null || !verification.TryBeginAutoTrigger())
-            return;
-
-        var cookie = _accountStore?.KugouCookie;
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                var outcome = await verification.RunVerificationAsync(cookie, challenge.Hash, _lifetimeCts.Token);
-                Log.Information("Kugou risk-control verification finished: {Outcome} (hash {Hash})",
-                    outcome, challenge.Hash);
-            }
-            catch (Exception ex)
-            {
-                // 无 catch 的 fire-and-forget 异常无人观察（.NET 默认不上抛不记日志），现场不可诊断
-                Log.Warning(ex, "Kugou risk-control verification failed (hash {Hash})", challenge.Hash);
-            }
-            finally
-            {
-                verification.EndVerification();
-            }
-        });
-    }
-#endif
 
     private void OnActualThemeVariantChanged(object? sender, EventArgs e)
     {
@@ -2801,10 +2616,6 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         _trackEndedSub?.Dispose();
         _naturalTrackCompletedSub?.Dispose();
         _podcastStorage?.FlushBlocking();
-#if !TUANRADIO_PUBLIC
-        if (_kugouVerification != null)
-            _kugouVerification.ChallengeDetected -= OnKugouChallengeDetected;
-#endif
         // AudioService 已在 App.OnShutdownRequested 第一步先行释放（DI 容器
         // 随后的再次释放是幂等空转）。这里不能在 Avalonia 关闭线程同步 Stop
         // NAudio，否则设备线程异常时会再次把窗口关闭卡住。
@@ -2817,13 +2628,6 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         _showAiSetupPromptSub?.Dispose();
         // 释放后不再从聊天区弹出向导
         ChatVM.AiSetupRequested = null;
-#if !TUANRADIO_PUBLIC
-        if (_accountStore != null)
-            _accountStore.KugouCredentialChanged -= _onKugouCredentialChanged;
-        _kugouPlaylistCache?.Dispose();
-        if (_musicSearchService is IMusicSourceBroker configBroker && _onProviderConfigChanged != null)
-            configBroker.ProviderConfigurationChanged -= _onProviderConfigChanged;
-#endif
         _darkModePersistSub?.Dispose();
         _themeModeSub?.Dispose();
         if (Avalonia.Application.Current is { } app)

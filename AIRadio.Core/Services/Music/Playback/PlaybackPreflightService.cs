@@ -43,13 +43,6 @@ public sealed class PlaybackPreflightService : IDisposable
                     Cancel();
             });
         _broker.ProviderConfigurationChanged += OnAccountChanged;
-#if !TUANRADIO_PUBLIC
-        if (_accounts != null)
-        {
-            _accounts.NeteaseCookieChanged += OnAccountChanged;
-            _accounts.KugouCredentialChanged += OnAccountChanged;
-        }
-#endif
         if (_broker is MusicSourceBroker sessions)
             sessions.SessionInvalidated += OnSessionInvalidated;
         if (_openSubsonic != null)
@@ -220,13 +213,6 @@ public sealed class PlaybackPreflightService : IDisposable
         _disposed = true;
         _stateSubscription.Dispose();
         _broker.ProviderConfigurationChanged -= OnAccountChanged;
-#if !TUANRADIO_PUBLIC
-        if (_accounts != null)
-        {
-            _accounts.NeteaseCookieChanged -= OnAccountChanged;
-            _accounts.KugouCredentialChanged -= OnAccountChanged;
-        }
-#endif
         if (_broker is MusicSourceBroker sessions)
             sessions.SessionInvalidated -= OnSessionInvalidated;
         if (_openSubsonic != null)

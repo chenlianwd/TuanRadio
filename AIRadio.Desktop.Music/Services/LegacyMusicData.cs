@@ -11,10 +11,8 @@ internal static class LegacyMusicData
 {
     public static bool IsUnavailable(string? sourceId)
     {
-#if TUANRADIO_PUBLIC
         if (sourceId is { Length: > 0 } && sourceId.IndexOf(':') is > 0 and var end)
             return sourceId[..end].ToLowerInvariant() is "netease" or "kugou" or "kuwo" or "migu" or "youtube";
-#endif
         return false;
     }
 

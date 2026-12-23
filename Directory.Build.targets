@@ -1,13 +1,6 @@
 <Project>
-  <ItemGroup Condition="'$(MSBuildProjectName)' == 'AIRadio.Core.Tests' or '$(MSBuildProjectName)' == 'AIRadio.Desktop.Tests'">
-    <ProjectReference Update="@(ProjectReference)" AdditionalProperties="TuanRadioPublic=false;TuanRadioEnableNodeProviders=false" />
-  </ItemGroup>
-  <Target Name="ValidateDistribution" BeforeTargets="PrepareForBuild;NpmInstall;NpmInstallKugou;IncludeNodeProviderModules">
-    <Error Condition="'$(TuanRadioPublic)' != 'true' and '$(TuanRadioPublic)' != 'false'" Text="Invalid TuanRadioPublic value." />
-    <Error Condition="'$(TuanRadioPublic)' == 'true' and '$(TuanRadioEnableNodeProviders)' == 'true'" Text="Public builds cannot include Node providers." />
-    <Error Condition="'$(MSBuildProjectName)' == 'AIRadio.Android' and '$(TuanRadioPublic)' != 'true'" Text="Android packages must use the public host." />
-  </Target>
-  <Target Name="RequirePublicPublish" BeforeTargets="PrepareForPublish" Condition="'$(TuanRadioPublic)' != 'true'">
-    <Error Text="Compatibility builds are test-only and cannot be published." />
+  <Target Name="ValidateDistribution" BeforeTargets="PrepareForBuild">
+    <Error Condition="'$(TuanRadioEnableNodeProviders)' == 'true'" Text="Public builds cannot include Node providers." />
+    <Error Condition="'$(TuanRadioPublic)' == 'false'" Text="Legacy non-public builds have been removed." />
   </Target>
 </Project>

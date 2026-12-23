@@ -19,22 +19,7 @@ public static class PlaybackHeaderProfiles
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
 
     private static readonly IReadOnlyDictionary<string, PlaybackHeaders> Profiles =
-        new Dictionary<string, PlaybackHeaders>
-        {
-#if !TUANRADIO_PUBLIC
-            // 酷我 API 防盗链要求 Referer www.kuwo.cn（KuwoMusicService 搜索/取链同源值）；
-            // 直链是否校验未证实，Referer 尽力投递
-            ["kuwo"] = new PlaybackHeaders(Referer: new Uri("https://www.kuwo.cn/")),
-            // 咪咕 API 侧组合为 UA（桌面/移动 Mozilla）+ Referer m.music.migu.cn；
-            // UA 走可靠路径，Referer 尽力投递
-            ["migu"] = new PlaybackHeaders(
-                UserAgent: DesktopBrowserUserAgent,
-                Referer: new Uri("https://m.music.migu.cn/")),
-            // googlevideo 直链可能按 UA 节流/拒绝非浏览器客户端；yt-dlp 取流时自带 UA，
-            // LibVLC 播放同一 URL 时此前是裸 VLC UA
-            ["youtube"] = new PlaybackHeaders(UserAgent: DesktopBrowserUserAgent),
-#endif
-        };
+        new Dictionary<string, PlaybackHeaders>();
 
     /// <summary>按 Descriptor.Id 查播放头档案；网易/酷狗（签名 URL 鉴权）无档案返回 false。</summary>
     public static bool TryGet(string providerId, out PlaybackHeaders headers)

@@ -12,11 +12,6 @@
     <RuntimeIdentifiers>win-x64;android-arm64;android-x64</RuntimeIdentifiers>
   </PropertyGroup>
 
-  <ItemGroup Condition="'$(TuanRadioPublic)' == 'true'">
-    <Compile Remove="Services/KuwoMusicService.cs;Services/MiguMusicService.cs" />
-    <Compile Remove="Services/Netease*.cs;Services/Kugou*.cs;Services/Music/Native/**/*.cs;Services/Music/Broker/MusicSourceBroker.Builtins.cs;Services/LocalProxyTransport.cs;Services/ProviderManifest.cs" />
-  </ItemGroup>
-
   <ItemGroup>
     <Compile Include="../plugins/Protocol/*.cs" Link="Plugins/Protocol/%(Filename)%(Extension)" />
     <PackageReference Include="Serilog" Version="4.3.1" />

@@ -29,8 +29,4 @@
     <InternalsVisibleTo Include="TuanRadio.PlaybackProbe" />
   </ItemGroup>
 
-  <ItemGroup Condition="'$(TuanRadioPublic)' == 'true'">
-    <Compile Remove="Services/LyricService.cs" />
-  </ItemGroup>
-
 </Project>
