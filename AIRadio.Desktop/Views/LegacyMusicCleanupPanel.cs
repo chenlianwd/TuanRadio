@@ -1,4 +1,3 @@
-#if TUANRADIO_PUBLIC
 using System;
 using System.Threading.Tasks;
 using AIRadio.Desktop.Services;
@@ -24,6 +23,8 @@ internal sealed class LegacyMusicCleanupPanel : StackPanel
 
     private CleanupState _state = CleanupState.Idle;
     private bool _pendingConfirm;
+    private bool _subscribedLanguage;
+    private TopLevel? _hostTopLevel;
 
     private readonly TextBlock _startLabel = new() { TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock _confirmLabel = new() { TextWrapping = TextWrapping.Wrap };
@@ -53,12 +54,12 @@ internal sealed class LegacyMusicCleanupPanel : StackPanel
         CancelButton.Click += (_, _) => SetPendingConfirm(false);
         AttachedToVisualTree += (_, _) =>
         {
-            AppLanguage.Changed += OnLanguageChanged;
+            AttachLifetimeSubscriptions();
             RefreshLabels();
         };
         DetachedFromVisualTree += (_, _) =>
         {
-            AppLanguage.Changed -= OnLanguageChanged;
+            DetachLifetimeSubscriptions();
             SetPendingConfirm(false);
         };
         EffectiveViewportChanged += (_, _) =>
@@ -98,6 +99,44 @@ internal sealed class LegacyMusicCleanupPanel : StackPanel
 
     internal void ResetPending() => SetPendingConfirm(false);
 
+    private void AttachLifetimeSubscriptions()
+    {
+        if (!_subscribedLanguage)
+        {
+            AppLanguage.Changed += OnLanguageChanged;
+            _subscribedLanguage = true;
+        }
+        var topLevel = TopLevel.GetTopLevel(this);
+        if (!ReferenceEquals(_hostTopLevel, topLevel))
+        {
+            if (_hostTopLevel != null)
+                _hostTopLevel.Closed -= OnTopLevelClosed;
+            _hostTopLevel = topLevel;
+            if (_hostTopLevel != null)
+                _hostTopLevel.Closed += OnTopLevelClosed;
+        }
+    }
+
+    private void DetachLifetimeSubscriptions()
+    {
+        if (_subscribedLanguage)
+        {
+            AppLanguage.Changed -= OnLanguageChanged;
+            _subscribedLanguage = false;
+        }
+        if (_hostTopLevel != null)
+        {
+            _hostTopLevel.Closed -= OnTopLevelClosed;
+            _hostTopLevel = null;
+        }
+    }
+
+    private void OnTopLevelClosed(object? sender, EventArgs e)
+    {
+        DetachLifetimeSubscriptions();
+        SetPendingConfirm(false);
+    }
+
     private void SetPendingConfirm(bool pending)
     {
         _pendingConfirm = pending && _state is CleanupState.Idle or CleanupState.Failed;
@@ -108,6 +147,8 @@ internal sealed class LegacyMusicCleanupPanel : StackPanel
 
     private void OnLanguageChanged()
     {
+        if (Avalonia.Application.Current == null)
+            return;
         if (Dispatcher.UIThread.CheckAccess())
             RefreshLabels();
         else
@@ -130,4 +171,3 @@ internal sealed class LegacyMusicCleanupPanel : StackPanel
         };
     }
 }
-#endif

@@ -548,6 +548,8 @@ public sealed class SnowDogBadge : Control
     internal double BuriedDepthPx => _buriedDepthPx;
     internal bool HasSnowDust => _hasSnowDust;
 
+    private TopLevel? _hostTopLevel;
+
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnAttachedToVisualTree(e);
@@ -556,17 +558,38 @@ public sealed class SnowDogBadge : Control
             AppLanguage.Changed += RefreshAccessibilityName;
             _subscribedLanguage = true;
         }
+        var topLevel = TopLevel.GetTopLevel(this);
+        if (!ReferenceEquals(_hostTopLevel, topLevel))
+        {
+            if (_hostTopLevel != null)
+                _hostTopLevel.Closed -= OnTopLevelClosed;
+            _hostTopLevel = topLevel;
+            if (_hostTopLevel != null)
+                _hostTopLevel.Closed += OnTopLevelClosed;
+        }
         RefreshAccessibilityName();
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnDetachedFromVisualTree(e);
+        DetachLanguageAndPointer();
+    }
+
+    private void OnTopLevelClosed(object? sender, EventArgs e) => DetachLanguageAndPointer();
+
+    private void DetachLanguageAndPointer()
+    {
         CancelPointerTracking(notifyDragCancel: true);
         if (_subscribedLanguage)
         {
             AppLanguage.Changed -= RefreshAccessibilityName;
             _subscribedLanguage = false;
+        }
+        if (_hostTopLevel != null)
+        {
+            _hostTopLevel.Closed -= OnTopLevelClosed;
+            _hostTopLevel = null;
         }
     }
 

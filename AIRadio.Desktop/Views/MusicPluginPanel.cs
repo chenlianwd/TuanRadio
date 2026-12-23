@@ -19,6 +19,8 @@ internal sealed class MusicPluginPanel : StackPanel
 {
     private readonly MusicSourceBroker _broker;
     private readonly IAudioService _audio;
+    private bool _subscribed;
+    private TopLevel? _hostTopLevel;
 
     public MusicPluginPanel(MusicSourceBroker broker, IAudioService audio)
     {
@@ -27,18 +29,54 @@ internal sealed class MusicPluginPanel : StackPanel
         Spacing = 8;
         AttachedToVisualTree += (_, _) =>
         {
-            broker.ProviderConfigurationChanged += Refresh;
-            AppLanguage.Changed += OnLanguageChanged;
+            AttachLifetimeSubscriptions();
             Refresh(this, EventArgs.Empty);
         };
-        DetachedFromVisualTree += (_, _) =>
-        {
-            broker.ProviderConfigurationChanged -= Refresh;
-            AppLanguage.Changed -= OnLanguageChanged;
-        };
+        DetachedFromVisualTree += (_, _) => DetachLifetimeSubscriptions();
     }
 
-    private void OnLanguageChanged() => Refresh(this, EventArgs.Empty);
+    private void AttachLifetimeSubscriptions()
+    {
+        if (!_subscribed)
+        {
+            _broker.ProviderConfigurationChanged += Refresh;
+            AppLanguage.Changed += OnLanguageChanged;
+            _subscribed = true;
+        }
+        var topLevel = TopLevel.GetTopLevel(this);
+        if (!ReferenceEquals(_hostTopLevel, topLevel))
+        {
+            if (_hostTopLevel != null)
+                _hostTopLevel.Closed -= OnTopLevelClosed;
+            _hostTopLevel = topLevel;
+            if (_hostTopLevel != null)
+                _hostTopLevel.Closed += OnTopLevelClosed;
+        }
+    }
+
+    private void DetachLifetimeSubscriptions()
+    {
+        if (_subscribed)
+        {
+            _broker.ProviderConfigurationChanged -= Refresh;
+            AppLanguage.Changed -= OnLanguageChanged;
+            _subscribed = false;
+        }
+        if (_hostTopLevel != null)
+        {
+            _hostTopLevel.Closed -= OnTopLevelClosed;
+            _hostTopLevel = null;
+        }
+    }
+
+    private void OnTopLevelClosed(object? sender, EventArgs e) => DetachLifetimeSubscriptions();
+
+    private void OnLanguageChanged()
+    {
+        if (Avalonia.Application.Current == null)
+            return;
+        Refresh(this, EventArgs.Empty);
+    }
 
     private void Refresh(object? sender, EventArgs args)
     {
@@ -64,6 +102,8 @@ internal sealed class MusicPluginPanel : StackPanel
         private long _shown;
         private bool _needsReset;
         private bool _pendingSignOut;
+        private bool _subscribedSession;
+        private TopLevel? _hostTopLevel;
 
         public Library(PluginMusicProvider plugin, IAudioService audio)
         {
@@ -76,29 +116,55 @@ internal sealed class MusicPluginPanel : StackPanel
             Children.Add(_actions);
             AttachedToVisualTree += (_, _) =>
             {
-                plugin.SessionChanged += SessionChanged;
+                if (!_subscribedSession)
+                {
+                    plugin.SessionChanged += SessionChanged;
+                    _subscribedSession = true;
+                }
+                var topLevel = TopLevel.GetTopLevel(this);
+                if (!ReferenceEquals(_hostTopLevel, topLevel))
+                {
+                    if (_hostTopLevel != null)
+                        _hostTopLevel.Closed -= OnTopLevelClosed;
+                    _hostTopLevel = topLevel;
+                    if (_hostTopLevel != null)
+                        _hostTopLevel.Closed += OnTopLevelClosed;
+                }
                 if (_needsReset)
                 {
                     _needsReset = false;
                     Reset();
                 }
             };
-            DetachedFromVisualTree += (_, _) =>
-            {
-                plugin.SessionChanged -= SessionChanged;
-                // Avalonia is traversing the subtree. Only cancel here, rebuild on attach.
-                if (_active != null || _pendingSignOut)
-                    _needsReset = true;
-                _active?.Cancel();
-                _active = null;
-                _pendingSignOut = false;
-            };
+            DetachedFromVisualTree += (_, _) => DetachLifetimeSubscriptions();
             EffectiveViewportChanged += (_, e) =>
             {
                 if (!IsEffectivelyVisible && (_active != null || _pendingSignOut)) Reset();
             };
             Reset();
         }
+
+        private void DetachLifetimeSubscriptions()
+        {
+            if (_subscribedSession)
+            {
+                _plugin.SessionChanged -= SessionChanged;
+                _subscribedSession = false;
+            }
+            if (_hostTopLevel != null)
+            {
+                _hostTopLevel.Closed -= OnTopLevelClosed;
+                _hostTopLevel = null;
+            }
+            // Avalonia is traversing the subtree. Only cancel here, rebuild on attach.
+            if (_active != null || _pendingSignOut)
+                _needsReset = true;
+            _active?.Cancel();
+            _active = null;
+            _pendingSignOut = false;
+        }
+
+        private void OnTopLevelClosed(object? sender, EventArgs e) => DetachLifetimeSubscriptions();
 
         private void SessionChanged(object? sender, EventArgs args) => Dispatcher.UIThread.Post(() =>
         {
