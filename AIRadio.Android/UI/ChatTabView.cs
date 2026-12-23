@@ -158,7 +158,8 @@ public sealed class ChatTabView : UserControl
         };
 
         _messagesPanel = new StackPanel { Spacing = 10, Margin = new Thickness(0, 4) };
-        _messagesScroll = new ScrollViewer { Content = _messagesPanel };
+        // 透明背景让没排到消息的空白处也能被点到：点那里要收起软键盘（见 ChatKeyboardDismiss）
+        _messagesScroll = new ScrollViewer { Content = _messagesPanel, Background = Brushes.Transparent };
 
         _inputBox = new TextBox
         {
@@ -221,6 +222,8 @@ public sealed class ChatTabView : UserControl
             RowDefinitions = new RowDefinitions("Auto,*,Auto"),
             RowSpacing = 8,
             Margin = new Thickness(14, 8, 14, 12),
+            // 行与行之间的缝也要能被点到（同样是为了点空白收起软键盘）
+            Background = Brushes.Transparent,
             Children = { _hostHeaderCard, _messagesScroll, inputDockHost }
         };
         Grid.SetRow(_hostHeaderCard, 0);
@@ -228,6 +231,8 @@ public sealed class ChatTabView : UserControl
         Grid.SetRow(inputDockHost, 2);
 
         Content = root;
+        // 输入框弹出软键盘后，轻点页面其他地方就收起键盘；点输入坞里面和按钮上不算
+        ChatKeyboardDismiss.Attach(root, inputDockHost);
     }
 
     internal void SetOverlay(MobileOverlayHost overlay) => _overlay = overlay;
