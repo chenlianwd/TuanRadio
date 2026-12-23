@@ -9,6 +9,70 @@ namespace AIRadio.Desktop.Tests;
 public class SpectrumAnalyzerTests
 {
     [Fact]
+    public void Resume_RetriesSilentCaptureOnceEvenIfPlayerHasRecovered()
+    {
+        long now = 100;
+        using var analyzer = new SpectrumAnalyzer(() => true, () => now, false, () => true);
+        ((IOutputResumeMonitor)analyzer).PrepareRecovery = () => () => { };
+        analyzer.PushCapturedSpectrumForTesting([0.5f]);
+        analyzer.CheckResume(60000);
+        now += 2000;
+        analyzer.CheckResume(60000);
+        Assert.False(analyzer.TakeCaptureRetry(5099));
+        Assert.True(analyzer.TakeCaptureRetry(5100));
+        Assert.False(analyzer.TakeCaptureRetry(12000));
+
+        now = 15000;
+        analyzer.CheckResume(120000);
+        now += 2500;
+        analyzer.PushCapturedSpectrumForTesting([0.5f]);
+        Assert.False(analyzer.TakeCaptureRetry(20000));
+    }
+
+    [Fact]
+    public void Resume_ExcludesOwnLoopbackSessionEvenWhenItHasSignal()
+    {
+        Assert.False(SpectrumAnalyzer.IsPlaybackSession("own-mix", "own-mix"));
+        Assert.True(SpectrumAnalyzer.IsPlaybackSession("player", "own-mix"));
+        Assert.False(SpectrumAnalyzer.IsPlaybackSession("", "own-mix"));
+    }
+
+    [Theory]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, false)]
+    [InlineData(null, true, false)]
+    [InlineData(null, false, true)]
+    public void Resume_PrefersPlayerSessionOverSystemMix(bool? player, bool systemSound, bool shouldRecover)
+    {
+        long now = 0;
+        using var analyzer = new SpectrumAnalyzer(() => true, () => now, false, () => player);
+        using var recovered = new ManualResetEventSlim();
+        ((IOutputResumeMonitor)analyzer).PrepareRecovery = () => recovered.Set;
+        analyzer.CheckResume(10000);
+        if (systemSound)
+            analyzer.PushCapturedSpectrumForTesting([0.8f]);
+        now = 3100;
+        analyzer.CheckResume(10000);
+        Assert.Equal(shouldRecover, recovered.Wait(shouldRecover ? 2000 : 150));
+    }
+
+    [Fact]
+    public void Resume_TransientMeterFailureDoesNotLetNotificationSoundMaskSilentPlayer()
+    {
+        long now = 0;
+        using var analyzer = new SpectrumAnalyzer(() => true, () => now, false, () => now < 3000 ? false : null);
+        using var recovered = new ManualResetEventSlim();
+        ((IOutputResumeMonitor)analyzer).PrepareRecovery = () => recovered.Set;
+        analyzer.CheckResume(10000);
+        now = 1500;
+        analyzer.CheckResume(10000);
+        analyzer.PushCapturedSpectrumForTesting([0.9f]);
+        now = 3100;
+        analyzer.CheckResume(10000);
+        Assert.True(recovered.Wait(2000));
+    }
+
+    [Fact]
     public void Resume_OnlyRecoversOnceWhenCaptureStaysSilent()
     {
         long now = 100;

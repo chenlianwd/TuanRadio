@@ -33,7 +33,13 @@ public sealed class SpectrumAnalyzer : ISpectrumSource, IOutputResumeMonitor
     private readonly bool _initializeCapture;
     private long _sleepTimeMs;
     private Func<Action?>? _prepareRecovery;
-    private sealed record PendingRecovery(long Deadline, Action Recover);
+    private sealed record PendingRecovery(long Deadline, Action Recover)
+    {
+        public int LoopbackSignal;
+        public int SessionObserved;
+        public long NextProbe = Deadline - 2000;
+    }
+    private readonly Func<bool?> _hasPlayerOutput;
     private PendingRecovery? _pendingRecovery;
 
     Func<Action?>? IOutputResumeMonitor.PrepareRecovery
@@ -65,11 +71,12 @@ public sealed class SpectrumAnalyzer : ISpectrumSource, IOutputResumeMonitor
     internal SpectrumAnalyzer(
         Func<bool>? isPlaybackActive,
         Func<long> getTimestamp,
-        bool initializeCapture)
+        bool initializeCapture, Func<bool?>? hasPlayerOutput = null)
     {
         _isPlaybackActive = isPlaybackActive;
         _getTimestamp = getTimestamp;
         _initializeCapture = initializeCapture;
+        _hasPlayerOutput = hasPlayerOutput ?? (initializeCapture ? HasPlayerOutput : () => null);
         _fallbackTimer = new Timer(_ => EmitFallbackIfNeeded(), null, Timeout.Infinite, Timeout.Infinite);
 
         if (!initializeCapture)
@@ -299,8 +306,8 @@ public sealed class SpectrumAnalyzer : ISpectrumSource, IOutputResumeMonitor
     private void ProcessFft()
     {
         var data = new float[BandCount];
-        if (Volatile.Read(ref _pendingRecovery) != null && _buffer.AsSpan().ContainsAnyExcept(0f))
-            Interlocked.Exchange(ref _pendingRecovery, null);
+        if (Volatile.Read(ref _pendingRecovery) is { } pending && _buffer.AsSpan().ContainsAnyExcept(0f))
+            Volatile.Write(ref pending.LoopbackSignal, 1);
         BoostQuietFrame(_buffer);
         _fft.ComputeBands(_buffer, data);
         HandleCapturedSpectrum(data);
@@ -332,6 +339,60 @@ public sealed class SpectrumAnalyzer : ISpectrumSource, IOutputResumeMonitor
     private static long GetSleepTimeMs() =>
         QueryUnbiasedInterruptTime(out var awake) ? (long)GetTickCount64() - (long)(awake / 10000) : 0;
 
+    // 只查询唤醒后的短窗口。主动静音时也保留会话，避免反复重开。
+    private static bool? HasPlayerOutput()
+    {
+        try
+        {
+            using var devices = new MMDeviceEnumerator();
+            using var device = devices.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
+            var manager = device.AudioSessionManager;
+            try
+            {
+                // WASAPI 回环采集本身占用本进程的默认会话，电平包含其他应用的声音。
+                // LibVLC 在独立会话播放。用系统返回的实例标识排除默认会话，不解析标识格式。
+                var loopbackId = manager.AudioSessionControl.GetSessionInstanceIdentifier;
+                var sessions = manager.Sessions;
+                for (var i = 0; i < sessions.Count; i++)
+                {
+                    using var session = sessions[i];
+                    if (session.GetProcessID == Environment.ProcessId &&
+                        session.State == AudioSessionState.AudioSessionStateActive &&
+                        IsPlaybackSession(session.GetSessionInstanceIdentifier, loopbackId) &&
+                        (session.SimpleAudioVolume.Mute || session.SimpleAudioVolume.Volume == 0 ||
+                         session.AudioMeterInformation.MasterPeakValue > 0))
+                        return true;
+                }
+                return false;
+            }
+            finally
+            {
+                manager.Dispose();
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Debug(ex, "Could not inspect playback session after wake");
+            return null;
+        }
+    }
+
+    internal static bool IsPlaybackSession(string sessionId, string loopbackId)
+        => !string.IsNullOrEmpty(sessionId) && !string.Equals(sessionId, loopbackId, StringComparison.Ordinal);
+
+    // 部分设备在唤醒后能启动采集，却一直没有有效样本，也不触发停止事件。
+    // 给驱动一次额外的就绪时间。独立于播放恢复，即使播放器已经出声也要检查。
+    private long _resumeCaptureDeadline;
+    internal bool TakeCaptureRetry(long now)
+    {
+        var deadline = Volatile.Read(ref _resumeCaptureDeadline);
+        if (deadline == 0 || now < deadline ||
+            Interlocked.CompareExchange(ref _resumeCaptureDeadline, 0, deadline) != deadline)
+            return false;
+        var last = Interlocked.Read(ref _lastRealSpectrumAtMs);
+        return last == 0 || last < deadline - 4000;
+    }
+
     internal void CheckResume(long sleepTimeMs)
     {
         if (Volatile.Read(ref _disposed) != 0)
@@ -339,6 +400,7 @@ public sealed class SpectrumAnalyzer : ISpectrumSource, IOutputResumeMonitor
 
         if (sleepTimeMs - Interlocked.Exchange(ref _sleepTimeMs, sleepTimeMs) >= 1000)
         {
+            Volatile.Write(ref _resumeCaptureDeadline, _getTimestamp() + 5000);
             _outputChanges?.OnResume();
             var recover = _prepareRecovery?.Invoke();
             Interlocked.Exchange(ref _pendingRecovery, recover == null ? null :
@@ -346,10 +408,29 @@ public sealed class SpectrumAnalyzer : ISpectrumSource, IOutputResumeMonitor
             return;
         }
 
-        // 先给设备重新就绪的时间。只要出现过非零采样就保留播放会话，否则最多重开一次。
+        if (TakeCaptureRetry(_getTimestamp()))
+            _outputChanges?.OnResume();
+
+        // 恢复设备后每隔 350ms 看一次本进程电平。仅查询失败时才用系统混音兜底。
         var pending = Volatile.Read(ref _pendingRecovery);
-        if (pending != null && _getTimestamp() >= pending.Deadline &&
-            ReferenceEquals(Interlocked.CompareExchange(ref _pendingRecovery, null, pending), pending))
+        if (pending == null)
+            return;
+        var now = _getTimestamp();
+        var next = Volatile.Read(ref pending.NextProbe);
+        if (now < next || Interlocked.CompareExchange(ref pending.NextProbe,
+                now >= pending.Deadline ? long.MaxValue : Math.Min(now + 350, pending.Deadline), next) != next)
+            return;
+        var output = _hasPlayerOutput();
+        if (output == true)
+        {
+            Interlocked.CompareExchange(ref _pendingRecovery, null, pending);
+            return;
+        }
+        if (output == false)
+            Volatile.Write(ref pending.SessionObserved, 1);
+        if (now >= pending.Deadline &&
+            ReferenceEquals(Interlocked.CompareExchange(ref _pendingRecovery, null, pending), pending) &&
+            (Volatile.Read(ref pending.SessionObserved) != 0 || Volatile.Read(ref pending.LoopbackSignal) == 0))
         {
             ThreadPool.QueueUserWorkItem(_ =>
             {
@@ -409,7 +490,8 @@ public sealed class SpectrumAnalyzer : ISpectrumSource, IOutputResumeMonitor
 
         if (hasMeaningfulSignal)
         {
-            Interlocked.Exchange(ref _pendingRecovery, null);
+            if (Volatile.Read(ref _pendingRecovery) is { } pending)
+                Volatile.Write(ref pending.LoopbackSignal, 1);
             Interlocked.Exchange(ref _lastRealSpectrumAtMs, now);
             Interlocked.Exchange(ref _fallbackWarningLogged, 0);
             PublishSpectrum(data);
