@@ -14,11 +14,11 @@ public sealed class AndroidUpdateInstaller(Context appContext, AndroidPlatformBr
     public bool CanInstallPackages()
         => appContext.PackageManager?.CanRequestPackageInstalls() == true;
 
-    public void OpenInstallPermissionSettings()
+    public bool OpenInstallPermissionSettings()
     {
         using var package = global::Android.Net.Uri.Parse($"package:{appContext.PackageName}");
         using var intent = new Intent(Settings.ActionManageUnknownAppSources, package);
-        bridge.TryStartActivity(intent, appContext);
+        return bridge.TryStartActivity(intent, appContext);
     }
 
     public bool LaunchInstaller(string apkPath)

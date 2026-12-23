@@ -31,6 +31,9 @@ public sealed class AndroidRadioHostInstallTests : IDisposable
     private string PackagesDir => Path.GetDirectoryName(PackagePath)!;
 
     // 发布里的安装包：带下载地址与大小（withApkUrl 为 false 时附件只有名字，应用内下不了）
+    private static readonly string Digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+        Enumerable.Repeat((byte)0xAB, TotalBytes).ToArray())).ToLowerInvariant();
+
     private void ServeRelease(string version = "1.0.0", bool withApkUrl = true)
         => _handler.On(AndroidUpdateCheck.ReleasesApiUrl, _ => ScriptedHandler.Json(JsonSerializer.Serialize(new[]
         {
@@ -47,6 +50,7 @@ public sealed class AndroidRadioHostInstallTests : IDisposable
                     {
                         name = $"TuanRadio-Android-v{version}-arm64.apk",
                         size = TotalBytes,
+                        digest = "sha256:" + Digest,
                         browser_download_url = withApkUrl
                             ? $"https://github.com/o/r/releases/download/android-v{version}/TuanRadio-Android-v{version}-arm64.apk"
                             : null
@@ -176,6 +180,7 @@ public sealed class AndroidRadioHostInstallTests : IDisposable
         installer.CanInstall = true;
         host.OnUpdateWindowPaused();
         host.OnUpdateWindowResumed();
+        await installer.LaunchedSignal.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(new[] { PackagePath }, installer.Launched);
         Assert.Equal(AndroidUpdateInstallState.ReadyToInstall, host.UpdateInstallState);
         var downloads = DownloadRequests();
@@ -628,18 +633,88 @@ public sealed class AndroidRadioHostInstallTests : IDisposable
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
+    [Fact]
+    public async Task PermissionSettingsUnavailable_OffersReleasePage()
+    {
+        ServeRelease();
+        ServePackage(() => new ChunkedContent(1, TotalBytes));
+        var installer = new FakeInstaller { CanInstall = false, PermissionSettingsResult = false };
+        using var host = await ReadyHostAsync(installer);
+        host.OnUpdateWindowResumed();
+        await host.InstallUpdateAsync();
+        await host.RunUpdateActionAsync();
+        Assert.Equal(AndroidUpdateInstallState.PermissionSettingsFailed, host.UpdateInstallState);
+        Assert.Equal(AppLanguage.T("发布页", "Release page"), host.UpdateActionLabel);
+        Assert.Empty(installer.Launched);
+    }
+
+    [Fact]
+    public async Task CorruptDownload_NeverLaunches_ThenRetryRechecksCacheAndAllowsForcedDownload()
+    {
+        ServeRelease();
+        ServePackage(() => new ByteArrayContent(new byte[TotalBytes]));
+        var installer = new FakeInstaller();
+        using var host = await ReadyHostAsync(installer);
+        host.OnUpdateWindowResumed();
+        await host.InstallUpdateAsync();
+        Assert.Equal(AndroidUpdateInstallState.IntegrityFailed, host.UpdateInstallState);
+        Assert.Empty(Directory.GetFiles(PackagesDir));
+        Assert.Empty(installer.Launched);
+
+        ServePackage(() => new ChunkedContent(1, TotalBytes));
+        await host.RunUpdateActionAsync();
+        Assert.Single(installer.Launched);
+        await File.WriteAllBytesAsync(PackagePath, new byte[TotalBytes]);
+        await host.RunUpdateActionAsync();
+        Assert.Equal(3, DownloadRequests());
+        Assert.Equal(0xAB, File.ReadAllBytes(PackagePath)[0]);
+        await host.InstallUpdateAsync(forceDownload: true);
+        Assert.Equal(4, DownloadRequests());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Manifest_MustMatchTheExactApkName(bool match)
+    {
+        const string sums = "https://github.com/o/r/releases/download/android-v1.0.0/SHA256SUMS.txt";
+        _handler.On(AndroidUpdateCheck.ReleasesApiUrl, _ => ScriptedHandler.Json($$"""
+            [{"tag_name":"android-v1.0.0","assets":[{"name":"app.apk","browser_download_url":"{{ApkUrl}}"},
+              {"name":"SHA256SUMS.txt","browser_download_url":"{{sums}}"}]}]
+            """));
+        _handler.On(sums, _ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent($"{Digest}  other.apk\n" + (match ? $"{Digest}  app.apk\r\n" : ""))
+        });
+        ServePackage(() => new ChunkedContent(1, TotalBytes));
+        var installer = new FakeInstaller();
+        using var host = await ReadyHostAsync(installer);
+        host.OnUpdateWindowResumed();
+        await host.InstallUpdateAsync();
+        Assert.Equal(match ? 1 : 0, installer.Launched.Count);
+        Assert.Equal(match ? AndroidUpdateInstallState.ReadyToInstall : AndroidUpdateInstallState.IntegrityFailed,
+            host.UpdateInstallState);
+    }
+
     private sealed class FakeInstaller : IAndroidUpdateInstaller
     {
         public bool CanInstall { get; set; } = true;
         public bool LaunchResult { get; set; } = true;
         public List<string> Launched { get; } = [];
+        public TaskCompletionSource LaunchedSignal { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public List<string> Opened { get; } = [];
 
         public bool CanInstallPackages() => CanInstall;
-        public void OpenInstallPermissionSettings() => Opened.Add("install-permission");
+        public bool PermissionSettingsResult { get; init; } = true;
+        public bool OpenInstallPermissionSettings()
+        {
+            Opened.Add("install-permission");
+            return PermissionSettingsResult;
+        }
         public bool LaunchInstaller(string apkPath)
         {
             Launched.Add(apkPath);
+            LaunchedSignal.TrySetResult();
             return LaunchResult;
         }
     }

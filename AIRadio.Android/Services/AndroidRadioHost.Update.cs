@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using AIRadio.Desktop.Services;
@@ -20,7 +21,7 @@ public sealed partial class AndroidRadioHost
 
     private readonly SemaphoreSlim _installGate = new(1, 1);
     private IAndroidUpdateInstaller? _installer;
-    private bool _windowActive;
+    private volatile bool _windowActive;
     private int _installState;   // AndroidUpdateInstallState
     private int _installPercent; // 下载进度；不知道总大小时是 -1
 
@@ -75,7 +76,7 @@ public sealed partial class AndroidRadioHost
     {
         get
         {
-            if (PendingUpdate?.LatestVersion is { } version)
+            if (PendingUpdate is { LatestVersion: { } version } pending)
             {
                 return UpdateInstallState switch
                 {
@@ -86,7 +87,9 @@ public sealed partial class AndroidRadioHost
                     AndroidUpdateInstallState.NeedsPermission => AppLanguage.T("安装更新需要先在系统设置里允许 TuanRadio 安装应用。", "To install updates, first let the system allow TuanRadio to install apps."),
                     AndroidUpdateInstallState.DownloadFailed => AppLanguage.T("更新包没下载成功，请检查网络与存储空间后重试。", "The update package didn't download. Check your network and storage, then retry."),
                     AndroidUpdateInstallState.LaunchFailed => AppLanguage.T("没能打开系统安装器，可前往发布页安装。", "The system installer couldn't open. Install from the release page instead."),
-                    _ => PendingUpdate.ApkUrl is not null
+                    AndroidUpdateInstallState.PermissionSettingsFailed => AppLanguage.T("无法打开安装权限设置，请从发布页下载安装。", "Can't open install permissions. Download from the release page."),
+                    AndroidUpdateInstallState.IntegrityFailed => AppLanguage.T("更新包校验失败，请重新下载。", "Package verification failed. Download again."),
+                    _ => pending.CanInstallInApp
                         ? AppLanguage.T($"发现新版本 {version}，点「更新」即可安装。", $"Version {version} is available. Tap Update to install.")
                         : AppLanguage.T($"发现新版本 {version}，可前往发布页安装。", $"Version {version} is available. Install it from the release page.")
                 };
@@ -135,7 +138,7 @@ public sealed partial class AndroidRadioHost
                     Volatile.Write(ref _lastUpdateCheckMs, Environment.TickCount64);
                     // 换了一个版本在等：上一个版本的下载进展作废。正在下载的那一份不打断，下完自己作废——
                     // 这时把按钮露出来，点了却没有反应（下载还占着）
-                    if (PendingUpdate?.LatestVersion != info.LatestVersion && _installGate.CurrentCount == 1)
+                    if (!SamePackage(PendingUpdate, info) && _installGate.CurrentCount == 1)
                         Volatile.Write(ref _installState, (int)AndroidUpdateInstallState.None);
                     PendingUpdate = info.LatestVersion is null ? null : info;
                     // 用不上的安装包顺手清掉（已经装上的那一版、或又出了更新的版本），缓存目录里不留几十兆
@@ -200,8 +203,9 @@ public sealed partial class AndroidRadioHost
         AndroidUpdateInstallState.ReadyToInstall => AppLanguage.T("安装", "Install"),
         AndroidUpdateInstallState.NeedsPermission => AppLanguage.T("去设置", "Allow"),
         AndroidUpdateInstallState.DownloadFailed => AppLanguage.T("重试", "Retry"),
-        AndroidUpdateInstallState.LaunchFailed => AppLanguage.T("发布页", "Release page"),
-        _ => PendingUpdate?.ApkUrl is not null ? AppLanguage.T("更新", "Update") : AppLanguage.T("去下载", "Get it")
+        AndroidUpdateInstallState.IntegrityFailed => AppLanguage.T("重新下载", "Download again"),
+        AndroidUpdateInstallState.LaunchFailed or AndroidUpdateInstallState.PermissionSettingsFailed => AppLanguage.T("发布页", "Release page"),
+        _ => PendingUpdate?.CanInstallInApp == true ? AppLanguage.T("更新", "Update") : AppLanguage.T("去下载", "Get it")
     };
 
     // 点了更新按钮：按进展做该做的事。发布里没有可下载的安装包、系统安装器打不开时，由界面带去发布页
@@ -209,15 +213,20 @@ public sealed partial class AndroidRadioHost
     {
         switch (UpdateInstallState)
         {
-            case AndroidUpdateInstallState.ReadyToInstall:
-                LaunchUpdateInstaller();
-                // 包已经不在了（缓存被系统清掉）：上一步回到了起点，这一次点击就接着重新下载
-                if (UpdateInstallState == AndroidUpdateInstallState.None)
-                    await InstallUpdateAsync().ConfigureAwait(false);
-                break;
             case AndroidUpdateInstallState.NeedsPermission:
-                _installer?.OpenInstallPermissionSettings();
+                try
+                {
+                    if (_installer?.OpenInstallPermissionSettings() == true)
+                        return;
+                }
+                catch (Exception ex)
+                {
+                    AppendLog($"Install permission settings failed: {ex.GetType().Name}");
+                }
+                Volatile.Write(ref _installState, (int)AndroidUpdateInstallState.PermissionSettingsFailed);
+                NotifyUpdated();
                 break;
+            case AndroidUpdateInstallState.PermissionSettingsFailed:
             case AndroidUpdateInstallState.Downloading:
             case AndroidUpdateInstallState.LaunchFailed:
                 break;
@@ -229,9 +238,9 @@ public sealed partial class AndroidRadioHost
 
     // 应用内更新：把新版本的安装包下到缓存目录，交给系统安装器。已经下好的同一个版本不重复下载；
     // 下载完应用还在前台才接着弹安装器——在后台系统不让弹，等听众回来自己点「安装」。
-    public async Task InstallUpdateAsync()
+    public async Task InstallUpdateAsync(bool forceDownload = false)
     {
-        if (PendingUpdate is not { ApkUrl: { } url, LatestVersion: { } version })
+        if (PendingUpdate is not { CanInstallInApp: true, ApkUrl: { } url, LatestVersion: { } version } update)
             return;
 
         // 已经有一次在下载：不重复下
@@ -240,27 +249,32 @@ public sealed partial class AndroidRadioHost
         try
         {
             var file = UpdatePackagePath(version);
-            // 大小以开始下载时记下的为准：途中同一个版本重新登记了别的数字，这一份仍按开始时的核
-            var declaredSize = PendingUpdate.ApkSize;
-            if (!IsUpdatePackageDownloaded(file, declaredSize))
+            Volatile.Write(ref _installPercent, -1);
+            Volatile.Write(ref _installState, (int)AndroidUpdateInstallState.Downloading);
+            NotifyUpdated();
+            var hash = update.ApkSha256 ?? await ReadChecksumAsync(update).ConfigureAwait(false);
+            if (forceDownload || !await MatchesPackageAsync(file, update.ApkSize, hash).ConfigureAwait(false))
             {
-                await DownloadUpdateAsync(url, file, declaredSize).ConfigureAwait(false);
-                // 下载途中又出了更新的版本、检查先一步回来了：这一份用不上了。
-                // 检查时没有打断它，进展在这里才回到起点
-                if (PendingUpdate?.LatestVersion != version)
-                {
-                    TryDeleteFile(file);
-                    Volatile.Write(ref _installState, (int)AndroidUpdateInstallState.None);
-                    NotifyUpdated();
-                    return;
-                }
+                TryDeleteFile(file);
+                await DownloadUpdateAsync(url, file, update.ApkSize, hash).ConfigureAwait(false);
+            }
+            if (!SamePackage(update, PendingUpdate))
+            {
+                TryDeleteFile(file);
+                Volatile.Write(ref _installState, (int)AndroidUpdateInstallState.None);
+                NotifyUpdated();
+                return;
             }
             Volatile.Write(ref _installState, (int)AndroidUpdateInstallState.ReadyToInstall);
+            if (_windowActive)
+                LaunchUpdateInstaller(version);
             AppendLog($"Update package ready: {Path.GetFileName(file)}");
         }
         catch (Exception ex)
         {
-            Volatile.Write(ref _installState, (int)AndroidUpdateInstallState.DownloadFailed);
+            var failure = ex is InvalidDataException
+                ? AndroidUpdateInstallState.IntegrityFailed : AndroidUpdateInstallState.DownloadFailed;
+            Volatile.Write(ref _installState, (int)(SamePackage(update, PendingUpdate) ? failure : AndroidUpdateInstallState.None));
             AppendLog($"Update download failed: {ex.GetType().Name}");
         }
         finally
@@ -269,20 +283,13 @@ public sealed partial class AndroidRadioHost
         }
 
         NotifyUpdated();
-        if (UpdateInstallState == AndroidUpdateInstallState.ReadyToInstall && _windowActive)
-            LaunchUpdateInstaller();
     }
 
     // 下载途中这么久收不到新数据就按失败处理：共用的联网客户端只管到响应头，正文读多久它不管
     internal static TimeSpan UpdateDownloadStall { get; set; } = TimeSpan.FromSeconds(60);
 
-    private async Task DownloadUpdateAsync(string url, string file, long? declaredSize)
+    private async Task DownloadUpdateAsync(string url, string file, long? declaredSize, string hash)
     {
-        Volatile.Write(ref _installState, (int)AndroidUpdateInstallState.Downloading);
-        Volatile.Write(ref _installPercent, -1);
-        NotifyUpdated();
-
-        // 先写成 .partial，下完整了才改成正式的文件名：半截的包不会被当成下好的
         var partial = file + ".partial";
         using var stall = new CancellationTokenSource();
         try
@@ -302,6 +309,7 @@ public sealed partial class AndroidRadioHost
             var total = declaredSize ?? response.Content.Headers.ContentLength;
             if (total is > 0)
                 Volatile.Write(ref _installPercent, 0);
+            using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             var buffer = new byte[81920];
             long done = 0;
             var lastPercent = -1;
@@ -313,6 +321,9 @@ public sealed partial class AndroidRadioHost
                 if (read == 0)
                     break;
                 await target.WriteAsync(buffer.AsMemory(0, read), CancellationToken.None).ConfigureAwait(false);
+                if (total is { } limit && done + read > limit)
+                    throw new IOException("Update package exceeds declared size.");
+                sha.AppendData(buffer, 0, read);
                 done += read;
                 if (total is not > 0)
                     continue;
@@ -327,6 +338,8 @@ public sealed partial class AndroidRadioHost
             // 下到的字节数与公布的（或响应头说的）对不上：断在半路，也算没下成
             if (total is { } size && done != size)
                 throw new IOException($"Update package is incomplete: {done} of {size} bytes.");
+            if (!hash.Equals(Convert.ToHexString(sha.GetHashAndReset()), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("APK checksum mismatch.");
         }
         catch
         {
@@ -339,15 +352,12 @@ public sealed partial class AndroidRadioHost
 
     // 把下好的安装包交给系统安装器。系统还没放行「安装未知应用」时停在 NeedsPermission：听众去设置里打开、
     // 回到应用，回到前台那一下接着弹。包已经不在了（缓存被系统清掉）就回到起点，下次点「更新」重新下载
-    public void LaunchUpdateInstaller()
+    private void LaunchUpdateInstaller(string version)
     {
-        if (PendingUpdate?.LatestVersion is not { } version)
-            return;
         var file = UpdatePackagePath(version);
         if (!File.Exists(file))
         {
             Volatile.Write(ref _installState, (int)AndroidUpdateInstallState.None);
-            NotifyUpdated();
             return;
         }
 
@@ -369,7 +379,6 @@ public sealed partial class AndroidRadioHost
         }
 
         Volatile.Write(ref _installState, (int)state);
-        NotifyUpdated();
     }
 
     // 回到前台：停在「等放行」那一步、而系统现在已经放行了，就接着弹安装器。
@@ -377,9 +386,19 @@ public sealed partial class AndroidRadioHost
     internal void OnUpdateWindowResumed()
     {
         _windowActive = true;
-        if (UpdateInstallState == AndroidUpdateInstallState.NeedsPermission
-            && _installer is { } installer && installer.CanInstallPackages())
-            LaunchUpdateInstaller();
+        if (UpdateInstallState != AndroidUpdateInstallState.NeedsPermission)
+            return;
+        try
+        {
+            if (_installer?.CanInstallPackages() == true)
+                _ = InstallUpdateAsync();
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"Install permission check failed: {ex.GetType().Name}");
+            Volatile.Write(ref _installState, (int)AndroidUpdateInstallState.PermissionSettingsFailed);
+            NotifyUpdated();
+        }
     }
 
     internal void OnUpdateWindowPaused() => _windowActive = false;
@@ -412,8 +431,37 @@ public sealed partial class AndroidRadioHost
     }
 
     // 发布里登记了大小就拿它对：半截的包不算下好
-    private static bool IsUpdatePackageDownloaded(string file, long? declaredSize)
-        => File.Exists(file) && (declaredSize is not { } size || new FileInfo(file).Length == size);
+    private static bool SamePackage(AndroidUpdateInfo? left, AndroidUpdateInfo? right)
+        => left?.LatestVersion == right?.LatestVersion && left?.ApkUrl == right?.ApkUrl &&
+           left?.ApkSha256 == right?.ApkSha256 && left?.ChecksumsUrl == right?.ChecksumsUrl;
+
+    private async Task<string> ReadChecksumAsync(AndroidUpdateInfo update)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, update.ChecksumsUrl);
+        request.Headers.UserAgent.ParseAdd("TuanRadio-Android");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token)
+            .ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+        await response.Content.LoadIntoBufferAsync(64 * 1024, timeout.Token).ConfigureAwait(false);
+        var manifest = await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
+        foreach (var line in manifest.Split('\n', StringSplitOptions.TrimEntries))
+        {
+            if (line.Length > 66 && line[64] == ' ' && line[65] is ' ' or '*' &&
+                line[66..] == update.ApkName && AndroidUpdateCheck.ParseSha256(line[..64]) is { } hash)
+                return hash;
+        }
+        throw new InvalidDataException("Missing APK checksum.");
+    }
+
+    private static async Task<bool> MatchesPackageAsync(string file, long? size, string expected)
+    {
+        if (!File.Exists(file) || (size.HasValue && new FileInfo(file).Length != size))
+            return false;
+        await using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, true);
+        var hash = await SHA256.HashDataAsync(stream).ConfigureAwait(false);
+        return expected.Equals(Convert.ToHexString(hash), StringComparison.OrdinalIgnoreCase);
+    }
 
     private static void TryDeleteFile(string path)
     {
@@ -437,7 +485,7 @@ public sealed partial class AndroidRadioHost
 public interface IAndroidUpdateInstaller
 {
     bool CanInstallPackages();
-    void OpenInstallPermissionSettings();
+    bool OpenInstallPermissionSettings();
     bool LaunchInstaller(string apkPath);
 }
 
@@ -454,5 +502,7 @@ public enum AndroidUpdateInstallState
     /// <summary>安装包没下载成。</summary>
     DownloadFailed,
     /// <summary>包下好了，系统安装器打不开。</summary>
-    LaunchFailed
+    LaunchFailed,
+    PermissionSettingsFailed,
+    IntegrityFailed
 }

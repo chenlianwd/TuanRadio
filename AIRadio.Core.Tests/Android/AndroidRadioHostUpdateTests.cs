@@ -263,6 +263,7 @@ public sealed class AndroidRadioHostUpdateTests : IDisposable
                 {
                     name = $"TuanRadio-Android-{release.Tag["android-".Length..]}-arm64.apk",
                     size = 1234,
+                    digest = "sha256:" + new string('a', 64),
                     browser_download_url = withApkUrl
                         ? $"https://github.com/o/r/releases/download/{release.Tag}/TuanRadio-Android-{release.Tag["android-".Length..]}-arm64.apk"
                         : null

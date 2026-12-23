@@ -123,6 +123,7 @@ public sealed partial class SettingsTabView : UserControl
     private readonly Button _checkUpdateBtn;
     private readonly Button _openUpdatePageBtn;
     private readonly Button _installUpdateBtn;
+    private readonly Button _redownloadUpdateBtn;
 
     private readonly UiLabels _labels = new();
     private readonly List<Button> _extraSecondaryButtons = [];
@@ -545,6 +546,8 @@ public sealed partial class SettingsTabView : UserControl
         // 应用内更新：随进展是 更新 / 安装 / 去设置 / 重试
         _installUpdateBtn = MakeButton(() => _host?.UpdateActionLabel ?? string.Empty, () => _ = RunUpdateActionAsync());
         _installUpdateBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
+        _redownloadUpdateBtn = MakeButton(() => AppLanguage.T("重新下载更新包", "Download update again"),
+            () => _ = _host?.InstallUpdateAsync(forceDownload: true));
         var versionRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), ColumnSpacing = 8, Children = { _versionText, _checkUpdateBtn, _openUpdatePageBtn } };
         Grid.SetColumn(_checkUpdateBtn, 1);
         Grid.SetColumn(_openUpdatePageBtn, 2);
@@ -562,6 +565,7 @@ public sealed partial class SettingsTabView : UserControl
                 _updateStatusText,
                 _updateNotesText,
                 _installUpdateBtn,
+                _redownloadUpdateBtn,
                 autoCheckRow,
                 MakeDivider(),
                 _shareLogBtn
@@ -897,6 +901,7 @@ public sealed partial class SettingsTabView : UserControl
         StylePrimary(_freeVerifyBtn, palette);
         StylePrimary(_llmTestSaveBtn, palette);
         StylePrimary(_installUpdateBtn, palette);
+        StyleSecondary(_redownloadUpdateBtn, palette);
         StyleSecondary(_fetchModelsBtn, palette);
         StyleSecondary(_diagnoseBtn, palette);
         StyleSecondary(_freeGetKeyBtn, palette);
@@ -999,6 +1004,8 @@ public sealed partial class SettingsTabView : UserControl
         _installUpdateBtn.IsVisible = host.PendingUpdate is not null
                                      && host.UpdateInstallState != AndroidUpdateInstallState.Downloading;
         _installUpdateBtn.Content = host.UpdateActionLabel;
+        _redownloadUpdateBtn.IsVisible = host.PendingUpdate?.CanInstallInApp == true &&
+            host.UpdateInstallState is AndroidUpdateInstallState.ReadyToInstall or AndroidUpdateInstallState.LaunchFailed;
         RefreshMusicSources(host);
         RefreshProfile(host);
         RefreshCharacters(host);

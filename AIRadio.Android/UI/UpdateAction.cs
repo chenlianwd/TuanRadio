@@ -12,7 +12,8 @@ internal static class UpdateAction
 {
     public static async Task RunAsync(AndroidRadioHost host, MobileOverlayHost? overlay)
     {
-        if (host.PendingUpdate?.ApkUrl is null || host.UpdateInstallState == AndroidUpdateInstallState.LaunchFailed)
+        if (host.PendingUpdate?.CanInstallInApp != true ||
+            host.UpdateInstallState is AndroidUpdateInstallState.LaunchFailed or AndroidUpdateInstallState.PermissionSettingsFailed)
         {
             host.OpenUpdatePage();
             return;

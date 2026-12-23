@@ -186,6 +186,22 @@ public sealed class AndroidUpdateCheckTests
         Assert.Equal("0.5.0", info.LatestVersion);
         Assert.Equal("https://github.com/o/r/releases/download/android-v0.5.0/TuanRadio-Android-v0.5.0-arm64.apk", info.ApkUrl);
         Assert.Equal(23567890, info.ApkSize);
+        Assert.True(info.CanInstallInApp);
+        Assert.Equal("https://github.com/o/r/releases/download/android-v0.5.0/SHA256SUMS.txt", info.ChecksumsUrl);
+    }
+
+    [Theory]
+    [InlineData("sha256:bad")]
+    [InlineData("sha256:zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz")]
+    [InlineData("sha1:abc")]
+    public void InvalidDigest_WithoutManifest_OnlyOffersReleasePage(string digest)
+    {
+        var info = AndroidUpdateCheck.FindLatest($$"""
+            [{"tag_name":"android-v1.0.1","html_url":"page","assets":[
+                {"name":"app.apk","browser_download_url":"apk","digest":"{{digest}}"}]}]
+            """, "1.0.0");
+        Assert.Equal("page", info.ReleasePageUrl);
+        Assert.False(info.CanInstallInApp);
     }
 
     [Fact]
@@ -213,6 +229,7 @@ public sealed class AndroidUpdateCheckTests
 
         Assert.Equal("0.5.0", info.LatestVersion);
         Assert.Equal("u5apk", info.ApkUrl);
+        Assert.False(info.CanInstallInApp);
     }
 
     private sealed class StubHandler(Func<HttpResponseMessage> respond) : HttpMessageHandler

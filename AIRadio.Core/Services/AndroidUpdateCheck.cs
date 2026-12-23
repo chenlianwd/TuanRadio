@@ -23,6 +23,11 @@ public sealed record AndroidUpdateInfo(string CurrentVersion, string? LatestVers
     /// <summary>安装包的下载地址与字节数，取自发布里的 .apk 附件；附件没登记地址时为空，应用内下不了，退回到发布页。</summary>
     public string? ApkUrl { get; init; }
     public long? ApkSize { get; init; }
+    public string? ApkName { get; init; }
+    public string? ApkSha256 { get; init; }
+    public string? ChecksumsUrl { get; init; }
+    public bool CanInstallInApp => !string.IsNullOrWhiteSpace(ApkUrl) &&
+        (ApkSha256 != null || !string.IsNullOrWhiteSpace(ChecksumsUrl));
 }
 
 /// <summary>
@@ -106,7 +111,12 @@ public static class AndroidUpdateCheck
                     {
                         ReleaseNotes = notes,
                         ApkUrl = GetString(apk, "browser_download_url"),
-                        ApkSize = GetLong(apk, "size")
+                        ApkSize = GetLong(apk, "size"),
+                        ApkName = GetString(apk, "name"),
+                        ApkSha256 = GetString(apk, "digest") is { } digest &&
+                            digest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase)
+                            ? ParseSha256(digest[7..]) : null,
+                        ChecksumsUrl = FindChecksumsUrl(release)
                     };
                 }
             }
@@ -125,6 +135,24 @@ public static class AndroidUpdateCheck
     // 版本号逐段按数值比：X.Y、X.Y.Z、X.Y.Z.W；只写一段的或带预发布后缀的不认
     internal static Version? ParseVersion(string? text)
         => Version.TryParse(text?.Trim(), out var version) ? version : null;
+
+    internal static string? ParseSha256(string value)
+    {
+        if (value.Length != 64)
+            return null;
+        foreach (var c in value)
+            if (!Uri.IsHexDigit(c))
+                return null;
+        return value;
+    }
+
+    private static string? FindChecksumsUrl(JsonElement release)
+    {
+        foreach (var asset in release.GetProperty("assets").EnumerateArray())
+            if (asset.ValueKind == JsonValueKind.Object && GetString(asset, "name") == "SHA256SUMS.txt")
+                return GetString(asset, "browser_download_url");
+        return null;
+    }
 
     private static JsonElement? FindApk(JsonElement release)
     {
