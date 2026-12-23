@@ -15,11 +15,15 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
-      # Slim core variant (no npm / no Node providers) keeps daily CI independent
-      # of npm registry reachability; the full variant is exercised on every
-      # release by release.yml.
-      - name: Build (slim core)
-        run: dotnet build -c Release -p:TuanRadioEnableNodeProviders=false
+      - name: Build public host
+        run: dotnet build AIRadio.Desktop -c Release -p:TuanRadioPublic=true
+
+      - name: Verify public desktop output
+        shell: pwsh
+        run: ./tools/check-public.ps1 -Path AIRadio.Desktop/bin/public/Release/net10.0-windows10.0.19041.0
+
+      - name: Test public host upgrades
+        run: dotnet test tools/PublicHostChecks -c Release -p:TuanRadioPublic=true
 
       - name: Test (core)
         run: dotnet test AIRadio.Core.Tests/AIRadio.Core.Tests.csproj -c Release

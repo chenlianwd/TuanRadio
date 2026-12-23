@@ -66,7 +66,7 @@ try {
 foreach ($loc in $Locale) {
     $outDir = "docs\screenshots\$loc"
     New-Item -ItemType Directory -Force -Path $outDir | Out-Null
-    $exe = Resolve-Path "AIRadio.Desktop\bin\Debug\net10.0-windows10.0.19041.0\AIRadio.exe"
+    $exe = Resolve-Path "AIRadio.Desktop\bin\public\Debug\net10.0-windows10.0.19041.0\AIRadio.exe"
     $settingsPath = "$env:APPDATA\AIRadio\settings.json"
 
     # ==========================================

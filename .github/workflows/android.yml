@@ -72,7 +72,7 @@ jobs:
             version_props=("-p:ApplicationDisplayVersion=$version" "-p:ApplicationVersion=$code")
             echo "ANDROID_VERSION_CODE=$code" >> "$GITHUB_ENV"
           fi
-          dotnet build AIRadio.Android.csproj -c Release --no-restore \
+          dotnet build AIRadio.Android.csproj -c Release --no-restore -p:TuanRadioPublic=true \
             -p:AndroidSdkDirectory="$ANDROID_HOME" -p:JavaSdkDirectory="$JAVA_HOME" "${version_props[@]}"
 
       - name: Prepare and sign APK
@@ -159,6 +159,13 @@ jobs:
           fi
           (cd "$RUNNER_TEMP/tuanradio-apk" && sha256sum -- *.apk > SHA256SUMS.txt)
 
+      - name: Verify public APK and linked host
+        shell: pwsh
+        run: |
+          $apk = @(Get-ChildItem "$env:RUNNER_TEMP/tuanradio-apk" -Filter '*.apk')
+          if ($apk.Count -ne 1) { throw 'Expected one APK' }
+          ../tools/check-public.ps1 -Path $apk[0].FullName -Linked 'obj/Release/net10.0-android36.0/android-arm64/linked'
+
       - uses: actions/upload-artifact@v4
         with:
           name: tuanradio-android-arm64
@@ -199,11 +206,10 @@ jobs:
           notes=$(cat <<'EOF'
           TuanRadio Android v__VERSION__ — 复古 AI 电台播放器（Android 独立版）
 
-          ## 本版更新（自 v1.0.0）
-          - 可查看更新内容、关闭自动检查，在应用内下载并校验安装包。安装仍需系统确认。
-          - 改善浅色模式下状态栏图标的可读性，提升多套主题的文字和按钮对比度。
-          - 修复酷狗歌单刷新后，较早发出的请求可能覆盖新缓存的问题。
-          - AI DJ 聊天页里点空白处即可收起软键盘，没发出去的内容会保留。
+          ## 本版更新（自 v1.0.1）
+          - 公开版不再内置网易云和酷狗，停止从这两家服务补歌词和封面。
+          - 保留旧收藏与音源偏好，缺少原音源的歌曲暂不可播。
+          - 旧登录凭据不会迁移，可在设置中确认清理。
 
           ## 安装
           - 下载 `TuanRadio-Android-v__VERSION__-arm64.apk` 安装：arm64 手机，Android 8.0 及以上。可与随附的 `SHA256SUMS.txt` 比对：`sha256sum TuanRadio-Android-v__VERSION__-arm64.apk`。
@@ -216,7 +222,7 @@ jobs:
           - **电台与 AI DJ**：滑动切歌、循环四档、歌曲反馈与歌曲故事。文字对话可以点歌、定时、调音量、换主播；音量、定时、循环、深浅色的几句常用口令和「暂停」「下一首」「继续播放」直接生效，不用等大模型；没配大模型时，常用点歌指令和这些口令由本地规则处理，在线搜歌仍需联网。免费向导可一键领取智谱免费 Key。
           - **主播与音色**：六位内置主播可换音色、调音调和语速；可新建自定义主播（名称、简介、人设、识别色、头像），语音可用内置音色，也可接 OpenAI 兼容、GPT-SoVITS、Fish Audio；角色卡可导入导出。
           - **真实频谱、歌词与后台播放**：频谱跟着音乐和 DJ 的声音起伏；在舞台上向下拉展开整页歌词，点一行从那一行接着唱；锁屏与通知栏有播放控制；在线歌曲的封面自动补上，音质徽标显示实际播放的编码与码率。
-          - **发现与设置**：本地曲库、在线收藏、网易云和酷狗扫码登录、电台按流派浏览与收藏、自定义电台与播放列表导入、播客订阅（OPML 导入导出、倍速、AI 速读）；可调整音源顺序与换源策略、逐个诊断音源，并可接入 OpenSubsonic、Jamendo、SoundCloud。
+          - **发现与设置**：本地曲库、在线收藏、电台按流派浏览与收藏、自定义电台与播放列表导入、播客订阅（OPML 导入导出、倍速、AI 速读）；可调整音源顺序与换源策略、逐个诊断音源，并可接入 OpenSubsonic、Jamendo、SoundCloud。
           - **数据**：设置、账号与凭据保存在手机上，凭据经系统密钥库加密。哪些数据会发给你配置的 AI 服务、怎样清除记录，见仓库的[数据使用与反馈指南](https://github.com/chenlianwd/TuanRadio/blob/master/docs/data-and-feedback.md)。
           EOF
           )

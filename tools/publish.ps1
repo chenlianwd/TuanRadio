@@ -32,128 +32,25 @@ if (-not $Version) {
     }
 }
 if (-not $Version) { throw "Version not resolved; pass -Version explicitly." }
+if ($Version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') { throw "Invalid release version." }
+$check = Join-Path $PSScriptRoot 'check-public.ps1'
 $stageName = "TuanRadio-v$Version-$rid"
 
-Write-Host "==> dotnet publish ($configuration, $rid, self-contained, full providers, v$Version)"
+Write-Host "==> dotnet publish ($configuration, $rid, self-contained, public host, v$Version)"
 if (Test-Path -LiteralPath $publishDir) { Remove-Item -LiteralPath $publishDir -Recurse -Force }
-dotnet publish $project -c $configuration -r $rid --self-contained -p:Version=$Version -o $publishDir
+dotnet publish $project -c $configuration -r $rid --self-contained -p:TuanRadioPublic=true -p:TuanRadioEnableNodeProviders=false -p:Version=$Version -o $publishDir
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
 
 # PDBs are not needed to run the app.
 Get-ChildItem -LiteralPath $publishDir -Recurse -Filter '*.pdb' |
     Remove-Item -Force
 
-# providers-manifest.json is written by an AfterTargets=Build Exec into $(TargetDir)
-# (the RID bin folder), which publish does not pick up when -o overrides the output.
-$manifestInPublish = Join-Path $publishDir 'providers-manifest.json'
-if (-not (Test-Path -LiteralPath $manifestInPublish)) {
-    $binManifest = Join-Path $repoRoot "AIRadio.Desktop\bin\$configuration\net10.0-windows10.0.19041.0\$rid\providers-manifest.json"
-    if (Test-Path -LiteralPath $binManifest) {
-        Copy-Item -LiteralPath $binManifest -Destination $manifestInPublish -Force
-    } else {
-        throw "providers-manifest.json not found at $binManifest (full providers build required for release archive)."
-    }
-}
-
-# Bundle a pinned node.exe so the Netease/Kugou proxies work without Node installed
-# or network access. Version/hash must match EnvironmentManager.cs (same SHASUMS256 value).
-$nodeVersion = 'v20.18.3'
-$nodeSha256 = '11D483DFBA711BC7C9BCB513E80A2941BE0C2E7CBF62753755785B9A6E80A731'
-$nodeZipName = "node-$nodeVersion-win-x64.zip"
-$nodeCache = Join-Path $outDir 'cache'
-New-Item -ItemType Directory -Force -Path $nodeCache | Out-Null
-$nodeZip = Join-Path $nodeCache $nodeZipName
-$nodeUrls = @(
-    "https://nodejs.org/dist/$nodeVersion/$nodeZipName",
-    "https://registry.npmmirror.com/-/binary/node/$nodeVersion/$nodeZipName"
-)
-function Test-NodeZip([string]$path) {
-    (Test-Path -LiteralPath $path) -and ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -eq $nodeSha256)
-}
-if (-not (Test-NodeZip $nodeZip)) {
-    # PS 5.1 renders a progress bar per chunk, which slows large downloads badly.
-    $ProgressPreference = 'SilentlyContinue'
-    foreach ($u in $nodeUrls) {
-        try {
-            Write-Host "==> downloading $u"
-            Invoke-WebRequest -Uri $u -OutFile $nodeZip -UseBasicParsing
-            if (Test-NodeZip $nodeZip) { break }
-            Write-Warning "SHA256 mismatch from $u"
-        } catch {
-            Write-Warning "download failed from ${u}: $_"
-        }
-    }
-}
-if (-not (Test-NodeZip $nodeZip)) { throw "Node.js $nodeVersion zip unavailable or hash mismatch." }
-
-$nodeOutDir = Join-Path $publishDir 'runtime\node'
-New-Item -ItemType Directory -Force -Path $nodeOutDir | Out-Null
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-$zipArchive = [System.IO.Compression.ZipFile]::OpenRead($nodeZip)
-try {
-    $entry = $zipArchive.Entries | Where-Object { $_.FullName -eq "node-$nodeVersion-win-x64/node.exe" } | Select-Object -First 1
-    if (-not $entry) { throw "node.exe not found in $nodeZipName" }
-    [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $nodeOutDir 'node.exe'), $true)
-    # MIT requires the copyright/permission notice to travel with the binary.
-    $lic = $zipArchive.Entries | Where-Object { $_.FullName -eq "node-$nodeVersion-win-x64/LICENSE" } | Select-Object -First 1
-    if (-not $lic) { throw "LICENSE not found in $nodeZipName" }
-    [System.IO.Compression.ZipFileExtensions]::ExtractToFile($lic, (Join-Path $nodeOutDir 'LICENSE'), $true)
-} finally {
-    $zipArchive.Dispose()
-}
-Write-Host "==> bundled node.exe $nodeVersion"
-
-# Smoke-check bundled Node proxies before archiving: fail the release if node_modules
-# or any desktop-used Kugou module was missed during clean-checkout publish.
-$bundledNodeExe = Join-Path $nodeOutDir 'node.exe'
-$requiredProxyPaths = @(
-    (Join-Path $publishDir 'server\start.js'),
-    (Join-Path $publishDir 'server\node_modules\NeteaseCloudMusicApi\server.js'),
-    (Join-Path $publishDir 'server-kugou\start.js'),
-    (Join-Path $publishDir 'server-kugou\node_modules\express\package.json')
-)
-foreach ($reqPath in $requiredProxyPaths) {
-    if (-not (Test-Path -LiteralPath $reqPath)) {
-        throw "Bundled proxy verification failed: missing required file $reqPath"
-    }
-}
-Write-Host "==> verifying bundled Netease & Kugou proxies with bundled node.exe"
-$smokeScript = @'
-const fs = require('node:fs');
-const path = require('node:path');
-const root = process.argv[1];
-const neteaseDir = path.join(root, 'server');
-require(path.join(neteaseDir, 'node_modules', 'NeteaseCloudMusicApi', 'generateConfig'));
-require(path.join(neteaseDir, 'node_modules', 'NeteaseCloudMusicApi', 'server'));
-const kugouDir = path.join(root, 'server-kugou');
-require(path.join(kugouDir, 'server.js'));
-const modDir = path.join(kugouDir, 'module');
-const mods = fs.readdirSync(modDir).filter((f) => f.endsWith('.js') && !f.startsWith('_'));
-const requiredModules = [
-  'search.js', 'song_url.js', 'song_url_auth_merge.js', 'song_url_auth.js', 'song_auth.js',
-  'login_qr_key.js', 'login_qr_check.js', 'login_token.js', 'register_dev.js',
-  'user_verify.js', 'user_vip_detail.js', 'user_detail.js', 'user_playlist.js',
-  'playlist_track_all_new.js', 'verify_bridge_start.js', 'verify_bridge_info.js',
-  'verify_bridge_submit.js', 'get_verify_info.js', 'verify_user_info.js'
-];
-const missingModules = requiredModules.filter((f) => !mods.includes(f));
-if (missingModules.length) {
-  throw new Error('Missing required modules in bundled server-kugou/module: ' + missingModules.join(', '));
-}
-for (const f of mods) {
-  require(path.join(modDir, f));
-}
-console.log('Proxy smoke check passed: netease + ' + mods.length + ' kugou modules');
-'@
-& $bundledNodeExe -e $smokeScript $publishDir
-if ($LASTEXITCODE -ne 0) {
-    throw "Bundled proxy smoke check failed with exit code $LASTEXITCODE"
-}
-
 # Ship license texts with the archive so offline users can read them.
 Copy-Item -LiteralPath (Join-Path $repoRoot 'LICENSE') -Destination $publishDir -Force
 Copy-Item -LiteralPath (Join-Path $repoRoot 'THIRD-PARTY-NOTICES.md') -Destination $publishDir -Force
 Copy-Item -LiteralPath (Join-Path $repoRoot 'licenses') -Destination $publishDir -Recurse -Force
+
+& $check -Path $publishDir
 
 # Stage as a single top-level folder so extracting does not scatter files.
 $stageDir = Join-Path $outDir $stageName
@@ -185,6 +82,7 @@ if ($sevenZip) {
     }
 }
 
+& $check -Path $zipPath -ReferenceDirectory $stageDir
 $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
 "$hash  $(Split-Path -Leaf $zipPath)" | Out-File -FilePath "$zipPath.sha256" -Encoding ascii
 
@@ -227,6 +125,20 @@ if ($PackInstaller) {
         throw "Expected installer not found at $setupPath"
     }
 
+    $package = Join-Path $vpkOutDir "TuanRadio-$Version-full.nupkg"
+    & $check -Path $package -ReferenceDirectory $stageDir
+    $feed = Get-Content -LiteralPath (Join-Path $vpkOutDir 'releases.win.json') -Raw | ConvertFrom-Json
+    $asset = @($feed.Assets | Where-Object { $_.FileName -eq (Split-Path $package -Leaf) })
+    if ($asset.Count -ne 1 -or $asset[0].Size -ne (Get-Item $package).Length -or
+        $asset[0].SHA256 -ne (Get-FileHash $package -Algorithm SHA256).Hash) { throw "Update feed mismatch" }
+    # Unsigned Velopack setup bundles the verified full update package at EOF.
+    $bundle = [IO.File]::OpenRead($setupPath)
+    try {
+        [void]$bundle.Seek(-$asset[0].Size, [IO.SeekOrigin]::End)
+        if ((Get-FileHash -InputStream $bundle -Algorithm SHA256).Hash -ne $asset[0].SHA256) {
+            throw "Installer payload differs from the verified update"
+        }
+    } finally { $bundle.Dispose() }
     $setupHash = (Get-FileHash -LiteralPath $setupPath -Algorithm SHA256).Hash.ToLowerInvariant()
     "$setupHash  $(Split-Path -Leaf $setupPath)" | Out-File -FilePath "$setupPath.sha256" -Encoding ascii
     $setupSizeMb = [math]::Round((Get-Item -LiteralPath $setupPath).Length / 1MB, 1)
