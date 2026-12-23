@@ -463,7 +463,7 @@ Android 原先没有给 DJ 提供天气，开台、串场和聊天里都不聊�
 
 侧载包没有商店替它更新，现在应用自己发现新版本：电台页顶部亮一条横幅，点「更新」就在应用里把安装包下好、交给系统安装器（§36）；发布页留作后备。设置页「关于」的版本卡片显示当前版本和检查结果，也可以手动检查。
 
-- **怎么认新版本**（[`AndroidUpdateCheck`](../../AIRadio.Core/Services/AndroidUpdateCheck.cs#L69)）：向 GitHub 取发布列表，只认标签形如 `android-vX.Y.Z`、不是草稿或预发布、并且带安装包的发布，与安装包的版本号逐段比大小。桌面版的 `v*` 标签不参与。
+- **怎么认新版本**（[`AndroidUpdateCheck`](../../AIRadio.Core/Services/AndroidUpdateCheck.cs#L74)）：向 GitHub 取发布列表，只认标签形如 `android-vX.Y.Z`、不是草稿或预发布、并且带安装包的发布，与安装包的版本号逐段比大小。桌面版的 `v*` 标签不参与。
 - **节奏**：启动时查一次，回到前台时间隔六小时再查，设置页的「检查更新」不看间隔。查不了（断网、匿名访问被限流）不算故障，后台不留任何提示，手动检查时如实提示查不到。
 - **关掉横幅**：× 只关掉这个版本的横幅，设置页照常显示有新版本；出了更新的版本，横幅会再亮。关横幅与检查串行，免得刚关掉又被正在路上的那次检查亮回来。
 - **发版前提**：安装包的版本号要和标签一致，流水线已校验这一条。签名与发版草稿仍要等第一个 `android-v*` 标签才验证。
@@ -565,7 +565,7 @@ OpenSubsonic、Jamendo 和 SoundCloud 此前已注册，但设置页没有地方
 
 ### 23.6 深浅色三态
 
-- **三档**：设置页「主题外观」里原来的一键切换改成三个芯片：跟随系统 / 浅色 / 深色（[界面](../../AIRadio.Android/UI/SettingsTabView.cs#L1252)）。顶部栏的快捷按钮仍是一键切换，点了等于选定固定的一档。
+- **三档**：设置页「主题外观」里原来的一键切换改成三个芯片：跟随系统 / 浅色 / 深色（[界面](../../AIRadio.Android/UI/SettingsTabView.cs#L1259)）。顶部栏的快捷按钮仍是一键切换，点了等于选定固定的一档。
 - **跟随系统**：按系统现在的深浅色显示。启动加载设置后、回到前台时、系统切换深浅色时各对一次，变了就换肤并通知界面（[宿主](../../AIRadio.Android/Services/AndroidRadioHost.Appearance.cs#L17)）。清单里声明了深浅色变化不重建 Activity，系统切换时由[界面层](../../AIRadio.Android/MainActivity.cs#L167)把新的深浅色交给宿主。
 - **旧安装不改观感**：设置里没写过这一项的沿用原来的深浅色（[解读](../../AIRadio.Android/Platform/AndroidSettingsStore.cs#L92)）。新安装默认深色，与桌面端一致。
 
@@ -612,12 +612,12 @@ OpenSubsonic、Jamendo 和 SoundCloud 此前已注册，但设置页没有地方
 
 设置页后来改成了「一级目录 + 二级页」（2026-12-18 之后的样子）：一级目录的一张卡片上是「音源」「账号」「主播与声音」「AI 模型」「外观」，另一张上是「画像」「关于」。下面两处分别在「AI 模型」与「音源」二级页里。
 
-- **拉取模型列表**：「AI 模型」二级页的大模型卡片里，型号芯片那一行的右边有一个按钮（[界面](../../AIRadio.Android/UI/SettingsTabView.cs#L288)）。按当前选的协议、服务地址和 Key 向服务要模型清单，Key 先看输入框，留空用这家服务已保存的那把，本地服务不需要。结果去重排序后填进型号芯片，最多 30 个，手填的型号不在清单里也排在最前（[芯片](../../AIRadio.Android/UI/SettingsTabView.cs#L1101)）。换预设、端点或改了地址就作废，回到预设的推荐型号。提示分三种：填了 Key 才拉得到，没拿到时说明可以直接点推荐型号或手填。
-- **检测音源连通性**（原先叫「诊断音源」）：「音源」二级页多一个按钮（[界面](../../AIRadio.Android/UI/SettingsTabView.cs#L431)）。点开是一张底部弹层，逐个开着的音源各搜一次，要等几秒到几十秒；这段时间按钮是「停止检测」，收起弹层也会停下。跑完后每个音源一行结果，按钮变成「完成」（[弹层](../../AIRadio.Android/UI/SettingsTabView.ModelsDiagnosis.cs#L96)）。结果里的字是当时取的，换语言后保留，再点一次才换。
+- **拉取模型列表**：「AI 模型」二级页的大模型卡片里，型号芯片那一行的右边有一个按钮（[界面](../../AIRadio.Android/UI/SettingsTabView.cs#L289)）。按当前选的协议、服务地址和 Key 向服务要模型清单，Key 先看输入框，留空用这家服务已保存的那把，本地服务不需要。结果去重排序后填进型号芯片，最多 30 个，手填的型号不在清单里也排在最前（[芯片](../../AIRadio.Android/UI/SettingsTabView.cs#L1108)）。换预设、端点或改了地址就作废，回到预设的推荐型号。提示分三种：填了 Key 才拉得到，没拿到时说明可以直接点推荐型号或手填。
+- **检测音源连通性**（原先叫「诊断音源」）：「音源」二级页多一个按钮（[界面](../../AIRadio.Android/UI/SettingsTabView.cs#L432)）。点开是一张底部弹层，逐个开着的音源各搜一次，要等几秒到几十秒；这段时间按钮是「停止检测」，收起弹层也会停下。跑完后每个音源一行结果，按钮变成「完成」（[弹层](../../AIRadio.Android/UI/SettingsTabView.ModelsDiagnosis.cs#L96)）。结果里的字是当时取的，换语言后保留，再点一次才换。
 
 ### 24.4 两端共用的逐源状态文案
 
-诊断结果每一行的写法——按失败分类给恢复建议、按语言重取备注——原先在桌面端的搜索状态行里。这次把它下沉到音乐类库（[文案](../../AIRadio.Desktop.Music/Services/Music/Contracts/ProviderDiagnostics.cs#L23)），桌面端的原方法改为[转发](../../AIRadio.Desktop/ViewModels/PlaylistViewModel.cs#L1913)，行为不变。只多了一个开关：安卓设置页没有「滑块验证」入口，风控那条在这里改说「过一会儿再试」。
+诊断结果每一行的写法——按失败分类给恢复建议、按语言重取备注——原先在桌面端的搜索状态行里。这次把它下沉到音乐类库（[文案](../../AIRadio.Desktop.Music/Services/Music/Contracts/ProviderDiagnostics.cs#L23)），桌面端的原方法改为[转发](../../AIRadio.Desktop/ViewModels/PlaylistViewModel.cs#L1933)，行为不变。只多了一个开关：安卓设置页没有「滑块验证」入口，风控那条在这里改说「过一会儿再试」。
 
 ### 24.5 宿主无设备测试
 
@@ -643,7 +643,7 @@ OpenSubsonic、Jamendo 和 SoundCloud 此前已注册，但设置页没有地方
 
 ### 25.2 选主播、换音色与语速音调
 
-设置页的「主播与声音」二级页（一级目录里排在「账号」与「AI 模型」之间，[目录](../../AIRadio.Android/UI/SettingsTabView.cs#L619)）里是主播卡片（[界面](../../AIRadio.Android/UI/SettingsTabView.Characters.cs#L92)）。
+设置页的「主播与声音」二级页（一级目录里排在「账号」与「AI 模型」之间，[目录](../../AIRadio.Android/UI/SettingsTabView.cs#L623)）里是主播卡片（[界面](../../AIRadio.Android/UI/SettingsTabView.Characters.cs#L92)）。
 
 - **主播芯片**：六位内置的在前，自定义的在后，点一下换主播，正在用的那一位前面带一个圆点。对话页顶部的芯片是同一份名单（[对话页](../../AIRadio.Android/UI/ChatTabView.cs#L359)）。
 - **音色**：内置主播的音色芯片按界面语言给出，选中的那档记在设置的覆盖项里，只对这一位生效（[宿主](../../AIRadio.Android/Services/AndroidRadioHost.Characters.cs#L136)）。
@@ -704,7 +704,7 @@ OpenSubsonic、Jamendo 和 SoundCloud 此前已注册，但设置页没有地方
 - **做法与设计略有出入**：§4.3 写的是在 `AudioSink` 链里插一个音频处理器。Media3 1.11.1 把处理器链收进了默认音频输出的内部、不再对外暴露，改为提供 `ForwardingAudioSink`（包住真正的输出，逐个方法原样转交）。所以渲染器工厂只把音频输出换成包了一层的那个（[工厂](../../AIRadio.Android/Platform/AndroidSpectrumTap.cs#L42)），每个缓冲在交给真正的输出之前抄一份 PCM（[抄的位置](../../AIRadio.Android/Platform/AndroidSpectrumTap.cs#L72)）。解码、重采样、变速、输出都不变，不需要录音权限。
 - **抄在交出去之前**：交出去以后解码器可能已经把这块缓冲收回去了。输出一时收不下时，同一个缓冲会再送一次，那一段在频谱里重复一瞬，看不出来。
 - **两路**：音乐与人声是两个播放器，各接一路（[音乐](../../AIRadio.Android/Platform/AndroidPlaybackEngine.cs#L87)、[人声](../../AIRadio.Android/Platform/AndroidTtsOutput.cs#L45)）。DJ 说话时频谱跟着人声走，与桌面端的回环采集一致。两路各算各的，界面逐段取较大者（[合并](../../AIRadio.Core/Services/PcmSpectrumSource.cs#L60)）。
-- **纯计算在核心库**：FFT 与分段（[计算](../../AIRadio.Core/Services/SpectrumFft.cs#L37)）从桌面端的回环分析里原样搬出来，桌面端改为调用（[桌面](../../AIRadio.Desktop/Services/SpectrumAnalyzer.cs#L277)）；PCM 的读取、多声道取平均、凑满 1024 个采样算一次、180 毫秒内算出的才算数，都在 [PCM 频谱源](../../AIRadio.Core/Services/PcmSpectrumSource.cs#L103)。
+- **纯计算在核心库**：FFT 与分段（[计算](../../AIRadio.Core/Services/SpectrumFft.cs#L37)）从桌面端的回环分析里原样搬出来，桌面端改为调用（[桌面](../../AIRadio.Desktop/Services/SpectrumAnalyzer.cs#L312)）；PCM 的读取、多声道取平均、凑满 1024 个采样算一次、180 毫秒内算出的才算数，都在 [PCM 频谱源](../../AIRadio.Core/Services/PcmSpectrumSource.cs#L103)。
 - **在播放线程上算**：1024 点的 FFT 约每 21 毫秒一次，计算量远小于解码，没有另起线程。送与清空在播放线程，取在界面线程；算出来的那一组发出去以后不再改。
 - **拿不到的时候用模拟波形**：暂停后的余量、缓冲、压缩直出（不经过 PCM）、不认识的编码、总开关关着。歌曲里的安静段落是真实的矮，不换成模拟（[舞台取数](../../AIRadio.Android/UI/RetroVisualStageView.cs#L741)）。
 - **开关**：设置里的「真实频谱」默认开；关掉后播放线程不再为频谱做计算（[落到频谱源](../../AIRadio.Android/Services/AndroidRadioHost.Startup.cs#L19)）。设置页外观卡片上的开关已于 2026-12-18 随界面精简移除（§28），设置项本身还在，旧版本关过的仍是关的。
@@ -865,9 +865,9 @@ SDK 10.0.404，最终代码：精简构建 0 警告 0 错误；Core 1753 通过�
 
 **设置页**
 
-- **退出账号先确认**：退出网易云、退出酷狗都先弹确认，退出后有提示（[网易云](../../AIRadio.Android/UI/SettingsTabView.cs#L1608)、[酷狗](../../AIRadio.Android/UI/SettingsTabView.cs#L1736)）。
-- **扫码登录**：出错时界面只写「登录异常，请检查网络后重试」，异常类型记进诊断日志，不再把异常原话显示出来（[提示](../../AIRadio.Android/UI/SettingsTabView.cs#L1547)）；超时与出错后二维码收起；离开设置页时停掉扫码轮询（[离开](../../AIRadio.Android/UI/SettingsTabView.cs#L763)）。酷狗的二维码加了白底框。
-- 「测试并保存」进行中，「直接保存」也不可点，两个按钮不会同时跑（[禁用](../../AIRadio.Android/UI/SettingsTabView.cs#L1370)）。
+- **退出账号先确认**：退出网易云、退出酷狗都先弹确认，退出后有提示（[网易云](../../AIRadio.Android/UI/SettingsTabView.cs#L1615)、[酷狗](../../AIRadio.Android/UI/SettingsTabView.cs#L1743)）。
+- **扫码登录**：出错时界面只写「登录异常，请检查网络后重试」，异常类型记进诊断日志，不再把异常原话显示出来（[提示](../../AIRadio.Android/UI/SettingsTabView.cs#L1554)）；超时与出错后二维码收起；离开设置页时停掉扫码轮询（[离开](../../AIRadio.Android/UI/SettingsTabView.cs#L767)）。酷狗的二维码加了白底框。
+- 「测试并保存」进行中，「直接保存」也不可点，两个按钮不会同时跑（[禁用](../../AIRadio.Android/UI/SettingsTabView.cs#L1377)）。
 
 **全局**
 
@@ -1012,7 +1012,7 @@ SDK 10.0.404，提交前复查（§30.8）之后的最终代码：精简构建 0
 6. **提示互相顶掉**：上一条的第一版写的是「没有别的提示时才补那一句通用的」。变异查出这个条件没有用例；读下来它本身也不对——同一轮里另一项改不成（有具体原因）时，音量没调成这件事就被吞掉了，而 DJ 多半已经在上面说了「调好了」。改成逐条接上、不互相顶掉，认不出的项（[一处](../../AIRadio.Android/Services/AndroidRadioHost.DjSettings.cs#L580)）与音量兜底两处一致，与桌面端追加提示的做法相同。
 7. **核心库播放服务的倍速补设竞态**（原先列在 §30.7，是这一批跑全量时碰到的既有问题）：引擎报告开播后，播放服务在后台补设一次倍速，原先先核对请求号、再读倍速，两步都在播放锁外面，最后才拿锁写入；切歌恰好插在中间时，上一首的倍速落到新一首上。写成确定性的了——测试替身在新一首的开播调用里就地报一次已开播、再拖 600 毫秒（[用例](../../AIRadio.Core.Tests/AudioServiceEngineContractTests.cs#L874)），修改前引擎最后收到的是播客的 1.5。现在核对与写入在同一把播放锁里（[补设](../../AIRadio.Core/Services/AudioService.cs#L645)），换回修改前写法的变异被这条用例抓住。安卓与桌面共用这个服务，两端都生效。
 8. **保存大模型配置先落盘再写 Key**（原先列在 §30.7，用户同意现在修）：两个入口（设置页的「测试并保存」与「直接保存」、向导的免费云端路线）原先都是先把 Key 写进安全存储、再改内存里的设置并存盘。存盘出错时设置存储只记一行日志、不抛，调用方不知道没存上，照常报「已保存」——Key 已经换掉、设置页显示新配置、盘上还是旧配置，重启以后拿着新 Key 去用旧配置。现在设置先落盘，成了才写 Key（[收尾](../../AIRadio.Android/Services/AndroidRadioHost.cs#L1327)）：没存上就什么都不改（Key 不动、内存里的设置退回原来的），并提示「设置没能保存，请检查手机存储空间后重试」；Key 没写进去时把设置退回原来的、再写回盘上。设置存储的保存方法改成返回有没有写进去（[存盘](../../AIRadio.Android/Platform/AndroidSettingsStore.cs#L227)），其余调用方不看返回值、行为不变。
-9. **更新检查没查成不占六小时**（同上）：原先检查一开始就记下时间，断网、被限流也算「查过」，六小时内回到前台不再自动重试。现在查成才记时间（[判断](../../AIRadio.Android/Services/AndroidRadioHost.Update.cs#L133)），没查成的下次回到前台再试；手动检查不受影响。
+9. **更新检查没查成不占六小时**（同上）：原先检查一开始就记下时间，断网、被限流也算「查过」，六小时内回到前台不再自动重试。现在查成才记时间（[判断](../../AIRadio.Android/Services/AndroidRadioHost.Update.cs#L136)），没查成的下次回到前台再试；手动检查不受影响。
 10. **「来一首新的」取推荐出错也有回话**（同上）：取推荐抛异常时原先只记日志、听众得不到下文；现在按「没找到」回一句（[取推荐](../../AIRadio.Android/Services/AndroidRadioHost.cs#L1139)）。
 
 这三处都在宿主主文件里，测试工程编不到，没有用例、也没有做变异：验证是安卓工程编译通过、全量照旧通过，运行效果待真机（§10 第 21 条）。后来第 9 条那处随更新检查一起搬进了可测的分部，有了用例（§35）。
@@ -1031,13 +1031,13 @@ SDK 10.0.404，提交前复查（§30.8）之后的最终代码：精简构建 0
 
 ### 31.1 酷狗歌单缓存的时效与提示
 
-§30.7 第 1 条记的三个问题：缓存没有时效，只要里面有东西就一直用；界面不提示结果来自缓存，只有「刷新」按钮会去问酷狗；取数途中换了账号或退出登录，上一个账号的结果照样写回缓存。现在都做在两端共用的[读取规则](../../AIRadio.Desktop.Music/Services/KugouPlaylistCachePolicy.cs#L136)里（2026-12-22 从安卓宿主的歌单分部原样搬进音乐类库，桌面端也开始用，见 §37.3）：
+§30.7 第 1 条记的三个问题：缓存没有时效，只要里面有东西就一直用；界面不提示结果来自缓存，只有「刷新」按钮会去问酷狗；取数途中换了账号或退出登录，上一个账号的结果照样写回缓存。现在都做在两端共用的[读取规则](../../AIRadio.Desktop.Music/Services/KugouPlaylistCachePolicy.cs#L128)里（2026-12-22 从安卓宿主的歌单分部原样搬进音乐类库，桌面端也开始用，见 §37.3）：
 
 - **各自记时间**：缓存存储给歌单清单和每个歌单的曲目各自记下最后一次存下的时间（[清单](../../AIRadio.Desktop.Music/Services/KugouPlaylistCacheStore.cs#L177)、[曲目](../../AIRadio.Desktop.Music/Services/KugouPlaylistCacheStore.cs#L223)），读出来的那一档带着「存下多久了」（[KugouCacheEntry](../../AIRadio.Desktop.Music/Services/KugouPlaylistCacheStore.cs#L16)）。这两个字段出现之前写下的缓存文件照旧读得出来，只是不知道放了多久——当作过期处理，于是升级后第一次进页面会去问酷狗。
-- **不到六小时**：直接用缓存，不问酷狗，状态行末尾标「· 缓存」（[标记](../../AIRadio.Desktop.Music/Services/KugouPlaylistCachePolicy.cs#L183)）。
+- **不到六小时**：直接用缓存，不问酷狗，状态行末尾标「· 缓存」（[标记](../../AIRadio.Desktop.Music/Services/KugouPlaylistCachePolicy.cs#L206)）。
 - **超过六小时**：去问酷狗。问到手就用新的并写进缓存；酷狗当场回绝（登录过期、断网）或[四秒](../../AIRadio.Desktop.Music/Services/KugouPlaylistCachePolicy.cs#L34)内没答上来，先把旧的给出去，同样标「· 缓存」；晚回来的那一份照常写进缓存。手里没有旧缓存时与从前一样：等到酷狗的答复，出错就报错。
 - **「刷新」**仍然一定去问酷狗：成功才提示「歌单歌曲已更新」，失败照旧显示原因。
-- **取数途中换了账号或退出了登录**：结果照常交给发起它的那一方，但不写回缓存（[判断](../../AIRadio.Desktop.Music/Services/KugouPlaylistCachePolicy.cs#L175)）——换了账号时缓存已经清过，晚到的结果不能把它写回去，也不能占掉新账号的那一份。
+- **取数途中换了账号或退出了登录**：结果照常交给发起它的那一方，但不写回缓存（[判断](../../AIRadio.Desktop.Music/Services/KugouPlaylistCachePolicy.cs#L167)）——换了账号时缓存已经清过，晚到的结果不能把它写回去，也不能占掉新账号的那一份。
 - 曲目缓存里一首都没有也算缓存：空歌单不必每次都去问。
 
 这个存储放在两端共用的音乐类库里。2026-12-19 时只有安卓在用（桌面端的酷狗歌单每次直接问酷狗、不落缓存）；2026-12-22 起读取规则也搬进了音乐类库，桌面端接上了同一套，见 §37.3。
@@ -1148,7 +1148,7 @@ SDK 10.0.404，最终代码：精简构建与完整构建都是 0 警告 0 错�
 
 原因在 Avalonia 11.3.9 的安卓无障碍实现：开关的对等节点带「切换」提供者，填状态时把反射调用的目标传错了，异常抛在系统回调里，进程跟着结束。已发布的 11.3.10 到 11.3.12 都没有修，主干上才改掉。
 
-修法在应用这边：安卓设置页的开关改用一个[只提供「点按」的开关](../../AIRadio.Android/UI/SafeToggleSwitch.cs#L16)。安卓那一侧按对等节点实现了哪些接口来挑提供者，不带「切换」就不会走到出错的代码。两处建开关的地方都换了：各设置页行末的开关（[共用的建法](../../AIRadio.Android/UI/SettingsTabView.cs#L1782)）与「音源」页每个音源后面的开关（[单独建的](../../AIRadio.Android/UI/SettingsTabView.SourcesProfileVersion.cs#L95)）。第一版在真机上一打开设置页的子页就闪退：控件主题按精确类型套，子类拿不到开关的模板，排版时找不到部件。现在子类显式套上原来的模板，有一条用例守着。
+修法在应用这边：安卓设置页的开关改用一个[只提供「点按」的开关](../../AIRadio.Android/UI/SafeToggleSwitch.cs#L16)。安卓那一侧按对等节点实现了哪些接口来挑提供者，不带「切换」就不会走到出错的代码。两处建开关的地方都换了：各设置页行末的开关（[共用的建法](../../AIRadio.Android/UI/SettingsTabView.cs#L1789)）与「音源」页每个音源后面的开关（[单独建的](../../AIRadio.Android/UI/SettingsTabView.SourcesProfileVersion.cs#L95)）。第一版在真机上一打开设置页的子页就闪退：控件主题按精确类型套，子类拿不到开关的模板，排版时找不到部件。现在子类显式套上原来的模板，有一条用例守着。
 
 **代价**：读屏软件听不到开关现在是开还是关（节点仍报成开关，能点）。要把状态念出来，得把「已开启 / 已关闭」并进读屏用的名字里，涉及各语言的文案，没有做，等维护者定。
 
@@ -1160,12 +1160,12 @@ SDK 10.0.404，最终代码：精简构建与完整构建都是 0 警告 0 错�
 
 ### 35.1 做了什么
 
-- **「自动检查更新」开关**：设置页「关于」的版本卡片里，默认开（[默认值](../../AIRadio.Android/Platform/AndroidSettingsStore.cs#L61)）。关掉只停后台那两次检查（启动与回到前台），手动点「检查更新」照常，这一回运行里已经发现的更新提示也保留（[判定](../../AIRadio.Android/Services/AndroidRadioHost.Update.cs#L118)）。旧配置没有这一项，按开启解读，升级后行为不变。重新打开时如果该查了（从没查过或已过间隔）就顺手查一次（[打开](../../AIRadio.Android/Services/AndroidRadioHost.Update.cs#L165)）。
-- **状态行多了一种「还没检查过」**：开关关着、又还没手动查过时，「关于」页的状态行在这一批的第一版里会一直停在「正在检查更新…」——启动那一次不再查了，而「还没查」原本就借这句显示。这是在模拟器上看出来的（35.3）。现在「还没查过」与「正在查」是两个状态（[状态行](../../AIRadio.Android/Services/AndroidRadioHost.Update.cs#L74)）：没查过显示「还没检查过，点「检查更新」查看。」，检查进行中才显示「正在检查更新…」。
-- **更新内容摘要**：发现新版本时能看到改了什么。电台页点横幅的文字处弹出详情：标题「发现新版本 X.Y.Z」，正文是最多三条更新内容，按钮是「去下载」与「稍后再说」（[详情](../../AIRadio.Android/UI/RadioTabView.cs#L1547)）；「去下载」与「×」仍是按钮，各走各的（[点按](../../AIRadio.Android/UI/RadioTabView.cs#L164)）。设置页版本卡片的状态行下面也列出这几条（[设置页](../../AIRadio.Android/UI/SettingsTabView.cs#L995)）。
-- **摘要从哪来**：发布列表接口本来就带着每条发布的正文，查更新时顺手提炼，不另外请求，也不加载正文里的图片和链接（[提炼](../../AIRadio.Core/Services/AndroidUpdateCheck.cs#L104)）。规则是桌面端那一份原样搬进核心库、两端共用（[规则](../../AIRadio.Core/Services/ReleaseNotes.cs#L28)）：优先「本版更新」小节下的列表项，没有小节时取正文开头的说明，最多三条、每条 64 个字。
+- **「自动检查更新」开关**：设置页「关于」的版本卡片里，默认开（[默认值](../../AIRadio.Android/Platform/AndroidSettingsStore.cs#L61)）。关掉只停后台那两次检查（启动与回到前台），手动点「检查更新」照常，这一回运行里已经发现的更新提示也保留（[判定](../../AIRadio.Android/Services/AndroidRadioHost.Update.cs#L121)）。旧配置没有这一项，按开启解读，升级后行为不变。重新打开时如果该查了（从没查过或已过间隔）就顺手查一次（[打开](../../AIRadio.Android/Services/AndroidRadioHost.Update.cs#L168)）。
+- **状态行多了一种「还没检查过」**：开关关着、又还没手动查过时，「关于」页的状态行在这一批的第一版里会一直停在「正在检查更新…」——启动那一次不再查了，而「还没查」原本就借这句显示。这是在模拟器上看出来的（35.3）。现在「还没查过」与「正在查」是两个状态（[状态行](../../AIRadio.Android/Services/AndroidRadioHost.Update.cs#L75)）：没查过显示「还没检查过，点「检查更新」查看。」，检查进行中才显示「正在检查更新…」。
+- **更新内容摘要**：发现新版本时能看到改了什么。电台页点横幅的文字处弹出详情：标题「发现新版本 X.Y.Z」，正文是最多三条更新内容，按钮是「去下载」与「稍后再说」（[详情](../../AIRadio.Android/UI/RadioTabView.cs#L1547)）；「去下载」与「×」仍是按钮，各走各的（[点按](../../AIRadio.Android/UI/RadioTabView.cs#L164)）。设置页版本卡片的状态行下面也列出这几条（[设置页](../../AIRadio.Android/UI/SettingsTabView.cs#L1000)）。
+- **摘要从哪来**：发布列表接口本来就带着每条发布的正文，查更新时顺手提炼，不另外请求，也不加载正文里的图片和链接（[提炼](../../AIRadio.Core/Services/AndroidUpdateCheck.cs#L109)）。规则是桌面端那一份原样搬进核心库、两端共用（[规则](../../AIRadio.Core/Services/ReleaseNotes.cs#L28)）：优先「本版更新」小节下的列表项，没有小节时取正文开头的说明，最多三条、每条 64 个字。
 - **正文语言与界面对不上时**（中文正文配英文界面，或反过来）不显示摘要，详情只说「更新内容请前往发布页查看。」。这个判断也搬进了核心库（[判断](../../AIRadio.Core/Services/ReleaseNotes.cs#L15)），桌面端改为调用同一个（[桌面](../../AIRadio.Desktop/ViewModels/SettingsViewModel.Update.cs#L573)）。
-- **检查逻辑搬进可测的分部**：更新检查原先在宿主主文件里，测试工程编不到，§30.8 第 9 条那处修复当时因此没有用例。现在整段搬进 [AndroidRadioHost.Update.cs](../../AIRadio.Android/Services/AndroidRadioHost.Update.cs#L15)，与对话、歌单缓存那些分部一样由核心库测试工程直接编进来（[清单](../../AIRadio.Core.Tests/AIRadio.Core.Tests.csproj#L38)），主文件少了 102 行；开关开着（从前的唯一状态）时行为没变。
+- **检查逻辑搬进可测的分部**：更新检查原先在宿主主文件里，测试工程编不到，§30.8 第 9 条那处修复当时因此没有用例。现在整段搬进 [AndroidRadioHost.Update.cs](../../AIRadio.Android/Services/AndroidRadioHost.Update.cs#L16)，与对话、歌单缓存那些分部一样由核心库测试工程直接编进来（[清单](../../AIRadio.Core.Tests/AIRadio.Core.Tests.csproj#L38)），主文件少了 102 行；开关开着（从前的唯一状态）时行为没变。
 - 确认面板多了一个可选的取消按钮说法（[签名](../../AIRadio.Android/UI/MobileOverlayHost.cs#L300)），别处不传，仍是「取消」。
 
 ### 35.2 用例
@@ -1201,20 +1201,20 @@ SDK 10.0.404，命令照 CI，最终代码：
 
 ### 36.1 做了什么
 
-- **一个按钮，按进展换事**：电台页横幅与「关于」页的更新按钮走同一段（[UpdateAction](../../AIRadio.Android/UI/UpdateAction.cs#L13)）。没开始时是「更新」，点了下载安装包；下好了是「安装」，点了拉起系统安装器；系统还没放行「安装未知应用」时是「去设置」；下载失败是「重试」；系统安装器打不开是「发布页」。发布里的附件没登记下载地址（应用内下不了）时仍是「去下载」，打开发布页。状态那一行（横幅文字与「关于」页共用）跟着进展换：「发现新版本 X.Y.Z，点「更新」即可安装。」→「正在下载更新 42%…」→「更新已下载，点「安装」继续。」；失败时如实说「更新包没下载成功，请检查网络与存储空间后重试。」（[状态行](../../AIRadio.Android/Services/AndroidRadioHost.Update.cs#L74)、[按钮文字](../../AIRadio.Android/Services/AndroidRadioHost.Update.cs#L197)）。下载中按钮收起来，进度写在文字里（[横幅](../../AIRadio.Android/UI/RadioTabView.cs#L742)、[关于页](../../AIRadio.Android/UI/SettingsTabView.cs#L999)）。
-- **下载**（[下载](../../AIRadio.Android/Services/AndroidRadioHost.Update.cs#L279)）：安装包下到缓存目录 `cache/AIRadio/updates/`，文件名带版本号；先写成 `.partial`，下完整了才改成正式的文件名；下到的字节数与公布的长度对不上的算没下成，半截文件不留——进度与大小核对用同一个长度：发布里登记的，没登记再看响应头的，以开始下载时记下的为准（响应头里没有长度时照样有百分比）。用的是宿主现成的那个联网客户端——写之前用探针核实过：.NET 10 里 `HttpClient.Timeout` 只管到响应头，正文读多久它不管；另加「60 秒收不到新数据就按失败处理」。已经下好的同一个版本不重复下载（[入口](../../AIRadio.Android/Services/AndroidRadioHost.Update.cs#L232)）；每次检查更新顺手把用不上的包清掉（已经装上的那一版、或又出了更新的版本），正在下载的半截文件不动，应用下载途中被杀留下的半截文件一并清掉（[清理](../../AIRadio.Android/Services/AndroidRadioHost.Update.cs#L392)）。下载途中应用退到后台时，下完不抢着弹安装器（系统不让后台界面自己弹），等听众回来点「安装」（[回到前台](../../AIRadio.Android/Services/AndroidRadioHost.Update.cs#L377)）。
+- **一个按钮，按进展换事**：电台页横幅与「关于」页的更新按钮走同一段（[UpdateAction](../../AIRadio.Android/UI/UpdateAction.cs#L13)）。没开始时是「更新」，点了下载安装包；下好了是「安装」，点了拉起系统安装器；系统还没放行「安装未知应用」时是「去设置」；下载失败是「重试」；系统安装器打不开是「发布页」。发布里的附件没登记下载地址（应用内下不了）时仍是「去下载」，打开发布页。状态那一行（横幅文字与「关于」页共用）跟着进展换：「发现新版本 X.Y.Z，点「更新」即可安装。」→「正在下载更新 42%…」→「更新已下载，点「安装」继续。」；失败时如实说「更新包没下载成功，请检查网络与存储空间后重试。」（[状态行](../../AIRadio.Android/Services/AndroidRadioHost.Update.cs#L75)、[按钮文字](../../AIRadio.Android/Services/AndroidRadioHost.Update.cs#L200)）。下载中按钮收起来，进度写在文字里（[横幅](../../AIRadio.Android/UI/RadioTabView.cs#L742)、[关于页](../../AIRadio.Android/UI/SettingsTabView.cs#L1004)）。
+- **下载**（[下载](../../AIRadio.Android/Services/AndroidRadioHost.Update.cs#L291)）：安装包下到缓存目录 `cache/AIRadio/updates/`，文件名带版本号；先写成 `.partial`，下完整了才改成正式的文件名；下到的字节数与公布的长度对不上的算没下成，半截文件不留——进度与大小核对用同一个长度：发布里登记的，没登记再看响应头的，以开始下载时记下的为准（响应头里没有长度时照样有百分比）。用的是宿主现成的那个联网客户端——写之前用探针核实过：.NET 10 里 `HttpClient.Timeout` 只管到响应头，正文读多久它不管；另加「60 秒收不到新数据就按失败处理」。同版本缓存校验通过后默认不重复下载（[入口](../../AIRadio.Android/Services/AndroidRadioHost.Update.cs#L241)）；每次检查更新顺手把用不上的包清掉（已经装上的那一版、或又出了更新的版本），正在下载的半截文件不动，应用下载途中被杀留下的半截文件一并清掉（[清理](../../AIRadio.Android/Services/AndroidRadioHost.Update.cs#L411)）。下载途中应用退到后台时，下完不抢着弹安装器（系统不让后台界面自己弹），等听众回来点「安装」（[回到前台](../../AIRadio.Android/Services/AndroidRadioHost.Update.cs#L386)）。
 - **系统安装器**（[真机实现](../../AIRadio.Android/Platform/AndroidUpdateInstaller.cs#L24)）：把下好的包经清单里登记的 FileProvider 交给系统安装器，从当前界面启动，装完或按返回都回到应用；`file_paths.xml` 多暴露一个 `AIRadio/updates/`（[范围](../../AIRadio.Android/Resources/xml/file_paths.xml#L6)）。清单新增 `REQUEST_INSTALL_PACKAGES`（[清单](../../AIRadio.Android/Properties/AndroidManifest.xml#L8)）。平台桥多了一个「启动系统界面」的口子（[桥](../../AIRadio.Android/Platform/AndroidPlatformBridge.cs#L350)），主文件启动时把真机实现接进宿主，界面恢复与退到后台时各知会一声（[接线](../../AIRadio.Android/Services/AndroidRadioHost.cs#L177)、[恢复](../../AIRadio.Android/Services/AndroidRadioHost.cs#L365)、[退后台](../../AIRadio.Android/MainActivity.cs#L150)）。
-- **「允许安装未知应用」**：这是系统的特殊权限，没有弹窗可申请。第一次在应用内更新、系统还没放行时，下载完从底部弹出说明卡「需要允许安装应用」，主按钮「去设置」带去系统那一页（[去设置](../../AIRadio.Android/Platform/AndroidUpdateInstaller.cs#L17)、[说明卡](../../AIRadio.Android/UI/UpdateAction.cs#L28)）；听众打开开关回到应用，回到前台那一下接着弹安装器。没放行就去点「安装」也是同一条路。已经停在「等放行」时再点横幅上的「去设置」，直接去系统设置，不重复弹说明卡。
-- **发布里的安装包**：更新检查多取出 `.apk` 附件的下载地址与大小（[取值](../../AIRadio.Core/Services/AndroidUpdateCheck.cs#L108)）。侧载只发 arm64 一种，取第一个 `.apk` 附件；附件里混进不是对象的东西时跳过它，不让整个检查炸掉（[挑附件](../../AIRadio.Core/Services/AndroidUpdateCheck.cs#L129)）。
+- **「允许安装未知应用」**：这是系统的特殊权限，没有弹窗可申请。第一次在应用内更新、系统还没放行时，下载完从底部弹出说明卡「需要允许安装应用」，主按钮「去设置」带去系统那一页（[去设置](../../AIRadio.Android/Platform/AndroidUpdateInstaller.cs#L17)、[说明卡](../../AIRadio.Android/UI/UpdateAction.cs#L29)）；听众打开开关回到应用，回到前台那一下接着弹安装器。没放行就去点「安装」也是同一条路。已经停在「等放行」时再点横幅上的「去设置」，直接去系统设置，不重复弹说明卡。
+- **发布里的安装包**：更新检查多取出 `.apk` 附件的下载地址与大小（[取值](../../AIRadio.Core/Services/AndroidUpdateCheck.cs#L113)）。侧载只发 arm64 一种，取第一个 `.apk` 附件；附件里混进不是对象的东西时跳过它，不让整个检查炸掉（[挑附件](../../AIRadio.Core/Services/AndroidUpdateCheck.cs#L157)）。
 - **发布页仍在**：「关于」页版本行的按钮改名「发布页」；详情面板（[详情](../../AIRadio.Android/UI/RadioTabView.cs#L1547)）的主按钮随进展换，下载中不弹。
-- **复查补的一处**：§35 把检查逻辑搬进分部时，关横幅的方法末尾丢了「通知界面」那一行——关掉横幅后要等别的状态变化，横幅才收回去。已补回（[关横幅](../../AIRadio.Android/Services/AndroidRadioHost.Update.cs#L177)），用例里加了「关掉以后界面被通知过」的断言。
+- **复查补的一处**：§35 把检查逻辑搬进分部时，关横幅的方法末尾丢了「通知界面」那一行——关掉横幅后要等别的状态变化，横幅才收回去。已补回（[关横幅](../../AIRadio.Android/Services/AndroidRadioHost.Update.cs#L180)），用例里加了「关掉以后界面被通知过」的断言。
 - **两轮复查改掉的六处**（用户要求「完成之后 review 两轮」：第一轮逐块重读整批差异，第二轮由一个只读的盲审代理只看新增逻辑、意见逐条核实，另按状态机与生命周期把对抗性场景走了一遍）：
-  1. **没查成时把已知的事冲掉**。检查没查成（断网、被限流）时待更新的版本会被清空——改动前就这样；这一批之后还会连带删掉下好的包、把安装进展作废（下好了没装，下次回到前台正好断网，联网后得重下）。现在没查成时这些都留着（[判定](../../AIRadio.Android/Services/AndroidRadioHost.Update.cs#L133)）。代价是状态行不再说「这次没查成」，所以设置页手动检查没查成而已发现过更新时另外弹一条提示（[提示](../../AIRadio.Android/UI/SettingsTabView.SourcesProfileVersion.cs#L440)）。
-  2. **点「安装」时包已被系统清掉**。原先只默默回到起点，要再点一次「更新」；现在这一次点击就接着重下，下好直接交给安装器（[入口](../../AIRadio.Android/Services/AndroidRadioHost.Update.cs#L212)）。
-  3. **「去设置」之后叠着一张过期的说明卡**。横幅上的「去设置」原先除了去系统设置，还会在下面留一张「需要允许安装应用」的卡，放行回来、取消安装器之后看到的就是它。现在说明卡只在这一次点击刚停在「等放行」时弹（[入口](../../AIRadio.Android/UI/UpdateAction.cs#L22)）。
-  4. **被杀的下载留下的半截文件没人清**。现在清包时只在真有下载在跑时才保留 `.partial`（[清理](../../AIRadio.Android/Services/AndroidRadioHost.Update.cs#L400)）。
-  5. **换版本时按钮露出来却点了没反应**（盲审查出）。下载途中查到更新的版本，检查立刻把进展回到起点、「更新」按钮露出来，可旧下载还占着，点了会被悄悄吞掉，要等它下完再点一次才生效。现在检查发现换了版本、又有下载在途时不打断它，也不提前露出按钮；那一份下完自己作废，那一刻才回到起点（[判定](../../AIRadio.Android/Services/AndroidRadioHost.Update.cs#L138)、[作废](../../AIRadio.Android/Services/AndroidRadioHost.Update.cs#L250)）。
-  6. **进度与大小核对用了两把尺子**（盲审查出）。响应头里没有长度时，明明有登记的大小却不算百分比；同一个版本的附件途中重传，核对会换成另一个数字。改成开始下载时记下登记的大小，进度与核对都用它，没登记才看响应头（[下载](../../AIRadio.Android/Services/AndroidRadioHost.Update.cs#L302)）。
+  1. **没查成时把已知的事冲掉**。检查没查成（断网、被限流）时待更新的版本会被清空——改动前就这样；这一批之后还会连带删掉下好的包、把安装进展作废（下好了没装，下次回到前台正好断网，联网后得重下）。现在没查成时这些都留着（[判定](../../AIRadio.Android/Services/AndroidRadioHost.Update.cs#L136)）。代价是状态行不再说「这次没查成」，所以设置页手动检查没查成而已发现过更新时另外弹一条提示（[提示](../../AIRadio.Android/UI/SettingsTabView.SourcesProfileVersion.cs#L440)）。
+  2. **点「安装」时包已被系统清掉**。原先只默默回到起点，要再点一次「更新」；现在这一次点击就接着重下，下好直接交给安装器（[入口](../../AIRadio.Android/Services/AndroidRadioHost.Update.cs#L234)）。
+  3. **「去设置」之后叠着一张过期的说明卡**。横幅上的「去设置」原先除了去系统设置，还会在下面留一张「需要允许安装应用」的卡，放行回来、取消安装器之后看到的就是它。现在说明卡只在这一次点击刚停在「等放行」时弹（[入口](../../AIRadio.Android/UI/UpdateAction.cs#L23)）。
+  4. **被杀的下载留下的半截文件没人清**。现在清包时只在真有下载在跑时才保留 `.partial`（[清理](../../AIRadio.Android/Services/AndroidRadioHost.Update.cs#L419)）。
+  5. **换版本时按钮露出来却点了没反应**（盲审查出）。下载途中查到更新的版本，检查立刻把进展回到起点、「更新」按钮露出来，可旧下载还占着，点了会被悄悄吞掉，要等它下完再点一次才生效。现在检查发现换了版本、又有下载在途时不打断它，也不提前露出按钮；那一份下完自己作废，那一刻才回到起点（[判定](../../AIRadio.Android/Services/AndroidRadioHost.Update.cs#L141)、[作废](../../AIRadio.Android/Services/AndroidRadioHost.Update.cs#L261)）。
+  6. **进度与大小核对用了两把尺子**（盲审查出）。响应头里没有长度时，明明有登记的大小却不算百分比；同一个版本的附件途中重传，核对会换成另一个数字。改成开始下载时记下登记的大小，进度与核对都用它，没登记才看响应头（[下载](../../AIRadio.Android/Services/AndroidRadioHost.Update.cs#L309)）。
 
   盲审另外提的两条核实后没改，记在 36.5。
 
@@ -1251,7 +1251,7 @@ API 36、x86_64、静音，装的是这一批的 x64 包（版本号 0.2.0，正
 
 - **真机**：各家系统「允许安装未知来源」的入口（魅族／小米／华为／OPPO 等可能多一层确认）、系统安装器的说法、装完之后新版本是否正常起来、下载中切后台与锁屏，只在模拟器上看过（36.4），待真机（§10 第 26 条）。2026-12-22 在魅族 20 上走到系统安装器为止（36.6）；其它品牌的机型、装完之后新版本是否正常起来，仍待验。
 - **只取第一个 `.apk`**：现在一个发布只放 arm64 一种包。以后要是同一个发布里放多种架构的包，得改成按设备的架构挑。
-- **不核对校验文件**：下载走 HTTPS，只与发布里登记的大小对；发布里附带的 `SHA256SUMS.txt` 没有用上。
+- **安装包校验（2026-12-22 补充）**：新下载和缓存的安装包均核对 SHA256，优先使用附件摘要，缺少摘要时读取同一发布的 [校验清单](../../AIRadio.Android/Services/AndroidRadioHost.Update.cs#L438)，按 APK 文件名匹配。两者都没有时只提供发布页入口。缓存损坏会自动重下，新下载校验失败时可重试。「关于」页允许重新下载已就绪的包。无法打开安装权限设置时，按钮改为「发布页」。
 - **签名要一致**：应用内覆盖安装要求与手机上那份签名相同（同一把密钥签的）。密钥换过的话老版本装不上新包，只能去发布页卸载重装。
 - **没有前台通知、不续传**：退到后台下载照常继续（进程没被系统杀的话），没有常驻通知；进程被杀后留下的半截文件在下次检查更新时清掉，再点「更新」从头下。
 - **系统那一页打不开时没有别的提示**（盲审提出，核实后没改）：「去设置」打开系统「允许安装未知应用」那一页失败时什么都不发生，停在「等放行」。这一页从 Android 8.0 起是系统标配（本应用最低就是 8.0），没遇到过打不开的机器；各家系统可能多一层确认的情形归在真机验收里（§10 第 26 条）。
@@ -1307,8 +1307,8 @@ API 36、x86_64、静音，装的是这一批的 x64 包（版本号 0.2.0，正
 
 §31.1 的读取规则原来写在安卓宿主的歌单分部里，桌面端的酷狗歌单每次直接问酷狗。这次：
 
-- **规则搬进音乐类库**：[`KugouPlaylistCachePolicy`](../../AIRadio.Desktop.Music/Services/KugouPlaylistCachePolicy.cs#L28)，代码原样搬过去——按登录账号存取、退出登录或换了账号清掉、六小时以内直接用、放久了先问酷狗最多等四秒、问不到先把旧的给出来、取数途中换账号不写回。「· 缓存」的标记也搬了进去（[WithCacheMark](../../AIRadio.Desktop.Music/Services/KugouPlaylistCachePolicy.cs#L183)），提示以句号收尾时标在句号前面。安卓发现页改为调用它，界面上的字没有变；宿主的歌单分部只剩把「问酷狗」接到服务上的转发（[分部](../../AIRadio.Android/Services/AndroidRadioHost.KugouPlaylists.cs#L18)），§31.1 那 13 条宿主用例不改、照旧通过。
-- **桌面端接上**：给酷狗歌单服务套一层 [`CachedKugouPlaylistService`](../../AIRadio.Desktop.Music/Services/KugouPlaylistCachePolicy.cs#L212)。主窗口只有在拿到缓存文件的位置时才套（[构造](../../AIRadio.Desktop/ViewModels/MainWindowViewModel.cs#L266)）：应用传 `%APPDATA%\AIRadio\kugou-playlists-cache.json`，测试不传，就不会写到真实的用户资料里。歌单页读清单与曲目时带着「是不是缓存来的」（[清单](../../AIRadio.Desktop/ViewModels/PlaylistViewModel.cs#L1274)、[曲目](../../AIRadio.Desktop/ViewModels/PlaylistViewModel.cs#L1352)），是就在提示里标出来：「已同步 N 个酷狗歌单 · 缓存。」「《歌单》共读取 N 首，其中 M 首已导入 · 缓存。」。
+- **规则搬进音乐类库**：[`KugouPlaylistCachePolicy`](../../AIRadio.Desktop.Music/Services/KugouPlaylistCachePolicy.cs#L28)，代码原样搬过去——按登录账号存取、退出登录或换了账号清掉、六小时以内直接用、放久了先问酷狗最多等四秒、问不到先把旧的给出来、取数途中换账号不写回。「· 缓存」的标记也搬了进去（[WithCacheMark](../../AIRadio.Desktop.Music/Services/KugouPlaylistCachePolicy.cs#L206)），提示以句号收尾时标在句号前面。安卓发现页改为调用它，界面上的字没有变；宿主的歌单分部只剩把「问酷狗」接到服务上的转发（[分部](../../AIRadio.Android/Services/AndroidRadioHost.KugouPlaylists.cs#L18)），§31.1 那 13 条宿主用例不改、照旧通过。
+- **桌面端接上**：给酷狗歌单服务套一层 [`CachedKugouPlaylistService`](../../AIRadio.Desktop.Music/Services/KugouPlaylistCachePolicy.cs#L235)。主窗口只有在拿到缓存文件的位置时才套（[构造](../../AIRadio.Desktop/ViewModels/MainWindowViewModel.cs#L267)）：应用传 `%APPDATA%\AIRadio\kugou-playlists-cache.json`，测试不传，就不会写到真实的用户资料里。歌单页读清单与曲目时带着「是不是缓存来的」（[清单](../../AIRadio.Desktop/ViewModels/PlaylistViewModel.cs#L1289)、[曲目](../../AIRadio.Desktop/ViewModels/PlaylistViewModel.cs#L1368)），是就在提示里标出来：「已同步 N 个酷狗歌单 · 缓存。」「《歌单》共读取 N 首，其中 M 首已导入 · 缓存。」。
 - **桌面上的表现与安卓一致**：打开歌单面板时缓存还在六小时以内就直接显示并标「· 缓存」；「刷新」一定去问酷狗，问到手连缓存里的曲目一起换掉；放久了去问，酷狗失败或四秒内没答上来就给旧的并标「· 缓存」，不报失败；退出酷狗账号或换账号时清掉。
 - **用例**：桌面 6 条（[`KugouPlaylistCacheTests`](../../AIRadio.Desktop.Tests/AIRadio.Desktop.Tests/KugouPlaylistCacheTests.cs)）——缓存还新鲜时不问酷狗、清单与曲目的提示都标着；刷新一定去问并换掉缓存里的旧曲目，下一次打开用的是新清单；放久了酷狗失败时给旧清单、标缓存、不报失败；同一账号续登录不清缓存、退出登录清；主窗口拿到缓存文件的位置时确实套上了缓存（再开一次一个请求都不发）；曲目走「按歌单声明的歌曲总数分页」那一档读取时，总数原样带过去（复查时补的，37.6）。
 
@@ -1361,3 +1361,13 @@ SDK 10.0.404，命令照 CI，最终代码：
 复查之后的全量在最终代码上整轮重跑，数字见 37.4；手机上补看了底部导航。
 
 落提交之前又稳住一处用例。逐笔验证（每一笔导出来单独编译、跑测试）到「升级后停在待机」那一笔时红了一条：酷狗缓存那六条原先只等曲目条数就去读状态行，而状态行是在曲目出现之后、这一轮读取收尾之前才换成最终文字的，机器正忙时读到的是「正在读取…」。现在等到收尾再读（`WaitForTracksAsync`），压着 CPU 连跑 12 遍全过；改完在最终代码上重跑桌面全量（精简），1858 通过 / 1 跳过。七笔的中间状态都单独验过：第 1 笔只改文档；第 2 笔桌面全量 1850 / 1 跳过；第 3、4、6 笔安卓 arm64 0 错、0 条 `IL2026`；第 5 笔门禁 2 条通过；第 6 笔核心库 2348 通过；第 7 笔叠出来与工作区逐字节相同。
+
+## 38. Android 短时验收（2026-12-22 晚）
+
+魅族 20，Android 16。实机已是正式版 1.0.0（10000），与 §36.6 时的开发包不同。本次未安装、卸载或清数据。已装 APK 的 SHA256 为 451E6FE5F9BE14A786C258547A0F79DD25CE5D249AE42EC2B1594867755AC9A3。当前 arm64 开发包签名指纹前缀一致，但版本码仅 2，禁止降级覆盖。
+
+- 通过：原曲暂停时打开整页歌词，当前行高亮及底栏可见。从歌词页继续播放，回桌面约 4 秒，系统媒体会话仍在播放，进度由 214.961 秒推进到 220.789 秒。系统媒体暂停生效，返回后未自行播放。暂停状态点进度条可定位。
+- 通过：暂停后退到桌面，强制停止应用再冷启，保留原曲及 3:34 位置，保持待机。主动播放从 214.604 秒缓冲，随后进入播放，系统暂停再次生效。此项只验证当前曲目，不代表混合队列顺序或播客续播已经验证。
+- 还原：原曲暂停在 214.604 秒，初始 214.718 秒，差 0.114 秒。返回原桌面，媒体音量 21/60、自动旋转 0 均未变。手机已经交还用户。
+- 隔离模拟器：API 36，x86_64，16 KB 页，无声只读模式。同签名 0.2.0（2）开发包覆盖安装成功，冷启见英文 1.0.0 更新横幅与 Update 按钮。模拟器随后退出，重启后按用户要求收尾，未完成详情和下载操作，已关闭。开发包 SHA256 为 BAF5BB974294833F8FEDA1E37C39A4B8BD5A034C8FFD16F7F9D5C0A77E20CCC1。
+- 未验：新版 APK 下载校验、安装取消、重新下载、权限失败回退的端到端表现，正式版递增版本覆盖保留数据，切网、蓝牙、来电及长测。已有宿主测试不能替代设备验收。优先用隔离模拟器，勿覆盖手机正式版。
