@@ -285,3 +285,25 @@
    - 本机无 Windows Sandbox 且无独立测试用户凭据；为避免覆盖用户日常 `%LOCALAPPDATA%\TuanRadio`、`%APPDATA%\AIRadio`、开始菜单快捷方式及真实凭据，未以当前用户直接双击运行 `TuanRadio-win-Setup.exe` 覆盖安装，该交互式安装升级可在独立 Windows 测试账户或虚拟机中补测。
    - 远端 GitHub Actions 三条工作流（`ci.yml`、`release.yml`、`android.yml` 在 SDK 10.0.404 下的 `--locked-mode` 还原、v2/v3 签名与 16 KB ELF 校验）待用户确认提交并推送后验证。
    - Android 真机集中验收与第 0 批性能基线按原计划后续推进。
+
+### 10.5 第 5 批公开单轨收口记录（2026-12-23）
+
+1. **彻底移除旧平台实现与双轨编译分支**
+   - 清理主仓内所有内置旧平台客户端与代理负载：删除 `AIRadio.Desktop/server/`、`AIRadio.Desktop/server-kugou/`、`AIRadio.Desktop/scripts/generate-provider-manifest.js`、原生客户端及试验工程（`Native/`、`scratch/AIRadio.NativeProviders.Spike/`）、旧网易云/酷狗/酷我/咪咕/YouTube/yt-dlp 服务与相关账号界面/测试。
+   - 移除全仓 `#if TUANRADIO_PUBLIC` 与 `#if TUANRADIO_SLIM_CORE` 双轨条件编译分支（源码检索归零），保留反向构筑守卫（开启旧代理开关或关闭公开开关均拒绝构建）；同步简化 `ci.yml`、`release.yml`、`android.yml`、`tools/publish.ps1` 与中英文 `README`、`plugins/README.md`。
+   - 升级兼容性完整保留：历史曲目 ID、收藏、队列、音源排序/停用偏好、`LegacyMusicData`、`LegacyMusicCleanupPanel` 与 `LegacyPlaylistContracts` 维持原语义。
+
+2. **顺手发现并根治的窗口关闭退订泄漏（含无头测试污染修复）**
+   - 在 `LegacyMusicCleanupPanel`、`MusicPluginPanel`（含内部 `Library`）和 `SnowDogBadge` 补充监听 `TopLevel.Closed`，确保宿主窗口关闭时立即退订 `AppLanguage.Changed` 及数据源事件（Avalonia 的 `Window.Close()` 触发 `Closed` 而非向子控件派发 `DetachedFromVisualTree`），并增加语言回调中的无应用上下文守卫与单元测试。
+   - 为桌面测试中 30 个测试文件共 56 处 `new MainWindow` 补齐 `IsExplicitExit = true`，避免测试清理调用 `window.Close()` 时被关闭确认逻辑拦截而长期驻留，进而导致非 UI 用例切换语言时通过已关闭窗口把绑定 `NullDispatcherImpl` 的 `MediaContext` 写入根 `AvaloniaLocator`、拖垮后续无头界面布局与命中测试。
+
+3. **最终回归与双端校验结果**
+   - `AIRadio.Desktop` Release 构建：0 警告、0 错误；`tools/check-public.ps1` 通过；`plugins/Example/Windows` 0 警告、0 错误；反向构筑守卫（`-p:TuanRadioEnableNodeProviders=true` 与 `-p:TuanRadioPublic=false`）均按预期拒绝。
+   - `tools/PublicHostChecks`：17 通过 / 0 失败 / 0 跳过。
+   - `AIRadio.Core.Tests`：2,172 通过 / 0 失败 / 0 跳过。
+   - `AIRadio.Desktop.Tests`：1,772 通过 / 0 失败 / 1 跳过（Ollama 真实下载）。
+   - 仓库外干净副本 `AIRadio.Android`（arm64 Release）：0 错误、0 条 `IL2026`（仅 2 条既有第三方 `IL2104`），`tools/check-public.ps1` 通过；Android 双端样例工程（`Host`、`Source`）均 0 警告 0 错误；仓库 `AIRadio.Android/packages.lock.json` 未变动。
+   - 下一阶段（交接 Codex）：
+     1. **基线与状态**：第 2B 批已于 `41046e9` 推送且远端主 CI（`51393208937`）与 Android CI（`51393208934`）均通过；本第 5 批已按 4 笔本地提交收口为单一公开宿主（待用户确认推送并观察远端 CI）。
+     2. **建议推进范围**：先在公开单轨宿主内落**通用插件托管基础层**——Windows 侧异步命名管道与子进程树托管（含异常退出回收、版本/能力握手、信任清单校验）、Android 侧显式包发现/签名指纹核验与重绑生命周期，以及两端「设置 → 插件」配对/启停/诊断入口；全链路先以虚拟插件和自动化测试自证，**不引入任何第三方平台代码**。待托管基础层稳固且授权明确后，再在独立插件仓库推进第 3、4 批。
+     3. **环境约束**：本机默认 SDK 为 11.0.101，`AIRadio.Android/global.json` 钉 10.0.404；构建 Android 务必在 `release/` 下的仓库外副本中删除副本 `global.json` 并加 `-p:RestoreLockedMode=false`，严禁改动仓库内 `AIRadio.Android/packages.lock.json`；严禁触碰日常 `%LOCALAPPDATA%\TuanRadio`、`%APPDATA%\AIRadio` 与真实系统凭据槽位。

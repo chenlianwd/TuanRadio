@@ -1,6 +1,6 @@
 # 音乐插件双端验证
 
-[双端重构方案](../docs/plans/2026-12-23-windows-android-music-plugins-design.md)的开发样例。只用合成测试音、虚拟账号和歌单。公开版主程序已移除旧内置网易/酷狗接入，默认注册零个插件且未开放安装入口；历史兼容路径仅用于测试工程。
+[双端重构方案](../docs/plans/2026-12-23-windows-android-music-plugins-design.md)的开发样例。只用合成测试音、虚拟账号和歌单。主仓库已彻底移除旧内置网易/酷狗/酷我/咪咕/YouTube 接入与本地代理，默认注册零个插件且未开放安装入口。
 
 ## 实播复现
 
@@ -26,6 +26,6 @@
 ## 自动测试
 
 - `dotnet test AIRadio.Core.Tests -c Release --filter "FullyQualifiedName~MusicPluginTests|FullyQualifiedName~PluginTrack_"`
-- `dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests -c Release -p:TuanRadioEnableNodeProviders=false --filter FullyQualifiedName~MusicPluginPanelTests`
+- `dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests -c Release --filter FullyQualifiedName~MusicPluginPanelTests`
 
 真实平台、安装与正式配对、升级迁移、词图、完整歌单跨页连播仍需后续实现。

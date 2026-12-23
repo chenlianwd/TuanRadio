@@ -31,11 +31,11 @@ jobs:
       - name: Test gate (core)
         run: dotnet test AIRadio.Core.Tests/AIRadio.Core.Tests.csproj -c Release
 
-      - name: Test gate (slim core)
-        run: dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests/AIRadio.Desktop.Tests.csproj -c Release -p:TuanRadioEnableNodeProviders=false
+      - name: Test gate (desktop)
+        run: dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests/AIRadio.Desktop.Tests.csproj -c Release
 
       - name: Test public host upgrades
-        run: dotnet test tools/PublicHostChecks -c Release -p:TuanRadioPublic=true
+        run: dotnet test tools/PublicHostChecks -c Release
 
       - name: Package public host (win-x64, self-contained + Velopack installer)
         shell: pwsh

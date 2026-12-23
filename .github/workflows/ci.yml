@@ -16,17 +16,17 @@ jobs:
           dotnet-version: 10.0.x
 
       - name: Build public host
-        run: dotnet build AIRadio.Desktop -c Release -p:TuanRadioPublic=true
+        run: dotnet build AIRadio.Desktop -c Release
 
       - name: Verify public desktop output
         shell: pwsh
         run: ./tools/check-public.ps1 -Path AIRadio.Desktop/bin/public/Release/net10.0-windows10.0.19041.0
 
       - name: Test public host upgrades
-        run: dotnet test tools/PublicHostChecks -c Release -p:TuanRadioPublic=true
+        run: dotnet test tools/PublicHostChecks -c Release
 
       - name: Test (core)
         run: dotnet test AIRadio.Core.Tests/AIRadio.Core.Tests.csproj -c Release
 
-      - name: Test (slim core)
-        run: dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests/AIRadio.Desktop.Tests.csproj -c Release -p:TuanRadioEnableNodeProviders=false
+      - name: Test (desktop)
+        run: dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests/AIRadio.Desktop.Tests.csproj -c Release

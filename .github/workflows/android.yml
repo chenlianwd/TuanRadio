@@ -72,7 +72,7 @@ jobs:
             version_props=("-p:ApplicationDisplayVersion=$version" "-p:ApplicationVersion=$code")
             echo "ANDROID_VERSION_CODE=$code" >> "$GITHUB_ENV"
           fi
-          dotnet build AIRadio.Android.csproj -c Release --no-restore -p:TuanRadioPublic=true \
+          dotnet build AIRadio.Android.csproj -c Release --no-restore \
             -p:AndroidSdkDirectory="$ANDROID_HOME" -p:JavaSdkDirectory="$JAVA_HOME" "${version_props[@]}"
 
       - name: Prepare and sign APK

@@ -64,7 +64,7 @@ dotnet run --project AIRadio.Desktop/AIRadio.Desktop.csproj
 # 验证公开版升级兼容性
 dotnet test tools/PublicHostChecks -c Release
 
-# 3. 运行自动化测试套件（3800+ xUnit 与 Avalonia Headless 测试）
+# 3. 运行自动化测试套件（3900+ xUnit 与 Avalonia Headless 测试）
 dotnet test AIRadio.Core.Tests/AIRadio.Core.Tests.csproj -v:minimal
 dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests/AIRadio.Desktop.Tests.csproj -v:minimal -p:UseSharedCompilation=false
 ```
@@ -85,7 +85,7 @@ dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests/AIRadio.Desktop.Tests.cs
 - **对话与操作细节** 对话页可一键清空当前聊天（不影响 DJ 已记住的音乐口味），点 DJ 的回复可复制。软键盘弹出后，点聊天区的空白处即可收起键盘，没发出去的草稿保留。清空播放队列、清理旧账号资料前会先确认。播放、切歌、收藏与拖动排序带轻触感反馈，弹出面板可按住标题向下拖动关闭。
 - **发现与设置** 支持本地曲库、在线歌曲收藏、队列逐首调整与「下一首播放」、播客倍速与基于单集简介的 AI 速读。电台可按流派浏览和收藏，添加自定义电台前会先探测地址，也能导入 M3U / M3U8 / PLS 播放列表；播客可退订，订阅可通过 OPML 导入导出。深浅色可选跟随系统、浅色或深色。可调整音源顺序和换源策略，并逐个诊断音源是否连得上。大模型服务可拉取可用模型列表。停用音源后，当前歌曲可播完，队列中的在线歌曲会在开播前重新检查来源。本地文档失效或停用后不会转交在线音源搜索。
 - **旧版升级** 旧收藏、歌单中的歌曲标识和音源偏好保留。缺少原音源时请手动选择其他歌曲。旧账号凭据不会传给插件，可在设置中确认清理。
-- **音源连接** 在「设置 → 音源」中。OpenSubsonic 需填写 HTTPS 地址和账号密码，连接成功才保存。Jamendo 需要 Client ID，SoundCloud 需要 Client ID 和 Client Secret。凭据加密保存在手机上。停用会保留凭据，点「已配置 → 清除配置」并确认可删除。酷我和咪咕当前未接入 Android。
+- **音源连接** 在「设置 → 音源」中。OpenSubsonic 需填写 HTTPS 地址和账号密码，连接成功才保存。Jamendo 需要 Client ID，SoundCloud 需要 Client ID 和 Client Secret。凭据加密保存在手机上。停用会保留凭据，点「已配置 → 清除配置」并确认可删除。
 - **聊天归纳默认开启**，可在「设置 → 画像 → 从聊天了解我的偏好」关闭。开启时本地最多暂存 20 条消息片段，每条最多 200 字。通常积累 8 条后或手动重新归纳时，片段会交给你配置的 AI 服务。归纳成功会清除已用片段，关闭开关会清除画像中的片段和性格印象，保留听歌偏好。口味学习默认开启，可在同一张卡片关闭；关闭只暂停，已有的记录保留。
 - **天气** 通过公网 IP 估算城市，再向 Open-Meteo 查询该地区的天气。地名和天气可能随 DJ 上下文发送给你配置的 AI 服务。
 
@@ -161,19 +161,18 @@ AIRadio.Desktop/            Windows 桌面宿主应用（Avalonia 11.3.9 + React
   Services/                 LibVLC 播放引擎、NAudio TTS 输出、WASAPI 频谱、Whisper ASR、播客转写、局域网 Web 遥控器 (WebRemote/)、系统托盘与 SMTC 等
   Themes/                   Colors.axaml 主题 token + Palettes/ 五套调色板叠加层（含冬日圣诞主题）
   ViewModels/ Views/        ReactiveUI ViewModel 与 Avalonia 视图（主界面/设置/简洁模式/曲库抽屉/独立搜索浮层）
-  server/ server-kugou/     旧版代理源码，仅供历史兼容参考，公开版不构建、不打包
 AIRadio.Desktop.Music/      音乐领域独立类库（net10.0，桌面与 Android 共享）
   Models/                   Track、RadioStation、PodcastFeed、PodcastEpisode、RadioSceneMode 等核心实体
   Services/Music/           Contracts、Broker（中枢聚合、策略编排与解析缓存）、
-                            通用插件协议与播放传输策略，旧版专用客户端仅供兼容测试，
+                            通用插件协议与播放传输策略、
                             Providers（本地/OpenSubsonic/Audius/Jamendo/SoundCloud、Radio/ 网络电台、Podcast/ RSS 与 OPML）、
                             Adapters、Playback（MediaUriPolicy 安全白名单与重定向复检）
 AIRadio.Android/            Android 独立移动版（net10.0-android36.0，Avalonia.Android + Media3 ExoPlayer）
   Platform/                 Media3 播放/TTS 引擎、AndroidKeyStore 安全存储、权限与偏好持久化
   Services/                 MediaSession 前台服务与进程级电台运行时
   UI/                       深浅色 × 5 套主题、星空/9 种频谱/时钟歌词双模舞台与 4 页签移动界面
-AIRadio.Core.Tests/         跨平台核心、原生音源差分与 Android 无设备宿主测试（2100+ 用例）
-AIRadio.Desktop.Tests/      Windows 桌面与 Avalonia Headless 测试套件（含安卓界面的无头测试，1700+ 用例）
+AIRadio.Core.Tests/         跨平台核心、通用插件协议与 Android 无设备宿主测试
+AIRadio.Desktop.Tests/      Windows 桌面与 Avalonia Headless 测试套件（含安卓界面的无头测试）
 tools/                      publish.ps1 自动化出包流水线、品牌图标导出与截图工具
 ```
 

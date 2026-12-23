@@ -38,7 +38,7 @@ $stageName = "TuanRadio-v$Version-$rid"
 
 Write-Host "==> dotnet publish ($configuration, $rid, self-contained, public host, v$Version)"
 if (Test-Path -LiteralPath $publishDir) { Remove-Item -LiteralPath $publishDir -Recurse -Force }
-dotnet publish $project -c $configuration -r $rid --self-contained -p:TuanRadioPublic=true -p:TuanRadioEnableNodeProviders=false -p:Version=$Version -o $publishDir
+dotnet publish $project -c $configuration -r $rid --self-contained -p:Version=$Version -o $publishDir
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
 
 # PDBs are not needed to run the app.

@@ -63,7 +63,7 @@ dotnet run --project AIRadio.Desktop/AIRadio.Desktop.csproj
 # Verify upgrade compatibility
 dotnet test tools/PublicHostChecks -c Release
 
-# 3. Run the automated test suites (3,800+ xUnit & Avalonia headless tests)
+# 3. Run the automated test suites (3,900+ xUnit & Avalonia headless tests)
 dotnet test AIRadio.Core.Tests/AIRadio.Core.Tests.csproj -v:minimal
 dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests/AIRadio.Desktop.Tests.csproj -v:minimal -p:UseSharedCompilation=false
 ```
@@ -84,7 +84,7 @@ On the [Releases](https://github.com/chenlianwd/TuanRadio/releases) page, open t
 - **Chat and interaction details** The chat tab can clear the current conversation in one tap (the DJ's saved music taste is kept), and tapping a DJ reply copies it. While the on-screen keyboard is open, tapping the blank part of the chat puts it away and keeps the unsent draft. Clearing the play queue and removing legacy account data ask for confirmation first. Play, skip, favorites and drag-to-reorder give light haptic feedback, and sheets can be dismissed by dragging their title downward.
 - **Discover and Settings** support local music, online favorites, per-track queue editing and play-next, podcast speed controls and AI summaries based on episode notes. Radio stations can be browsed by genre and favorited. Custom stations are probed before they are saved, and M3U / M3U8 / PLS playlists can be imported. Podcasts can be unsubscribed, and subscriptions can be imported and exported as OPML. Light or dark mode can follow the system. You can reorder sources, choose a fallback strategy and diagnose each source. The AI model service's model list can be fetched. Disabling a source lets the current track finish. Queued online tracks are checked again before playback. Unavailable or disabled local documents never trigger online fallback searches.
 - **Upgrading** Favorites, playlist identifiers and source preferences are preserved. Select another track manually if the original source is unavailable. Legacy credentials stay local until you confirm cleanup in Settings.
-- **Source connections** appear under Settings → Sources. OpenSubsonic tests your HTTPS server URL, username and password before saving. Jamendo needs a Client ID. SoundCloud needs a Client ID and Client Secret. Credentials are encrypted on the device. Disabling a source keeps its credentials. Tap Configured → Remove credentials and confirm to delete them. Kuwo and Migu are currently unavailable on Android.
+- **Source connections** appear under Settings → Sources. OpenSubsonic tests your HTTPS server URL, username and password before saving. Jamendo needs a Client ID. SoundCloud needs a Client ID and Client Secret. Credentials are encrypted on the device. Disabling a source keeps its credentials. Tap Configured → Remove credentials and confirm to delete them.
 - **Learn from chats is on by default.** You can turn it off under Settings → Profile → Learn from chats. While it is on, the app keeps up to 20 excerpts locally, each up to 200 characters. It sends them to your configured AI service for a summary, typically after eight excerpts or on manual refresh. Success clears the excerpts used. Turning the option off clears the excerpts and personality summary from your profile while keeping music preferences. Taste learning is on by default and can be turned off in the same card. Turning it off only pauses it; what it learned is kept.
 - **Weather** estimates your city from your public IP and queries Open-Meteo for local conditions. The DJ may include the location name and weather in requests to your configured AI service.
 
@@ -162,19 +162,18 @@ AIRadio.Desktop/            Windows desktop host app (Avalonia 11.3.9 + Reactive
                             Podcast transcription, LAN Web Remote (WebRemote/), System Tray & SMTC
   Themes/                   Colors.axaml tokens + 5 WCAG-checked accent palettes (incl. Winter Christmas)
   ViewModels/ Views/        ReactiveUI ViewModels & Avalonia views (Main, Settings, Compact, Search, Drawer)
-  server/ server-kugou/     Legacy proxy sources, excluded from public builds
 AIRadio.Desktop.Music/      Standalone music domain library (net10.0, shared by Windows & Android)
   Models/                   Track, RadioStation, PodcastFeed, PodcastEpisode, RadioSceneMode
   Services/Music/           Contracts, Broker (orchestration, policy, cache),
-                            Plugin protocol and playback transport policy. Legacy clients are test-only.
+                            Plugin protocol and playback transport policy,
                             Providers (Local, OpenSubsonic, Audius, Jamendo, SoundCloud, Radio, Podcast),
                             Adapters, and Playback security (MediaUriPolicy & redirect guard)
 AIRadio.Android/            Standalone Android app (net10.0-android36.0, Avalonia.Android + Media3 ExoPlayer)
   Platform/                 Media3 playback/TTS engines, AndroidKeyStore storage, permissions & settings
   Services/                 Foreground MediaSession service and process-scoped radio host
   UI/                       Dark/Light × 5 palettes, starfield/9-style spectrum/clock-lyrics stage, and 4-tab mobile UI
-AIRadio.Core.Tests/         Shared core, native provider and headless Android host tests (2,100+ tests)
-AIRadio.Desktop.Tests/      Windows desktop, Avalonia headless and Android headless UI tests (1,700+ tests)
+AIRadio.Core.Tests/         Shared core, plugin protocol and headless Android host tests
+AIRadio.Desktop.Tests/      Windows desktop, Avalonia headless and Android headless UI tests
 tools/                      Release pipeline (publish.ps1), branding scripts, screenshot utilities
 ```
 
