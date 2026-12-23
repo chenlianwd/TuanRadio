@@ -53,21 +53,11 @@ public class PlaybackHeadersTransportTests
     }
 
     [Fact]
-    public void Profiles_MatchSourceEvidence()
+    public void Profiles_ReturnNoLegacyPlatformHeaders()
     {
-        Assert.True(PlaybackHeaderProfiles.TryGet("kuwo", out var kuwo));
-        Assert.Null(kuwo.UserAgent);
-        Assert.Equal("https://www.kuwo.cn/", kuwo.Referer!.OriginalString);
-
-        Assert.True(PlaybackHeaderProfiles.TryGet("migu", out var migu));
-        Assert.Equal(PlaybackHeaderProfiles.DesktopBrowserUserAgent, migu.UserAgent);
-        Assert.Equal("https://m.music.migu.cn/", migu.Referer!.OriginalString);
-
-        Assert.True(PlaybackHeaderProfiles.TryGet("youtube", out var youtube));
-        Assert.Equal(PlaybackHeaderProfiles.DesktopBrowserUserAgent, youtube.UserAgent);
-        Assert.Null(youtube.Referer);
-
-        // 网易/酷狗为签名 URL 鉴权，无播放头档案
+        Assert.False(PlaybackHeaderProfiles.TryGet("kuwo", out _));
+        Assert.False(PlaybackHeaderProfiles.TryGet("migu", out _));
+        Assert.False(PlaybackHeaderProfiles.TryGet("youtube", out _));
         Assert.False(PlaybackHeaderProfiles.TryGet("netease", out _));
         Assert.False(PlaybackHeaderProfiles.TryGet("kugou", out _));
     }

@@ -673,7 +673,7 @@ public class CustomCharacterAndTtsTests
         app.Styles.Add(theme);
         try
         {
-            window = new MainWindow { DataContext = vm, Width = 943, Height = 893 };
+            window = new MainWindow { DataContext = vm, Width = 943, Height = 893, IsExplicitExit = true };
             window.Show();
 
             // CharacterPicker 必须由 ScrollViewer 包裹以容纳多自定义主播

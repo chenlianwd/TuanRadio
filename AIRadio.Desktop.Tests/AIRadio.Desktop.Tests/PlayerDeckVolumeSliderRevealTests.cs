@@ -66,7 +66,8 @@ public class PlayerDeckVolumeSliderRevealTests
                     DataContext = f.Vm,
                     Width = 943,
                     Height = 893,
-                    RequestedThemeVariant = ThemeVariant.Dark
+                    RequestedThemeVariant = ThemeVariant.Dark,
+                    IsExplicitExit = true
                 };
                 f.Window.Resources.MergedDictionaries.Add((ResourceDictionary)AvaloniaXamlLoader.Load(
                     new Uri("avares://AIRadio/Themes/Colors.axaml")));

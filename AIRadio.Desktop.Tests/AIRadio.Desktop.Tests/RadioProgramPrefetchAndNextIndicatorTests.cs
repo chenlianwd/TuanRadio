@@ -28,17 +28,17 @@ public class RadioProgramPrefetchAndNextIndicatorTests
         Enumerable.Range(1, count)
             .Select(i => new OnlineTrack
             {
-                Id = $"netease:{prefix}:{i}",
+                Id = $"audius:{prefix}:{i}",
                 Title = $"{prefix} Song {i}",
                 Artist = $"{prefix} Artist {i}",
-                Source = "netease"
+                Source = "audius"
             })
             .ToList();
 
     private static Track NewTrack(string id, string title) => new()
     {
         Id = id,
-        SourceId = $"netease:{id}",
+        SourceId = $"audius:{id}",
         Title = title,
         Artist = "Artist",
         FilePath = $"https://203.0.113.42/{id}.mp3"
@@ -106,7 +106,7 @@ public class RadioProgramPrefetchAndNextIndicatorTests
         Assert.Equal(2, llmCalls);
         Assert.NotSame(program1, service.CurrentProgram);
         Assert.False(service.HasPrefetchedProgram);
-        Assert.StartsWith("netease:batch2", sixth!.SourceId);
+        Assert.StartsWith("audius:batch2", sixth!.SourceId);
     }
 
     [Fact]
@@ -145,7 +145,7 @@ public class RadioProgramPrefetchAndNextIndicatorTests
         // 后台预编排卡住期间，手动取当前节目单的第 5 首必须立刻返回、不被阻塞
         var fifth = await service.GetNextTrackAsync(req).WaitAsync(TimeSpan.FromMilliseconds(500));
         Assert.NotNull(fifth);
-        Assert.StartsWith("netease:b1", fifth!.SourceId);
+        Assert.StartsWith("audius:b1", fifth!.SourceId);
 
         // 此时第一期已空，再取下一首应合并等待同一条在途预编排，不发起第 3 次 LLM
         var sixthTask = service.GetNextTrackAsync(req);
@@ -155,7 +155,7 @@ public class RadioProgramPrefetchAndNextIndicatorTests
         var sixth = await sixthTask.WaitAsync(TimeSpan.FromSeconds(2));
         Assert.True(await prefetchTask.WaitAsync(TimeSpan.FromSeconds(2)));
         Assert.NotNull(sixth);
-        Assert.StartsWith("netease:b2", sixth!.SourceId);
+        Assert.StartsWith("audius:b2", sixth!.SourceId);
         Assert.Equal(2, llmCalls);
     }
 
@@ -197,7 +197,7 @@ public class RadioProgramPrefetchAndNextIndicatorTests
 
         var fresh = await service.GetNextTrackAsync(req);
         Assert.NotNull(fresh);
-        Assert.StartsWith("netease:fresh", fresh!.SourceId);
+        Assert.StartsWith("audius:fresh", fresh!.SourceId);
         Assert.Equal(3, llmCalls);
 
         // 同样验证场景切换作废预编排
@@ -238,13 +238,13 @@ public class RadioProgramPrefetchAndNextIndicatorTests
         // 提升前拉黑 p2 第 1 首
         service.RecordFeedback(new UserMusicFeedback
         {
-            TrackId = "netease:p2:1",
+            TrackId = "audius:p2:1",
             Action = MusicFeedbackAction.Dislike
         });
 
         var promoted = await service.GetNextTrackAsync(req);
         Assert.NotNull(promoted);
-        Assert.Equal("netease:p2:2", promoted!.SourceId);
+        Assert.Equal("audius:p2:2", promoted!.SourceId);
         Assert.Equal(2, llmCalls);
     }
 
@@ -295,7 +295,7 @@ public class RadioProgramPrefetchAndNextIndicatorTests
         var fresh = await service.GetNextTrackAsync(req);
         Assert.NotNull(fresh);
         Assert.Equal(callsBefore + 1, llmCalls);
-        Assert.StartsWith("netease:gen3", fresh!.SourceId);
+        Assert.StartsWith("audius:gen3", fresh!.SourceId);
     }
 
     [Fact]
@@ -671,7 +671,7 @@ public class RadioProgramPrefetchAndNextIndicatorTests
         app.Styles.Add(theme);
         try
         {
-            mainWindow = new MainWindow { DataContext = vm, Width = 760, Height = 760 };
+            mainWindow = new MainWindow { DataContext = vm, Width = 760, Height = 760, IsExplicitExit = true };
             mainWindow.Show();
             var compactView = new CompactPlayer { DataContext = vm };
             compactWindow = new Window { Content = compactView, Width = 420, Height = 96 };

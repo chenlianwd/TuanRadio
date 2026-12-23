@@ -751,20 +751,20 @@ public class PlaylistViewModelTests
     public async Task AddOnlineCommand_DoesNotDuplicateAcrossSourcesForSameSong()
     {
         var (vm, _, searchMock) = CreateVm();
-        searchMock.Setup(x => x.GetPlayUrlAsync("kuwo:456"))
-            .ReturnsAsync("http://kuwo.example/song.mp3");
+        searchMock.Setup(x => x.GetPlayUrlAsync("jamendo:456"))
+            .ReturnsAsync("http://jamendo.example/song.mp3");
 
         var existing = new Track
         {
-            Id = "netease:123",
+            Id = "audius:123",
             Title = "晴天",
             Artist = "周杰伦",
             FilePath = string.Empty,
-            SourceId = "netease:123"
+            SourceId = "audius:123"
         };
         vm.Tracks.Add(existing);
 
-        var onlineTrack = new OnlineTrack { Id = "kuwo:456", Title = "晴天", Artist = "周杰伦" };
+        var onlineTrack = new OnlineTrack { Id = "jamendo:456", Title = "晴天", Artist = "周杰伦" };
         await vm.AddOnlineCommand.Execute(onlineTrack);
 
         // 跨源同曲按标准化身份判定为同一首，不再重复入列
@@ -803,20 +803,20 @@ public class PlaylistViewModelTests
         var (vm, audioMock, _) = CreateVm();
         vm.Tracks.Add(new Track
         {
-            Id = "netease:123",
+            Id = "audius:123",
             Title = "晴天",
             Artist = "周杰伦",
             Duration = TimeSpan.FromSeconds(269),
-            SourceId = "netease:123"
+            SourceId = "audius:123"
         });
 
         vm.AddExternalTrack(new Track
         {
-            Id = "kuwo:456",
+            Id = "jamendo:456",
             Title = "晴天",
             Artist = "周杰伦",
             Duration = TimeSpan.FromSeconds(270),
-            SourceId = "kuwo:456"
+            SourceId = "jamendo:456"
         });
 
         Assert.Single(vm.Tracks);

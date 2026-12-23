@@ -181,19 +181,6 @@ public class MusicSourceBrokerCacheTests
     }
 
     [Fact]
-    public async Task MusicAccountStore_NeteaseCookieChange_FiresEvent()
-    {
-        var store = new MusicAccountStore(new Mock<ISecureStorage>().Object);
-        var fired = 0;
-        store.NeteaseCookieChanged += (_, _) => fired++;
-
-        await store.SetNeteaseCookieAsync(null);
-        await store.SetNeteaseCookieAsync("MUSIC_U=sess");
-
-        Assert.Equal(2, fired);
-    }
-
-    [Fact]
     public async Task ResolveTrackAsync_PrefixedId_OnlyRequestsMatchingProvider()
     {
         // A3 回归锚：Descriptor.Id 前缀路由失效会退化为逐源 Try-all（错源请求+回退排除失效），

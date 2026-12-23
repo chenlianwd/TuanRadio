@@ -323,7 +323,7 @@ public sealed class PodcastTranscriptionAndDigestTests : IDisposable
         Window? window = null;
         try
         {
-            window = new MainWindow { DataContext = vm, Width = 943, Height = 893 };
+            window = new MainWindow { DataContext = vm, Width = 943, Height = 893, IsExplicitExit = true };
             var strings = new ResourceDictionary();
             foreach (var pair in AppLanguage.GetStringTable("zh"))
                 strings[pair.Key] = pair.Value;

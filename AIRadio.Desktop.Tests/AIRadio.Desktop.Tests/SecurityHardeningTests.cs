@@ -20,34 +20,6 @@ namespace AIRadio.Desktop.Tests;
 public sealed class SecurityHardeningTests
 {
     [Fact]
-    public void YouTubeBuildSearchArguments_IsolatesInjectionPayloadInSingleArgument()
-    {
-        var payload = "hello\" --exec calc.exe --proxy http://evil.local\r\n--cookies-from-browser chrome";
-        var args = YouTubeMusicService.BuildSearchArguments(payload, 20, null);
-
-        Assert.Equal(4, args.Count);
-        Assert.Equal("ytsearch20:hello\" --exec calc.exe --proxy http://evil.local--cookies-from-browser chrome", args[0]);
-        Assert.Equal("--dump-json", args[1]);
-        Assert.Equal("--no-download", args[2]);
-        Assert.Equal("--no-warnings", args[3]);
-        Assert.DoesNotContain("--exec", args);
-        Assert.DoesNotContain("--proxy", args);
-    }
-
-    [Fact]
-    public void YouTubeBuildPlayUrlArguments_SeparatesCookieBrowserAndUrl()
-    {
-        var args = YouTubeMusicService.BuildPlayUrlArguments("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "edge");
-
-        Assert.Equal(new[]
-        {
-            "-f", "ba", "--get-url", "--no-warnings", "--ignore-errors",
-            "--cookies-from-browser", "edge",
-            "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
-        }, args);
-    }
-
-    [Fact]
     public async Task RadioStreamProbe_BlocksRedirectToLoopback()
     {
         var requestCount = 0;

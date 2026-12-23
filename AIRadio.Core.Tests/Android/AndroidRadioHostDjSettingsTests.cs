@@ -500,22 +500,22 @@ public sealed class AndroidRadioHostDjSettingsTests : IDisposable
         using var host = await CreateAsync();
 
         var outcome = await host.ProcessDjSettingRequestsAsync(
-            [Change("music_provider_enabled", """{"provider":"kugou","enabled":false}""")]);
+            [Change("music_provider_enabled", """{"provider":"audius","enabled":false}""")]);
         var group = outcome.PendingConfirmGroup!;
-        Assert.True(host.MusicBroker.IsProviderEnabled("kugou"));
+        Assert.True(host.MusicBroker.IsProviderEnabled("audius"));
 
         await host.ConfirmDjSettingGroupAsync(group);
-        Assert.False(host.MusicBroker.IsProviderEnabled("kugou"));
+        Assert.False(host.MusicBroker.IsProviderEnabled("audius"));
 
         await host.RevertDjSettingGroupAsync(group);
-        Assert.True(host.MusicBroker.IsProviderEnabled("kugou"));
+        Assert.True(host.MusicBroker.IsProviderEnabled("audius"));
     }
 
-    // 模型按界面上的叫法写音源（「酷狗」「酷狗音乐」「Kugou Music」）：与桌面端一样认
+    // 模型按界面上的叫法写音源（「本地曲库」「Local Library」「local」）：与桌面端一样认
     [Theory]
-    [InlineData("""{"provider":"酷狗","enabled":false}""")]
-    [InlineData("""{"provider":"酷狗音乐","enabled":false}""")]
-    [InlineData("""{"provider":"Kugou Music","enabled":false}""")]
+    [InlineData("""{"provider":"本地曲库","enabled":false}""")]
+    [InlineData("""{"provider":"Local Library","enabled":false}""")]
+    [InlineData("""{"provider":"local","enabled":false}""")]
     public async Task MusicSource_CanBeNamedTheWayTheScreenCallsIt(string json)
     {
         using var host = await CreateAsync();
@@ -523,7 +523,7 @@ public sealed class AndroidRadioHostDjSettingsTests : IDisposable
         var outcome = await host.ProcessDjSettingRequestsAsync([Change("music_provider_enabled", json)]);
 
         await host.ConfirmDjSettingGroupAsync(outcome.PendingConfirmGroup!);
-        Assert.False(host.MusicBroker.IsProviderEnabled("kugou"));
+        Assert.False(host.MusicBroker.IsProviderEnabled("local"));
     }
 
     [Fact]
@@ -545,20 +545,20 @@ public sealed class AndroidRadioHostDjSettingsTests : IDisposable
     {
         using var host = await CreateAsync();
         foreach (var source in host.GetMusicSources().Where(s => s.Enabled &&
-                     !s.Descriptor.Id.Equals("kugou", StringComparison.OrdinalIgnoreCase)))
+                     !s.Descriptor.Id.Equals("audius", StringComparison.OrdinalIgnoreCase)))
             Assert.Null(await host.SetMusicSourceEnabledAsync(source.Descriptor.Id, false));
 
-        var off = Change("music_provider_enabled", """{"provider":"kugou","enabled":false}""");
-        var on = Change("music_provider_enabled", """{"provider":"netease","enabled":true}""");
+        var off = Change("music_provider_enabled", """{"provider":"audius","enabled":false}""");
+        var on = Change("music_provider_enabled", """{"provider":"jamendo","enabled":true}""");
         var outcome = await host.ProcessDjSettingRequestsAsync(enableFirst ? [on, off] : [off, on]);
         var group = outcome.PendingConfirmGroup!;
         Assert.Equal(2, group.Items.Count);
         await host.ConfirmDjSettingGroupAsync(group);
         Assert.Empty(group.ErrorMessage);
-        Assert.Equal("netease", Assert.Single(host.GetMusicSources(), s => s.Enabled).Descriptor.Id, ignoreCase: true);
+        Assert.Equal("jamendo", Assert.Single(host.GetMusicSources(), s => s.Enabled).Descriptor.Id, ignoreCase: true);
         await host.RevertDjSettingGroupAsync(group);
         Assert.Empty(group.ErrorMessage);
-        Assert.Equal("kugou", Assert.Single(host.GetMusicSources(), s => s.Enabled).Descriptor.Id, ignoreCase: true);
+        Assert.Equal("audius", Assert.Single(host.GetMusicSources(), s => s.Enabled).Descriptor.Id, ignoreCase: true);
     }
 
     [Fact]
@@ -566,10 +566,10 @@ public sealed class AndroidRadioHostDjSettingsTests : IDisposable
     {
         using var host = await CreateAsync();
         var both = await host.ProcessDjSettingRequestsAsync([
-            Change("music_provider_enabled", """{"provider":"kugou","enabled":false}"""),
-            Change("music_provider_enabled", """{"provider":"netease","enabled":false}""")]);
+            Change("music_provider_enabled", """{"provider":"audius","enabled":false}"""),
+            Change("music_provider_enabled", """{"provider":"jamendo","enabled":false}""")]);
         foreach (var source in host.GetMusicSources().Where(s => s.Enabled &&
-                     s.Descriptor.Id.ToLowerInvariant() is not ("kugou" or "netease")))
+                     s.Descriptor.Id.ToLowerInvariant() is not ("audius" or "jamendo")))
             Assert.Null(await host.SetMusicSourceEnabledAsync(source.Descriptor.Id, false));
         var group = both.PendingConfirmGroup!;
         await host.ConfirmDjSettingGroupAsync(group);
@@ -585,16 +585,16 @@ public sealed class AndroidRadioHostDjSettingsTests : IDisposable
         using var host = await CreateAsync();
         // 音源编号的大小写以音源自己的登记为准
         foreach (var id in host.GetMusicSources().Select(source => source.Descriptor.Id)
-                     .Where(id => !string.Equals(id, "netease", StringComparison.OrdinalIgnoreCase)))
+                     .Where(id => !string.Equals(id, "audius", StringComparison.OrdinalIgnoreCase)))
         {
             Assert.Null(await host.SetMusicSourceEnabledAsync(id, false));
         }
 
         var outcome = await host.ProcessDjSettingRequestsAsync(
-            [Change("music_provider_enabled", """{"provider":"netease","enabled":false}""")]);
+            [Change("music_provider_enabled", """{"provider":"audius","enabled":false}""")]);
         await host.ConfirmDjSettingGroupAsync(outcome.PendingConfirmGroup!);
 
-        Assert.True(host.MusicBroker.IsProviderEnabled("netease"));
+        Assert.True(host.MusicBroker.IsProviderEnabled("audius"));
         Assert.Equal(ChatSettingGroupState.PendingConfirm, outcome.PendingConfirmGroup!.State);
         Assert.False(string.IsNullOrEmpty(outcome.PendingConfirmGroup.ErrorMessage));
     }
@@ -1187,15 +1187,15 @@ public sealed class AndroidRadioHostDjSettingsTests : IDisposable
     public async Task MusicSource_TurningOneBackOn_NeedsConfirmationToo()
     {
         using var host = await CreateAsync();
-        Assert.Null(await host.SetMusicSourceEnabledAsync("kugou", false));
+        Assert.Null(await host.SetMusicSourceEnabledAsync("audius", false));
 
         var outcome = await host.ProcessDjSettingRequestsAsync(
-            [Change("music_provider_enabled", """{"provider":"kugou","enabled":true}""")]);
-        Assert.False(host.MusicBroker.IsProviderEnabled("kugou"));
+            [Change("music_provider_enabled", """{"provider":"audius","enabled":true}""")]);
+        Assert.False(host.MusicBroker.IsProviderEnabled("audius"));
 
         await host.ConfirmDjSettingGroupAsync(outcome.PendingConfirmGroup!);
 
-        Assert.True(host.MusicBroker.IsProviderEnabled("kugou"));
+        Assert.True(host.MusicBroker.IsProviderEnabled("audius"));
     }
 
     // 一句话里关一个音源、开另一个：卡片上两项都列出。取消都不变，确认后两项都生效，撤销都恢复；
@@ -1204,7 +1204,7 @@ public sealed class AndroidRadioHostDjSettingsTests : IDisposable
     public async Task TwoDifferentSourcesInOneTurn_AreBothProposed_ConfirmAndUndoCoverBoth()
     {
         using var host = await CreateAsync();
-        Assert.Null(await host.SetMusicSourceEnabledAsync("netease", false));
+        Assert.Null(await host.SetMusicSourceEnabledAsync("jamendo", false));
         // 音源编号的大小写以音源自己的登记为准
         static (string Id, bool Enabled) Toggle(ChatSettingActionItem item)
         {
@@ -1214,34 +1214,34 @@ public sealed class AndroidRadioHostDjSettingsTests : IDisposable
 
         DjSettingChangeRequest[] both =
         [
-            Change("music_provider_enabled", """{"provider":"kugou","enabled":false}"""),
-            Change("music_provider_enabled", """{"provider":"netease","enabled":true}"""),
+            Change("music_provider_enabled", """{"provider":"audius","enabled":false}"""),
+            Change("music_provider_enabled", """{"provider":"jamendo","enabled":true}"""),
         ];
 
         var cancelled = await host.ProcessDjSettingRequestsAsync(both);
         var group = cancelled.PendingConfirmGroup!;
-        Assert.Equal(new[] { ("kugou", false), ("netease", true) }, group.Items.Select(Toggle).ToArray());
+        Assert.Equal(new[] { ("audius", false), ("jamendo", true) }, group.Items.Select(Toggle).ToArray());
         host.CancelDjSettingGroup(group);
-        Assert.True(host.MusicBroker.IsProviderEnabled("kugou"));
-        Assert.False(host.MusicBroker.IsProviderEnabled("netease"));
+        Assert.True(host.MusicBroker.IsProviderEnabled("audius"));
+        Assert.False(host.MusicBroker.IsProviderEnabled("jamendo"));
 
         var outcome = await host.ProcessDjSettingRequestsAsync(both);
         group = outcome.PendingConfirmGroup!;
         await host.ConfirmDjSettingGroupAsync(group);
-        Assert.False(host.MusicBroker.IsProviderEnabled("kugou"));
-        Assert.True(host.MusicBroker.IsProviderEnabled("netease"));
+        Assert.False(host.MusicBroker.IsProviderEnabled("audius"));
+        Assert.True(host.MusicBroker.IsProviderEnabled("jamendo"));
 
         await host.RevertDjSettingGroupAsync(group);
-        Assert.True(host.MusicBroker.IsProviderEnabled("kugou"));
-        Assert.False(host.MusicBroker.IsProviderEnabled("netease"));
+        Assert.True(host.MusicBroker.IsProviderEnabled("audius"));
+        Assert.False(host.MusicBroker.IsProviderEnabled("jamendo"));
 
         // 同一个音源说了两遍（叫法不同、要的也一样）只认头一个
         var twice = await host.ProcessDjSettingRequestsAsync(
         [
-            Change("music_provider_enabled", """{"provider":"酷狗","enabled":false}"""),
-            Change("music_provider_enabled", """{"provider":"kugou","enabled":false}"""),
+            Change("music_provider_enabled", """{"provider":"本地曲库","enabled":false}"""),
+            Change("music_provider_enabled", """{"provider":"local","enabled":false}"""),
         ]);
-        Assert.Equal(("kugou", false), Toggle(Assert.Single(twice.PendingConfirmGroup!.Items)));
+        Assert.Equal(("local", false), Toggle(Assert.Single(twice.PendingConfirmGroup!.Items)));
     }
 
     private sealed class MemoryStorage : ISecureStorage

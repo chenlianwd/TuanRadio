@@ -207,6 +207,7 @@ public class CompactPlayerVolumeButtonTests
                 Width = 460,
                 Height = 120,
                 RequestedThemeVariant = ThemeVariant.Dark,
+                IsExplicitExit = true,
             };
             window.Resources.MergedDictionaries.Add((ResourceDictionary)AvaloniaXamlLoader.Load(
                 new Uri("avares://AIRadio/Themes/Colors.axaml")));

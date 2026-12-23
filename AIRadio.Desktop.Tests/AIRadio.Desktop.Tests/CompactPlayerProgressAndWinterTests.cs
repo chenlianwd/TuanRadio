@@ -104,6 +104,7 @@ public class CompactPlayerProgressAndWinterTests
                     Width = 384,
                     Height = 100,
                     RequestedThemeVariant = themeVariant ?? ThemeVariant.Dark,
+                    IsExplicitExit = true,
                 };
                 f.Window.Show();
                 Dispatcher.UIThread.RunJobs();

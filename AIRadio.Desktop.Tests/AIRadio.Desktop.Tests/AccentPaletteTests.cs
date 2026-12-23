@@ -155,17 +155,24 @@ public class AccentPaletteTests
             Height = 40,
             RequestedThemeVariant = ThemeVariant.Dark,
         };
-        window.Show();
-        Dispatcher.UIThread.RunJobs();
+        try
+        {
+            window.Show();
+            Dispatcher.UIThread.RunJobs();
 
-        // TitleBar 的 10x10 圆点是全库最早的 AccentGreen 消费者之一
-        var dot = titleBar.GetVisualDescendants().OfType<Border>().First(b => b.Width == 10 && b.Height == 10);
-        Assert.Equal(Color.Parse("#FF56F5C4"), BrushColor(dot.Background));
+            // TitleBar 的 10x10 圆点是全库最早的 AccentGreen 消费者之一
+            var dot = titleBar.GetVisualDescendants().OfType<Border>().First(b => b.Width == 10 && b.Height == 10);
+            Assert.Equal(Color.Parse("#FF56F5C4"), BrushColor(dot.Background));
 
-        AccentPalettes.Apply(app, AccentPalettes.AmberId);
-        Dispatcher.UIThread.RunJobs();
+            AccentPalettes.Apply(app, AccentPalettes.AmberId);
+            Dispatcher.UIThread.RunJobs();
 
-        Assert.Equal(Color.Parse("#FFFFC978"), BrushColor(dot.Background));
+            Assert.Equal(Color.Parse("#FFFFC978"), BrushColor(dot.Background));
+        }
+        finally
+        {
+            window.Close();
+        }
     }
 
     [AvaloniaFact]
@@ -184,18 +191,25 @@ public class AccentPaletteTests
             Height = 140,
             RequestedThemeVariant = ThemeVariant.Dark,
         };
-        window.Show();
-        Dispatcher.UIThread.RunJobs();
+        try
+        {
+            window.Show();
+            Dispatcher.UIThread.RunJobs();
 
-        var brush = Assert.IsType<LinearGradientBrush>(spectrum.Resources["SpectrumPrimary"]);
-        Assert.Equal(Color.Parse("#FFB9FFE8"), brush.GradientStops[0].Color);
-        Assert.Equal(Color.Parse("#FF56F5C4"), brush.GradientStops[1].Color);
+            var brush = Assert.IsType<LinearGradientBrush>(spectrum.Resources["SpectrumPrimary"]);
+            Assert.Equal(Color.Parse("#FFB9FFE8"), brush.GradientStops[0].Color);
+            Assert.Equal(Color.Parse("#FF56F5C4"), brush.GradientStops[1].Color);
 
-        AccentPalettes.Apply(app, AccentPalettes.AmberId);
-        Dispatcher.UIThread.RunJobs();
+            AccentPalettes.Apply(app, AccentPalettes.AmberId);
+            Dispatcher.UIThread.RunJobs();
 
-        Assert.Equal(Color.Parse("#FFFFE0B0"), brush.GradientStops[0].Color);
-        Assert.Equal(Color.Parse("#FFFFC978"), brush.GradientStops[1].Color);
+            Assert.Equal(Color.Parse("#FFFFE0B0"), brush.GradientStops[0].Color);
+            Assert.Equal(Color.Parse("#FFFFC978"), brush.GradientStops[1].Color);
+        }
+        finally
+        {
+            window.Close();
+        }
     }
 
     [AvaloniaFact]

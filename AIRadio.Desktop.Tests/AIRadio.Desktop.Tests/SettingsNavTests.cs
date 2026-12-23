@@ -28,7 +28,7 @@ public class SettingsNavTests
         Window? window = null;
         try
         {
-            window = new MainWindow { DataContext = vm };
+            window = new MainWindow { DataContext = vm, IsExplicitExit = true };
             window.Show();
             Assert.False(vm.IsSettingsOpen);
 
@@ -84,7 +84,7 @@ public class SettingsNavTests
         Window? window = null;
         try
         {
-            window = new MainWindow { DataContext = vm };
+            window = new MainWindow { DataContext = vm, IsExplicitExit = true };
             window.Show();
 
             var view = window.FindDescendantOfType<SettingsView>()
@@ -126,7 +126,7 @@ public class SettingsNavTests
         Window? window = null;
         try
         {
-            window = new MainWindow { DataContext = vm };
+            window = new MainWindow { DataContext = vm, IsExplicitExit = true };
             window.Show();
 
             var view = window.FindDescendantOfType<SettingsView>()
@@ -161,7 +161,7 @@ public class SettingsNavTests
         Window? window = null;
         try
         {
-            window = new MainWindow { DataContext = vm };
+            window = new MainWindow { DataContext = vm, IsExplicitExit = true };
             window.Show();
 
             var view = window.FindDescendantOfType<SettingsView>()
@@ -225,7 +225,7 @@ public class SettingsNavTests
         Window? window = null;
         try
         {
-            window = new MainWindow { DataContext = vm };
+            window = new MainWindow { DataContext = vm, IsExplicitExit = true };
             window.Show();
 
             var view = window.FindDescendantOfType<SettingsView>()
@@ -329,7 +329,7 @@ public class SettingsNavTests
         Window? window = null;
         try
         {
-            window = new MainWindow { DataContext = vm };
+            window = new MainWindow { DataContext = vm, IsExplicitExit = true };
             window.Show();
 
             var view = window.FindDescendantOfType<SettingsView>()
@@ -385,7 +385,7 @@ public class SettingsNavTests
         Window? window = null;
         try
         {
-            window = new MainWindow { DataContext = vm };
+            window = new MainWindow { DataContext = vm, IsExplicitExit = true };
             window.Show();
 
             var view = window.FindDescendantOfType<SettingsView>()

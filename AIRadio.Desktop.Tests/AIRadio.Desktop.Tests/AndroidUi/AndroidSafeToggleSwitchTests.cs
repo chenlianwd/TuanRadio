@@ -55,10 +55,17 @@ public sealed class AndroidSafeToggleSwitchTests
         using var _ = new Fluent();
         var toggle = new SafeToggleSwitch();
         var window = new Window { Content = toggle, Width = 300, Height = 200 };
-        window.Show();
-        window.UpdateLayout();
+        try
+        {
+            window.Show();
+            window.UpdateLayout();
 
-        Assert.Contains(toggle.GetVisualDescendants(), part => part.Name == "PART_MovingKnobs");
+            Assert.Contains(toggle.GetVisualDescendants(), part => part.Name == "PART_MovingKnobs");
+        }
+        finally
+        {
+            window.Close();
+        }
     }
 
     private sealed class Fluent : IDisposable

@@ -205,7 +205,7 @@ public class AiSetupLocalUiTests
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         try
         {
-            window = new MainWindow { DataContext = vm };
+            window = new MainWindow { DataContext = vm, IsExplicitExit = true };
             window.Show();
             var view = window.FindDescendantOfType<SettingsView>()
                 ?? throw new InvalidOperationException("SettingsView not found");

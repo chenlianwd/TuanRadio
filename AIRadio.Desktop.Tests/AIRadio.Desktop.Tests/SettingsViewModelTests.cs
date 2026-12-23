@@ -461,10 +461,6 @@ public class SettingsViewModelTests
             vm.SelectedLanguage = "en";
 
             Assert.Equal("Test", vm.TestConnectionButtonText);
-            Assert.StartsWith("Not signed in", vm.NeteaseAccountStatus);
-            Assert.Contains("free catalog", vm.NeteaseAccountStatus);
-            Assert.StartsWith("Not signed in", vm.KugouAccountStatus);
-            Assert.Contains("inactive", vm.KugouAccountStatus);
             Assert.Contains(vm.SpectrumStyles, option => option.DisplayName == "Neon wave");
             Assert.Contains(vm.SpeechMixModes, option => option.DisplayName == "Duck volume while speaking");
             Assert.StartsWith("You are Lumen", vm.CharacterPersonality);
@@ -1420,31 +1416,6 @@ public class SettingsViewModelTests
     }
 
     [Fact]
-    public async Task LoadAsync_WithSavedCookies_ShowsLoggedInPlaceholderWithoutProxy()
-    {
-        _mockStorage.Setup(x => x.GetApiKeyAsync("netease-cookie")).ReturnsAsync("MUSIC_U=stub");
-        _mockStorage.Setup(x => x.GetApiKeyAsync("kugou-cookie")).ReturnsAsync("kg stub");
-        var accountStore = new MusicAccountStore(_mockStorage.Object);
-        await accountStore.LoadAsync();
-        var settingsFile = CreateTempSettingsFile();
-
-        try
-        {
-            var vm = new SettingsViewModel(_mockLlm.Object, _mockStorage.Object, settingsFile, accountStore: accountStore);
-
-            await vm.LoadAsync();
-
-            // 昵称查询依赖本地音乐代理，加载期只按 cookie 有无恢复基础状态，不得发网络请求
-            Assert.Equal("已登录", vm.NeteaseAccountStatus);
-            Assert.Equal("已登录", vm.KugouAccountStatus);
-        }
-        finally
-        {
-            File.Delete(settingsFile);
-        }
-    }
-
-    [Fact]
     public async Task SaveAndLoad_PersistsCompactModeSettings()
     {
         var dir = Path.Combine(Path.GetTempPath(), "AIRadio.Tests", Guid.NewGuid().ToString("N"));
@@ -1580,35 +1551,6 @@ public class SettingsViewModelTests
         {
             File.Delete(settingsFile);
             File.Delete(settingsFile + ".bak");
-        }
-    }
-
-    [Fact]
-    public async Task LanguageChange_PreservesAndRelocalizesAccountWarning()
-    {
-        var accountStore = new MusicAccountStore(_mockStorage.Object);
-        await accountStore.SetNeteaseCookieAsync("MUSIC_U=test-cookie");
-        using var httpClient = new HttpClient(new StaticResponseHandler("{\"data\":{\"code\":200,\"profile\":null}}"));
-        var vm = new SettingsViewModel(
-            _mockLlm.Object,
-            _mockStorage.Object,
-            CreateTempSettingsFile(),
-            accountStore,
-            httpClient);
-
-        try
-        {
-            await vm.RefreshAccountStatusAsync();
-            Assert.Contains("昵称获取失败", vm.NeteaseAccountStatus);
-
-            vm.SelectedLanguage = "en";
-
-            Assert.Equal("Signed in (nickname unavailable; login may have expired)", vm.NeteaseAccountStatus);
-        }
-        finally
-        {
-            vm.Dispose();
-            AppLanguage.Apply("zh");
         }
     }
 
@@ -2078,10 +2020,17 @@ public class SettingsViewModelTests
     [Fact]
     public async Task DiagnoseSources_RendersPerSourceClassifiedResults()
     {
-        // 聚合服务双源：网易 code=0 → 登录态/代理失效；酷狗未登录 → 未登录分类文案
-        var handler = new StaticResponseHandler("{\"code\":0}");
-        using var client = new HttpClient(handler);
-        var musicSearch = new MusicSourceBroker(client);
+        var authExpired = new Mock<IMusicProvider>();
+        authExpired.SetupGet(p => p.Descriptor).Returns(new MusicProviderDescriptor("src-a", "源A"));
+        authExpired.Setup(p => p.SearchAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new MusicSourceBusinessException("expired", MusicSourceFailureKind.AuthExpired));
+
+        var notSignedIn = new Mock<IMusicProvider>();
+        notSignedIn.SetupGet(p => p.Descriptor).Returns(new MusicProviderDescriptor("src-b", "源B"));
+        notSignedIn.Setup(p => p.SearchAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new MusicSourceBusinessException("not signed in", MusicSourceFailureKind.NotSignedIn));
+
+        var musicSearch = new MusicSourceBroker(authExpired.Object, notSignedIn.Object);
         var vm = new SettingsViewModel(_mockLlm.Object, _mockStorage.Object, CreateTempSettingsFile(),
             musicSearch: musicSearch);
 
@@ -2089,16 +2038,11 @@ public class SettingsViewModelTests
         {
             await vm.DiagnoseSourcesCommand.Execute();
             Assert.Contains("未登录", vm.SourceDiagnosticsText);
-            Assert.Contains("登录态或本地服务异常", vm.SourceDiagnosticsText);
+            Assert.Contains("登录态", vm.SourceDiagnosticsText);
             Assert.False(vm.IsDiagnosingSources);
 
             vm.SelectedLanguage = "en";
-            // 账号状态后缀仅存在于含实验性源（Node 代理）的构建；无 Node 核心构建下不拼接
-            if (vm.HasExperimentalProviders)
-            {
-                Assert.Contains("NetEase account:", vm.SourceDiagnosticsText);
-                Assert.DoesNotContain("网易云账号：", vm.SourceDiagnosticsText);
-            }
+            Assert.Contains("not signed in", vm.SourceDiagnosticsText, StringComparison.OrdinalIgnoreCase);
         }
         finally
         {
@@ -2106,29 +2050,6 @@ public class SettingsViewModelTests
             AppLanguage.Apply("zh");
         }
     }
-
-    private sealed class StaticResponseHandler(string content) : HttpMessageHandler
-    {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, System.Threading.CancellationToken cancellationToken)
-            => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new StringContent(content)
-            });
-    }
-
-    private sealed class RoutingHandler(Func<HttpRequestMessage, Task<HttpResponseMessage>> send) : HttpMessageHandler
-    {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, System.Threading.CancellationToken cancellationToken)
-            => send(request);
-    }
-
-    private static Task<HttpResponseMessage> RefusedResponse()
-        => Task.FromException<HttpResponseMessage>(new HttpRequestException(
-            "refused", new System.Net.Sockets.SocketException(
-                (int)System.Net.Sockets.SocketError.ConnectionRefused)));
-
-    private static HttpResponseMessage JsonResponse(string body)
-        => new(HttpStatusCode.OK) { Content = new StringContent(body) };
 
     private static async Task WaitForStatusAsync(Func<bool> condition, TimeSpan? timeout = null)
     {
@@ -2140,136 +2061,6 @@ public class SettingsViewModelTests
             await Task.Delay(100);
         }
         Assert.True(condition(), "status did not reach the expected value in time");
-    }
-
-    // 1x1 PNG：CreateBitmap 解码失败会自吞并继续轮询，base64 本身合法即可
-    private const string TinyPngBase64 =
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
-
-    [Fact]
-    public async Task KugouQrLogin_LocalProxyUnavailable_ShowsServiceStatusAndStopsPolling()
-    {
-        var checkCalls = 0;
-        var handler = new RoutingHandler(req =>
-        {
-            var path = req.RequestUri!.AbsolutePath;
-            if (path.Contains("/login/qr/check"))
-            {
-                checkCalls++;
-                return RefusedResponse();
-            }
-
-            return Task.FromResult(JsonResponse(
-                $"{{\"data\":{{\"qrcode\":\"KEY\",\"qrcode_img\":\"data:image/png;base64,{TinyPngBase64}\"}}}}"));
-        });
-        using var vm = new SettingsViewModel(_mockLlm.Object, _mockStorage.Object,
-            CreateTempSettingsFile(), httpClient: new HttpClient(handler));
-
-        vm.KugouQrLoginCommand.Execute().Subscribe();
-        await WaitForStatusAsync(() =>
-            vm.KugouAccountStatus.Contains("不可用") || vm.KugouAccountStatus.Contains("unavailable"));
-
-        // 轮询在服务不可用后终止：等待两个轮询周期调用数不再增长
-        var callsAfterFailure = checkCalls;
-        await Task.Delay(3500);
-        Assert.Equal(callsAfterFailure, checkCalls);
-        Assert.True(callsAfterFailure <= 2, $"unexpected poll count: {callsAfterFailure}");
-    }
-
-    [Fact]
-    public async Task NeteaseQrLogin_LocalProxyUnavailable_ShowsServiceStatusAndStopsPolling()
-    {
-        var checkCalls = 0;
-        var handler = new RoutingHandler(req =>
-        {
-            var path = req.RequestUri!.AbsolutePath;
-            if (path.Contains("/login/qr/check"))
-            {
-                checkCalls++;
-                return RefusedResponse();
-            }
-
-            if (path.Contains("/login/qr/create"))
-                return Task.FromResult(JsonResponse(
-                    $"{{\"data\":{{\"qrimg\":\"data:image/png;base64,{TinyPngBase64}\"}}}}"));
-
-            return Task.FromResult(JsonResponse("{\"data\":{\"unikey\":\"KEY\"}}"));
-        });
-        using var vm = new SettingsViewModel(_mockLlm.Object, _mockStorage.Object,
-            CreateTempSettingsFile(), httpClient: new HttpClient(handler));
-
-        vm.NeteaseQrLoginCommand.Execute().Subscribe();
-        await WaitForStatusAsync(() =>
-            vm.NeteaseAccountStatus.Contains("不可用") || vm.NeteaseAccountStatus.Contains("unavailable"));
-
-        var callsAfterFailure = checkCalls;
-        await Task.Delay(3500);
-        Assert.Equal(callsAfterFailure, checkCalls);
-        Assert.True(callsAfterFailure <= 2, $"unexpected poll count: {callsAfterFailure}");
-    }
-
-    [Fact]
-    public async Task KugouQrLogin_CreateSessionConnectionRefused_ShowsServiceNotReady()
-    {
-        var handler = new RoutingHandler(_ => RefusedResponse());
-        using var vm = new SettingsViewModel(_mockLlm.Object, _mockStorage.Object,
-            CreateTempSettingsFile(), httpClient: new HttpClient(handler));
-
-        vm.KugouQrLoginCommand.Execute().Subscribe();
-        await WaitForStatusAsync(() =>
-            vm.KugouAccountStatus.Contains("本地酷狗服务未就绪") ||
-            vm.KugouAccountStatus.Contains("local Kugou service not ready"));
-    }
-
-    [Fact]
-    public async Task KugouQrLogin_CreateSessionUpstream502_ShowsUpstreamFailureInsteadOfServiceNotReady()
-    {
-        var handler = new RoutingHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadGateway)));
-        using var vm = new SettingsViewModel(_mockLlm.Object, _mockStorage.Object,
-            CreateTempSettingsFile(), httpClient: new HttpClient(handler));
-
-        vm.KugouQrLoginCommand.Execute().Subscribe();
-        await WaitForStatusAsync(() =>
-            vm.KugouAccountStatus.Contains("酷狗接口暂不可用") ||
-            vm.KugouAccountStatus.Contains("Kugou API unavailable"));
-
-        Assert.DoesNotContain("本地酷狗服务未就绪", vm.KugouAccountStatus);
-        Assert.DoesNotContain("local Kugou service not ready", vm.KugouAccountStatus);
-    }
-
-    [Fact]
-    public async Task KugouQrLogin_CreateSessionPending_ShowsFetchingStatusImmediately()
-    {
-        var gate = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var handler = new RoutingHandler(_ => gate.Task);
-        using var vm = new SettingsViewModel(_mockLlm.Object, _mockStorage.Object,
-            CreateTempSettingsFile(), httpClient: new HttpClient(handler));
-
-        vm.KugouQrLoginCommand.Execute().Subscribe();
-        await WaitForStatusAsync(() =>
-            vm.KugouAccountStatus.Contains("正在获取二维码") ||
-            vm.KugouAccountStatus.Contains("Fetching QR code"));
-
-        gate.TrySetResult(new HttpResponseMessage(HttpStatusCode.BadGateway));
-        await WaitForStatusAsync(() =>
-            vm.KugouAccountStatus.Contains("酷狗接口暂不可用") ||
-            vm.KugouAccountStatus.Contains("Kugou API unavailable"));
-    }
-
-    [Fact]
-    public async Task NeteaseQrLogin_CreateSessionUpstream500_ShowsUpstreamFailureInsteadOfServiceNotReady()
-    {
-        var handler = new RoutingHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.InternalServerError)));
-        using var vm = new SettingsViewModel(_mockLlm.Object, _mockStorage.Object,
-            CreateTempSettingsFile(), httpClient: new HttpClient(handler));
-
-        vm.NeteaseQrLoginCommand.Execute().Subscribe();
-        await WaitForStatusAsync(() =>
-            vm.NeteaseAccountStatus.Contains("网易云接口暂不可用") ||
-            vm.NeteaseAccountStatus.Contains("NetEase API unavailable"));
-
-        Assert.DoesNotContain("本地音乐服务未就绪", vm.NeteaseAccountStatus);
-        Assert.DoesNotContain("local music service not ready", vm.NeteaseAccountStatus);
     }
 
     [Fact]

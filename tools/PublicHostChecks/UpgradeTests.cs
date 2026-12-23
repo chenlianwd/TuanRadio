@@ -1,6 +1,3 @@
-#if !TUANRADIO_PUBLIC
-#error Run these tests against the public host.
-#endif
 using AIRadio.Android.Platform;
 using AIRadio.Desktop.Models;
 using AIRadio.Desktop.Services;

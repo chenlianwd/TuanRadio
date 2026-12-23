@@ -68,7 +68,7 @@ public class PlayerDeckProgressHoverRevealTests
                 f.Vm.PlayerVM.TotalSeconds = isLive ? 0 : totalSeconds;
                 f.Vm.PlayerVM.CurrentSeconds = isLive ? 0 : currentSeconds;
 
-                f.Window = new MainWindow { DataContext = f.Vm, Width = 943, Height = 893 };
+                f.Window = new MainWindow { DataContext = f.Vm, Width = 943, Height = 893, IsExplicitExit = true };
                 f.Window.Show();
                 // headless 下布局要泵一次 dispatcher 才执行（不泵时 Bounds 为 0）
                 Dispatcher.UIThread.RunJobs();

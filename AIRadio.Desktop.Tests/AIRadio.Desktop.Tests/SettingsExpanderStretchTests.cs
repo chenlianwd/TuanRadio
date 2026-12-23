@@ -35,7 +35,7 @@ public class SettingsExpanderStretchTests
         app.Styles.Add(theme);
         try
         {
-            window = new MainWindow { DataContext = vm, Width = 943, Height = 893 };
+            window = new MainWindow { DataContext = vm, Width = 943, Height = 893, IsExplicitExit = true };
             window.Show();
             vm.IsSettingsOpen = true;
             vm.SettingsVM.TabIndex = 1;

@@ -148,4 +148,44 @@ public sealed class MusicPluginPanelTests
         }
         finally { window.Close(); }
     }
+
+    [AvaloniaFact]
+    public async Task ClosingHostWindow_UnsubscribesLanguageAndBrokerEvents()
+    {
+        var previousLanguage = AppLanguage.Current;
+        AppLanguage.Apply("zh");
+        var channel = new Channel();
+        var plugin = await PluginMusicProvider.ConnectAsync(new("plugin.demo", "Demo", "publisher", "pkg",
+            "media.example.invalid", Capability.Playlists | Capability.Resolve | Capability.Account,
+            "login.example.invalid"), "publisher", "pkg", channel, default);
+        var broker = new MusicSourceBroker(plugin);
+        var audio = new Mock<IAudioService>();
+        var cleanup = new LegacyMusicCleanupPanel(() => null, () => null);
+        var plugins = new MusicPluginPanel(broker, audio.Object);
+        var dog = new SnowDogBadge();
+        var host = new StackPanel { Children = { cleanup, plugins, dog } };
+        var window = new Window { Content = host, Width = 400, Height = 500 };
+
+        try
+        {
+            window.Show();
+            Dispatcher.UIThread.RunJobs();
+            Assert.Contains("不再内置网易云和酷狗", cleanup.ExplanationText.Text);
+            Assert.Single(plugins.Children);
+
+            window.Close();
+
+            AppLanguage.Apply("en");
+            Dispatcher.UIThread.RunJobs();
+            // 窗口关闭后不应再收到语言变更或音源配置变更通知，避免内存泄漏与无头测试污染
+            Assert.Contains("不再内置网易云和酷狗", cleanup.ExplanationText.Text);
+            broker.ConfigureProviders([], ["plugin.demo"]);
+            Assert.Single(plugins.Children);
+        }
+        finally
+        {
+            window.Close();
+            AppLanguage.Apply(previousLanguage);
+        }
+    }
 }

@@ -47,8 +47,8 @@ public sealed class AndroidRadioHostFeedbackTests : IDisposable
         if (withQueuedTrack)
         {
             host.StartOnlineTrackListContext(
-                [new OnlineTrack { Id = sourceId, Title = title, Artist = artist, Source = "netease" },
-                 new OnlineTrack { Id = "netease:next", Title = "下一首", Artist = "别人", Source = "netease" }],
+                [new OnlineTrack { Id = sourceId, Title = title, Artist = artist, Source = "audius" },
+                 new OnlineTrack { Id = "audius:next", Title = "下一首", Artist = "别人", Source = "audius" }],
                 startIndex: 0,
                 track,
                 contextName: "测试队列");
@@ -84,7 +84,7 @@ public sealed class AndroidRadioHostFeedbackTests : IDisposable
     public async Task Feedback_Like_RecordsTheSignalWithoutAChatBubble()
     {
         using var host = await CreateAsync();
-        var track = await MakeCurrentAsync(host, "netease:1", "晴天", "周杰伦");
+        var track = await MakeCurrentAsync(host, "audius:1", "晴天", "周杰伦");
         var selection = host.Audio.TrackSelectionVersion;
 
         host.SendTrackFeedback(MusicFeedbackAction.Like);
@@ -104,7 +104,7 @@ public sealed class AndroidRadioHostFeedbackTests : IDisposable
     public async Task Feedback_Dislike_SkipsNowAndBlacksTheSongForThisSession()
     {
         using var host = await CreateAsync();
-        await MakeCurrentAsync(host, "netease:1", "晴天", "周杰伦");
+        await MakeCurrentAsync(host, "audius:1", "晴天", "周杰伦");
         var selection = host.Audio.TrackSelectionVersion;
 
         host.SendTrackFeedback(MusicFeedbackAction.Dislike);
@@ -124,7 +124,7 @@ public sealed class AndroidRadioHostFeedbackTests : IDisposable
     public async Task Feedback_Similar_NeitherSkipsNorChangesTheMood()
     {
         using var host = await CreateAsync();
-        await MakeCurrentAsync(host, "netease:1", "晴天", "周杰伦");
+        await MakeCurrentAsync(host, "audius:1", "晴天", "周杰伦");
         var selection = host.Audio.TrackSelectionVersion;
 
         host.SendTrackFeedback(MusicFeedbackAction.Similar);
@@ -142,7 +142,7 @@ public sealed class AndroidRadioHostFeedbackTests : IDisposable
     public async Task Feedback_CalmerWithQueuedTracks_ChangesTheMoodAndKeepsTheQueue()
     {
         using var host = await CreateAsync();
-        await MakeCurrentAsync(host, "netease:1", "晴天", "周杰伦", withQueuedTrack: true);
+        await MakeCurrentAsync(host, "audius:1", "晴天", "周杰伦", withQueuedTrack: true);
         host.Audio.SetRepeatMode("radio");
         var selection = host.Audio.TrackSelectionVersion;
 
@@ -161,7 +161,7 @@ public sealed class AndroidRadioHostFeedbackTests : IDisposable
     public async Task Feedback_EnergeticInRadioModeWithNothingQueued_SkipsNow()
     {
         using var host = await CreateAsync();
-        await MakeCurrentAsync(host, "netease:1", "晴天", "周杰伦");
+        await MakeCurrentAsync(host, "audius:1", "晴天", "周杰伦");
         host.Audio.SetRepeatMode("radio");
         var selection = host.Audio.TrackSelectionVersion;
 
@@ -178,7 +178,7 @@ public sealed class AndroidRadioHostFeedbackTests : IDisposable
     public async Task Story_WithoutAiConfigured_LeavesTheSetupHintAndDoesNotAskTheDj()
     {
         using var host = await CreateAsync(aiConfigured: false);
-        await MakeCurrentAsync(host, "netease:1", "晴天", "周杰伦");
+        await MakeCurrentAsync(host, "audius:1", "晴天", "周杰伦");
 
         await host.TellSongStoryAsync();
 
@@ -194,7 +194,7 @@ public sealed class AndroidRadioHostFeedbackTests : IDisposable
     public async Task Story_IsShownAsADjMessageAndReadOut()
     {
         using var host = await CreateAsync();
-        var track = await MakeCurrentAsync(host, "netease:1", "晴天", "周杰伦");
+        var track = await MakeCurrentAsync(host, "audius:1", "晴天", "周杰伦");
         host.DjMock.Setup(d => d.GenerateSongStoryAsync(track, It.IsAny<CancellationToken>())).ReturnsAsync(new SongStory
         {
             Lines = [new() { Text = "这首歌录于 2003 年。" }, new() { Text = "当时他刚出道不久。" }]
@@ -216,12 +216,12 @@ public sealed class AndroidRadioHostFeedbackTests : IDisposable
     public async Task Story_TrackChangedWhileItWasBeingWritten_IsDropped()
     {
         using var host = await CreateAsync();
-        await MakeCurrentAsync(host, "netease:1", "晴天", "周杰伦");
+        await MakeCurrentAsync(host, "audius:1", "晴天", "周杰伦");
         var gate = new TaskCompletionSource<SongStory>(TaskCreationOptions.RunContinuationsAsynchronously);
         host.DjMock.Setup(d => d.GenerateSongStoryAsync(It.IsAny<Track>(), It.IsAny<CancellationToken>())).Returns(gate.Task);
 
         var telling = host.TellSongStoryAsync();
-        await MakeCurrentAsync(host, "netease:2", "夜曲", "周杰伦");
+        await MakeCurrentAsync(host, "audius:2", "夜曲", "周杰伦");
         gate.SetResult(new SongStory { Lines = [new() { Text = "迟到的故事。" }] });
         await telling;
 
@@ -233,7 +233,7 @@ public sealed class AndroidRadioHostFeedbackTests : IDisposable
     public async Task Story_NothingCameBack_SaysSoAndReadsNothing()
     {
         using var host = await CreateAsync();
-        await MakeCurrentAsync(host, "netease:1", "晴天", "周杰伦");
+        await MakeCurrentAsync(host, "audius:1", "晴天", "周杰伦");
         host.DjMock.Setup(d => d.GenerateSongStoryAsync(It.IsAny<Track>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new SongStory());
 
@@ -318,7 +318,7 @@ public sealed class AndroidRadioHostFeedbackTests : IDisposable
     public async Task RemoveFromDisliked_WithdrawsBothEntriesAndReportsTheSecondTapAsNothingRemoved()
     {
         using var host = await CreateAsync();
-        await MakeCurrentAsync(host, "netease:1", "晴天", "周杰伦");
+        await MakeCurrentAsync(host, "audius:1", "晴天", "周杰伦");
         host.SendTrackFeedback(MusicFeedbackAction.Dislike);
 
         Assert.True(host.RemoveProfileBlacklist("晴天", "周杰伦"));

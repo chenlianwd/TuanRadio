@@ -3,7 +3,6 @@ using AIRadio.Android.Services;
 using AIRadio.Desktop.Models;
 using AIRadio.Desktop.Services;
 using AIRadio.Desktop.Services.Music;
-using AIRadio.NativeProviders.Contracts;
 using Moq;
 
 namespace AIRadio.Core.Tests.Android;

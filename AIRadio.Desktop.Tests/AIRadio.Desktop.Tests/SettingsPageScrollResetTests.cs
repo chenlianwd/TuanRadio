@@ -110,7 +110,7 @@ public class SettingsPageScrollResetTests
         try
         {
             // 线上的接法：设置页挂在主窗口里，DataContext 经绑定送达
-            window = new MainWindow { DataContext = vm, Width = 800, Height = 720 };
+            window = new MainWindow { DataContext = vm, Width = 800, Height = 720, IsExplicitExit = true };
             window.Show();
             vm.IsSettingsOpen = true;
             Dispatcher.UIThread.RunJobs();

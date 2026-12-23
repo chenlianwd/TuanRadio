@@ -37,18 +37,6 @@ public sealed class MusicProviderPreferencesTests
     }
 
     [Fact]
-    public void SupplementalProvider_FollowsEstablishedOnlineProviders()
-    {
-        using var http = new System.Net.Http.HttpClient();
-        var broker = new MusicSourceBroker(http, null, null,
-            new IMusicProvider[] { new StubProvider("private") },
-            new IMusicProvider[] { new StubProvider("open") });
-        var ids = broker.GetProviderDescriptors().Select(item => item.Id).ToArray();
-        Assert.Equal("private", ids[0]);
-        Assert.True(Array.IndexOf(ids, "open") > Array.IndexOf(ids, "kugou"));
-    }
-
-    [Fact]
     public async Task SlowProviderAtTop_DoesNotEnterAutomaticSearch()
     {
         var slow = new StubProvider("slow", isSlow: true);

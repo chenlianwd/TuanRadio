@@ -44,7 +44,7 @@ public class DjConversationalSettingsUiTests
         app.Styles.Add(theme);
         try
         {
-            window = new MainWindow { DataContext = vm, Width = 943, Height = 893 };
+            window = new MainWindow { DataContext = vm, Width = 943, Height = 893, IsExplicitExit = true };
             window.Show();
             await vm.LoadLocalStateAsync();
             Dispatcher.UIThread.RunJobs();
@@ -147,7 +147,7 @@ public class DjConversationalSettingsUiTests
         app.Resources.MergedDictionaries.Add(baseColors);
         try
         {
-            window = new MainWindow { DataContext = vm, Width = 943, Height = 893, RequestedThemeVariant = ThemeVariant.Dark };
+            window = new MainWindow { DataContext = vm, Width = 943, Height = 893, RequestedThemeVariant = ThemeVariant.Dark, IsExplicitExit = true };
             window.Show();
             await vm.LoadLocalStateAsync();
             vm.ChatVM.Messages.Add(new ChatMessage
@@ -194,7 +194,7 @@ public class DjConversationalSettingsUiTests
         Window? window = null;
         try
         {
-            window = new MainWindow { DataContext = vm };
+            window = new MainWindow { DataContext = vm, IsExplicitExit = true };
             window.Show();
             await vm.LoadLocalStateAsync();
             Dispatcher.UIThread.RunJobs();

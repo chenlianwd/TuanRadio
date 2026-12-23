@@ -5,7 +5,6 @@ using AIRadio.Android.Services;
 using AIRadio.Desktop.Models;
 using AIRadio.Desktop.Services;
 using AIRadio.Desktop.Services.Music;
-using AIRadio.NativeProviders.Contracts;
 using Moq;
 using TuanRadio.Plugins;
 using TuanRadio.Plugins.Example;
@@ -28,8 +27,8 @@ public sealed class AndroidRadioHostTests : IDisposable
         _dir.Delete(true);
     }
 
-    private AndroidRadioHost Create(INeteaseApiClient? netease = null, IUiDispatcher? dispatcher = null, bool preload = true)
-        => new(Paths, _storage, _client, netease, dispatcher, preload);
+    private AndroidRadioHost Create(IUiDispatcher? dispatcher = null, bool preload = true)
+        => new(Paths, _storage, _client, dispatcher, preload);
 
     [Fact]
     public async Task PluginSnapshot_UsesHostOrderingAndRestoresDisabledStateOnRestart()
@@ -90,8 +89,7 @@ public sealed class AndroidRadioHostTests : IDisposable
 
     private static async Task DisableOtherCatalogsAsync(AndroidRadioHost host)
     {
-        foreach (var id in new[] { "netease", "kugou", "audius" })
-            Assert.Null(await host.SetMusicSourceEnabledAsync(id, false));
+        Assert.Null(await host.SetMusicSourceEnabledAsync("audius", false));
     }
 
     [Theory]
@@ -102,7 +100,7 @@ public sealed class AndroidRadioHostTests : IDisposable
         using (var initial = Create())
         {
             await initial.Ready;
-            Assert.Equal(new[] { "kugou", "netease", "local", "opensubsonic", "audius", "jamendo", "soundcloud" },
+            Assert.Equal(new[] { "local", "opensubsonic", "audius", "jamendo", "soundcloud" },
                 initial.GetMusicSources().Select(s => s.Descriptor.Id), StringComparer.OrdinalIgnoreCase);
             await initial.MoveMusicSourceToIndexAsync("opensubsonic", 0);
             await initial.SetMusicSourcePolicyAsync(MusicSourcePolicy.Quality);
@@ -127,12 +125,12 @@ public sealed class AndroidRadioHostTests : IDisposable
     {
         await File.WriteAllTextAsync(
             Paths.GetAppDataPath("android-settings.json"),
-            """{"version":2,"musicSourceOrder":["local","netease","kugou"]}""");
+            """{"version":2,"musicSourceOrder":["audius","local","jamendo"]}""");
 
         using var host = Create();
         await host.Ready;
         var ids = host.GetMusicSources().Select(s => s.Descriptor.Id).Take(3).ToArray();
-        Assert.Equal(new[] { "local", "netease", "kugou" }, ids, StringComparer.OrdinalIgnoreCase);
+        Assert.Equal(new[] { "audius", "local", "jamendo" }, ids, StringComparer.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -150,8 +148,8 @@ public sealed class AndroidRadioHostTests : IDisposable
     {
         using var host = Create();
         await host.Ready;
-        Assert.True(host.IsMusicSourceAvailable("kugou"));
-        Assert.True(host.IsMusicSourceAvailable("netease"));
+        Assert.False(host.IsMusicSourceAvailable("kugou"));
+        Assert.False(host.IsMusicSourceAvailable("netease"));
         Assert.True(host.IsMusicSourceAvailable("audius"));
         Assert.False(host.IsMusicSourceAvailable("opensubsonic"));
         Assert.False(host.IsMusicSourceAvailable("jamendo"));
@@ -193,7 +191,7 @@ public sealed class AndroidRadioHostTests : IDisposable
         Assert.Equal("blue", host.SettingsStore.Current.AccentPalette);
     }
 
-    private async Task SaveSessionAsync(string sourceId = "netease:123", long positionMs = 35000)
+    private async Task SaveSessionAsync(string sourceId = "audius:123", long positionMs = 35000)
     {
         var track = new PlaybackSessionTrack(sourceId, "晚安", "歌手", "", 180000, new());
         await new PlaybackSessionStore(Paths.GetAppDataPath("playback-session.json")).SaveAsync(
@@ -216,7 +214,7 @@ public sealed class AndroidRadioHostTests : IDisposable
         await host.Ready;
         Assert.False(host.IsRestoring);
         Assert.True(host.CanResumePlaybackSession);
-        Assert.Equal("netease:123", host.Audio.CurrentTrack?.SourceId);
+        Assert.Equal("audius:123", host.Audio.CurrentTrack?.SourceId);
         host.Engine.Verify(e => e.OpenAndPlay(It.IsAny<PlaybackMediaRequest>()), Times.Never);
         var opened = new TaskCompletionSource<PlaybackMediaRequest>(TaskCreationOptions.RunContinuationsAsynchronously);
         host.Engine.Setup(e => e.OpenAndPlay(It.IsAny<PlaybackMediaRequest>())).Callback<PlaybackMediaRequest>(r => opened.SetResult(r));
@@ -225,7 +223,7 @@ public sealed class AndroidRadioHostTests : IDisposable
         await host.PlayAsync();
         var request = await opened.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal("https://music.example/fresh", request.Source);
-        Assert.Equal("netease", request.MusicProviderId);
+        Assert.Equal("audius", request.MusicProviderId);
         Assert.Equal(35000, request.ResumePositionMs);
     }
 
@@ -235,8 +233,8 @@ public sealed class AndroidRadioHostTests : IDisposable
     public async Task Restore_MixedQueueKeepsOrderIndexAndPosition_AndResumesOnlyWhenAsked()
     {
         var local = new PlaybackSessionTrack("local:aaa", "本地曲", "歌手甲", "", 200000, new());
-        var online = new PlaybackSessionTrack("netease:123", "在线曲", "歌手乙", "", 180000, new());
-        var next = new PlaybackSessionTrack("kugou:456", "下一首", "歌手丙", "", 240000, new());
+        var online = new PlaybackSessionTrack("audius:123", "在线曲", "歌手乙", "", 180000, new());
+        var next = new PlaybackSessionTrack("audius:456", "下一首", "歌手丙", "", 240000, new());
         await new PlaybackSessionStore(Paths.GetAppDataPath("playback-session.json")).SaveAsync(
             new PlaybackSessionSnapshot(PlaybackSessionSnapshot.CurrentVersion, online, 42000,
                 [local, online, next, local], 1, "mixed", "list", false, [], 0));
@@ -244,9 +242,9 @@ public sealed class AndroidRadioHostTests : IDisposable
         await host.Ready;
 
         var queue = host.Audio.PlaybackQueue;
-        Assert.Equal(new[] { "local:aaa", "netease:123", "kugou:456", "local:aaa" }, queue.Select(t => t.SourceId));
+        Assert.Equal(new[] { "local:aaa", "audius:123", "audius:456", "local:aaa" }, queue.Select(t => t.SourceId));
         Assert.Equal(1, host.Audio.PlaybackQueueIndex);
-        Assert.Equal("netease:123", host.Audio.CurrentTrack?.SourceId);
+        Assert.Equal("audius:123", host.Audio.CurrentTrack?.SourceId);
         Assert.Equal(TimeSpan.FromSeconds(42), host.Audio.CurrentPosition);
         Assert.False(host.Audio.IsPlaying);
         host.Engine.Verify(e => e.OpenAndPlay(It.IsAny<PlaybackMediaRequest>()), Times.Never);
@@ -258,7 +256,7 @@ public sealed class AndroidRadioHostTests : IDisposable
             Task.FromResult<TrackUrlResolution?>(new("https://music.example/" + t.SourceId, t.SourceId)));
         await host.PlayAsync();
         var request = await opened.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Equal("https://music.example/netease:123", request.Source);
+        Assert.Equal("https://music.example/audius:123", request.Source);
         Assert.Equal(42000, request.ResumePositionMs);
 
         host.Engine.Raise(e => e.Playing += null, request.Generation);
@@ -267,7 +265,7 @@ public sealed class AndroidRadioHostTests : IDisposable
             .Callback<PlaybackMediaRequest>(r => second.TrySetResult(r));
         host.Next();
         var nextRequest = await second.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Equal("https://music.example/kugou:456", nextRequest.Source);
+        Assert.Equal("https://music.example/audius:456", nextRequest.Source);
         Assert.Equal(2, host.Audio.PlaybackQueueIndex);
     }
 
@@ -696,7 +694,6 @@ public sealed class AndroidRadioHostTests : IDisposable
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _storage.JamendoGate = gate;
         using var host = Create();
-        await host.SetMusicSourceEnabledAsync("kugou", false);
         await host.SetMusicSourceEnabledAsync("audius", false);
 
         var turn = host.SendChatAsync("《Jamendo test》");
@@ -739,30 +736,22 @@ public sealed class AndroidRadioHostTests : IDisposable
     [InlineData(false)]
     public async Task LocalChat_ReservesOnceAndDoesNotOverrideLaterSelection(bool manual)
     {
-        var pending = new TaskCompletionSource<NeteaseApiResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await SaveJamendoClientIdAsync();
+        var pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var searching = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var provider = new Mock<INeteaseApiClient>();
-        provider.Setup(p => p.RegisterAnonymousAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new NeteaseApiResponse(HttpStatusCode.OK, """{"code":200}""", []));
-        provider.Setup(p => p.SearchAsync("晚安", It.IsAny<int>(), 0, 1, It.IsAny<string?>(), It.IsAny<CancellationToken>()))
-            .Returns(() => { searching.TrySetResult(); return pending.Task; });
-        provider.Setup(p => p.GetSongUrlV1Async("1", It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new NeteaseApiResponse(HttpStatusCode.OK,
-                """{"code":200,"data":[{"id":1,"url":"https://music.example.test/1.mp3","type":"mp3","br":320000,"freeTrialInfo":null}]}""", []));
-        using var host = Create(provider.Object);
+        _handler.OnJamendoSearch = () => { searching.TrySetResult(); return pending.Task; };
+        using var host = Create();
         await host.Ready;
         host.MusicBroker.MediaUriValidator = (_, _, _) => Task.FromResult(true);
-        await host.SetMusicSourceEnabledAsync("kugou", false);
         await host.SetMusicSourceEnabledAsync("audius", false);
-        var turn = host.SendChatAsync("《晚安》");
+        var turn = host.SendChatAsync("《Jamendo test》");
         await searching.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.True(host.IsChatBusy);
         await host.SendChatAsync("换一首");
         Assert.Single(host.GetChatMessagesSnapshot());
         if (manual) host.Audio.BeginTrackSelection();
         var before = host.Audio.TrackSelectionVersion;
-        pending.SetResult(new NeteaseApiResponse(HttpStatusCode.OK,
-            """{"code":200,"result":{"songs":[{"id":1,"name":"晚安","artists":[{"name":"歌手"}]}]}}""", []));
+        pending.SetResult();
         await turn;
         Assert.False(host.IsChatBusy);
         if (manual)
@@ -776,7 +765,7 @@ public sealed class AndroidRadioHostTests : IDisposable
             var sent = await host.CommandSent.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal(before + 1, sent.Version);
             Assert.Equal(host.Audio.TrackSelectionVersion, sent.Version);
-            Assert.Equal("netease:1", Assert.Single(sent.Hits!).Id);
+            Assert.Equal("jamendo:2", Assert.Single(sent.Hits!).Id);
             Assert.Equal(2, host.GetChatMessagesSnapshot().Count);
         }
     }
@@ -993,14 +982,14 @@ public sealed class AndroidRadioHostTests : IDisposable
 
         var list = new[]
         {
-            new OnlineTrack { Id = "101", Title = "Track One", Artist = "Artist A", Source = "netease" },
-            new OnlineTrack { Id = "netease:202", Title = "Track Two", Artist = "Artist B", Source = "netease" },
-            new OnlineTrack { Id = "303", Title = "Track Three", Artist = "Artist C", Source = "kugou" }
+            new OnlineTrack { Id = "101", Title = "Track One", Artist = "Artist A", Source = "audius" },
+            new OnlineTrack { Id = "audius:202", Title = "Track Two", Artist = "Artist B", Source = "audius" },
+            new OnlineTrack { Id = "303", Title = "Track Three", Artist = "Artist C", Source = "jamendo" }
         };
         var resolvedSecond = new Track
         {
-            Id = "netease:202",
-            SourceId = "netease:202",
+            Id = "audius:202",
+            SourceId = "audius:202",
             Title = "Track Two",
             Artist = "Artist B",
             FilePath = "https://music.example/202.mp3",
@@ -1013,9 +1002,9 @@ public sealed class AndroidRadioHostTests : IDisposable
         Assert.Equal(3, host.Audio.PlaybackQueue.Count);
         Assert.Equal(1, host.Audio.PlaybackQueueIndex);
         Assert.Equal("Track Two", host.Audio.CurrentTrack?.Title);
-        Assert.Equal("netease:101", host.Audio.PlaybackQueue[0].SourceId);
+        Assert.Equal("audius:101", host.Audio.PlaybackQueue[0].SourceId);
         Assert.Equal(string.Empty, host.Audio.PlaybackQueue[0].FilePath);
-        Assert.Equal("kugou:303", host.Audio.PlaybackQueue[2].SourceId);
+        Assert.Equal("jamendo:303", host.Audio.PlaybackQueue[2].SourceId);
         Assert.Equal(string.Empty, host.Audio.PlaybackQueue[2].FilePath);
     }
 
@@ -1023,9 +1012,12 @@ public sealed class AndroidRadioHostTests : IDisposable
     {
         internal int Calls;
         internal HttpStatusCode Status = HttpStatusCode.OK;
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        internal Func<Task>? OnJamendoSearch;
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             Interlocked.Increment(ref Calls);
+            if (request.RequestUri!.AbsolutePath == "/v3.0/tracks/" && OnJamendoSearch is { } gate)
+                await gate().WaitAsync(ct);
             var body = request.RequestUri!.AbsolutePath switch
             {
                 "/rest/search3.view" => """{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"1","title":"Private test"}]}}}""",
@@ -1036,7 +1028,7 @@ public sealed class AndroidRadioHostTests : IDisposable
                     """[{"id":3,"title":"SoundCloud test","permalink_url":"https://soundcloud.com/demo/test"}]""",
                 _ => """{"subsonic-response":{"status":"ok"}}"""
             };
-            return Task.FromResult(new HttpResponseMessage(Status) { Content = new StringContent(body) });
+            return new HttpResponseMessage(Status) { Content = new StringContent(body) };
         }
     }
 

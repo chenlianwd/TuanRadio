@@ -41,7 +41,7 @@ public class SleepTimerFlyoutTests
         Window? window = null;
         try
         {
-            window = new MainWindow { DataContext = vm, Width = 943, Height = 893 };
+            window = new MainWindow { DataContext = vm, Width = 943, Height = 893, IsExplicitExit = true };
             window.Show();
             Dispatcher.UIThread.RunJobs();
 
@@ -127,7 +127,7 @@ public class SleepTimerFlyoutTests
         Window? window = null;
         try
         {
-            window = new MainWindow { DataContext = vm, Width = 943, Height = 893 };
+            window = new MainWindow { DataContext = vm, Width = 943, Height = 893, IsExplicitExit = true };
             var strings = new ResourceDictionary();
             foreach (var pair in AppLanguage.GetStringTable("zh"))
                 strings[pair.Key] = pair.Value;

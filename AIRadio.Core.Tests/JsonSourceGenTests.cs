@@ -13,11 +13,6 @@ public sealed class JsonSourceGenTests
     [Fact]
     public void MusicJsonContexts_RoundTripAllPersistedTypes()
     {
-        var device = KugouDeviceIdentity.Create();
-        var serializedDevice = device.Serialize();
-        Assert.True(KugouDeviceIdentity.TryDeserialize(serializedDevice, out var restoredDevice));
-        Assert.Equal(device, restoredDevice);
-
         var index = new LocalLibraryProvider.LocalLibraryIndex
         {
             Folders = new List<string> { "/music/jazz" },

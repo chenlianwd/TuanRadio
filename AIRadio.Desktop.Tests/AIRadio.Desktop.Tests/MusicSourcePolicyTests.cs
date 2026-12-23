@@ -52,7 +52,7 @@ public class MusicSourcePolicyTests
         };
         broker.SourcePolicy = MusicSourcePolicy.Stability;
 
-        var target = new OnlineTrack { Id = "netease:1", Title = "歌", Artist = "手", DurationMs = 200_000 };
+        var target = new OnlineTrack { Id = "origin:1", Title = "歌", Artist = "手", DurationMs = 200_000 };
         var url = await broker.GetAlternativePlayUrlAsync(target, CancellationToken.None);
 
         Assert.NotNull(url);
@@ -72,7 +72,7 @@ public class MusicSourcePolicyTests
         };
         // 默认 Coverage：按用户序（kugou 在前）命中即停
 
-        var target = new OnlineTrack { Id = "netease:1", Title = "歌", Artist = "手", DurationMs = 200_000 };
+        var target = new OnlineTrack { Id = "origin:1", Title = "歌", Artist = "手", DurationMs = 200_000 };
         var url = await broker.GetAlternativePlayUrlAsync(target, CancellationToken.None);
 
         Assert.NotNull(url);

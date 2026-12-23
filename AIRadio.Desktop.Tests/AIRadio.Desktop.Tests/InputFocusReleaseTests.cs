@@ -97,7 +97,7 @@ public class InputFocusReleaseTests
         Window? window = null;
         try
         {
-            window = new MainWindow { DataContext = vm };
+            window = new MainWindow { DataContext = vm, IsExplicitExit = true };
             window.Show();
             var chatBox = window.FindDescendantOfType<ChatArea>()?.FindDescendantOfType<TextBox>()
                 ?? throw new InvalidOperationException("chat input TextBox not found");

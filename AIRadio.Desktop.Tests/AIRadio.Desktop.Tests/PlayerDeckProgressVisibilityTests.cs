@@ -33,7 +33,7 @@ public class PlayerDeckProgressVisibilityTests
         app.Styles.Add(theme);
         try
         {
-            window = new MainWindow { DataContext = vm, Width = 943, Height = 893 };
+            window = new MainWindow { DataContext = vm, Width = 943, Height = 893, IsExplicitExit = true };
             window.Show();
             // headless 下布局要泵一次 dispatcher 才执行（不泵时 Bounds 为 0，直接读会假失败）
             Dispatcher.UIThread.RunJobs();

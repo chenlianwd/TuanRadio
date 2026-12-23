@@ -711,7 +711,7 @@ public class SleepRadioSceneModeTests
         try
         {
             AppLanguage.Apply("zh");
-            window = new MainWindow { DataContext = vm, Width = 943, Height = 893 };
+            window = new MainWindow { DataContext = vm, Width = 943, Height = 893, IsExplicitExit = true };
             var strings = new ResourceDictionary();
             foreach (var pair in AppLanguage.GetStringTable("zh"))
                 strings[pair.Key] = pair.Value;

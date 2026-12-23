@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
+using AIRadio.Desktop.Models;
 using AIRadio.Desktop.Services;
 using AIRadio.Desktop.Services.Music;
 using Moq;
@@ -13,17 +14,33 @@ namespace AIRadio.Desktop.Tests;
 
 public class MultiSourceMusicServiceTests
 {
+    private static IMusicProvider Adapt(IMusicSearchService service) => new MusicSearchServiceAdapter(service);
+
+    private static Mock<IMusicProvider> EmptyProvider(string id = "empty", string name = "空源")
+    {
+        var mock = new Mock<IMusicProvider>();
+        mock.SetupGet(p => p.Descriptor).Returns(new MusicProviderDescriptor(id, name));
+        mock.Setup(p => p.SearchAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<OnlineTrack>());
+        mock.Setup(p => p.ResolveAsync(It.IsAny<ProviderTrackRef>(), It.IsAny<IReadOnlyDictionary<string, string>?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(MediaResolutionResult.Failed(id, PlaybackFailureKind.NotFound));
+        return mock;
+    }
+
     [Fact]
     public async Task SearchAsync_CancellationStopsPrimaryRequest()
     {
         var requestStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var client = new HttpClient(new DelegateHandler(async (_, cancellationToken) =>
-        {
-            requestStarted.TrySetResult(true);
-            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
-            return new HttpResponseMessage(HttpStatusCode.OK);
-        }));
-        var service = new MusicSourceBroker(client);
+        var primary = new Mock<IMusicProvider>();
+        primary.SetupGet(p => p.Descriptor).Returns(new MusicProviderDescriptor("primary", "主源"));
+        primary.Setup(p => p.SearchAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .Returns<string, int, CancellationToken>(async (_, _, ct) =>
+            {
+                requestStarted.TrySetResult(true);
+                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+                return new List<OnlineTrack>();
+            });
+        var service = new MusicSourceBroker(primary.Object);
         using var cancellation = new CancellationTokenSource();
 
         var searchTask = service.SearchAsync("测试", 5, cancellation.Token);
@@ -36,26 +53,11 @@ public class MultiSourceMusicServiceTests
     [Fact]
     public async Task GetPlayUrlAsync_UsesMetadataFallbackWhenPreferredSourceHasNoUrl()
     {
-        using var client = new HttpClient(new DelegateHandler((request, _) =>
-        {
-            var url = request.RequestUri?.AbsoluteUri ?? string.Empty;
-            if (url.Contains("/song/url", StringComparison.Ordinal))
-            {
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-                {
-                    Content = new StringContent("{\"code\":200,\"data\":[{\"url\":null}]}")
-                });
-            }
-
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new StringContent("{\"code\":0}")
-            });
-        }));
-        var service = new MusicSourceBroker(client, new FallbackMusicService());
+        var primary = EmptyProvider("src-a", "主源");
+        var service = new MusicSourceBroker(primary.Object, Adapt(new FallbackMusicService()));
         var track = new OnlineTrack
         {
-            Id = "netease:123",
+            Id = "src-a:123",
             Title = "测试歌曲",
             Artist = "测试歌手"
         };
@@ -72,15 +74,9 @@ public class MultiSourceMusicServiceTests
     public async Task GetPlayUrlAsync_DoesNotWaitForLowerPriorityHangingFallback()
     {
         var lowerPriority = new CancellationTrackingMusicService();
-        using var client = new HttpClient(new DelegateHandler((_, _) =>
-            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new StringContent("{\"code\":0}")
-            })));
         var service = new MusicSourceBroker(
-            client,
-            new FallbackMusicService(),
-            lowerPriority);
+            Adapt(new FallbackMusicService()),
+            Adapt(lowerPriority));
         // 本测试守护"低优先级挂起源不得拖慢可用候选"的解析时序，与重定向探测无关：
         // 注入即时 200 的探测客户端，避免默认探测对不可达的 TEST-NET 地址消耗 2s 预算
         service.RedirectGuard = new PlaybackRedirectGuard(new HttpClient(new DelegateHandler((_, _) =>
@@ -106,92 +102,24 @@ public class MultiSourceMusicServiceTests
     }
 
     [Fact]
-    public async Task GetPlayUrlAsync_TreatsNeteaseTrialStreamAsUnavailable()
-    {
-        using var client = new HttpClient(new DelegateHandler((request, _) =>
-        {
-            var url = request.RequestUri?.AbsoluteUri ?? string.Empty;
-            if (url.Contains("/song/url", StringComparison.Ordinal))
-            {
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-                {
-                    Content = new StringContent(
-                        "{\"code\":200,\"data\":[{\"url\":\"https://203.0.113.2/30s.mp3\",\"freeTrialInfo\":{\"start\":0,\"end\":30},\"freeTrialPrivilege\":{\"listenType\":5,\"cannotListenReason\":1}}]}")
-                });
-            }
-
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new StringContent("{\"code\":0}")
-            });
-        }));
-        var service = new MusicSourceBroker(client, new FallbackMusicService());
-        var track = new OnlineTrack
-        {
-            Id = "netease:123",
-            Title = "测试歌曲",
-            Artist = "测试歌手"
-        };
-
-        var url = await service.GetPlayUrlAsync(track, CancellationToken.None);
-
-        Assert.Equal("https://203.0.113.1/test.mp3", url);
-        Assert.Equal("fallback:456", track.Id);
-    }
-
-    [Fact]
-    public async Task GetPlayUrlAsync_KeepsNeteaseFullStream()
-    {
-        using var client = new HttpClient(new DelegateHandler((request, _) =>
-        {
-            var url = request.RequestUri?.AbsoluteUri ?? string.Empty;
-            var body = url.Contains("/song/url", StringComparison.Ordinal)
-                ? "{\"code\":200,\"data\":[{\"url\":\"https://203.0.113.3/full.mp3\",\"freeTrialInfo\":null,\"freeTrialPrivilege\":{\"listenType\":0,\"cannotListenReason\":0}}]}"
-                : "{\"code\":0}";
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new StringContent(body)
-            });
-        }));
-        var service = new MusicSourceBroker(client, new FallbackMusicService());
-        var track = new OnlineTrack
-        {
-            Id = "netease:123",
-            Title = "测试歌曲",
-            Artist = "测试歌手"
-        };
-
-        var url = await service.GetPlayUrlAsync(track, CancellationToken.None);
-
-        Assert.Equal("https://203.0.113.3/full.mp3", url);
-        Assert.Equal("netease:123", track.Id);
-    }
-
-    [Fact]
     public async Task GetAlternativePlayUrlAsync_SkipsCurrentSource()
     {
         var preferredPlayRequests = 0;
-        using var client = new HttpClient(new DelegateHandler((request, _) =>
-        {
-            var url = request.RequestUri?.AbsoluteUri ?? string.Empty;
-            if (url.Contains("/song/url", StringComparison.Ordinal))
+        var primary = new Mock<IMusicProvider>();
+        primary.SetupGet(p => p.Descriptor).Returns(new MusicProviderDescriptor("src-a", "主源"));
+        primary.Setup(p => p.SearchAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<OnlineTrack>());
+        primary.Setup(p => p.ResolveAsync(It.IsAny<ProviderTrackRef>(), It.IsAny<IReadOnlyDictionary<string, string>?>(), It.IsAny<CancellationToken>()))
+            .Returns(() =>
             {
                 Interlocked.Increment(ref preferredPlayRequests);
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-                {
-                    Content = new StringContent("{\"code\":200,\"data\":[{\"url\":\"https://203.0.113.3/test.mp3\"}]}")
-                });
-            }
-
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new StringContent("{\"code\":0}")
+                return Task.FromResult(MediaResolutionResult.Playable(new ResolvedMedia(
+                    new ProviderTrackRef("src-a", "123"), new Uri("https://203.0.113.3/test.mp3"))));
             });
-        }));
-        var service = new MusicSourceBroker(client, new FallbackMusicService());
+        var service = new MusicSourceBroker(primary.Object, Adapt(new FallbackMusicService()));
         var track = new OnlineTrack
         {
-            Id = "netease:123",
+            Id = "src-a:123",
             Title = "测试歌曲",
             Artist = "测试歌手"
         };
@@ -206,14 +134,7 @@ public class MultiSourceMusicServiceTests
     [Fact]
     public async Task GetPlayUrlAsync_CallerCancellationStopsLegacySourceThatIgnoresToken()
     {
-        using var client = new HttpClient(new DelegateHandler((_, _) =>
-            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new StringContent("{\"code\":0}")
-            })));
-        var service = new MusicSourceBroker(
-            client,
-            new IgnoringCancellationMusicService());
+        var service = new MusicSourceBroker(Adapt(new IgnoringCancellationMusicService()));
         using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
@@ -221,62 +142,29 @@ public class MultiSourceMusicServiceTests
     }
 
     [Fact]
-    public async Task SearchAsync_AnnotatesPrimaryReportWhenTopResultsAreTrialOnly()
-    {
-        using var client = new HttpClient(new DelegateHandler((request, _) =>
-        {
-            var url = request.RequestUri?.AbsoluteUri ?? string.Empty;
-            if (url.Contains("/song/url", StringComparison.Ordinal))
-            {
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-                {
-                    Content = new StringContent(
-                        "{\"code\":200,\"data\":[{\"url\":\"https://203.0.113.2/30s.mp3\",\"freeTrialInfo\":{\"start\":0,\"end\":30},\"freeTrialPrivilege\":{\"listenType\":5,\"cannotListenReason\":1}}]}")
-                });
-            }
-
-            if (url.Contains("/search?", StringComparison.Ordinal))
-            {
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-                {
-                    Content = new StringContent(
-                        "{\"code\":200,\"result\":{\"songs\":[{\"id\":123,\"name\":\"测试歌曲\",\"artists\":[{\"name\":\"测试歌手\"}],\"album\":{\"name\":\"测试专辑\"},\"duration\":100000}]}}")
-                });
-            }
-
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new StringContent("{\"code\":0}")
-            });
-        }));
-        var service = new MusicSourceBroker(client);
-
-        await service.SearchAsync("测试", 5, CancellationToken.None);
-
-        var primary = service.LastSearchReport.Single(s => s.Name == "网易云音乐");
-        Assert.Equal("ok", primary.Status);
-        Assert.Equal(1, primary.Count);
-        Assert.Equal("试听或失效片段，已过滤", primary.Note);
-    }
-
-    [Fact]
     public async Task GetAlternativePlayUrlAsync_BoundedByOverallDeadlineWhenSourcesHang()
     {
-        using var client = new HttpClient(new DelegateHandler((_, _) =>
-            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new StringContent("{\"code\":0}")
-            })));
-        // 内置快速源立即空结果；3 个挂起源各吃满逐源预算。
+        static IMusicProvider HangingProvider(string id)
+        {
+            var never = new TaskCompletionSource<List<OnlineTrack>>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var mock = new Mock<IMusicProvider>();
+            mock.SetupGet(p => p.Descriptor).Returns(new MusicProviderDescriptor(id, id));
+            mock.Setup(p => p.SearchAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+                .Returns(() => never.Task);
+            mock.Setup(p => p.ResolveAsync(It.IsAny<ProviderTrackRef>(), It.IsAny<IReadOnlyDictionary<string, string>?>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(MediaResolutionResult.Failed(id, PlaybackFailureKind.NotFound));
+            return mock.Object;
+        }
+
+        // 3 个挂起源各吃满逐源预算。
         // 无整体 deadline 时串行累计 15s+；有 8s deadline 时第二个挂起源只能吃剩余预算
         var service = new MusicSourceBroker(
-            client,
-            new HangingMusicService(),
-            new HangingMusicService(),
-            new HangingMusicService());
+            HangingProvider("hang-1"),
+            HangingProvider("hang-2"),
+            HangingProvider("hang-3"));
         var track = new OnlineTrack
         {
-            Id = "hanging:1",
+            Id = "origin:1",
             Title = "测试歌曲",
             Artist = "测试歌手"
         };
@@ -294,13 +182,8 @@ public class MultiSourceMusicServiceTests
     public async Task SearchAsync_SlowSourceUsesIndependentBudgetAndStillHonorsCallerCancellation()
     {
         // 快速源立即空结果，慢源挂起：慢源使用独立预算，但用户取消必须立刻向上传递。
-        using var client = new HttpClient(new DelegateHandler((_, _) =>
-            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new StringContent("{\"code\":0}")
-            })));
         var slowSource = new HangingSlowMusicService();
-        var service = new MusicSourceBroker(client, slowSource);
+        var service = new MusicSourceBroker(EmptyProvider().Object, Adapt(slowSource));
 
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(150));
@@ -316,13 +199,8 @@ public class MultiSourceMusicServiceTests
     [Fact]
     public async Task GetAlternativePlayUrlAsync_DoesNotStartSlowSource()
     {
-        using var client = new HttpClient(new DelegateHandler((_, _) =>
-            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new StringContent("{\"code\":0}")
-            })));
         var slowSource = new CountingSlowMusicService();
-        var service = new MusicSourceBroker(client, slowSource);
+        var service = new MusicSourceBroker(EmptyProvider().Object, Adapt(slowSource));
         var track = new OnlineTrack { Id = "unknown:1", Title = "歌", Artist = "手" };
 
         var url = await service.GetAlternativePlayUrlAsync(track, CancellationToken.None);
@@ -334,13 +212,8 @@ public class MultiSourceMusicServiceTests
     [Fact]
     public async Task SearchAsync_AutomaticIntentDoesNotStartSlowSource()
     {
-        using var client = new HttpClient(new DelegateHandler((_, _) =>
-            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new StringContent("{\"code\":0}")
-            })));
         var slowSource = new CountingSlowMusicService();
-        var service = new MusicSourceBroker(client, slowSource);
+        var service = new MusicSourceBroker(EmptyProvider().Object, Adapt(slowSource));
 
         var results = await service.SearchAsync(
             "测试",
@@ -355,17 +228,16 @@ public class MultiSourceMusicServiceTests
     [Fact]
     public async Task SearchAsync_BuiltInHttpFailuresOpenCircuitAfterThreshold()
     {
-        var neteaseRequests = 0;
-        using var client = new HttpClient(new DelegateHandler((request, _) =>
-        {
-            if (request.RequestUri?.Port == 37250)
-                Interlocked.Increment(ref neteaseRequests);
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+        var requests = 0;
+        var failing = new Mock<IMusicProvider>();
+        failing.SetupGet(p => p.Descriptor).Returns(new MusicProviderDescriptor("src-a", "测试主源"));
+        failing.Setup(p => p.SearchAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .Returns<string, int, CancellationToken>((_, _, _) =>
             {
-                Content = new StringContent("service unavailable")
+                Interlocked.Increment(ref requests);
+                throw new HttpRequestException("service unavailable");
             });
-        }));
-        var service = new MusicSourceBroker(client);
+        var service = new MusicSourceBroker(failing.Object);
 
         for (var attempt = 0; attempt <= SourceHealthRegistry.FailureThreshold; attempt++)
         {
@@ -377,42 +249,36 @@ public class MultiSourceMusicServiceTests
             Assert.Empty(results);
         }
 
-        Assert.Equal(SourceHealthRegistry.FailureThreshold, neteaseRequests);
-        var primary = service.LastSearchReport.Single(status => status.Name == "网易云音乐");
+        Assert.Equal(SourceHealthRegistry.FailureThreshold, requests);
+        var primary = service.LastSearchReport.Single(status => status.Name == "测试主源");
         Assert.Equal("disabled", primary.Status);
     }
 
     [Fact]
     public async Task GetPlayUrlAsync_BuiltInHttpFailuresOpenCircuitAfterThreshold()
     {
-        var neteaseRequests = 0;
-        using var client = new HttpClient(new DelegateHandler((request, _) =>
-        {
-            if (request.RequestUri?.Port == 37250)
-                Interlocked.Increment(ref neteaseRequests);
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+        var requests = 0;
+        var failing = new Mock<IMusicProvider>();
+        failing.SetupGet(p => p.Descriptor).Returns(new MusicProviderDescriptor("src-a", "测试主源"));
+        failing.Setup(p => p.ResolveAsync(It.IsAny<ProviderTrackRef>(), It.IsAny<IReadOnlyDictionary<string, string>?>(), It.IsAny<CancellationToken>()))
+            .Returns<ProviderTrackRef, IReadOnlyDictionary<string, string>?, CancellationToken>((_, _, _) =>
             {
-                Content = new StringContent("service unavailable")
+                Interlocked.Increment(ref requests);
+                throw new HttpRequestException("service unavailable");
             });
-        }));
-        var service = new MusicSourceBroker(client);
+        var service = new MusicSourceBroker(failing.Object);
 
         for (var attempt = 0; attempt <= SourceHealthRegistry.FailureThreshold; attempt++)
-            Assert.Null(await service.GetPlayUrlAsync("netease:123", CancellationToken.None));
+            Assert.Null(await service.GetPlayUrlAsync("src-a:123", CancellationToken.None));
 
-        Assert.Equal(SourceHealthRegistry.FailureThreshold, neteaseRequests);
+        Assert.Equal(SourceHealthRegistry.FailureThreshold, requests);
     }
 
     [Fact]
     public async Task SearchAsync_BusinessFailureBreaksTransportFailureSequence()
     {
-        using var client = new HttpClient(new DelegateHandler((_, _) =>
-            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new StringContent("{\"code\":0}")
-            })));
         var source = new InterleavedFailureMusicService();
-        var service = new MusicSourceBroker(client, source);
+        var service = new MusicSourceBroker(Adapt(source));
 
         for (var attempt = 0; attempt < 5; attempt++)
         {
@@ -429,64 +295,33 @@ public class MultiSourceMusicServiceTests
     }
 
     [Fact]
-    public async Task PlaybackFallbackSearch_RespectsCircuitAndCredentialUpdateResetsIt()
-    {
-        var storage = new Mock<ISecureStorage>();
-        storage.Setup(x => x.SaveApiKeyAsync(It.IsAny<string>(), It.IsAny<string>()))
-            .Returns(Task.CompletedTask);
-        var accounts = new MusicAccountStore(storage.Object);
-        await accounts.SetKugouCookieAsync("token=SECRET;userid=42;dfid=DF;t1=T1;vip_type=0;auth=AUTH");
-        var kugouRequests = 0;
-        using var client = new HttpClient(new DelegateHandler((request, _) =>
-        {
-            if (request.RequestUri?.Port == 37251)
-            {
-                Interlocked.Increment(ref kugouRequests);
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
-                {
-                    Content = new StringContent("service unavailable")
-                });
-            }
-
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new StringContent("{\"code\":200,\"result\":{\"songs\":[]}}")
-            });
-        }));
-        var service = new MusicSourceBroker(client, accounts);
-        var track = new OnlineTrack { Id = "unknown:1", Title = "歌", Artist = "手" };
-
-        for (var attempt = 0; attempt < SourceHealthRegistry.FailureThreshold; attempt++)
-            Assert.Null(await service.GetAlternativePlayUrlAsync(track, CancellationToken.None));
-
-        Assert.Null(await service.GetAlternativePlayUrlAsync(track, CancellationToken.None));
-        Assert.Equal(SourceHealthRegistry.FailureThreshold, kugouRequests);
-
-        // 即使用户重新提交的是同一账号值，也代表明确的重新登录/恢复意图。
-        await accounts.SetKugouCookieAsync(accounts.KugouCookie);
-        Assert.Null(await service.GetAlternativePlayUrlAsync(track, CancellationToken.None));
-        Assert.Equal(SourceHealthRegistry.FailureThreshold + 1, kugouRequests);
-    }
-
-    [Fact]
     public async Task SearchAsync_FallbackMergeKeepsHigherScoredDuplicateAfterRanking()
     {
         // 回归：合并阶段若先按源优先级去重，同名副本中评分更高的那份（源分更高）会被提前
         // 丢掉；必须先评分排序再去重，每组宽松同曲身份保留最高分副本。
-        using var client = new HttpClient(new DelegateHandler((_, _) =>
-            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        var lowScoreFirst = new Mock<IMusicProvider>();
+        lowScoreFirst.SetupGet(p => p.Descriptor).Returns(new MusicProviderDescriptor("src-low", "低分优先源"));
+        lowScoreFirst.Setup(p => p.SearchAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<OnlineTrack>
             {
-                Content = new StringContent("{\"code\":0}")
-            })));
-        var lowScoreFirst = new FixedTracksMusicService("低分优先源", new OnlineTrack
-        {
-            Id = "yt:1", Title = "晴天", Artist = "周杰伦", Source = "youtube"
-        });
-        var highScoreSecond = new FixedTracksMusicService("高分后置源", new OnlineTrack
-        {
-            Id = "ne:1", Title = "晴天", Artist = "周杰伦", Source = "netease"
-        });
-        var service = new MusicSourceBroker(client, lowScoreFirst, highScoreSecond);
+                new() { Id = "src-low:1", Title = "晴天", Artist = "周杰伦", Source = "youtube" }
+            });
+        lowScoreFirst.Setup(p => p.ResolveAsync(It.IsAny<ProviderTrackRef>(), It.IsAny<IReadOnlyDictionary<string, string>?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(MediaResolutionResult.Playable(new ResolvedMedia(
+                new ProviderTrackRef("src-low", "1"), new Uri("https://203.0.113.4/low.mp3"))));
+
+        var highScoreSecond = new Mock<IMusicProvider>();
+        highScoreSecond.SetupGet(p => p.Descriptor).Returns(new MusicProviderDescriptor("src-high", "高分后置源"));
+        highScoreSecond.Setup(p => p.SearchAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<OnlineTrack>
+            {
+                new() { Id = "src-high:1", Title = "晴天", Artist = "周杰伦", Source = "netease" }
+            });
+        highScoreSecond.Setup(p => p.ResolveAsync(It.IsAny<ProviderTrackRef>(), It.IsAny<IReadOnlyDictionary<string, string>?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(MediaResolutionResult.Playable(new ResolvedMedia(
+                new ProviderTrackRef("src-high", "1"), new Uri("https://203.0.113.4/high.mp3"))));
+
+        var service = new MusicSourceBroker(EmptyProvider().Object, lowScoreFirst.Object, highScoreSecond.Object);
 
         var results = await service.SearchAsync(
             "晴天 周杰伦",
@@ -708,16 +543,10 @@ public class MultiSourceMusicServiceTests
         out OnlineTrack track,
         params OnlineTrack[] candidates)
     {
-        // client 不能 using：service 持有它，方法返回后仍要发请求（测试进程生命周期内不释放）
-        var client = new HttpClient(new DelegateHandler((_, _) =>
-            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new StringContent("{\"code\":0}")
-            })));
-        var service = new MusicSourceBroker(client, new MultiCandidateMusicService(candidates.ToList()));
+        var service = new MusicSourceBroker(Adapt(new MultiCandidateMusicService(candidates.ToList())));
         track = new OnlineTrack
         {
-            Id = "netease:123",
+            Id = "origin:123",
             Title = "测试歌曲",
             Artist = "测试歌手",
             DurationMs = 240_000
@@ -772,111 +601,48 @@ public class MultiSourceMusicServiceTests
     [Fact]
     public async Task SearchAsync_ReportsStructuredFailureKindForBusinessExceptions()
     {
-        // 未配置账号：酷狗未登录(NotSignedIn)；网易走 code=0 业务失败(AuthExpired)
-        using var client = new HttpClient(new DelegateHandler((_, _) =>
-            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new StringContent("{\"code\":0}")
-            })));
-        var service = new MusicSourceBroker(client);
+        var authExpired = new Mock<IMusicProvider>();
+        authExpired.SetupGet(p => p.Descriptor).Returns(new MusicProviderDescriptor("src-a", "Source A"));
+        authExpired.Setup(p => p.SearchAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new MusicSourceBusinessException("expired", MusicSourceFailureKind.AuthExpired));
+
+        var notSignedIn = new Mock<IMusicProvider>();
+        notSignedIn.SetupGet(p => p.Descriptor).Returns(new MusicProviderDescriptor("src-b", "Source B"));
+        notSignedIn.Setup(p => p.SearchAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new MusicSourceBusinessException("not signed in", MusicSourceFailureKind.NotSignedIn));
+
+        var service = new MusicSourceBroker(authExpired.Object, notSignedIn.Object);
 
         await service.SearchAsync("测试", 5, CancellationToken.None);
 
         var failures = service.LastSearchReport.Where(s => s.Status == "failed").ToList();
         Assert.Contains(failures, s => s.FailureKind == MusicSourceFailureKind.NotSignedIn);
         Assert.Contains(failures, s => s.FailureKind == MusicSourceFailureKind.AuthExpired);
-        // 非业务失败（如传输异常）保持 None：此处无传输失败，断言所有 failed 均已分类
         Assert.All(failures, s => Assert.NotEqual(MusicSourceFailureKind.None, s.FailureKind));
     }
 
     [Fact]
     public async Task DiagnoseAsync_ReportsPerSourceStatusWithoutPollutingLastReport()
     {
-        // netease code=0 → failed(AuthExpired)；kugou 未登录 → failed(NotSignedIn)
-        var client = new HttpClient(new DelegateHandler((_, _) =>
-            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new StringContent("{\"code\":0}")
-            })));
-        var service = new MusicSourceBroker(client);
+        var authExpired = new Mock<IMusicProvider>();
+        authExpired.SetupGet(p => p.Descriptor).Returns(new MusicProviderDescriptor("src-a", "Source A"));
+        authExpired.Setup(p => p.SearchAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new MusicSourceBusinessException("expired", MusicSourceFailureKind.AuthExpired));
+
+        var notSignedIn = new Mock<IMusicProvider>();
+        notSignedIn.SetupGet(p => p.Descriptor).Returns(new MusicProviderDescriptor("src-b", "Source B"));
+        notSignedIn.Setup(p => p.SearchAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new MusicSourceBusinessException("not signed in", MusicSourceFailureKind.NotSignedIn));
+
+        var service = new MusicSourceBroker(authExpired.Object, notSignedIn.Object);
 
         var report = await service.DiagnoseAsync(CancellationToken.None);
 
         Assert.Equal(2, report.Count);
-        Assert.Contains(report, s => s.Name == "网易云音乐" && s.FailureKind == MusicSourceFailureKind.AuthExpired);
-        Assert.Contains(report, s => s.Name == "酷狗音乐" && s.FailureKind == MusicSourceFailureKind.NotSignedIn);
+        Assert.Contains(report, s => s.Name == "Source A" && s.FailureKind == MusicSourceFailureKind.AuthExpired);
+        Assert.Contains(report, s => s.Name == "Source B" && s.FailureKind == MusicSourceFailureKind.NotSignedIn);
         // 诊断走独立作用域：不污染用户上一次搜索的共享报告
         Assert.Empty(service.LastSearchReport);
-    }
-
-    private static NeteaseMusicService CreateNeteaseService(Func<HttpRequestMessage, HttpResponseMessage> respond)
-        => new(new HttpClient(new DelegateHandler((request, _) =>
-            Task.FromResult(respond(request)))));
-
-    [Fact]
-    public async Task NeteasePlayInfo_CapturesDeclaredTypeAndBitrate()
-    {
-        var service = CreateNeteaseService(_ => new HttpResponseMessage(HttpStatusCode.OK)
-        {
-            Content = new StringContent(
-                "{\"code\":200,\"data\":[{\"url\":\"https://203.0.113.3/a.mp3\",\"type\":\"mp3\",\"br\":320000}]}")
-        });
-
-        var info = await service.ResolvePlayInfoAsync(new OnlineTrack { Id = "netease:1" }, CancellationToken.None);
-
-        Assert.NotNull(info);
-        Assert.Equal("https://203.0.113.3/a.mp3", info.Url);
-        Assert.Equal("MP3", info.Codec);
-        Assert.Equal(320, info.BitrateKbps);
-        // 字符串路径不回归：同一响应下 GetPlayUrlAsync 返回一致 URL
-        Assert.Equal("https://203.0.113.3/a.mp3", await service.GetPlayUrlAsync("netease:1", CancellationToken.None));
-    }
-
-    [Fact]
-    public async Task NeteasePlayInfo_MissingOrInvalidFields_ReturnsNonNullWithNullPayload()
-    {
-        // 缺 type/br：声明值为空但记录非 null（契约：非 null 即已解析，不得回退字符串路径）
-        var service = CreateNeteaseService(_ => new HttpResponseMessage(HttpStatusCode.OK)
-        {
-            Content = new StringContent("{\"code\":200,\"data\":[{\"url\":\"https://203.0.113.3/b.flac\"}]}")
-        });
-        var info = await service.ResolvePlayInfoAsync(new OnlineTrack { Id = "netease:2" }, CancellationToken.None);
-        Assert.NotNull(info);
-        Assert.Null(info.Codec);
-        Assert.Null(info.BitrateKbps);
-
-        // 非 http(s) URL：Url 为空、记录非 null；字符串路径同判 null
-        var nonHttp = CreateNeteaseService(_ => new HttpResponseMessage(HttpStatusCode.OK)
-        {
-            Content = new StringContent("{\"code\":200,\"data\":[{\"url\":\"ftp://x/a.mp3\",\"br\":320000}]}")
-        });
-        var nonHttpInfo = await nonHttp.ResolvePlayInfoAsync(new OnlineTrack { Id = "netease:3" }, CancellationToken.None);
-        Assert.NotNull(nonHttpInfo);
-        Assert.Null(nonHttpInfo.Url);
-        Assert.Null(await nonHttp.GetPlayUrlAsync("netease:3", CancellationToken.None));
-
-        // code 非 200：同契约
-        var badCode = CreateNeteaseService(_ => new HttpResponseMessage(HttpStatusCode.OK)
-        {
-            Content = new StringContent("{\"code\":301}")
-        });
-        var badCodeInfo = await badCode.ResolvePlayInfoAsync(new OnlineTrack { Id = "netease:4" }, CancellationToken.None);
-        Assert.NotNull(badCodeInfo);
-        Assert.Null(badCodeInfo.Url);
-    }
-
-    [Fact]
-    public async Task NeteasePlayInfo_TrialStream_StillThrowsPreviewOnly()
-    {
-        var service = CreateNeteaseService(_ => new HttpResponseMessage(HttpStatusCode.OK)
-        {
-            Content = new StringContent(
-                "{\"code\":200,\"data\":[{\"url\":\"https://203.0.113.3/30s.mp3\",\"freeTrialInfo\":{\"start\":0,\"end\":30},\"freeTrialPrivilege\":{\"listenType\":5,\"cannotListenReason\":1}}]}")
-        });
-
-        var ex = await Assert.ThrowsAsync<MusicSourceBusinessException>(() =>
-            service.ResolvePlayInfoAsync(new OnlineTrack { Id = "netease:5" }, CancellationToken.None));
-        Assert.Equal(MusicSourceFailureKind.PreviewOnly, ex.Kind);
     }
 
     [Fact]

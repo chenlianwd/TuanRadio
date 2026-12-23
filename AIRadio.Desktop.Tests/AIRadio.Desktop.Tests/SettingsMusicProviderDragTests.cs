@@ -146,7 +146,7 @@ public class SettingsMusicProviderDragTests
         app.Styles.Add(theme);
         try
         {
-            window = new MainWindow { DataContext = vm, Width = 800, Height = 1000 };
+            window = new MainWindow { DataContext = vm, Width = 800, Height = 1000, IsExplicitExit = true };
             window.Show();
             vm.IsSettingsOpen = true;
             vm.SettingsVM.TabIndex = 1;
@@ -230,7 +230,7 @@ public class SettingsMusicProviderDragTests
         app.Styles.Add(theme);
         try
         {
-            window = new MainWindow { DataContext = vm, Width = 800, Height = 720 };
+            window = new MainWindow { DataContext = vm, Width = 800, Height = 720, IsExplicitExit = true };
             window.Show();
             vm.IsSettingsOpen = true;
             vm.SettingsVM.TabIndex = 1;

@@ -41,7 +41,7 @@ public class PlayerDeckTransportLayoutTests
         app.Styles.Add(theme);
         try
         {
-            window = new MainWindow { DataContext = vm, Width = windowWidth, Height = 760 };
+            window = new MainWindow { DataContext = vm, Width = windowWidth, Height = 760, IsExplicitExit = true };
             window.Show();
             Dispatcher.UIThread.RunJobs();
 
@@ -109,7 +109,7 @@ public class PlayerDeckTransportLayoutTests
         Window? window = null;
         try
         {
-            window = new MainWindow { DataContext = vm, Width = 760, Height = 760 };
+            window = new MainWindow { DataContext = vm, Width = 760, Height = 760, IsExplicitExit = true };
             window.Show();
             Dispatcher.UIThread.RunJobs();
 

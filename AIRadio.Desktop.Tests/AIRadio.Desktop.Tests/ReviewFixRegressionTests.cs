@@ -161,46 +161,6 @@ public class ReviewFixRegressionTests
         return new HttpClient(handler.Object) { BaseAddress = new Uri("http://127.0.0.1:1") };
     }
 
-    [Fact]
-    public async Task Kuwo_Search_WithDataNull_ReturnsEmptyInsteadOfThrowing()
-    {
-        var service = new KuwoMusicService(CreateJsonClient(@"{""code"":200,""data"":null}"));
-        var tracks = await service.SearchAsync("测试", 5, CancellationToken.None);
-        Assert.Empty(tracks);
-    }
-
-    [Fact]
-    public async Task Kuwo_GetPlayUrl_WithDataNull_ReturnsNullInsteadOfThrowing()
-    {
-        var service = new KuwoMusicService(CreateJsonClient(@"{""code"":200,""data"":null}"));
-        var url = await service.GetPlayUrlAsync("kuwo:123", CancellationToken.None);
-        Assert.Null(url);
-    }
-
-    [Fact]
-    public async Task Migu_Search_WithMusicsNull_ReturnsEmptyInsteadOfThrowing()
-    {
-        var service = new MiguMusicService(CreateJsonClient(@"{""musics"":null}"));
-        var tracks = await service.SearchAsync("测试", 5, CancellationToken.None);
-        Assert.Empty(tracks);
-    }
-
-    [Fact]
-    public async Task Migu_GetPlayUrl_WithDataNull_ReturnsNullInsteadOfThrowing()
-    {
-        var service = new MiguMusicService(CreateJsonClient(@"{""data"":null}"));
-        var url = await service.GetPlayUrlAsync("migu:123", CancellationToken.None);
-        Assert.Null(url);
-    }
-
-    [Fact]
-    public async Task Netease_GetPlayUrl_WithDataNull_ReturnsNullInsteadOfThrowing()
-    {
-        var service = new NeteaseMusicService(CreateJsonClient(@"{""code"":200,""data"":null}"), accounts: null);
-        var url = await service.GetPlayUrlAsync("netease:123", CancellationToken.None);
-        Assert.Null(url);
-    }
-
     // ---------- L-I2/L-I3: LLM 空回复与未配置语义 ----------
 
     [Fact]

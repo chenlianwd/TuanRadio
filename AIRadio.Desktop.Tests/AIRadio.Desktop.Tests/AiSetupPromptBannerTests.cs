@@ -206,37 +206,6 @@ public class AiSetupPromptBannerTests
     }
 
     [Fact]
-    public async Task Banner_NeverSharesTheStatusBarSlotWithKugouPrompt()
-    {
-        var (vm, _, _, dir) = CreateVm(withKugouPromptSource: true);
-        try
-        {
-            await OnUiSchedulerAsync(async () =>
-            {
-                await vm.SettingsVM.LoadAsync();
-                Assert.True(vm.ShowAiSetupPrompt);
-
-                // 完整变体：酷狗登录引导亮起时 AI 引导让位，收起后回来。
-                // 精简核心变体下酷狗登录引导不出现（HasExperimentalProviders=false），只验证 AI 引导不受影响
-                vm.TryShowKugouLoginPrompt(null);
-                Assert.Equal(vm.SettingsVM.HasExperimentalProviders, vm.ShowKugouLoginPrompt);
-                Assert.Equal(!vm.ShowKugouLoginPrompt, vm.ShowAiSetupPrompt);
-
-                if (!vm.ShowKugouLoginPrompt)
-                    return;
-                vm.DismissKugouLoginPromptCommand.Execute().Subscribe();
-                Assert.False(vm.ShowKugouLoginPrompt);
-                Assert.True(vm.ShowAiSetupPrompt);
-            });
-        }
-        finally
-        {
-            vm.Dispose();
-            TryDelete(dir);
-        }
-    }
-
-    [Fact]
     public async Task Chat_FirstChitChatWithoutAi_OpensSetupOnce()
     {
         var dj = new Mock<IDJService>();

@@ -9,7 +9,6 @@ namespace AIRadio.Core.Tests.Android;
 // 宿主给当前曲目补封面：什么时候取、取回来贴给谁、什么进缓存
 public sealed class AndroidRadioHostCoverTests : IDisposable
 {
-    private const string DetailPath = "https://music.163.com/api/song/detail";
     private const string FeedUrl = "https://example.com/podcast/feed.xml";
 
     // 订阅记录没带图片地址时，取封面要去问的那份节目单
@@ -75,10 +74,11 @@ public sealed class AndroidRadioHostCoverTests : IDisposable
     [Fact]
     public async Task Cover_IsPastedOnTheCurrentTrackThenReusedFromCache()
     {
-        _handler.On(DetailPath, _ => ScriptedHandler.Json("""{"songs":[{"album":{"picUrl":"https://p1.music.126.net/42.jpg"}}]}"""));
-        _handler.On("https://p1.music.126.net/42.jpg", _ => ScriptedHandler.Bytes(1, 2, 3));
+        _handler.On("https://img.example.com/42.jpg", _ => ScriptedHandler.Bytes(1, 2, 3));
         using var host = await CreateAsync();
-        var track = await MakeCurrentAsync(host, "netease:42");
+        await host.Podcasts.AddFeedsIfMissingAsync(
+            [new PodcastFeed { FeedId = "show-42", Title = "节目42", RssUrl = FeedUrl, ImageUrl = "https://img.example.com/42.jpg" }]);
+        var track = await MakeCurrentAsync(host, Episode("e42").ToTrack());
         var updates = 0;
         host.StateUpdated += () => updates++;
 
@@ -86,13 +86,13 @@ public sealed class AndroidRadioHostCoverTests : IDisposable
 
         Assert.Equal(new byte[] { 1, 2, 3 }, track.CoverArt);
         Assert.Equal(1, updates);
-        Assert.Equal(2, _handler.Requests.Count);
+        Assert.Single(_handler.Requests);
 
-        // 同一首歌再来一次：命中缓存，不再联网
+        // 同一节目的单集再来一次：命中缓存，不再联网
         track.CoverArt = null;
         await host.LoadCoverArtForTrackAsync(track);
         Assert.Equal(new byte[] { 1, 2, 3 }, track.CoverArt);
-        Assert.Equal(2, _handler.Requests.Count);
+        Assert.Single(_handler.Requests);
         Assert.Equal(2, updates);
     }
 
@@ -101,20 +101,21 @@ public sealed class AndroidRadioHostCoverTests : IDisposable
     public async Task Cover_ArrivingAfterTheTrackChanged_IsCachedButNotPastedOnTheOldTrack()
     {
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        _handler.On(DetailPath, _ => ScriptedHandler.Json("""{"songs":[{"album":{"picUrl":"https://p1.music.126.net/42.jpg"}}]}"""));
-        _handler.On("https://p1.music.126.net/42.jpg", async (_, ct) =>
+        _handler.On("https://img.example.com/42.jpg", async (_, ct) =>
         {
             await gate.Task.WaitAsync(ct);
             return ScriptedHandler.Bytes(1, 2, 3);
         });
         using var host = await CreateAsync();
-        var first = await MakeCurrentAsync(host, "netease:42");
+        await host.Podcasts.AddFeedsIfMissingAsync(
+            [new PodcastFeed { FeedId = "show-42", Title = "节目42", RssUrl = FeedUrl, ImageUrl = "https://img.example.com/42.jpg" }]);
+        var first = await MakeCurrentAsync(host, Episode("e42").ToTrack());
         var updates = 0;
         host.StateUpdated += () => updates++;
 
         var loading = host.LoadCoverArtForTrackAsync(first);
-        await _handler.WaitUntilRequestsAsync(2);
-        var second = await MakeCurrentAsync(host, "netease:43");
+        await _handler.WaitUntilRequestsAsync(1);
+        var second = await MakeCurrentAsync(host, "audius:43");
         gate.SetResult();
         await loading;
 
@@ -126,27 +127,29 @@ public sealed class AndroidRadioHostCoverTests : IDisposable
         await MakeCurrentAsync(host, first);
         await host.LoadCoverArtForTrackAsync(first);
         Assert.Equal(new byte[] { 1, 2, 3 }, first.CoverArt);
-        Assert.Equal(2, _handler.Requests.Count);
+        Assert.Single(_handler.Requests);
     }
 
     // 没取到的不进缓存：下一次换到这首歌还试
     [Fact]
     public async Task Cover_FetchFails_IsNotCachedAndIsTriedAgainNextTime()
     {
-        _handler.On(DetailPath, _ => ScriptedHandler.Json("""{"songs":[{"album":{"picUrl":"https://p1.music.126.net/42.jpg"}}]}"""));
         using var host = await CreateAsync();
-        var track = await MakeCurrentAsync(host, "netease:42");
+        await host.Podcasts.AddFeedsIfMissingAsync(
+            [new PodcastFeed { FeedId = "show-42", Title = "节目42", RssUrl = FeedUrl, ImageUrl = "https://img.example.com/missing.jpg" }]);
+        var track = await MakeCurrentAsync(host, Episode("e42").ToTrack());
 
         await host.LoadCoverArtForTrackAsync(track);
         await host.LoadCoverArtForTrackAsync(track);
 
         Assert.Null(track.CoverArt);
-        Assert.Equal(4, _handler.Requests.Count);
+        Assert.Equal(2, _handler.Requests.Count);
     }
 
     [Theory]
     [InlineData("live")]
     [InlineData("local")]
+    [InlineData("online")]
     [InlineData("already-has-cover")]
     [InlineData("no-title-no-id")]
     public async Task Cover_IsNotLookedUpFor_TracksItCannotHelpWith(string kind)
@@ -156,7 +159,8 @@ public sealed class AndroidRadioHostCoverTests : IDisposable
         {
             "live" => new Track { Id = "radio-browser:x", SourceId = "radio-browser:x", Title = "直播", FilePath = "https://cdn.example/live" },
             "local" => new Track { Id = "local:doc", SourceId = "local:doc", Title = "本地", FilePath = "content://doc" },
-            "already-has-cover" => new Track { Id = "netease:42", SourceId = "netease:42", Title = "晴天", FilePath = "https://cdn.example/a.mp3", CoverArt = [9] },
+            "online" => new Track { Id = "audius:42", SourceId = "audius:42", Title = "晴天", FilePath = "https://cdn.example/o.mp3" },
+            "already-has-cover" => new Track { Id = "audius:42", SourceId = "audius:42", Title = "晴天", FilePath = "https://cdn.example/a.mp3", CoverArt = [9] },
             _ => new Track { Id = "", SourceId = "", Title = "", FilePath = "https://cdn.example/b.mp3" }
         };
         await MakeCurrentAsync(host, track);
@@ -165,35 +169,6 @@ public sealed class AndroidRadioHostCoverTests : IDisposable
 
         Assert.Empty(_handler.Requests);
         Assert.Equal(kind == "already-has-cover" ? new byte[] { 9 } : null, track.CoverArt);
-    }
-
-    // 封面只从网易云取：网易云音源停用时，别的音源的曲目不再去搜
-    [Fact]
-    public async Task Cover_OtherSourceTrackWithNeteaseOff_MakesNoRequest()
-    {
-        using var host = await CreateAsync();
-        Assert.Null(await host.SetMusicSourceEnabledAsync("netease", false));
-        var track = await MakeCurrentAsync(host, "audius:abc");
-
-        await host.LoadCoverArtForTrackAsync(track);
-
-        Assert.Null(track.CoverArt);
-        Assert.Empty(_handler.Requests);
-    }
-
-    [Fact]
-    public async Task Cover_OtherSourceTrackWithNeteaseOn_IsLookedUpByTitle()
-    {
-        _handler.On("https://music.163.com/api/search/get/web", _ => ScriptedHandler.Json(
-            """{"result":{"songs":[{"id":7,"name":"晴天","artists":[{"name":"周杰伦"}]}]}}"""));
-        _handler.On(DetailPath, _ => ScriptedHandler.Json("""{"songs":[{"album":{"picUrl":"https://p1.music.126.net/7.jpg"}}]}"""));
-        _handler.On("https://p1.music.126.net/7.jpg", _ => ScriptedHandler.Bytes(5));
-        using var host = await CreateAsync();
-        var track = await MakeCurrentAsync(host, "audius:abc");
-
-        await host.LoadCoverArtForTrackAsync(track);
-
-        Assert.Equal(new byte[] { 5 }, track.CoverArt);
     }
 
     // 播客单集用订阅里记的节目图片：同一台播客共用一张，按节目缓存；地址是 http 的按 https 取
@@ -302,10 +277,7 @@ public sealed class AndroidRadioHostCoverTests : IDisposable
     public async Task Cover_NewTrackCancelsTheFetchOfThePreviousOne()
     {
         var firstCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        _handler.On(DetailPath, request => ScriptedHandler.Json(request.RequestUri!.Query.Contains("42", StringComparison.Ordinal)
-            ? """{"songs":[{"album":{"picUrl":"https://p1.music.126.net/42.jpg"}}]}"""
-            : """{"songs":[{"album":{"picUrl":"https://p1.music.126.net/43.jpg"}}]}"""));
-        _handler.On("https://p1.music.126.net/42.jpg", async (_, ct) =>
+        _handler.On("https://img.example.com/42.jpg", async (_, ct) =>
         {
             try
             {
@@ -318,28 +290,32 @@ public sealed class AndroidRadioHostCoverTests : IDisposable
             }
             return ScriptedHandler.Bytes(1);
         });
-        _handler.On("https://p1.music.126.net/43.jpg", _ => ScriptedHandler.Bytes(2));
+        _handler.On("https://img.example.com/43.jpg", _ => ScriptedHandler.Bytes(2));
         using var host = await CreateAsync();
-        var first = await MakeCurrentAsync(host, "netease:42");
+        await host.Podcasts.AddFeedsIfMissingAsync(
+        [
+            new PodcastFeed { FeedId = "show-42", Title = "节目42", RssUrl = "https://example.com/42.xml", ImageUrl = "https://img.example.com/42.jpg" },
+            new PodcastFeed { FeedId = "show-43", Title = "节目43", RssUrl = "https://example.com/43.xml", ImageUrl = "https://img.example.com/43.jpg" }
+        ]);
+        var first = await MakeCurrentAsync(host, Episode("e42", "https://example.com/42.xml").ToTrack());
 
         var loadingFirst = host.LoadCoverArtForTrackAsync(first);
-        await _handler.WaitUntilRequestsAsync(2);
-        var second = await MakeCurrentAsync(host, "netease:43");
+        await _handler.WaitUntilRequestsAsync(1);
+        var second = await MakeCurrentAsync(host, Episode("e43", "https://example.com/43.xml").ToTrack());
         await host.LoadCoverArtForTrackAsync(second);
 
         Assert.Equal(new byte[] { 2 }, second.CoverArt);
         await firstCancelled.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => loadingFirst);
         Assert.Null(first.CoverArt);
-        Assert.Equal(4, _handler.Requests.Count);
+        Assert.Equal(2, _handler.Requests.Count);
     }
 
     // 贴封面要跳回界面线程：排队等着的这段时间里换了歌，也不能贴到那一首上
     [Fact]
     public async Task Cover_IsNotPastedWhenTheTrackChangedWhileWaitingForTheUiThread()
     {
-        _handler.On(DetailPath, _ => ScriptedHandler.Json("""{"songs":[{"album":{"picUrl":"https://p1.music.126.net/42.jpg"}}]}"""));
-        _handler.On("https://p1.music.126.net/42.jpg", _ => ScriptedHandler.Bytes(1));
+        _handler.On("https://img.example.com/42.jpg", _ => ScriptedHandler.Bytes(1));
         // 交给界面线程的动作先都不执行、排着；播放会话等处也会往这里排动作，所以全都记下
         var queued = new ConcurrentQueue<Action>();
         var ui = new Mock<IUiDispatcher>();
@@ -351,12 +327,14 @@ public sealed class AndroidRadioHostCoverTests : IDisposable
         });
         using var host = new AndroidRadioHost(new FixedAppPaths(_dir.FullName), new MemoryStorage(), _client, dispatcher: ui.Object);
         await host.Ready;
-        var track = await MakeCurrentAsync(host, "netease:42");
+        await host.Podcasts.AddFeedsIfMissingAsync(
+            [new PodcastFeed { FeedId = "show-42", Title = "节目42", RssUrl = FeedUrl, ImageUrl = "https://img.example.com/42.jpg" }]);
+        var track = await MakeCurrentAsync(host, Episode("e42").ToTrack());
         queued.Clear();
 
         await host.LoadCoverArtForTrackAsync(track);
         var pastes = queued.Count;
-        await MakeCurrentAsync(host, "netease:43");
+        await MakeCurrentAsync(host, "audius:43");
         foreach (var action in queued)
             action();
 
@@ -368,23 +346,27 @@ public sealed class AndroidRadioHostCoverTests : IDisposable
     [Fact]
     public async Task Cover_CacheIsClearedAsAWholeOnceFull()
     {
-        _handler.On(DetailPath, request => ScriptedHandler.Json(
-            "{\"songs\":[{\"album\":{\"picUrl\":\"https://p1.music.126.net/"
-            + Uri.UnescapeDataString(request.RequestUri!.Query).Split('[', ']')[1]
-            + ".jpg\"}}]}"));
-        _handler.On("https://p1.music.126.net/", _ => ScriptedHandler.Bytes(1));
+        _handler.On("https://img.example.com/", _ => ScriptedHandler.Bytes(1));
         using var host = await CreateAsync();
+        await host.Podcasts.AddFeedsIfMissingAsync(
+            Enumerable.Range(0, 49).Select(index => new PodcastFeed
+            {
+                FeedId = "show-" + index,
+                Title = "节目" + index,
+                RssUrl = $"https://example.com/feed-{index}.xml",
+                ImageUrl = $"https://img.example.com/{index}.jpg"
+            }).ToArray());
         async Task LoadAsync(int index)
         {
-            var track = await MakeCurrentAsync(host, "netease:" + index);
+            var track = await MakeCurrentAsync(host, Episode("e" + index, $"https://example.com/feed-{index}.xml").ToTrack());
             await host.LoadCoverArtForTrackAsync(track);
             Assert.Equal(new byte[] { 1 }, track.CoverArt);
         }
-        // 拿一首不在播的新对象去探缓存：命中就不联网。重播老歌不行，核心库会沿用播放列表里那个已经贴过封面的对象
+        // 拿一首不在播的新对象去探缓存：命中就不联网。
         async Task<int> ProbeAsync(int index)
         {
             var before = _handler.Requests.Count;
-            await host.LoadCoverArtForTrackAsync(new Track { Id = "netease:" + index, SourceId = "netease:" + index, Title = "晴天", Artist = "周杰伦" });
+            await host.LoadCoverArtForTrackAsync(Episode("probe-" + index, $"https://example.com/feed-{index}.xml").ToTrack());
             return _handler.Requests.Count - before;
         }
 
@@ -393,7 +375,7 @@ public sealed class AndroidRadioHostCoverTests : IDisposable
         Assert.Equal(0, await ProbeAsync(0));      // 还没满：第一首直接用缓存
 
         await LoadAsync(48);                       // 第 49 张进来：整份清掉
-        Assert.Equal(2, await ProbeAsync(0));      // 第一首得重新取
+        Assert.Equal(1, await ProbeAsync(0));      // 第一首得重新取
         Assert.Equal(0, await ProbeAsync(48));     // 清掉以后只剩刚进来的这一张
     }
 

@@ -37,7 +37,7 @@ public class PlaylistDrawerTests
         app.Styles.Add(theme);
         try
         {
-            window = new MainWindow { DataContext = vm };
+            window = new MainWindow { DataContext = vm, IsExplicitExit = true };
             window.Show();
             vm.IsLibraryOpen = true;
             vm.PlaylistVM.TabIndex = 0;
@@ -87,7 +87,7 @@ public class PlaylistDrawerTests
             var track = new Track { SourceId = "kugou:a", Title = "A" };
             vm.PlaylistVM.Tracks.Add(track);
 
-            window = new MainWindow { DataContext = vm };
+            window = new MainWindow { DataContext = vm, IsExplicitExit = true };
             // 加载真实色板：在播高亮断言要读到生效 Background（DynamicResource 须可解析）
             window.Resources.MergedDictionaries.Add((ResourceDictionary)AvaloniaXamlLoader.Load(
                 new Uri("avares://AIRadio/Themes/Colors.axaml")));
@@ -152,7 +152,7 @@ public class PlaylistDrawerTests
             vm.PlaylistVM.Tracks.Add(track);
             vm.PlaylistVM.ToggleFavoriteCommand.Execute(track).Subscribe();
 
-            window = new MainWindow { DataContext = vm };
+            window = new MainWindow { DataContext = vm, IsExplicitExit = true };
             window.Show();
             vm.IsLibraryOpen = true;
             vm.PlaylistVM.TabIndex = 1; // 收藏页
@@ -205,7 +205,7 @@ public class PlaylistDrawerTests
             vm.PlaylistVM.ToggleFavoriteCommand.Execute(song).Subscribe();
             vm.PlaylistVM.ToggleFavoriteCommand.Execute(radioStation).Subscribe();
 
-            window = new MainWindow { DataContext = vm };
+            window = new MainWindow { DataContext = vm, IsExplicitExit = true };
             window.Show();
             vm.IsLibraryOpen = true;
             vm.PlaylistVM.TabIndex = 1; // 收藏页
@@ -258,7 +258,7 @@ public class PlaylistDrawerTests
         app.Styles.Add(theme);
         try
         {
-            window = new MainWindow { DataContext = vm };
+            window = new MainWindow { DataContext = vm, IsExplicitExit = true };
             window.Show();
             vm.IsLibraryOpen = true;
             vm.PlaylistVM.TabIndex = 0;
@@ -302,7 +302,7 @@ public class PlaylistDrawerTests
             var track = new Track { SourceId = "kugou:a", Title = "A" };
             vm.PlaylistVM.Tracks.Add(track);
 
-            window = new MainWindow { DataContext = vm };
+            window = new MainWindow { DataContext = vm, IsExplicitExit = true };
             window.Show();
             vm.IsLibraryOpen = true;
             vm.PlaylistVM.TabIndex = 0;
@@ -367,7 +367,7 @@ public class PlaylistDrawerTests
             vm.PlaylistVM.Tracks.Add(first);
             vm.PlaylistVM.Tracks.Add(second);
 
-            window = new MainWindow { DataContext = vm };
+            window = new MainWindow { DataContext = vm, IsExplicitExit = true };
             window.Show();
             vm.IsLibraryOpen = true;
             vm.PlaylistVM.TabIndex = 0;
@@ -496,7 +496,7 @@ public class PlaylistDrawerTests
         app.Styles.Add(theme);
         try
         {
-            window = new MainWindow { DataContext = vm };
+            window = new MainWindow { DataContext = vm, IsExplicitExit = true };
             window.Show();
             vm.IsLibraryOpen = true;
             vm.PlaylistVM.TabIndex = 4; // 酷狗歌单页

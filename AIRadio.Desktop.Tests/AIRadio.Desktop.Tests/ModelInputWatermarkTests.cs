@@ -25,15 +25,22 @@ public class ModelInputWatermarkTests
         Assert.NotNull(typeof(AutoCompleteBox).GetProperty("Watermark"));
 
         var window = new Window { Width = 400, Height = 200 };
-        window.Resources.MergedDictionaries.Add(new FluentTheme());
-        var box = new AutoCompleteBox { Watermark = "直设属性" };
-        window.Content = box;
-        window.Show();
+        try
+        {
+            window.Resources.MergedDictionaries.Add(new FluentTheme());
+            var box = new AutoCompleteBox { Watermark = "直设属性" };
+            window.Content = box;
+            window.Show();
 
-        var inner = box.GetVisualDescendants().OfType<TextBox>().FirstOrDefault()
-            ?? throw new InvalidOperationException("inner TextBox not found");
+            var inner = box.GetVisualDescendants().OfType<TextBox>().FirstOrDefault()
+                ?? throw new InvalidOperationException("inner TextBox not found");
 
-        Assert.Equal("直设属性", inner.Watermark);
+            Assert.Equal("直设属性", inner.Watermark);
+        }
+        finally
+        {
+            window.Close();
+        }
     }
 
     [AvaloniaFact]
@@ -47,7 +54,7 @@ public class ModelInputWatermarkTests
         Window? window = null;
         try
         {
-            window = new MainWindow { DataContext = vm };
+            window = new MainWindow { DataContext = vm, IsExplicitExit = true };
             window.Show();
 
             var view = window.FindDescendantOfType<SettingsView>()

@@ -63,7 +63,7 @@ internal sealed class TitleBarUpdateTestHost : IDisposable
         RxApp.MainThreadScheduler = CurrentThreadScheduler.Instance;
         Application.Current!.Styles.Add(_theme);
         // 与应用默认一致：深色档
-        Window = new MainWindow { DataContext = Vm, Width = 943, Height = 893, RequestedThemeVariant = ThemeVariant.Dark };
+        Window = new MainWindow { DataContext = Vm, Width = 943, Height = 893, RequestedThemeVariant = ThemeVariant.Dark, IsExplicitExit = true };
         _colors = (ResourceDictionary)AvaloniaXamlLoader.Load(new Uri("avares://AIRadio/Themes/Colors.axaml"));
         DarkColors = (ResourceDictionary)_colors.ThemeDictionaries[ThemeVariant.Dark];
         Window.Resources.MergedDictionaries.Add(_colors);

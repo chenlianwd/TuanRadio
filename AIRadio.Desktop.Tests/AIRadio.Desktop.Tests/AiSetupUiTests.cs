@@ -36,7 +36,7 @@ public class AiSetupUiTests
         Window? window = null;
         try
         {
-            window = new MainWindow { DataContext = vm };
+            window = new MainWindow { DataContext = vm, IsExplicitExit = true };
             window.Show();
             var view = window.FindDescendantOfType<SettingsView>()
                 ?? throw new InvalidOperationException("SettingsView not found");
@@ -82,7 +82,7 @@ public class AiSetupUiTests
         Window? window = null;
         try
         {
-            window = new MainWindow { DataContext = vm };
+            window = new MainWindow { DataContext = vm, IsExplicitExit = true };
             window.Show();
             var view = window.FindDescendantOfType<SettingsView>()
                 ?? throw new InvalidOperationException("SettingsView not found");
@@ -131,7 +131,7 @@ public class AiSetupUiTests
         app.Styles.Add(theme);
         try
         {
-            window = new MainWindow { DataContext = vm, Width = 943, Height = 893 };
+            window = new MainWindow { DataContext = vm, Width = 943, Height = 893, IsExplicitExit = true };
             window.Show();
             vm.IsSettingsOpen = true;
             vm.SettingsVM.TabIndex = 0;
@@ -245,7 +245,7 @@ public class AiSetupUiTests
         Window? window = null;
         try
         {
-            window = new MainWindow { DataContext = vm, Width = 943, Height = 893, RequestedThemeVariant = ThemeVariant.Dark };
+            window = new MainWindow { DataContext = vm, Width = 943, Height = 893, RequestedThemeVariant = ThemeVariant.Dark, IsExplicitExit = true };
             window.Resources.MergedDictionaries.Add((ResourceDictionary)AvaloniaXamlLoader.Load(
                 new Uri("avares://AIRadio/Themes/Colors.axaml")));
             window.Show();
@@ -303,7 +303,7 @@ public class AiSetupUiTests
         Window? window = null;
         try
         {
-            window = new MainWindow { DataContext = vm };
+            window = new MainWindow { DataContext = vm, IsExplicitExit = true };
             window.Show();
             var statusBar = window.FindDescendantOfType<StatusBar>()
                 ?? throw new InvalidOperationException("StatusBar not found");

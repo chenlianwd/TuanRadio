@@ -70,7 +70,7 @@ public class SearchDrawerTests
         app.Styles.Add(theme);
         try
         {
-            window = new MainWindow { DataContext = vm };
+            window = new MainWindow { DataContext = vm, IsExplicitExit = true };
             window.Show();
             Dispatcher.UIThread.RunJobs();
 
@@ -184,7 +184,7 @@ public class SearchDrawerTests
         app.Styles.Add(theme);
         try
         {
-            window = new MainWindow { DataContext = vm };
+            window = new MainWindow { DataContext = vm, IsExplicitExit = true };
             window.Resources.MergedDictionaries.Add((ResourceDictionary)AvaloniaXamlLoader.Load(
                 new Uri("avares://AIRadio/Themes/Colors.axaml")));
             window.Show();
@@ -284,7 +284,7 @@ public class SearchDrawerTests
         try
         {
             var drawer = new SearchDrawer();
-            window = new MainWindow { DataContext = vm };
+            window = new MainWindow { DataContext = vm, IsExplicitExit = true };
             window.Show();
             Dispatcher.UIThread.RunJobs();
 
@@ -348,7 +348,7 @@ public class SearchDrawerTests
         app.Styles.Add(theme);
         try
         {
-            window = new MainWindow { DataContext = vm };
+            window = new MainWindow { DataContext = vm, IsExplicitExit = true };
             window.Show();
             vm.ToggleSearchCommand.Execute().Subscribe();
             Dispatcher.UIThread.RunJobs();

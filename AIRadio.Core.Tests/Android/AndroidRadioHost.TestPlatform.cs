@@ -3,7 +3,6 @@ using AIRadio.Desktop.Models;
 using AIRadio.Desktop.Services;
 using AIRadio.Desktop.Services.Music;
 using AIRadio.NativeProviders.Common;
-using AIRadio.NativeProviders.Contracts;
 using Moq;
 
 namespace AIRadio.Android.Services;
@@ -13,7 +12,7 @@ namespace AIRadio.Android.Services;
 public sealed partial class AndroidRadioHost : IDisposable
 {
     internal AndroidRadioHost(IAppPaths paths, ISecureStorage storage, HttpClient client,
-        INeteaseApiClient? netease = null, IUiDispatcher? dispatcher = null, bool preload = true,
+        IUiDispatcher? dispatcher = null, bool preload = true,
         IReadOnlyList<PluginMusicProvider>? plugins = null)
     {
         Paths = paths;
@@ -23,13 +22,7 @@ public sealed partial class AndroidRadioHost : IDisposable
         LocalLibrary = new LocalLibraryProvider(paths);
         SourceCredentials = new AndroidSourceCredentials(storage, client);
         Audius = new AudiusProvider(client, storage);
-        Accounts = new MusicAccountStore(storage);
-        KugouPlaylists = new KugouPlaylistService(Accounts, KugouPlaylistsClient.Object);
-        KugouPlaylistCache = new KugouPlaylistCacheStore(paths);
-        KugouCachePolicy = new KugouPlaylistCachePolicy(KugouPlaylistCache, () => KugouAccountUserId);
-        Accounts.KugouCredentialChanged += OnKugouCredentialChangedForCache;
-        MusicBroker = CreateMusicBroker(Accounts, netease ?? Mock.Of<INeteaseApiClient>(),
-            Mock.Of<IKugouApiClient>(), null, new StreamTransportPolicy(), plugins ?? []);
+        MusicBroker = CreateMusicBroker(plugins ?? []);
         ListeningProfile = new ListeningProfileService(Mock.Of<ILLMService>(), paths);
         // 与真实宿主同样的先后：设置加载时会把音效与回退两个开关落到 Audio 上
         Audio = new AudioService(Engine.Object, Mock.Of<ITtsOutput>());
@@ -124,13 +117,6 @@ public sealed partial class AndroidRadioHost : IDisposable
     // 抓播客节目单也走同一个联网替身
     internal readonly PodcastRssService PodcastRss;
     internal readonly PlaylistFileParser PlaylistParser = new();
-    // 酷狗账号在内存安全存储里，歌单缓存在临时目录；与真实宿主一样，音源代理与歌单缓存共用同一个账号存储。
-    // 歌单服务接的是严格替身：问到它就会抛，用例靠它分清「读了缓存」和「去问了网络」
-    internal readonly MusicAccountStore Accounts;
-    internal readonly Mock<IKugouApiClient> KugouPlaylistsClient = new(MockBehavior.Strict);
-    internal readonly KugouPlaylistService KugouPlaylists;
-    internal readonly KugouPlaylistCacheStore KugouPlaylistCache;
-    internal readonly KugouPlaylistCachePolicy KugouCachePolicy;
     internal readonly StreamTransportPolicy StreamPolicy = new();
     internal readonly Mock<IRadioStreamProbeService> StationProbeMock = new();
     private IRadioStreamProbeService StationProbe => StationProbeMock.Object;
@@ -158,8 +144,6 @@ public sealed partial class AndroidRadioHost : IDisposable
     {
         Interlocked.Exchange(ref _disposed, 1);
         _playbackSessionChanges.Writer.TryComplete();
-        Accounts.KugouCredentialChanged -= OnKugouCredentialChangedForCache;
-        KugouPlaylistCache.Dispose();
         UnbindPlaybackSession();
         SleepTimer.Dispose();
         Audio.Dispose();

@@ -335,8 +335,8 @@ public class AudioServiceEngineContractTests
     {
         var originalEngine = new FakePlaybackEngine();
         using var original = new AudioService(originalEngine, new FakeTtsOutput());
-        var first = MakeSessionTrack("netease:1");
-        var current = MakeSessionTrack("netease:1");
+        var first = MakeSessionTrack("audius:1");
+        var current = MakeSessionTrack("audius:1");
         var next = MakeSessionTrack("local:3", "content://documents.example/document/song");
         original.StartPlaybackContext([first, current, next], startIndex: 1, contextName: "Test queue");
         originalEngine.EmitPlaying(Assert.Single(originalEngine.OpenedRequests).Generation);
@@ -361,7 +361,7 @@ public class AudioServiceEngineContractTests
         Assert.Equal(TimeSpan.FromSeconds(41.5), audio.CurrentPosition);
         Assert.Equal(1, audio.PlaybackQueueIndex);
         Assert.Equal("Test queue", audio.PlaybackContextName);
-        Assert.Equal(new[] { "netease:1", "netease:1", "local:3" }, audio.PlaybackQueue.Select(track => track.SourceId));
+        Assert.Equal(new[] { "audius:1", "audius:1", "local:3" }, audio.PlaybackQueue.Select(track => track.SourceId));
         Assert.Same(audio.PlaybackQueue[1], audio.CurrentTrack);
         Assert.NotSame(audio.PlaybackQueue[0], audio.CurrentTrack);
 
@@ -382,8 +382,8 @@ public class AudioServiceEngineContractTests
     public void PlaybackSession_WithOnlyQueuedTracks_WaitsForPlayThenStartsFirst()
     {
         using var original = new AudioService(new FakePlaybackEngine(), new FakeTtsOutput());
-        original.AddToQueue(MakeSessionTrack("netease:1"));
-        original.AddToQueue(MakeSessionTrack("netease:2"));
+        original.AddToQueue(MakeSessionTrack("audius:1"));
+        original.AddToQueue(MakeSessionTrack("audius:2"));
         var saved = original.CapturePlaybackSession();
 
         var engine = new FakePlaybackEngine();
@@ -398,7 +398,7 @@ public class AudioServiceEngineContractTests
         audio.Play();
 
         Assert.Equal(0, audio.PlaybackQueueIndex);
-        Assert.Equal("netease:1", Assert.Single(engine.OpenedRequests).TrackId);
+        Assert.Equal("audius:1", Assert.Single(engine.OpenedRequests).TrackId);
         Assert.Equal(2, audio.PlaybackQueue.Count);
     }
 
@@ -470,8 +470,8 @@ public class AudioServiceEngineContractTests
     public void PlaybackSession_PreviousReplaysFromStartWhilePlayResumesSavedPosition()
     {
         using var original = new AudioService(new FakePlaybackEngine(), new FakeTtsOutput());
-        var first = MakeSessionTrack("netease:1");
-        var current = MakeSessionTrack("netease:2");
+        var first = MakeSessionTrack("audius:1");
+        var current = MakeSessionTrack("audius:2");
         original.StartPlaybackContext([first, current], startIndex: 1, contextName: "Test queue");
         var saved = original.CapturePlaybackSession() with { PositionMs = 41_500 };
 
@@ -489,7 +489,7 @@ public class AudioServiceEngineContractTests
         replayed.Previous();
         var request = Assert.Single(replayEngine.OpenedRequests);
         Assert.Null(request.ResumePositionMs);
-        Assert.Equal("netease:2", request.TrackId);
+        Assert.Equal("audius:2", request.TrackId);
         Assert.Equal(1, replayed.PlaybackQueueIndex);
     }
 
@@ -518,8 +518,8 @@ public class AudioServiceEngineContractTests
                     await store.SaveAsync(audio.CapturePlaybackSession());
             }
 
-            var first = MakeSessionTrack("netease:1");
-            var second = MakeSessionTrack("netease:2");
+            var first = MakeSessionTrack("audius:1");
+            var second = MakeSessionTrack("audius:2");
             // 短曲目不会被判成早停，完播走自然结束
             first.Duration = TimeSpan.FromSeconds(30);
             second.Duration = TimeSpan.FromSeconds(30);
@@ -556,8 +556,8 @@ public class AudioServiceEngineContractTests
     public async Task PlaybackSession_TransportCommandBeforeSnapshotLoads_WaitsForRestore()
     {
         using var original = new AudioService(new FakePlaybackEngine(), new FakeTtsOutput());
-        var first = MakeSessionTrack("netease:1");
-        var current = MakeSessionTrack("netease:2");
+        var first = MakeSessionTrack("audius:1");
+        var current = MakeSessionTrack("audius:2");
         original.StartPlaybackContext([first, current], startIndex: 1, contextName: "Test queue");
         var saved = original.CapturePlaybackSession() with { PositionMs = 41_500 };
 
@@ -586,7 +586,7 @@ public class AudioServiceEngineContractTests
 
         Assert.Equal(1, previousCalls);
         // 「上一首」作用在恢复出的会话上，完整快照没有被空会话覆盖
-        Assert.Equal(new[] { "netease:1", "netease:2" }, audio.PlaybackQueue.Select(track => track.SourceId));
+        Assert.Equal(new[] { "audius:1", "audius:2" }, audio.PlaybackQueue.Select(track => track.SourceId));
         Assert.Equal(1, audio.CapturePlaybackSession().QueueIndex);
     }
 
@@ -1097,7 +1097,7 @@ public class AudioServiceEngineContractTests
     {
         var engine = new FakePlaybackEngine();
         using var audio = new AudioService(engine, new FakeTtsOutput());
-        var tracks = new[] { MakeSessionTrack("netease:1"), MakeSessionTrack("netease:2"), MakeSessionTrack("netease:3") };
+        var tracks = new[] { MakeSessionTrack("audius:1"), MakeSessionTrack("audius:2"), MakeSessionTrack("audius:3") };
         audio.StartPlaybackContext(tracks, startIndex: 1, contextName: "Queue");
         engine.EmitPlaying(Assert.Single(engine.OpenedRequests).Generation);
 
@@ -1107,7 +1107,7 @@ public class AudioServiceEngineContractTests
         Assert.Equal(3, audio.PlaybackQueue.Count);
 
         Assert.True(audio.RemovePlaybackQueueItem(0));
-        Assert.Equal(new[] { "netease:2", "netease:3" }, audio.PlaybackQueue.Select(track => track.SourceId));
+        Assert.Equal(new[] { "audius:2", "audius:3" }, audio.PlaybackQueue.Select(track => track.SourceId));
         Assert.Equal(0, audio.PlaybackQueueIndex);
         Assert.True(audio.IsPlaying);
         Assert.Same(tracks[1], audio.CurrentTrack);
@@ -1125,18 +1125,18 @@ public class AudioServiceEngineContractTests
     public void RemovePlaybackQueueItem_InsidePlayNextWindow_DecreasesPriorityCount()
     {
         using var audio = new AudioService(new FakePlaybackEngine(), new FakeTtsOutput());
-        audio.StartPlaybackContext([MakeSessionTrack("netease:a"), MakeSessionTrack("netease:b")], contextName: "Queue");
-        audio.PlayNextInQueue(MakeSessionTrack("netease:x"));
-        audio.PlayNextInQueue(MakeSessionTrack("netease:y"));
+        audio.StartPlaybackContext([MakeSessionTrack("audius:a"), MakeSessionTrack("audius:b")], contextName: "Queue");
+        audio.PlayNextInQueue(MakeSessionTrack("audius:x"));
+        audio.PlayNextInQueue(MakeSessionTrack("audius:y"));
         Assert.Equal(2, audio.CapturePlaybackSession().PriorityQueueCount);
 
         Assert.True(audio.RemovePlaybackQueueItem(1));
-        Assert.Equal(new[] { "netease:a", "netease:x", "netease:b" }, audio.PlaybackQueue.Select(track => track.SourceId));
+        Assert.Equal(new[] { "audius:a", "audius:x", "audius:b" }, audio.PlaybackQueue.Select(track => track.SourceId));
         Assert.Equal(1, audio.CapturePlaybackSession().PriorityQueueCount);
 
         // 窗口之外的条目移除后数目不变
         Assert.True(audio.RemovePlaybackQueueItem(2));
-        Assert.Equal(new[] { "netease:a", "netease:x" }, audio.PlaybackQueue.Select(track => track.SourceId));
+        Assert.Equal(new[] { "audius:a", "audius:x" }, audio.PlaybackQueue.Select(track => track.SourceId));
         Assert.Equal(1, audio.CapturePlaybackSession().PriorityQueueCount);
     }
 
@@ -1146,7 +1146,7 @@ public class AudioServiceEngineContractTests
     {
         var engine = new FakePlaybackEngine();
         using var audio = new AudioService(engine, new FakeTtsOutput());
-        var tracks = new[] { MakeSessionTrack("netease:1"), MakeSessionTrack("netease:2"), MakeSessionTrack("netease:3") };
+        var tracks = new[] { MakeSessionTrack("audius:1"), MakeSessionTrack("audius:2"), MakeSessionTrack("audius:3") };
         audio.StartPlaybackContext(tracks, startIndex: 1, contextName: "Queue");
         engine.EmitPlaying(Assert.Single(engine.OpenedRequests).Generation);
 
@@ -1157,7 +1157,7 @@ public class AudioServiceEngineContractTests
 
         // 越界的目标位置收进范围内：第 0 首挪到末尾
         Assert.True(audio.MovePlaybackQueueItem(0, 99));
-        Assert.Equal(new[] { "netease:2", "netease:3", "netease:1" }, audio.PlaybackQueue.Select(track => track.SourceId));
+        Assert.Equal(new[] { "audius:2", "audius:3", "audius:1" }, audio.PlaybackQueue.Select(track => track.SourceId));
         Assert.Equal(0, audio.PlaybackQueueIndex);
         Assert.True(audio.IsPlaying);
         Assert.Same(tracks[1], audio.CurrentTrack);
@@ -1165,7 +1165,7 @@ public class AudioServiceEngineContractTests
 
         // 当前曲之后的条目挪到当前曲之前：当前位置后移一位
         Assert.True(audio.MovePlaybackQueueItem(2, 0));
-        Assert.Equal(new[] { "netease:1", "netease:2", "netease:3" }, audio.PlaybackQueue.Select(track => track.SourceId));
+        Assert.Equal(new[] { "audius:1", "audius:2", "audius:3" }, audio.PlaybackQueue.Select(track => track.SourceId));
         Assert.Equal(1, audio.PlaybackQueueIndex);
         Assert.Same(tracks[1], audio.CurrentTrack);
         Assert.Single(engine.OpenedRequests);
@@ -1182,38 +1182,38 @@ public class AudioServiceEngineContractTests
     {
         var engine = new FakePlaybackEngine();
         using var audio = new AudioService(engine, new FakeTtsOutput());
-        var a = MakeSessionTrack("netease:a");
-        var b = MakeSessionTrack("netease:b");
-        var e = MakeSessionTrack("netease:e");
-        var x = MakeSessionTrack("netease:x");
-        var y = MakeSessionTrack("netease:y");
+        var a = MakeSessionTrack("audius:a");
+        var b = MakeSessionTrack("audius:b");
+        var e = MakeSessionTrack("audius:e");
+        var x = MakeSessionTrack("audius:x");
+        var y = MakeSessionTrack("audius:y");
         StartQueue(audio, engine, a, b, e);
         audio.PlayNextInQueue(x);
-        Assert.Equal(new[] { "netease:a", "netease:x", "netease:b", "netease:e" }, audio.PlaybackQueue.Select(track => track.SourceId));
+        Assert.Equal(new[] { "audius:a", "audius:x", "audius:b", "audius:e" }, audio.PlaybackQueue.Select(track => track.SourceId));
         Assert.Equal(1, audio.CapturePlaybackSession().PriorityQueueCount);
 
         // 普通曲目 e 挪进窗口
         Assert.True(audio.MovePlaybackQueueItem(3, 1));
-        Assert.Equal(new[] { "netease:a", "netease:e", "netease:x", "netease:b" }, audio.PlaybackQueue.Select(track => track.SourceId));
+        Assert.Equal(new[] { "audius:a", "audius:e", "audius:x", "audius:b" }, audio.PlaybackQueue.Select(track => track.SourceId));
         Assert.Equal(2, audio.CapturePlaybackSession().PriorityQueueCount);
 
         // 插播曲目 e 挪出窗口
         Assert.True(audio.MovePlaybackQueueItem(1, 3));
-        Assert.Equal(new[] { "netease:a", "netease:x", "netease:b", "netease:e" }, audio.PlaybackQueue.Select(track => track.SourceId));
+        Assert.Equal(new[] { "audius:a", "audius:x", "audius:b", "audius:e" }, audio.PlaybackQueue.Select(track => track.SourceId));
         Assert.Equal(1, audio.CapturePlaybackSession().PriorityQueueCount);
 
         audio.PlayNextInQueue(y);
-        Assert.Equal(new[] { "netease:a", "netease:y", "netease:x", "netease:b", "netease:e" }, audio.PlaybackQueue.Select(track => track.SourceId));
+        Assert.Equal(new[] { "audius:a", "audius:y", "audius:x", "audius:b", "audius:e" }, audio.PlaybackQueue.Select(track => track.SourceId));
         Assert.Equal(2, audio.CapturePlaybackSession().PriorityQueueCount);
 
         // 窗口内互换：数目不变
         Assert.True(audio.MovePlaybackQueueItem(2, 1));
-        Assert.Equal(new[] { "netease:a", "netease:x", "netease:y", "netease:b", "netease:e" }, audio.PlaybackQueue.Select(track => track.SourceId));
+        Assert.Equal(new[] { "audius:a", "audius:x", "audius:y", "audius:b", "audius:e" }, audio.PlaybackQueue.Select(track => track.SourceId));
         Assert.Equal(2, audio.CapturePlaybackSession().PriorityQueueCount);
 
         // 普通曲目挪到窗口之后紧邻的位置不算优先
         Assert.True(audio.MovePlaybackQueueItem(4, 3));
-        Assert.Equal(new[] { "netease:a", "netease:x", "netease:y", "netease:e", "netease:b" }, audio.PlaybackQueue.Select(track => track.SourceId));
+        Assert.Equal(new[] { "audius:a", "audius:x", "audius:y", "audius:e", "audius:b" }, audio.PlaybackQueue.Select(track => track.SourceId));
         Assert.Equal(2, audio.CapturePlaybackSession().PriorityQueueCount);
     }
 

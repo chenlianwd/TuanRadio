@@ -410,7 +410,7 @@ public class PlayerDeckFeedbackButtonTests
         try
         {
             // 样式族挂在 MainWindow.Window.Styles，断言必须在真实窗口作用域内做
-            window = new MainWindow { DataContext = vm };
+            window = new MainWindow { DataContext = vm, IsExplicitExit = true };
             window.Show();
 
             foreach (var label in new[] { "NOPE", "SIM", "CALM", "FIRE", "STORY" })

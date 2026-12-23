@@ -324,7 +324,7 @@ public class SettingsVoicePreviewTests
         Window? window = null;
         try
         {
-            window = new MainWindow { DataContext = vm };
+            window = new MainWindow { DataContext = vm, IsExplicitExit = true };
             window.Show();
 
             var view = window.FindDescendantOfType<SettingsView>()
