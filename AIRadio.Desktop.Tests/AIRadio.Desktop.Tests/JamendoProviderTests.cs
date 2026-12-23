@@ -364,6 +364,9 @@ public class JamendoProviderTests
         })), storage);
         await provider.LoadAsync();
         var broker = new MusicSourceBroker(provider);
+        // 换 ID 后那次搜索会走到主源可播性探针，默认对音频域名做真实 DNS；
+        // 本用例只验熔断复位，地址校验固定放行，保持零联网。
+        broker.MediaUriValidator = (_, _, _) => Task.FromResult(true);
 
         // Trip the circuit breaker via consecutive 502 transport failures.
         for (var i = 0; i < 4; i++)
