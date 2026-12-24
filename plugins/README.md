@@ -42,7 +42,7 @@ dotnet publish plugins/Example/WindowsSource -c Release -o release/plugin-source
 
 ### 两个离线插件联合验收
 
-使用两份不同来源的离线样例，均支持搜索、账号、歌单，搜索 `demo` 各返回一条，模拟登录后歌单 `demo` 有 53 条。支持一次或多次轮询确认。将媒体域名为 `offline.invalid` 的授权样例放在第二位（Windows 的 B，Android 按包名排序）。联合用例会为该样例额外批准取流，验证第 1 首授权通过、第 3 首需要会员、第 8 首会话过期及重新登录后恢复。随后保留第二个插件的会话和分页标记，中断第一个插件，再依次重连、停用、启用、撤权，最后核对另一个插件仍能读取剩下 3 条。
+使用两份不同来源的离线样例，均支持搜索、账号、歌单，搜索 `demo` 各返回一条，模拟登录后歌单 `demo` 有 53 条。支持一次或多次轮询确认。将媒体域名为 `offline.invalid` 的授权样例放在第二位（Windows 的 B，Android 按包名排序）。联合用例会为该样例额外批准取流，验证第 1 首授权通过、第 3 首需要会员、第 8 首会话过期及重新登录后恢复。网易云与酷狗的离线样例均按这一位置安排。酷狗重新登录仍是同一位听众，听众 B 才是会员。随后保留第二个插件的会话和分页标记，中断第一个插件，再依次重连、停用、启用、撤权，最后核对另一个插件仍能读取剩下 3 条。
 
 - Windows 设置 `TUANRADIO_DUAL_A`、`TUANRADIO_DUAL_B` 为本地包路径，`TUANRADIO_DUAL_PIN_A`、`TUANRADIO_DUAL_PIN_B` 为独立核对过的证书 SHA-256 大写指纹。执行下方桌面插件专项测试。不提供样例时跳过这个用例。
 - Android 仅在空白模拟器上使用专用测试宿主。构建下方 Host 时附加 `-p:ApplicationId=fm.tuanradio.testhost`，与同包名的手动验收播放器分开使用。安装同一测试证书签名的两份样例，名称以 ` Offline` 结尾，媒体域名为 `media.example.invalid` 或 `offline.invalid`。启动 `adb -s <模拟器编号> shell am start -S -n fm.tuanradio.testhost/fm.tuanradio.probe.host.ProbeActivity --ez dual true`。在 `TuanPluginProbe` 日志出现 `dual bound` 后强停该行指示的样例包，确认 `PASS: dual plugins`。
