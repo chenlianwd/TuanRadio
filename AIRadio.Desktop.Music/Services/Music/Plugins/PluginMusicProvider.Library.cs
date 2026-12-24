@@ -15,8 +15,17 @@ internal sealed partial class PluginMusicProvider
     private string? _accountSession;
     private readonly SemaphoreSlim _accountGate = new(1, 1);
     private int _disabled;
+    private int _revoked;
     private int _signingOut;
-    internal bool IsSuspended => Volatile.Read(ref _disabled) != 0 || Volatile.Read(ref _signingOut) != 0;
+    private bool IsDisabled => Volatile.Read(ref _disabled) != 0 || Volatile.Read(ref _revoked) != 0;
+    internal bool IsSuspended => IsDisabled || Volatile.Read(ref _signingOut) != 0;
+
+    // Broker preferences may re-enable a source, but cannot restore a revoked platform binding.
+    internal void Revoke()
+    {
+        if (Interlocked.Exchange(ref _revoked, 1) == 0)
+            InvalidateSession();
+    }
 
     internal void SetEnabled(bool enabled)
     {
@@ -36,7 +45,7 @@ internal sealed partial class PluginMusicProvider
         await _accountGate.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            if (Volatile.Read(ref _disabled) != 0)
+            if (IsDisabled)
                 throw new OperationCanceledException("Plugin disabled");
             if (operation != Operation.SignOut && generation != Generation)
                 throw new OperationCanceledException();

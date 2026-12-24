@@ -143,7 +143,14 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
                 using var item = itemBuilder.Build()!;
 
                 var privateMusic = string.Equals(request.MusicProviderId, "opensubsonic", StringComparison.OrdinalIgnoreCase);
-                if (request.IsUrl && (request.IsLiveStream || request.IsPodcastEpisode || privateMusic))
+                if (request.PluginOrigin != null)
+                {
+                    var factory = new AndroidCheckedMediaDataSource.Factory(_publicMediaClient, request.PluginOrigin);
+                    using var mediaSourceFactory = new DefaultMediaSourceFactory(factory);
+                    using var source = mediaSourceFactory.CreateMediaSource(item);
+                    _player.SetMediaSource(source);
+                }
+                else if (request.IsUrl && (request.IsLiveStream || request.IsPodcastEpisode || privateMusic))
                 {
                     // 私有曲库仅允许当前配置的 stream 端点，逐跳复查，撤销后拒绝旧队列直链。
                     var client = privateMusic || (request.IsUserConfiguredRadio && !request.IsPodcastEpisode)

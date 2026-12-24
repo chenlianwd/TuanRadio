@@ -1,5 +1,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
   <permission android:name="fm.tuanradio.probe.source.BIND" android:protectionLevel="signature" />
-  <queries><package android:name="fm.tuanradio.probe.host" /></queries>
+  <queries>
+    <package android:name="fm.tuanradio.probe.host" />
+    <package android:name="fm.tuanradio.android" />
+    <package android:name="fm.tuanradio.testhost" />
+  </queries>
   <application android:allowBackup="false" />
 </manifest>

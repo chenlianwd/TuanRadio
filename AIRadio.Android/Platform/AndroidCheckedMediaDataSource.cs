@@ -1,6 +1,5 @@
 using System.Net;
 using System.Net.Http.Headers;
-using System.Net.Sockets;
 using AIRadio.Desktop.Services.Music;
 using AndroidX.Media3.DataSource;
 using AndroidUri = global::Android.Net.Uri;
@@ -197,30 +196,5 @@ internal sealed class AndroidCheckedMediaDataSource(HttpClient client, Func<Syst
         public IDataSource CreateDataSource() => new AndroidCheckedMediaDataSource(client, allowedOrigin);
     }
 
-    internal static HttpClient CreateClient(bool allowPrivateNetwork) => new(new SocketsHttpHandler
-    {
-        AllowAutoRedirect = false,
-        UseProxy = false,
-        UseCookies = false,
-        ConnectCallback = async (context, token) =>
-        {
-            var addresses = await Dns.GetHostAddressesAsync(context.DnsEndPoint.Host, token).ConfigureAwait(false);
-            if (addresses.Length == 0 || addresses.Any(address => allowPrivateNetwork
-                    ? MediaUriPolicy.IsHighRiskSystemAddress(address) : MediaUriPolicy.IsForbiddenAddress(address)))
-                throw new HttpRequestException("Media destination rejected by the network policy.");
-
-            // 用同一批已校验地址建立连接，避免 HTTP 栈再次解析主机名。
-            var socket = new Socket(SocketType.Stream, ProtocolType.Tcp);
-            try
-            {
-                await socket.ConnectAsync(addresses, context.DnsEndPoint.Port, token).ConfigureAwait(false);
-                return new NetworkStream(socket, ownsSocket: true);
-            }
-            catch
-            {
-                socket.Dispose();
-                throw;
-            }
-        }
-    });
+    internal static HttpClient CreateClient(bool allowPrivateNetwork) => MediaUriPolicy.CreateClient(allowPrivateNetwork);
 }

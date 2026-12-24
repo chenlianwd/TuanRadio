@@ -21,6 +21,7 @@ namespace AIRadio.Desktop;
 public partial class App : Application
 {
     private IServiceProvider? _serviceProvider;
+    private PluginManager? _pluginManager;
     private MainWindowViewModel? _mainVm;
     private SmtcService? _smtcService;
     private ThumbnailToolbarService? _thumbnailToolbar;
@@ -161,6 +162,7 @@ public partial class App : Application
                 try
                 {
                     await _mainVm.LoadLocalStateAsync(cancellationToken);
+                    if (_pluginManager != null) _ = _pluginManager.RefreshAsync();
                     // 更新的自动检查等设置加载成功后再起：首次延迟 30 秒，不占启动
                     await _mainVm.StartUpdateAutoCheckAsync(cancellationToken);
                 }
@@ -262,12 +264,17 @@ public partial class App : Application
         services.AddSingleton<Services.Music.MusicSourceBroker>(sp =>
         {
             var plugins = sp.GetServices<Services.Music.PluginMusicProvider>();
-            return new Services.Music.MusicSourceBroker([
+            var broker = new Services.Music.MusicSourceBroker([
                 sp.GetRequiredService<Services.Music.LocalLibraryProvider>(),
                 sp.GetRequiredService<Services.Music.OpenSubsonicProvider>(),
                 sp.GetRequiredService<Services.Music.AudiusProvider>(),
                 sp.GetRequiredService<Services.Music.JamendoProvider>(),
                 sp.GetRequiredService<Services.Music.SoundCloudProvider>(), .. plugins]);
+            var paths = sp.GetRequiredService<IAppPaths>();
+            if (broker.Plugins.Count == 0)
+                _pluginManager = new PluginManager(broker, paths.GetAppDataPath("music-plugin-approvals.json"),
+                    new WindowsPluginPlatform(paths.GetAppDataPath("music-plugins")));
+            return broker;
         });
         // 双接口指向同一 Broker 实例（docs/plans 2026-09-20 §3.3）
         services.AddSingleton<IMusicSearchService>(
@@ -364,6 +371,7 @@ public partial class App : Application
         // 更新前是不是停着的记下来：重启后的第一次启动照此停在待机，不自动开播（要在停播之前看）
         var wasPlaying = _serviceProvider?.GetService<IAudioService>() is { IsPlaying: true };
         _updateRestartMarker?.Save(_mainVm?.SettingsVM.UpdateTargetVersion, paused: !wasPlaying);
+        _pluginManager?.Dispose();
         try
         {
             _trayIconService?.Dispose();
@@ -398,6 +406,7 @@ public partial class App : Application
         }
         _lifetimeCts.Cancel();
         Log.Information("Shutdown trace: lifetime cancelled");
+        _pluginManager?.Dispose();
         _mainVm?.Dispose();
         Log.Information("Shutdown trace: main view model disposed");
         _trayIconService?.Dispose();

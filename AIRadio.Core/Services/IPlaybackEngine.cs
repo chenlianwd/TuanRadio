@@ -19,6 +19,7 @@ public sealed record PlaybackMediaRequest(
     bool IsUserConfiguredRadio = false)
 {
     public string? MusicProviderId { get; init; }
+    internal Func<Uri, bool>? PluginOrigin { get; init; }
 }
 
 /// <summary>

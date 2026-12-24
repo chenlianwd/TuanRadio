@@ -2,7 +2,10 @@
   <uses-permission android:name="fm.tuanradio.probe.source.BIND" />
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
-  <queries><package android:name="fm.tuanradio.probe.source" /></queries>
+  <queries>
+    <package android:name="fm.tuanradio.probe.source" />
+    <intent><action android:name="fm.tuanradio.music.BIND_V1" /></intent>
+  </queries>
   <uses-permission android:name="android.permission.INTERNET" />
   <application android:allowBackup="false" android:networkSecurityConfig="@xml/probe_network" />
 </manifest>

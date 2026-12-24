@@ -24,6 +24,13 @@ public sealed class ProbeActivity : Activity, IServiceConnection
         MediaSession? session = null;
         try
         {
+            if (Intent?.GetBooleanExtra("managed", false) == true)
+            {
+                await Task.Run(() => TestManagerAsync(_stop.Token));
+                label.Text = "PASS: managed plugin";
+                Log.Info("TuanPluginProbe", label.Text);
+                return;
+            }
             StartForegroundService(service);
             await Probe.RunAsync(await BindAsync(),
                 () =>
@@ -46,6 +53,32 @@ public sealed class ProbeActivity : Activity, IServiceConnection
             }
         }
         finally { Disconnect(); StopService(service); }
+    }
+
+    private async Task TestManagerAsync(CancellationToken token)
+    {
+        var broker = new AIRadio.Desktop.Services.Music.MusicSourceBroker();
+        var path = Path.Combine(CacheDir!.AbsolutePath, Guid.NewGuid().ToString("N") + ".json");
+        using var manager = new AIRadio.Desktop.Services.Music.PluginManager(broker, path,
+            new AIRadio.Android.Platform.AndroidPluginPlatform(this));
+        await manager.RefreshAsync();
+        var row = manager.Snapshot.Listings.Single(l => l.Plugin.Package == Peer.Source);
+        var info = PackageManager!.GetPackageInfo(PackageName!, PackageInfoFlags.SigningCertificates)!;
+        var signer = info.SigningInfo!.GetApkContentsSigners()!.Single();
+        var pin = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(signer.ToByteArray()!));
+        if (!await manager.PairAsync(row.Plugin, pin, Capability.Search | Capability.Account))
+            throw new InvalidDataException("Pairing");
+        while (broker.Plugins.Count == 0) await Task.Delay(100, token);
+        var original = broker.Plugins.Single();
+        if ((await original.SearchAsync("tone", 1, token)).Count != 1) throw new InvalidDataException();
+        Log.Info("TuanPluginProbe", "managed bound");
+        while (broker.Plugins.Count == 0 || broker.Plugins.Single() == original) await Task.Delay(100, token);
+        var next = broker.Plugins.Single();
+        if (!original.IsSuspended || (await next.AccountAsync(Operation.Account, token)).State != LoginState.SignedOut)
+            throw new InvalidDataException("Rebinding");
+        await manager.ForgetAsync(row.Plugin.Manifest.ProviderId);
+        if (broker.Plugins.Count != 0 || !next.IsSuspended) throw new InvalidDataException("Revocation");
+        File.Delete(path);
     }
 
     private async Task<IMusicChannel> BindAsync()

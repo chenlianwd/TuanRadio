@@ -20,6 +20,8 @@ public sealed class LibVlcPlaybackEngine : IPlaybackEngine
 
     private readonly LibVLC _libVLC;
     private readonly MediaPlayer _player;
+    private PluginMediaInput? _pluginInput;
+    internal System.Net.Http.HttpClient? PluginClient { get; init; }
     private readonly CancellationTokenSource _lifetimeCts = new();
     private int _currentGeneration;
     private int _disposed;
@@ -73,10 +75,16 @@ public sealed class LibVlcPlaybackEngine : IPlaybackEngine
             oldMedia = _player.Media;
             // 先停止旧媒体再推进代次：旧媒体 Stop() 触发的 Stopped 回调仍携带旧代次，
             // 可被 AudioService 代次守卫精准丢弃，不污染新曲目状态。
-            _player.Stop();
-
-            newMedia = new Media(_libVLC, request.Source, request.IsUrl ? FromType.FromLocation : FromType.FromPath);
-            if (request.IsUrl)
+            Stop();
+            _pluginInput?.Dispose();
+            _pluginInput = null;
+            if (request.PluginOrigin is { } allowed)
+            {
+                _pluginInput = new PluginMediaInput(new Uri(request.Source), allowed, PluginClient);
+                newMedia = new Media(_libVLC, _pluginInput);
+            }
+            else newMedia = new Media(_libVLC, request.Source, request.IsUrl ? FromType.FromLocation : FromType.FromPath);
+            if (request.IsUrl && request.PluginOrigin == null)
             {
                 newMedia.AddOption(":network-caching=5000");
                 newMedia.AddOption(":http-reconnect");
@@ -128,7 +136,7 @@ public sealed class LibVlcPlaybackEngine : IPlaybackEngine
             mediaAssigned = true;
             _player.Play();
 
-            if (request.CollectMediaInfo && !request.IsLiveStream)
+            if (request.CollectMediaInfo && !request.IsLiveStream && request.PluginOrigin == null)
                 _ = CollectTrackMediaInfoAsync(newMedia, request);
         }
         catch
@@ -148,7 +156,11 @@ public sealed class LibVlcPlaybackEngine : IPlaybackEngine
 
     public void Play() => _player.Play();
     public void Pause() => _player.Pause();
-    public void Stop() => _player.Stop();
+    public void Stop()
+    {
+        _pluginInput?.Cancel();
+        _player.Stop();
+    }
     public void Seek(long positionMs) => _player.Time = positionMs;
     public void SetRate(float rate) => _player.SetRate(rate);
     public void SetVolume(int volumePercent) => _player.Volume = Math.Clamp(volumePercent, 0, 100);
@@ -260,7 +272,7 @@ public sealed class LibVlcPlaybackEngine : IPlaybackEngine
             var stopSw = System.Diagnostics.Stopwatch.StartNew();
             try
             {
-                _player.Stop();
+                Stop();
             }
             catch (Exception ex)
             {
@@ -284,6 +296,7 @@ public sealed class LibVlcPlaybackEngine : IPlaybackEngine
             try
             {
                 _player.Dispose();
+                _pluginInput?.Dispose();
             }
             catch (Exception ex)
             {

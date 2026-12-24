@@ -1,5 +1,7 @@
 # TuanRadio 第三方音乐音源合规评估
 
+> **后续实现**　本文记录评估时的旧版本。当前源码已移除旧平台实现，加入自选插件管理，仅用虚拟样例验证。最新交付范围见[双端重构方案 §10.5–10.6](2026-12-23-windows-android-music-plugins-design.md)。本文的历史代码链接按评估基线保留。
+
 评估基线为 2026-12-23 的 `8f9a56b`，对应 Windows v1.6.1、Android v1.0.1。按中国大陆个人开发者免费开源、通过 GitHub 公开分发、用户在自己设备上收听评估。等级表示维护和分发优先级，不代表法院已认定侵权。
 
 **建议继续维护 GPL 开源播放器，尽快发布收缩音源的版本。** 保留本地曲库、用户有权使用的私人服务器、通用播放与 AI DJ。第三方曲库按具体用途逐项准入。不能证明允许的用途先不上线。即使只留下一个音源，账号接入、歌曲播放、歌词封面与 AI 处理仍需分别核实。
@@ -22,7 +24,7 @@
 | 用户导入的电台、RSS、播放列表 | 支持 | 支持 | 较低至中。尊重发布者许可，禁止借默认订阅包重新引入受限源 |
 | 本地文件、OpenSubsonic | 支持 | 支持 | 较低。以合法文件、用户有权访问的私服为前提，默认关闭无关的在线补全 |
 
-注册只表示存在接入路径，实际请求取决于开关、凭据、平台可用性和具体操作。参见 [桌面组合入口](../../AIRadio.Desktop/App.axaml.cs#L343)、[共用聚合器](../../AIRadio.Desktop.Music/Services/Music/Broker/MusicSourceBroker.cs#L278)、[手机组合入口](../../AIRadio.Android/Services/AndroidRadioHost.MusicSources.cs#L15)。桌面精简构建仍注册三个外部 API，不能直接作为合规版。两端共享音乐库，也应检查发行物内残留的未注册实现。
+注册只表示存在接入路径，实际请求取决于开关、凭据、平台可用性和具体操作。参见 [桌面组合入口](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Desktop/App.axaml.cs#L343)、[共用聚合器](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Desktop.Music/Services/Music/Broker/MusicSourceBroker.cs#L278)、[手机组合入口](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Android/Services/AndroidRadioHost.MusicSources.cs#L15)。桌面精简构建仍注册三个外部 API，不能直接作为合规版。两端共享音乐库，也应检查发行物内残留的未注册实现。
 
 ## 2. 最影响维护连续性的行为
 
@@ -30,29 +32,29 @@
 
 用户扫码可以证明用户愿意登录。个人会员权益通常只解决这个账号在约定条件下能听什么。开发者还需确认能否发布兼容客户端、处理会话、读取私人歌单、请求播放地址、在其他播放器输出及展示附属内容。只取消扫码仍会留下匿名搜索、取流和词图等请求。把 Node 换成 C#、改成用户自己编译或单独插件，也不能产生这些许可。
 
-- [酷狗用户服务协议](https://m.kugou.com/html/service.html)明确涉及未经授权的第三方工具接入和客户端交互数据处理。应同时核对 [酷狗播放服务](../../AIRadio.Desktop.Music/Services/KugouMusicService.cs#L323) 中旧接口的触发条件。上游接口名中的“授权”描述一次技术请求，不能充当平台合作证明。
+- [酷狗用户服务协议](https://m.kugou.com/html/service.html)明确涉及未经授权的第三方工具接入和客户端交互数据处理。应同时核对 [酷狗播放服务](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Desktop.Music/Services/KugouMusicService.cs#L323) 中旧接口的触发条件。上游接口名中的“授权”描述一次技术请求，不能充当平台合作证明。
 - 网易云[历史条款副本](https://github.com/metowolf/Agreement/blob/master/netease/网易云音乐服务条款.txt)涉及未经认可的第三方登录和兼容软件。[官方条款入口](https://music.163.com/html/web2/service.html)本次无法读取现行全文，因此属于高风险待核实。应留存当前客户端注册、扫码、会员协议及平台正式答复。酷我、咪咕也未逐一取得当前适用条款，未据此认定已经违约。
 - [现有数据说明](../data-and-feedback.md)记录了酷狗歌单按账号隔离、六小时复用、失败可能显示旧数据、切换或退出清理。缓存主要是曲目资料，不含音频、凭据或临时流地址。这降低了风险，但六小时是刷新间隔，无法说明最晚何时删除。需另设允许的最长留存时间。
 
 ### 自动换源、试听与技术措施
 
-[网易播放逻辑](../../AIRadio.Desktop.Music/Services/NeteaseMusicService.cs#L224)识别仅试听并报告失败，[聚合器](../../AIRadio.Desktop.Music/Services/Music/Broker/MusicSourceBroker.cs#L537)可在主源不可播时另查其他来源，[播放解析](../../AIRadio.Desktop.Music/Services/Music/Broker/MusicSourceBroker.cs#L781)也可换源。未据此发现将原站试听解锁为全曲的证据。从另一个独立合法来源取得可播版本，和突破原站访问控制在法律上有区别。风险集中在替代来源本身的许可、限制如何处理，以及产品是否主动引导绕开限制。
+[网易播放逻辑](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Desktop.Music/Services/NeteaseMusicService.cs#L224)识别仅试听并报告失败，[聚合器](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Desktop.Music/Services/Music/Broker/MusicSourceBroker.cs#L537)可在主源不可播时另查其他来源，[播放解析](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Desktop.Music/Services/Music/Broker/MusicSourceBroker.cs#L781)也可换源。未据此发现将原站试听解锁为全曲的证据。从另一个独立合法来源取得可播版本，和突破原站访问控制在法律上有区别。风险集中在替代来源本身的许可、限制如何处理，以及产品是否主动引导绕开限制。
 
 建议将失败原因保留到最终播放决策。网络超时可在许可允许时同源重试。会员、试听、地区、下架、风控、拒绝访问和原因不明时终止自动取流，显示来源与官方入口。用户可另行选择有独立授权的版本。不能把拒绝统一转为无结果后交给旧接口、慢源、后台预解析或 DJ 再试。搜索、推荐和诊断也需遵守各自许可。
 
 ### 有官方 API 仍需调整的用途
 
-- [SoundCloud API 条款](https://developers.soundcloud.com/docs/api/terms-of-use)限制未经专门许可的多用户点播服务及跨服务聚合串流，也限制把用户内容输入 AI。即使独立页签、用户自填密钥、曲目可播和保留原链接，也不足以解决产品形态限制。[实现](../../AIRadio.Desktop.Music/Services/Music/Providers/SoundCloudProvider.cs#L165)保留了链接元数据，不能由此推定界面完成署名。核准前隔离内容与模型输入，不能把该限制扩大解释为所有歌曲名称均必然受版权保护。
-- [YouTube 服务条款](https://www.youtube.com/t/terms)对自动访问和未经允许的使用有限制。[桌面实现](../../AIRadio.Desktop/Services/YouTubeMusicService.cs#L243)自动搜索、选取纯音频直链，可选读取浏览器 Cookie。即便改接官方 API，[开发者政策指引](https://developers.google.com/youtube/terms/developer-policies-guide)仍限制音视频分离和后台播放。最稳妥的是用户主动打开官方网页或 App，不继续解析流。
-- [Jamendo 条款 §3–4](https://devportal.jamendo.com/api_terms_of_use)要求遵守逐曲 CC 许可、标明创作者与平台、提供每首作品的原页直链，并限制缓存、离线和商业用途。[当前映射](../../AIRadio.Desktop.Music/Services/Music/Providers/JamendoProvider.cs#L103)只见标识、歌名、歌手、专辑、时长与来源。应贯通搜索、当前播放、收藏与队列的作品页和许可入口，缺关键字段时不展示该曲。核对登记的应用链接及凭据归属。涉及剪辑、叠音、输出可分享节目时单独审查，尤其注意 ND、NC 和 SA 条件。
-- [Audius 接口文档](https://docs.audius.co/api/)允许构建音乐应用。[API 条款，2025-07-02 版](https://artist-coins.audius.co/documents/ApiTerms.pdf)要求向用户提供条款和隐私政策，限制缓存至必要会话内、禁止训练及特定的服务监测用途。[音源实现](../../AIRadio.Desktop.Music/Services/Music/Providers/AudiusProvider.cs#L83)检查了可串流性。仍应排查收藏、队列恢复、日志、收听画像及[诊断搜索](../../AIRadio.Desktop.Music/Services/Music/Broker/MusicSourceBroker.cs#L231)。先禁用专门探测和跨会话保存 API 返回内容，询问用户自建收藏能否只保留标识。禁止训练和禁止所有推理是不同范围，另核托管模型的留存与再训练设置。
+- [SoundCloud API 条款](https://developers.soundcloud.com/docs/api/terms-of-use)限制未经专门许可的多用户点播服务及跨服务聚合串流，也限制把用户内容输入 AI。即使独立页签、用户自填密钥、曲目可播和保留原链接，也不足以解决产品形态限制。[实现](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Desktop.Music/Services/Music/Providers/SoundCloudProvider.cs#L165)保留了链接元数据，不能由此推定界面完成署名。核准前隔离内容与模型输入，不能把该限制扩大解释为所有歌曲名称均必然受版权保护。
+- [YouTube 服务条款](https://www.youtube.com/t/terms)对自动访问和未经允许的使用有限制。[桌面实现](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Desktop/Services/YouTubeMusicService.cs#L243)自动搜索、选取纯音频直链，可选读取浏览器 Cookie。即便改接官方 API，[开发者政策指引](https://developers.google.com/youtube/terms/developer-policies-guide)仍限制音视频分离和后台播放。最稳妥的是用户主动打开官方网页或 App，不继续解析流。
+- [Jamendo 条款 §3–4](https://devportal.jamendo.com/api_terms_of_use)要求遵守逐曲 CC 许可、标明创作者与平台、提供每首作品的原页直链，并限制缓存、离线和商业用途。[当前映射](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Desktop.Music/Services/Music/Providers/JamendoProvider.cs#L103)只见标识、歌名、歌手、专辑、时长与来源。应贯通搜索、当前播放、收藏与队列的作品页和许可入口，缺关键字段时不展示该曲。核对登记的应用链接及凭据归属。涉及剪辑、叠音、输出可分享节目时单独审查，尤其注意 ND、NC 和 SA 条件。
+- [Audius 接口文档](https://docs.audius.co/api/)允许构建音乐应用。[API 条款，2025-07-02 版](https://artist-coins.audius.co/documents/ApiTerms.pdf)要求向用户提供条款和隐私政策，限制缓存至必要会话内、禁止训练及特定的服务监测用途。[音源实现](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Desktop.Music/Services/Music/Providers/AudiusProvider.cs#L83)检查了可串流性。仍应排查收藏、队列恢复、日志、收听画像及[诊断搜索](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Desktop.Music/Services/Music/Broker/MusicSourceBroker.cs#L231)。先禁用专门探测和跨会话保存 API 返回内容，询问用户自建收藏能否只保留标识。禁止训练和禁止所有推理是不同范围，另核托管模型的留存与再训练设置。
 
 ### 电台、播客、歌词与封面
 
-- [SomaFM 条款](https://somafm.com/legal/tos.html)于 2026-09-04 专门说明非商业客户端也受限，少数历史例外不自动适用。[桌面预置](../../AIRadio.Desktop.Music/Services/Music/Providers/Radio/CuratedStationRegistry.cs#L34)涉及 Beat Blender、Secret Agent、Groove Salad、PopTron，部分重复。[手机预置](../../AIRadio.Android/Services/AndroidRadioHost.Streams.cs#L13)含前三个。要同时处理[目录失败回退](../../AIRadio.Desktop.Music/Services/Music/Providers/Radio/RadioBrowserClient.cs#L86)、旧收藏和历史队列。
-- 手机另外三个预置为 Radio Swiss Jazz、Classic、Pop。[SRG 通用条款](https://www.srgssr.ch/en/terms-of-use)有私人使用等限制，未能确认覆盖第三方客户端预装广播直链的专项授权。手机[推荐失败会自动播放列表首项](../../AIRadio.Android/Services/AndroidRadioHost.cs#L686)。暂停全部预置前先支持空列表，失败时返回待机。桌面另有 BBC、NPR、Lofi Girl、Calm Radio、Nightride、CRI 等，逐一核实台方、流地址实际运营者、地域和聚合器政策，尤其注意第三方转流。未完成逐台授权核验。
+- [SomaFM 条款](https://somafm.com/legal/tos.html)于 2026-09-04 专门说明非商业客户端也受限，少数历史例外不自动适用。[桌面预置](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Desktop.Music/Services/Music/Providers/Radio/CuratedStationRegistry.cs#L34)涉及 Beat Blender、Secret Agent、Groove Salad、PopTron，部分重复。[手机预置](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Android/Services/AndroidRadioHost.Streams.cs#L13)含前三个。要同时处理[目录失败回退](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Desktop.Music/Services/Music/Providers/Radio/RadioBrowserClient.cs#L86)、旧收藏和历史队列。
+- 手机另外三个预置为 Radio Swiss Jazz、Classic、Pop。[SRG 通用条款](https://www.srgssr.ch/en/terms-of-use)有私人使用等限制，未能确认覆盖第三方客户端预装广播直链的专项授权。手机[推荐失败会自动播放列表首项](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Android/Services/AndroidRadioHost.cs#L686)。暂停全部预置前先支持空列表，失败时返回待机。桌面另有 BBC、NPR、Lofi Girl、Calm Radio、Nightride、CRI 等，逐一核实台方、流地址实际运营者、地域和聚合器政策，尤其注意第三方转流。未完成逐台授权核验。
 - 用户主动输入地址和项目主动推荐特定节目有不同的参与程度。动态目录要支持按台、域名和曲目标识停用。RSS 可订阅不必然允许转写、再发布或发送全文给第三方模型。精选播客也应记录节目发布者与订阅出处。
-- [桌面歌词](../../AIRadio.Core/Services/LyricService.cs#L54)限网易和酷狗曲目，酷狗未命中时可向网易查询。[手机歌词](../../AIRadio.Android/Services/AndroidLyricsClient.cs#L37)在网易启用时还可能把本地或其他来源的歌名、歌手发给网易。[手机封面](../../AIRadio.Android/Services/AndroidCoverArtClient.cs#L34)跳过本地文件，但可为其他在线曲目查询网易。优先保留内嵌封面、用户自备且有权使用的 LRC 与许可明确的原源素材。单独核对翻译歌词、锁屏、通知栏、截图和宣传素材。
+- [桌面歌词](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Core/Services/LyricService.cs#L54)限网易和酷狗曲目，酷狗未命中时可向网易查询。[手机歌词](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Android/Services/AndroidLyricsClient.cs#L37)在网易启用时还可能把本地或其他来源的歌名、歌手发给网易。[手机封面](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Android/Services/AndroidCoverArtClient.cs#L34)跳过本地文件，但可为其他在线曲目查询网易。优先保留内嵌封面、用户自备且有权使用的 LRC 与许可明确的原源素材。单独核对翻译歌词、锁屏、通知栏、截图和宣传素材。
 
 ## 3. 法律风险如何判断
 
@@ -60,7 +62,7 @@
 2. **搜索与链接。** [信息网络传播权保护条例第 23 条](https://xzfg.moj.gov.cn/law/download?LawID=167&t=1778202362222&type=pdf#page=11)对符合条件的搜索、链接服务有规定，明知或应知侵权仍有责任风险。能否适用取决于行为性质。不能仅凭不存歌、提供投诉邮箱或接通知后删除就预设免责。
 3. **平台规则及竞争。** 平台可先技术封禁、撤销密钥或限制用户账号。用户协议能否约束维护者要看缔约主体与行为。[反不正当竞争法第 13 条](https://www.cnipa.gov.cn/art/2026/5/20/art_104_206437.html)涉及经营者以不正当方式获取使用数据并损害权益、扰乱竞争。需判断是否从事生产经营活动、采取何种手段、造成何种影响。免费是相关事实，无法单独决定结论。引入广告、会员、商业导流或云端统一歌库前，重新评估[互联网文化管理暂行规定](https://zwgk.mct.gov.cn/zfxxgkml/202012/t20201204_925448.html)等许可或备案要求。
 4. **隐私。** [个人信息保护法](https://www.samr.gov.cn/zw/zfxxgk/fdzdgknr/bgt/art/2023/art_f374e8245320413181742e6d1baf4366.html)第 6、13、17、23、38–39、55 条涉及最小必要、合法依据、告知、对外提供和出境等。先画清用户设备、平台、开发者服务、模型与 TTS 的数据流和决定处理目的的主体。涉及可识别个人的信息时按适用情形履行义务。不能推断每条歌名都是个人信息或所有直连都是开发者跨境提供。现有数据指南应补上本地补词、跨源检索、诊断和日志中的搜索词。凭据、二维码、签名地址、私人歌单不得进入模型或公开问题单。
-5. **开源和托管。** GPL 及依赖的 MIT 许可仅授权各自的软件。另核对[第三方声明](../../THIRD-PARTY-NOTICES.md#L56)将 yt-dlp 列为 Unlicense 与[上游说明](https://github.com/yt-dlp/yt-dlp#license)对 PyInstaller 可执行文件标注 GPLv3+ 的差别。当前由[下载管理器](../../AIRadio.Desktop/Services/YtdlpManager.cs#L172)从上游获取，先确认固定版本及是否自行分发，不能直接认定违反 GPL。[GitHub 下架政策](https://docs.github.com/en/site-policy/content-removal-policies/dmca-takedown-policy)意味着公开源代码与附件均需纳入投诉预案。单纯平台条款争议不自动构成 DMCA 侵权。
+5. **开源和托管。** GPL 及依赖的 MIT 许可仅授权各自的软件。另核对[第三方声明](../../THIRD-PARTY-NOTICES.md#L56)将 yt-dlp 列为 Unlicense 与[上游说明](https://github.com/yt-dlp/yt-dlp#license)对 PyInstaller 可执行文件标注 GPLv3+ 的差别。当前由[下载管理器](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Desktop/Services/YtdlpManager.cs#L172)从上游获取，先确认固定版本及是否自行分发，不能直接认定违反 GPL。[GitHub 下架政策](https://docs.github.com/en/site-policy/content-removal-policies/dmca-takedown-policy)意味着公开源代码与附件均需纳入投诉预案。单纯平台条款争议不自动构成 DMCA 侵权。
 
 ## 4. 下一版的可验收清单
 

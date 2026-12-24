@@ -2260,6 +2260,7 @@ public partial class AudioService : IAudioService, IDisposable
                 userConfiguredRadio = track.IsLiveStream && track.ProviderMetadata.TryGetValue("custom_station", out var custom)
                     && string.Equals(custom, "true", StringComparison.OrdinalIgnoreCase);
 
+            var grant = pluginTrack ? track.PluginGrant : null;
             var request = new PlaybackMediaRequest(
                 Generation: requestId,
                 TrackId: track.Id,
@@ -2275,10 +2276,11 @@ public partial class AudioService : IAudioService, IDisposable
                 IsPodcastEpisode: track.IsPodcastEpisode,
                 IsUserConfiguredRadio: userConfiguredRadio)
             {
-                MusicProviderId = ProviderTrackRef.FromSourceId(track.SourceId)?.ProviderId
+                MusicProviderId = ProviderTrackRef.FromSourceId(track.SourceId)?.ProviderId,
+                PluginOrigin = grant == null ? null : grant.AllowsRequest
             };
 
-            if (pluginTrack && track.PluginGrant?.TryConsume(track.SourceId, filePath) != true)
+            if (pluginTrack && grant?.TryConsume(track.SourceId, filePath) != true)
             {
                 if (!isRetry)
                     TryPlayerOperation(() => _engine.Stop());

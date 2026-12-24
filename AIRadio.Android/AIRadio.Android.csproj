@@ -63,6 +63,7 @@
          头像与雪景用到的同名配色类在安卓工程里另有一份只回答「是不是冬日圣诞」的垫片 -->
     <Compile Include="..\AIRadio.Desktop\Views\SpectrumRenderer.cs" Link="UI\SpectrumRenderer.cs" />
     <Compile Include="..\AIRadio.Desktop\Views\MusicPluginPanel.cs" Link="UI\MusicPluginPanel.cs" />
+    <Compile Include="..\AIRadio.Desktop\Views\PluginManagementPanel.cs" Link="UI\PluginManagementPanel.cs" />
     <Compile Include="..\AIRadio.Desktop\Views\DjPixelAvatarView.cs" Link="UI\DjPixelAvatarView.cs" />
     <Compile Include="..\AIRadio.Desktop\Views\StarfieldView.axaml.cs" Link="UI\StarfieldView.axaml.cs" />
     <Compile Include="..\AIRadio.Desktop\Views\FairyLightsOverlay.cs" Link="UI\FairyLightsOverlay.cs" />

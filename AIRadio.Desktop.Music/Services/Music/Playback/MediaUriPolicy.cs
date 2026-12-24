@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using System.Net;
+using System.Net.Http;
 using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
@@ -8,14 +9,39 @@ using System.Threading.Tasks;
 namespace AIRadio.Desktop.Services.Music;
 
 /// <summary>
-/// 播放 URL 进入 LibVLC 前的统一安全校验（docs/plans 2026-09-20 §3.4 最小版）。
-/// 校验对象是"交给播放器的播放 URL"，不是音源 API 请求——网易/酷狗的本地代理
-/// （127.0.0.1:37250/37251）只是 API 通道，播放 URL 是上游 CDN 公网地址，不受影响。
+/// 媒体地址校验。受管插件的播放器请求复用下面的连接策略，按已校验的 IP 建连。
 /// 一律 fail-closed：scheme 不在白名单、DNS 解析失败、多地址任一落入禁段即拒绝。
-/// 已知局限：LibVLC 内部跟随重定向，无法逐 hop 复检目标；只承诺初始 URL 不指向私网/回环。
+/// 非插件的 LibVLC 直连仍由播放器内部跟随跳转。
 /// </summary>
 public static class MediaUriPolicy
 {
+    internal static HttpClient CreateClient(bool allowPrivateNetwork) => new(new SocketsHttpHandler
+    {
+        AllowAutoRedirect = false,
+        UseProxy = false,
+        UseCookies = false,
+        ConnectCallback = async (context, token) =>
+        {
+            var addresses = await Dns.GetHostAddressesAsync(context.DnsEndPoint.Host, token).ConfigureAwait(false);
+            if (addresses.Length == 0 || addresses.Any(address => allowPrivateNetwork
+                    ? MediaUriPolicy.IsHighRiskSystemAddress(address) : MediaUriPolicy.IsForbiddenAddress(address)))
+                throw new HttpRequestException("Media destination rejected by the network policy.");
+
+            // 用同一批已校验地址建立连接，避免 HTTP 栈再次解析主机名。
+            var socket = new Socket(SocketType.Stream, ProtocolType.Tcp);
+            try
+            {
+                await socket.ConnectAsync(addresses, context.DnsEndPoint.Port, token).ConfigureAwait(false);
+                return new NetworkStream(socket, ownsSocket: true);
+            }
+            catch
+            {
+                socket.Dispose();
+                throw;
+            }
+        }
+    });
+
     /// <summary>
     /// 校验播放地址是否允许交给播放器。DNS 主机名按解析后实际地址检查
     /// （多 A/AAAA 记录任一落入禁段即拒）；IP 字面量不触发 DNS。

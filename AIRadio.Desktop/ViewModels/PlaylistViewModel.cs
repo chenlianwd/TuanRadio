@@ -376,7 +376,16 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
             }
         });
 
-        _onProviderConfigChanged = (_, _) => RefreshSearchSourceFilters();
+        _onProviderConfigChanged = (_, _) =>
+        {
+            void Refresh()
+            {
+                if (Volatile.Read(ref _disposed) == 0) RefreshSearchSourceFilters();
+            }
+            if (Avalonia.Application.Current != null && !Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
+                Avalonia.Threading.Dispatcher.UIThread.Post(Refresh);
+            else Refresh();
+        };
         if (_musicSearchService is Services.Music.IMusicSourceBroker filterBroker)
             filterBroker.ProviderConfigurationChanged += _onProviderConfigChanged;
         RefreshSearchSourceFilters();

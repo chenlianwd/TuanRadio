@@ -1,6 +1,34 @@
 # 音乐插件双端验证
 
-[双端重构方案](../docs/plans/2026-12-23-windows-android-music-plugins-design.md)的开发样例。只用合成测试音、虚拟账号和歌单。主仓库已彻底移除旧内置网易/酷狗/酷我/咪咕/YouTube 接入与本地代理，默认注册零个插件且未开放安装入口。
+[双端重构方案](../docs/plans/2026-12-23-windows-android-music-plugins-design.md)的开发样例。只用合成测试音、虚拟账号和歌单。宿主不预装插件，也不联网搜索插件。
+
+## 在播放器中验收
+
+1. Windows 在设置的音源区域打开「管理音乐插件」，导入本地 `.trplugin`。Android 先独立安装配套 APK，再进入「设置 → 音源 → 管理音乐插件」，点「重新扫描」。
+2. 对照独立可信渠道提供的包名、发布者证书 SHA-256 指纹和域名，点「配对」，粘贴指纹并勾选需要的权限。不要将陌生安装包自带的指纹当作可信证明。Windows 进程有当前用户的文件访问权限，作业对象只负责进程回收。
+3. 样例可勾选搜索、账号和歌单，搜索 `tone`，或点「查看账号 → 扫码登录」。二维码仅用于演示，等待约两秒会自动确认，**无需用手机扫码**。在「我的歌单 → Demo」可看到测试曲目。普通宿主不会把保留域名 `media.example.invalid` 改写成回环地址，测试音播放请用下面的独立实播程序。
+4. 停用后该插件从活动列表移除，启用时重建连接。音源优先级中的开关只控制该来源是否参与业务。解除信任会清除配对，保留歌单和收藏。Windows 可继续移除导入的副本，Android 到系统设置卸载配套应用。插件保存的账号资料由插件管理。
+
+### Windows 样例包
+
+若出现「标识冲突」，请核对包名和来源 ID。与内置音源重名的包不能配对。两份插件冲突时，可在不需要的一项下点「移除本地包」并确认。已配对的包须先解除信任。若证书已过期导致副本无法通过扫描，退出播放器后可将对应的 `%APPDATA%\AIRadio\music-plugins\<来源 ID>.trplugin` 移出目录，保留备份再导入新包。
+
+在仓库根目录运行以下 PowerShell 命令。生成器每次创建一张有效期七天的临时自签证书，控制台输出本次的测试指纹，不保存私钥。同名旧样例请先解除信任、移除副本。
+
+```powershell
+dotnet publish plugins/Example/WindowsSource -c Release -o release/plugin-source
+./release/plugin-source/WindowsSource.exe --pack "$PWD/release/example.trplugin"
+```
+
+包是最多 128 MiB 的 ZIP，只有四个根文件。签名输入按顺序拼接 UTF-8 字节 `TuanRadio.Plugin.v1`、`plugin.json` 原始字节的 SHA-256 摘要和单文件 `plugin.exe` 的 SHA-256 摘要。两份摘要均为 32 字节。用 RSA-PSS / SHA-256 签名，签名写入 `signature.bin`，公钥证书为 DER 格式的 `publisher.cer`。使用证书指纹配对，签名校验不代表平台内容授权。安装目录为 `%APPDATA%\AIRadio\music-plugins`。每次启动重新验证签名和程序摘要，只将单文件程序放入独立临时目录。
+
+宿主挂起创建程序，加入随宿主关闭的作业对象后恢复执行。参数为 `--music-pipe <随机管道名>`。管道只接受当前用户及刚启动的进程 PID。两次自动重试耗尽后可手动重连。
+
+### Android 样例包
+
+配套应用声明可导出的 `<包名>.MusicPluginService`，服务动作是 `fm.tuanradio.music.BIND_V1`，清单位于 APK 的 `assets/tuanradio-plugin.json`。安装版本取系统 versionCode。宿主只查询该服务动作，核对当前签名、包名、独立 UID 和安装版本，显式绑定后复核。消息通过 Messenger 的 `frame` 字节数组收发，接收方只接受实际发送 UID。样例还验证宿主包名和同签名，须与测试宿主用同一开发证书构建。可用 `apksigner verify --print-certs` 读取自己构建的 APK 指纹。
+
+在隔离模拟器中启动下方 Host 时追加 `--ez managed true`，看到 `managed bound` 后强停 Source。该模式验证真实配对、搜索、重新绑定、账号查询和撤权，以 `PASS: managed plugin` 结束，无需播放。
 
 ## 实播复现
 
@@ -13,19 +41,46 @@
 
 [测试源](Example/ExampleSource.cs)生成 8 秒 440 Hz WAV。仅测试程序认识固定的音频和短授权指令。[实播程序](Example/Probe.cs)用正式适配器、聚合器和播放服务，模拟保留域名 `media.example.invalid` 的预检。测试引擎只将指定曲目、指定占位地址映射到[临时 HTTP 服务](Example/ToneServer.cs)的随机端口和路径。实际播放器经过 302 读取字节流，服务支持 Range。其他地址拒绝播放。服务不从磁盘打开文件，不代理外部资源。
 
-这能检验实际播放时钟和播放器的网络行为。不能证明公网 HTTPS、CDN 重定向和每次重连的安全性，也未验证扬声器输出波形。正式版接入真实媒体之前仍须逐跳校验播放器最终请求，不能仅依赖先前的预检。
+独立实播程序验证播放时钟和回环网络行为。普通宿主的插件媒体请求使用受控 HTTPS 连接，重新打开、拖动或跳转时检查授权时效、会话和域名。Windows 以字节流交给 LibVLC，首版面向可按范围读取的普通音频文件。Android 使用 Media3 自定义数据源。仍需对真实获授权 CDN 和设备实测。
 
 ## 协议与宿主
 
-[协议](Protocol/MusicProtocol.cs)采用源生成 JSON 和 UTF-8。Windows 使用小端四字节长度前缀的独占管道，读写中断后需重连。Android 使用 Messenger，验证显式包名、同签名和实际发送 UID。单次消息最多 128 KiB，单页最多 50 条。版本、操作、请求编号和会话代次须匹配。示例开发签名与固定身份不能用于生产配对。
+[协议](Protocol/MusicProtocol.cs)采用源生成 JSON 和 UTF-8。Windows 使用小端四字节长度前缀的独占管道，读写中断后需重连。Android 使用 Messenger，验证显式包名、已配对的签名指纹和实际发送 UID。样例服务额外要求与测试宿主同签名。单次消息最多 128 KiB，单页最多 50 条。版本、操作、请求编号和会话代次须匹配。示例开发签名与固定身份不能用于生产配对。
 
-[适配器](../AIRadio.Desktop.Music/Services/Music/Plugins/PluginMusicProvider.cs)采用宿主预先绑定的发布者、包、来源 ID、媒体域名、登录域名及能力上限。已握手实例从 Windows 依赖注入和 Android 首次创建宿主的参数进入快照。只有 `plugin.` 前缀可用于试验。内置源与插件之间不会自动互补取流。
+[适配器](../AIRadio.Desktop.Music/Services/Music/Plugins/PluginMusicProvider.cs)采用宿主预先绑定的发布者、包、来源 ID、媒体域名、登录域名及能力上限。握手成功后动态更新音源列表。插件 ID 必须以 `plugin.` 开头。内置源与插件之间不会自动互补取流。
 
 [通用界面](../AIRadio.Desktop/Views/MusicPluginPanel.cs)按能力显示账号和歌单。打开设置不主动请求账号。扫码二维码由本机生成，轮询有取消与超时。点击曲目后以当前页建立播放队列，逐首按需取流。切换账号、退出、禁用会让旧授权与在途请求失效。无账号凭据传入宿主。一次授权仅限当前会话、指定曲目与 URL，不持久化，不跨请求复用。插件不参与后台预检、远程诊断、DJ 自动搜索、替代源搜索或仅返回地址的接口。
 
+## 清单与管理流程
+
+[清单](../AIRadio.Desktop.Music/Services/Music/Plugins/PluginManifest.cs)、[注册表](../AIRadio.Desktop.Music/Services/Music/Plugins/PluginRegistry.cs)和[连接管理](../AIRadio.Desktop.Music/Services/Music/Plugins/PluginManager.cs)供双端宿主共用。
+
+下面是一份可供测试的 UTF-8 清单。上限为 8 KiB，协议版本为 1，安装版本为递增正整数。能力按位组合，搜索为 1，取流为 2，账号为 4，歌单为 8。请求账号时还要提供登录域名。清单不接受重复键、未知字段、启动命令或自报信任状态。
+
+```json
+{
+  "protocol": 1,
+  "providerId": "plugin.example",
+  "displayName": "Probe",
+  "package": "fm.test.probe",
+  "version": 2,
+  "requested": 3,
+  "mediaHost": "media.example.invalid"
+}
+```
+
+平台接入顺序如下。
+
+1. 每个本地用户配置只创建一个注册表实例。默认策略为空。可预设可信发布者和清单范围。当前双端开启手动配对，用户须从独立可信渠道核对音源 ID、显示名、包标识、域名和能力，并输入发布者证书 SHA-256 指纹。插件不能自行加入允许名单。
+2. 平台在启动插件前核验签名、包标识与版本，解析各自清单，隔离无效项。将本轮所有核验成功的安装项一次交给 `Discover`。这是全量快照，缺失项会断开，重复标识、包名或显示名会阻止连接。扫描本身不启动进程。
+3. 用户核对当前安装项并明确勾选能力后调用 `Approve`。授权按清单、宿主策略、平台范围、用户选择和握手结果取交集。版本变化须重新确认，低于已确认版本时拒绝。授权文件只含清单、发布者指纹、用户所选能力与启停状态，应保存在宿主私有目录。写入失败会中止现有连接，界面须提示重试，跨重启仍以最后一次成功保存为准。
+4. `ConnectAsync` 的打开回调须重新核对安装项与实际对端。将进程或绑定的清理逻辑登记到回调收到的生命周期令牌上。打开与握手共享 5 秒预算。将成功返回的适配器交给宿主音源快照。进程退出时以原实例调用 `Disconnect`，旧实例的延迟通知不会断开替代连接。
+5. `SetEnabled` 控制插件启停，`Forget` 删除配对。停用、撤销、安装项消失或替换均使现有会话和临时播放授权失效。重新启用须重新连接。旧音源偏好不能恢复已撤销的实例。
+
 ## 自动测试
 
-- `dotnet test AIRadio.Core.Tests -c Release --filter "FullyQualifiedName~MusicPluginTests|FullyQualifiedName~PluginTrack_"`
-- `dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests -c Release --filter FullyQualifiedName~MusicPluginPanelTests`
+- `dotnet test AIRadio.Core.Tests -c Release --filter FullyQualifiedName~Plugin`
+- `dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests -c Release --filter FullyQualifiedName~Plugin`
+- Windows 进程实测需设置 `TUANRADIO_TEST_PLUGIN` 为自己生成的完整样例包路径，`TUANRADIO_TEST_SIGNER` 为生成时的指纹。
 
-真实平台、安装与正式配对、升级迁移、词图、完整歌单跨页连播仍需后续实现。
+真实平台、词图和完整歌单跨页连播不在本批范围。

@@ -1,6 +1,8 @@
 # Windows 与 Android 音乐插件重构方案
 
-状态为已复审、分批实施中。基线为 `8f9a56b`，Windows v1.6.1、Android v1.0.1。本文合并了[复审与原始调研](2026-12-23-music-plugins-review-and-research.md)，实际交付范围见文末。相关背景见[音源合规评估](2026-12-23-music-source-compliance.md)。
+**当前进度**　公开宿主已完成单轨清理和通用插件托管，双端已用虚拟插件验证，见 §10.5–10.6。第 3、4 批真实音源尚未接入。分仓建议见 §10.7。
+
+设计基线为 `8f9a56b`，Windows v1.6.1、Android v1.0.1。前八节记录当时的设计和验收目标，代码链接指向当时版本。第九节起按实施顺序记录变化。相关背景见[复审与原始调研](2026-12-23-music-plugins-review-and-research.md)和[音源合规评估](2026-12-23-music-source-compliance.md)。
 
 ## 1. 目标与取舍
 
@@ -38,19 +40,19 @@
 
 | 当前入口 | 迁移去向及容易遗漏的行为 |
 |---|---|
-| [Windows 组合根](../../AIRadio.Desktop/App.axaml.cs#L109)、[桌面工程](../../AIRadio.Desktop/AIRadio.Desktop.csproj#L51) | 移出双代理启动、端口、自愈、环境注入与退出清理；移出 npm 安装、两个 server 目录和随包 Node。复核原网易代理启动中对酷狗设备身份的引用，两个插件不得互相索取身份 |
-| [Android 组合根](../../AIRadio.Android/Services/AndroidRadioHost.cs#L183)、[音源注册](../../AIRadio.Android/Services/AndroidRadioHost.MusicSources.cs#L13) | 移出原生客户端、账号服务、设备配置、酷狗启动预热和歌单缓存，改注入有效服务快照。保留私服的地址校验与凭据管理 |
-| [聚合器](../../AIRadio.Desktop.Music/Services/Music/Broker/MusicSourceBroker.cs#L254)、[音源策略](../../AIRadio.Desktop.Music/Services/Music/SourcePolicyClasses.cs#L37) | 用现有通用来源集合构造，去掉平台代理及原生构造路径。网易首次单源搜索的较长等待改为宿主封顶的冷启动预算。策略权重、排序和熔断使用稳定 ID，显示名只用于界面 |
-| [现有账号仓库](../../AIRadio.Desktop.Music/Services/MusicAccountStore.cs#L13)、[预检](../../AIRadio.Core/Services/Music/Playback/PlaybackPreflightService.cs#L48) | 移出两家 Cookie、设备身份与刷新。预检订阅通用会话变更，取消旧预取。仓库还含 YouTube 浏览器偏好，不得整体删除或随插件导出 |
-| [桌面歌单](../../AIRadio.Desktop/ViewModels/PlaylistViewModel.cs#L25)、[手机歌单](../../AIRadio.Android/Services/AndroidRadioHost.KugouPlaylists.cs) | 改为按歌单能力显示。宿主负责筛选、排序与队列，插件负责分页、账号隔离与缓存。现有本地和同步歌单不迁入插件 |
-| [核心歌词](../../AIRadio.Core/Services/LyricService.cs#L54)、[手机歌词](../../AIRadio.Android/Services/AndroidLyricsClient.cs#L37)、[手机封面](../../AIRadio.Android/Services/AndroidCoverArtClient.cs#L34) | 宿主保留 LRC 解析及展示，优先合法本地素材。按当前曲目原源调用，移除默认的跨源补取和本地曲目向外发歌名的路径 |
-| [对话设置](../../AIRadio.Core/Services/DjSettingValues.cs#L55)、两端设置与发现页 | 从已信任的来源快照生成可用名称与别名，冲突时让用户选。旧名称只用于数据兼容。对话命令不能安装插件、授权账号或越过停用与撤权 |
+| [Windows 组合根](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Desktop/App.axaml.cs#L109)、[桌面工程](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Desktop/AIRadio.Desktop.csproj#L51) | 移出双代理启动、端口、自愈、环境注入与退出清理；移出 npm 安装、两个 server 目录和随包 Node。复核原网易代理启动中对酷狗设备身份的引用，两个插件不得互相索取身份 |
+| [Android 组合根](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Android/Services/AndroidRadioHost.cs#L183)、[音源注册](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Android/Services/AndroidRadioHost.MusicSources.cs#L13) | 移出原生客户端、账号服务、设备配置、酷狗启动预热和歌单缓存，改注入有效服务快照。保留私服的地址校验与凭据管理 |
+| [聚合器](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Desktop.Music/Services/Music/Broker/MusicSourceBroker.cs#L254)、[音源策略](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Desktop.Music/Services/Music/SourcePolicyClasses.cs#L37) | 用现有通用来源集合构造，去掉平台代理及原生构造路径。网易首次单源搜索的较长等待改为宿主封顶的冷启动预算。策略权重、排序和熔断使用稳定 ID，显示名只用于界面 |
+| [现有账号仓库](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Desktop.Music/Services/MusicAccountStore.cs#L13)、[预检](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Core/Services/Music/Playback/PlaybackPreflightService.cs#L48) | 移出两家 Cookie、设备身份与刷新。预检订阅通用会话变更，取消旧预取。仓库还含 YouTube 浏览器偏好，不得整体删除或随插件导出 |
+| [桌面歌单](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Desktop/ViewModels/PlaylistViewModel.cs#L25)、[手机歌单](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Android/Services/AndroidRadioHost.KugouPlaylists.cs) | 改为按歌单能力显示。宿主负责筛选、排序与队列，插件负责分页、账号隔离与缓存。现有本地和同步歌单不迁入插件 |
+| [核心歌词](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Core/Services/LyricService.cs#L54)、[手机歌词](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Android/Services/AndroidLyricsClient.cs#L37)、[手机封面](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Android/Services/AndroidCoverArtClient.cs#L34) | 宿主保留 LRC 解析及展示，优先合法本地素材。按当前曲目原源调用，移除默认的跨源补取和本地曲目向外发歌名的路径 |
+| [对话设置](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Core/Services/DjSettingValues.cs#L55)、两端设置与发现页 | 从已信任的来源快照生成可用名称与别名，冲突时让用户选。旧名称只用于数据兼容。对话命令不能安装插件、授权账号或越过停用与撤权 |
 
 还要核对 `AIRadio.Desktop.Music` 的编译项、平台专用测试及样本、`scratch` 原型、代理补丁、版本清单、安装脚本、两端工作流、中英文 README、数据指南和第三方声明。只移除当前分发不再使用的组件声明，保留历史发布所需源码与许可记录。无需重写 Git 历史。
 
 ## 4. 通用契约和信任边界
 
-宿主保留 [IMusicProvider](../../AIRadio.Desktop.Music/Services/Music/Contracts/IMusicProvider.cs)，每个插件有一个适配器接入现有聚合器，进程间仅传输版本化消息。宿主负责并发、超时、熔断、选源、队列和播放。插件只访问本源，不调用其他插件，也不决定全局回退。
+宿主保留 [IMusicProvider](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Desktop.Music/Services/Music/Contracts/IMusicProvider.cs)，每个插件有一个适配器接入现有聚合器，进程间仅传输版本化消息。宿主负责并发、超时、熔断、选源、队列和播放。插件只访问本源，不调用其他插件，也不决定全局回退。
 
 ### 4.1 最小协议 v1
 
@@ -77,7 +79,7 @@
 
 #### P1　将短期授权传递到播放器
 
-基线中[上游媒体对象](../../AIRadio.Desktop.Music/Services/Music/Contracts/ResolvedMedia.cs#L68)已有到期时间，解析和缓存写入曾丢失该字段。[现有缓存](../../AIRadio.Desktop.Music/Services/Music/Broker/ResolvedMediaCache.cs#L8)未指定有效期时按十分钟保存，键仅含来源和曲目。[首批实现](../../AIRadio.Desktop.Music/Services/Music/Broker/MusicSourceBroker.cs#L697)对普通来源保留到期时间，插件先使用一次性授权，不复用该缓存。
+基线中[上游媒体对象](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Desktop.Music/Services/Music/Contracts/ResolvedMedia.cs#L68)已有到期时间，解析和缓存写入曾丢失该字段。[现有缓存](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Desktop.Music/Services/Music/Broker/ResolvedMediaCache.cs#L8)未指定有效期时按十分钟保存，键仅含来源和曲目。[首批实现](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Desktop.Music/Services/Music/Broker/MusicSourceBroker.cs#L697)对普通来源保留到期时间，插件先使用一次性授权，不复用该缓存。
 
 **落实方式**：将有效期、来源绑定、会话代次、曲目版本和音质选择贯穿预检、缓存与实际播放。读取、写入及交给播放器前均验证当前代次。对插件媒体缺失到期时间时禁止跨请求复用。区分“新建请求有效期”与“已开始播放的授权时限”。单独定义撤权后在途连接和后续拖动、重连行为。
 
@@ -85,7 +87,7 @@
 
 #### P1　受限后的播放恢复可能绕过首次判断
 
-[主解析](../../AIRadio.Desktop.Music/Services/Music/Broker/MusicSourceBroker.cs#L647)、[桌面快慢两条替代路径](../../AIRadio.Desktop/ViewModels/MainWindowViewModel.cs#L1055)和[手机播放器替代路径](../../AIRadio.Android/Services/AndroidRadioHost.cs#L1411)都要遵守 §4.4。试验阶段插件曲目禁止自动回退，旧内置来源仍沿用原来的逻辑，迁移时须同步切换。
+[主解析](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Desktop.Music/Services/Music/Broker/MusicSourceBroker.cs#L647)、[桌面快慢两条替代路径](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Desktop/ViewModels/MainWindowViewModel.cs#L1055)和[手机播放器替代路径](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Android/Services/AndroidRadioHost.cs#L1411)都要遵守 §4.4。试验阶段插件曲目禁止自动回退，旧内置来源仍沿用原来的逻辑，迁移时须同步切换。
 
 **落实方式**：由宿主统一记录本次点播意图、指定来源、允许动作与最终原因。所有解析入口、播放错误恢复、DJ 和预检都使用同一决策。缺失原源、权益拒绝、未识别错误禁止自动另搜同曲。用户明确选择独立版本才创建新意图。普通全源搜索仍可并行呈现已获准来源。
 
@@ -107,7 +109,7 @@
 
 ### 4.4 失败与换源
 
-复用[解析失败模型](../../AIRadio.Desktop.Music/Services/Music/Contracts/MediaResolutionResult.cs)，另区分未安装、已停用、协议不兼容、插件失联和授权已撤销。来源限制要从搜索探针一直传到播放层。
+复用[解析失败模型](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Desktop.Music/Services/Music/Contracts/MediaResolutionResult.cs)，另区分未安装、已停用、协议不兼容、插件失联和授权已撤销。来源限制要从搜索探针一直传到播放层。
 
 | 结果 | 自动处理 |
 |---|---|
@@ -140,7 +142,7 @@
 
 | 对象 | 迁移决策 |
 |---|---|
-| 曲目标识、收藏、队列、排序与开关 | 复用 [ProviderTrackRef](../../AIRadio.Desktop.Music/Models/ProviderTrackRef.cs)。原样保留前缀和完整 ID，保留版本所需的专辑信息，不按标题重建。允许的本地资料保持可见，过期或不允许留存的服务数据删除 |
+| 曲目标识、收藏、队列、排序与开关 | 复用 [ProviderTrackRef](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Desktop.Music/Models/ProviderTrackRef.cs)。原样保留前缀和完整 ID，保留版本所需的专辑信息，不按标题重建。允许的本地资料保持可见，过期或不允许留存的服务数据删除 |
 | 已登录账号 | 首版不把旧账号凭据交给外部程序。升级提示重新扫码，不自动启动旧客户端。提供无需插件即可删除旧凭据的入口，说明清理范围，不能宣称本地删除等同远端撤销 |
 | 歌单与缓存 | 用户整理的本地歌单独立保存。旧平台缓存不跨包复制，重登后重新读取。仅当许可允许才继续六小时新鲜度及离线旧记录，并设置硬性到期；退出、换号或撤权清理本账号缓存 |
 | 插件未安装、被卸载 | 保留可合法保存的用户引用，显示缺失状态，安装并确认相同发布者后恢复。清理孤立临时流授权，不回写已过期地址 |
@@ -218,7 +220,7 @@
 
 #### 宿主变化
 
-- [内置源组合](../../AIRadio.Desktop.Music/Services/Music/Broker/MusicSourceBroker.Builtins.cs)与通用聚合器分离。两端接收已核验并完成握手的插件，启动时形成固定列表，单独维护用户启停和顺序。熔断按稳定的来源 ID 计数，切换账号导致的请求取消不算超时。名称和能力来自绑定与握手交集。无插件时不显示通用账号入口。
+- [内置源组合](https://github.com/chenlianwd/TuanRadio/blob/41046e9/AIRadio.Desktop.Music/Services/Music/Broker/MusicSourceBroker.Builtins.cs)与通用聚合器分离。两端接收已核验并完成握手的插件，启动时形成固定列表，单独维护用户启停和顺序。熔断按稳定的来源 ID 计数，切换账号导致的请求取消不算超时。名称和能力来自绑定与握手交集。无插件时不显示通用账号入口。
 - [通用账号和歌单](../../AIRadio.Desktop/Views/MusicPluginPanel.cs)按能力显示。用户主动查看账号、本地绘制准许域名的二维码、轮询或取消、确认退出、按游标翻页、从选中曲目开始播放当前页。会话变更取消旧请求并使旧授权失效，当前来源停播。当前页之外不提前取流，跨页连播和版本、音质、词图等尚待扩展。
 - [回归测试](../../AIRadio.Core.Tests/Plugins/MusicPluginTests.cs)覆盖空、单、双来源，来源身份冲突、能力缩减、旧响应、禁用、二维码来源、拒绝原因、快慢回退与预检。[共用界面测试](../../AIRadio.Desktop.Tests/AIRadio.Desktop.Tests/MusicPluginPanelTests.cs)覆盖打开设置不主动联网、取消扫码、指定曲目入队和禁用后的清理。
 
@@ -307,3 +309,20 @@
      1. **基线与状态**：第 2B 批已于 `41046e9` 推送且远端主 CI（`51393208937`）与 Android CI（`51393208934`）均通过；本第 5 批已按 4 笔本地提交收口为单一公开宿主（待用户确认推送并观察远端 CI）。
      2. **建议推进范围**：先在公开单轨宿主内落**通用插件托管基础层**——Windows 侧异步命名管道与子进程树托管（含异常退出回收、版本/能力握手、信任清单校验）、Android 侧显式包发现/签名指纹核验与重绑生命周期，以及两端「设置 → 插件」配对/启停/诊断入口；全链路先以虚拟插件和自动化测试自证，**不引入任何第三方平台代码**。待托管基础层稳固且授权明确后，再在独立插件仓库推进第 3、4 批。
      3. **环境约束**：本机默认 SDK 为 11.0.101，`AIRadio.Android/global.json` 钉 10.0.404；构建 Android 务必在 `release/` 下的仓库外副本中删除副本 `global.json` 并加 `-p:RestoreLockedMode=false`，严禁改动仓库内 `AIRadio.Android/packages.lock.json`；严禁触碰日常 `%LOCALAPPDATA%\TuanRadio`、`%APPDATA%\AIRadio` 与真实系统凭据槽位。
+
+### 10.6 通用插件托管与双端验收（2026-12-23）
+
+本批只使用虚拟插件。构建、配对、实播与故障复现见 [插件验收说明](../../plugins/README.md)。
+
+1. 共享宿主默认没有授权。用户核对发布者指纹和清单后逐项授权。版本变化需要重新确认，拒绝降级。停用、撤权、替换或断连会使旧会话失效。连接失败最多连续自动重试两次，之后可手动重试。
+2. Windows 导入签名包，再次核验后启动独立进程。先纳入作业对象再恢复执行，异步管道核对当前用户和进程。作业对象负责回收进程树，插件仍以当前用户权限运行。Android 按服务动作查找安装包，核对签名、版本、包名和 UID，显式绑定并在断连时重新核验。
+3. 双端在设置的音源区域提供配对、权限、启停、重试和解除信任。Windows 可移除副本，Android 由系统管理卸载。搜索、账号和歌单沿用通用协议。Windows 通过受控字节流交给 LibVLC，Android 使用 Media3 自定义数据源。两端在新请求和跳转时校验媒体授权。
+4. 复查补齐了媒体请求与撤权检查、插件切换后的资源释放、界面线程调度和 Android 权限控件的读屏兼容。Windows 验证了签名包导入、真实子进程通信、静音 WAV 解码和切回本地曲目。Android 在隔离模拟器验证了错误指纹拒绝、授权、模拟登录、歌单、停用与解除信任，独立样例验证强停重绑、播放、跳转和续期。arm64 正式宿主与测试宿主均在隔离副本构建，仓库锁文件未改动。
+5. 普通宿主不会为测试域名开放回环地址。Windows 首版支持可按范围读取的普通音频文件。真机、真实授权媒体服务和第三方插件发布仍待单独验收。未加入真实平台代码、在线插件市场或自动安装。
+6. 复审修复了插件与内置源重名时从列表消失、Windows 冲突包无法从界面移除的问题。冲突期间禁止连接和配对。移除一份后重新扫描，剩余项按已有授权状态处理。
+
+### 10.7 独立仓库建议（待确认）
+
+按音源划分仓库，建议沿用 `TuanRadio.Plugin.<音源>`，首批候选为 `TuanRadio.Plugin.Netease` 和 `TuanRadio.Plugin.Kugou`。各仓库共用一份该音源的业务逻辑，分别构建 Windows 插件包与 Android 配套 APK。两端共用版本计划和测试样本，签名、包标识及发布产物按平台管理。
+
+先为首个音源建立私有空仓，确认接入范围后再引入相应代码。第二个音源复用工程结构，独立维护版本、依赖、凭据和发布流程。宿主保留协议、虚拟样例和兼容性测试，插件固定引用协议版本，主仓构建无需拉取插件仓。暂不另建协议仓库。

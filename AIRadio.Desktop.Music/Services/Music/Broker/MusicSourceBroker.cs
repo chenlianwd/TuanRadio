@@ -32,7 +32,12 @@ public partial class MusicSourceBroker : IMusicSourceBroker
     // 剩余预算低于该值时不再启动下一个源（搜索+解析至少要给这么多时间才有意义）
     private static readonly TimeSpan MinSourceBudget = TimeSpan.FromSeconds(1);
 
-    private readonly IReadOnlyList<IMusicProvider> _providers;
+    private volatile IReadOnlyList<IMusicProvider> _providers;
+    private readonly object _configurationGate = new();
+    private string[] _order = [];
+    private string[] _disabledIds = [];
+    internal PluginManager? PluginManager { get; set; }
+    internal event Action? PluginsChanged;
     private IMusicProvider[] _activeProviders = Array.Empty<IMusicProvider>();
     public event EventHandler? ProviderConfigurationChanged;
     private readonly SourceHealthRegistry _healthRegistry = new();
@@ -125,6 +130,17 @@ public partial class MusicSourceBroker : IMusicSourceBroker
 
     public void ConfigureProviders(IReadOnlyList<string> orderedIds, IReadOnlyCollection<string> disabledIds)
     {
+        lock (_configurationGate)
+        {
+            _order = orderedIds.ToArray();
+            _disabledIds = disabledIds.ToArray();
+            UpdateActive(_order, _disabledIds);
+        }
+        ProviderConfigurationChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void UpdateActive(IReadOnlyList<string> orderedIds, IReadOnlyCollection<string> disabledIds)
+    {
         var order = orderedIds.Select((id, index) => (id, index))
             .Where(item => !string.IsNullOrWhiteSpace(item.id))
             .GroupBy(item => item.id, StringComparer.OrdinalIgnoreCase)
@@ -141,7 +157,6 @@ public partial class MusicSourceBroker : IMusicSourceBroker
         Volatile.Write(ref _activeProviders, active);
         foreach (var plugin in Plugins)
             plugin.SetEnabled(!disabled.Contains(plugin.Descriptor.Id));
-        ProviderConfigurationChanged?.Invoke(this, EventArgs.Empty);
     }
 
     /// <summary>最近一次搜索的各源状态（供 UI 透传具体失败原因）。
@@ -271,13 +286,43 @@ public partial class MusicSourceBroker : IMusicSourceBroker
                 throw new ArgumentException("Duplicate plugin identity", nameof(providers));
         _providers = providers.ToArray();
         Plugins = Array.AsReadOnly(providers.OfType<PluginMusicProvider>().ToArray());
-        foreach (var plugin in Plugins)
-            plugin.SessionChanged += (_, _) => InvalidateProvider(plugin.Descriptor.Id);
+        foreach (var plugin in Plugins) plugin.SessionChanged += OnPluginSessionChanged;
         _activeProviders = _providers.ToArray();
         SubscribeToPrivateProviders(_providers);
     }
 
-    internal IReadOnlyList<PluginMusicProvider> Plugins { get; }
+    private volatile IReadOnlyList<PluginMusicProvider> _plugins = [];
+    internal IReadOnlyList<PluginMusicProvider> Plugins { get => _plugins; private set => _plugins = value; }
+
+    private void OnPluginSessionChanged(object? sender, EventArgs args)
+    {
+        if (sender is PluginMusicProvider plugin) InvalidateProvider(plugin.Descriptor.Id);
+    }
+
+    internal void ReplacePlugins(PluginMusicProvider[] plugins)
+    {
+        lock (_configurationGate)
+        {
+            if (Plugins.SequenceEqual(plugins)) return;
+            var fixedSources = _providers.Where(p => p is not PluginMusicProvider);
+            var next = fixedSources.Concat(plugins).ToArray();
+            foreach (var plugin in plugins)
+                if (next.Count(p => p.Descriptor.Id.Equals(plugin.Descriptor.Id, StringComparison.OrdinalIgnoreCase) ||
+                        p.Descriptor.DisplayName.Equals(plugin.Descriptor.DisplayName, StringComparison.OrdinalIgnoreCase)) != 1)
+                    throw new ArgumentException("Duplicate plugin identity", nameof(plugins));
+            foreach (var plugin in Plugins.Except(plugins))
+            {
+                plugin.Revoke();
+                plugin.SessionChanged -= OnPluginSessionChanged;
+            }
+            foreach (var plugin in plugins.Except(Plugins)) plugin.SessionChanged += OnPluginSessionChanged;
+            _providers = next;
+            Plugins = Array.AsReadOnly(plugins.ToArray());
+            UpdateActive(_order, _disabledIds);
+        }
+        ProviderConfigurationChanged?.Invoke(this, EventArgs.Empty);
+        PluginsChanged?.Invoke();
+    }
     internal event Action<string>? SessionInvalidated;
 
     private void InvalidateProvider(string id)

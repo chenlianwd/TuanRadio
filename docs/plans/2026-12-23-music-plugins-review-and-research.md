@@ -1,6 +1,6 @@
 # 双端音乐插件方案复审与 GitHub 同类项目调研
 
-2026-12-23，基于 `8f9a56b` 及[待实施方案](2026-12-23-windows-android-music-plugins-design.md)。本次仅审设计和现有迁移路径，没有运行插件、下载解包其他项目或修改产品。网页和默认分支会变化，开工时重新核对。
+2026-12-23，基于 `8f9a56b` 及[重构方案](2026-12-23-windows-android-music-plugins-design.md)。本次仅审设计和现有迁移路径，没有运行插件、下载解包其他项目或修改产品。网页和默认分支会变化，开工时重新核对。
 
 **结论：保留双端独立插件方向，暂不把原方案当作可直接实施的规格。** 优先补足播放授权、换源和安装信任三处约束，再用一个虚拟插件做双端验证。个人自用目标无需首版就建设通用插件市场。以下为设计缺口及照搬现有逻辑时的风险，不代表尚未开发的插件已发生故障。
 
@@ -8,7 +8,7 @@
 
 ### P1　短期授权在现有缓存链路中会丢失
 
-原方案 §4.1–4.2 要求短期播放授权。[上游媒体对象](../../AIRadio.Desktop.Music/Services/Music/Contracts/ResolvedMedia.cs#L68)有到期时间，传给播放器的解析结果没有该字段。[聚合器写缓存](../../AIRadio.Desktop.Music/Services/Music/Broker/MusicSourceBroker.cs#L793)明确传入空值，[缓存](../../AIRadio.Desktop.Music/Services/Music/Broker/ResolvedMediaCache.cs#L8)因此按十分钟保存，键仅含来源和曲目。直接复用会在短期地址到期后仍尝试使用，账号切换和同音频不同版本也需要区别。
+原方案 §4.1–4.2 要求短期播放授权。[上游媒体对象](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Desktop.Music/Services/Music/Contracts/ResolvedMedia.cs#L68)有到期时间，传给播放器的解析结果没有该字段。[聚合器写缓存](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Desktop.Music/Services/Music/Broker/MusicSourceBroker.cs#L793)明确传入空值，[缓存](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Desktop.Music/Services/Music/Broker/ResolvedMediaCache.cs#L8)因此按十分钟保存，键仅含来源和曲目。直接复用会在短期地址到期后仍尝试使用，账号切换和同音频不同版本也需要区别。
 
 **改规格**：将有效期、来源绑定、会话代次、曲目版本和音质选择贯穿预检、缓存与实际播放。读取、写入及交给播放器前均验证当前代次。对插件媒体缺失到期时间时禁止跨请求复用。区分“新建请求有效期”与“已开始播放的授权时限”。单独定义撤权后在途连接和后续拖动、重连行为。
 
@@ -16,7 +16,7 @@
 
 ### P1　受限后的播放恢复可能绕过首次判断
 
-原方案 §4.3 已要求遇限制停止自动换源，但现有[主解析](../../AIRadio.Desktop.Music/Services/Music/Broker/MusicSourceBroker.cs#L775)在未取得地址时进入跨源回退。另有[桌面快慢两条替代路径](../../AIRadio.Desktop/ViewModels/MainWindowViewModel.cs#L1054)和[手机播放器替代路径](../../AIRadio.Android/Services/AndroidRadioHost.cs#L1404)。只在插件适配器返回“会员限制”，无法保证后续都停止。还要区分搜索无结果、原源缺失和未知错误。
+原方案 §4.3 已要求遇限制停止自动换源，但现有[主解析](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Desktop.Music/Services/Music/Broker/MusicSourceBroker.cs#L775)在未取得地址时进入跨源回退。另有[桌面快慢两条替代路径](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Desktop/ViewModels/MainWindowViewModel.cs#L1054)和[手机播放器替代路径](https://github.com/chenlianwd/TuanRadio/blob/8f9a56b9b85e08d3accb0b08876d27264396e2ad/AIRadio.Android/Services/AndroidRadioHost.cs#L1404)。只在插件适配器返回“会员限制”，无法保证后续都停止。还要区分搜索无结果、原源缺失和未知错误。
 
 **改规格**：由宿主统一记录本次点播意图、指定来源、允许动作与最终原因。所有解析入口、播放错误恢复、DJ 和预检都使用同一决策。缺失原源、权益拒绝、未识别错误禁止自动另搜同曲。用户明确选择独立版本才创建新意图。普通全源搜索仍可并行呈现已获准来源。
 

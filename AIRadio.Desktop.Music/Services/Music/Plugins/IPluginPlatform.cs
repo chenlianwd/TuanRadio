@@ -1,0 +1,23 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using TuanRadio.Plugins;
+
+namespace AIRadio.Desktop.Services.Music;
+
+internal sealed record PluginScan(IReadOnlyList<VerifiedPlugin> Items, int Rejected = 0);
+
+internal interface IPluginPlatform : IDisposable
+{
+    event Action? Changed;
+    PluginScan Scan();
+    Task<IMusicChannel> OpenAsync(VerifiedPlugin reviewed, Action disconnected, CancellationToken lifetime);
+}
+
+internal interface IPluginImporter
+{
+    Task ImportAsync(Stream package, CancellationToken token);
+    void Remove(VerifiedPlugin reviewed);
+}

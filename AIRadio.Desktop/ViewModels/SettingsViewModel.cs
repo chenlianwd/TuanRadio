@@ -609,6 +609,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         _listeningProfile = listeningProfile;
         _recommendationService = recommendationService;
         _musicSearch = musicSearch;
+        if (PluginBroker != null) PluginBroker.PluginsChanged += OnPluginsChanged;
         _openSubsonic = openSubsonic;
         _audius = audius;
         _jamendo = jamendo;
@@ -1006,6 +1007,14 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
 
     private string[] _savedProviderOrder = [];
     private string[] _savedDisabledProviders = [];
+
+    private void OnPluginsChanged() => RunOnUiThread(() =>
+    {
+        var order = LegacyMusicData.MergeOrder(_savedProviderOrder, MusicProviders.Select(p => p.Id));
+        var disabled = LegacyMusicData.MergeDisabled(_savedDisabledProviders,
+            MusicProviders.Select(p => p.Id), MusicProviders.Where(p => !p.Enabled).Select(p => p.Id));
+        RebuildMusicProviders(order, disabled);
+    });
 
     private void RebuildMusicProviders(IReadOnlyList<string> orderedIds, IReadOnlyCollection<string> disabledIds)
     {
@@ -3822,6 +3831,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
 
         _lifetimeCts.Cancel();
         DisposeUpdate();
+        if (PluginBroker != null) PluginBroker.PluginsChanged -= OnPluginsChanged;
         var fetchCts = Interlocked.Exchange(ref _modelFetchCts, null);
         if (fetchCts != null)
         {

@@ -113,7 +113,8 @@ internal sealed class MusicPluginPanel : StackPanel
             _plugin = plugin;
             _audio = audio;
             Spacing = 6;
-            Children.Add(new TextBlock { Text = plugin.Descriptor.DisplayName + " · " + plugin.Publisher,
+            var publisher = plugin.Publisher.Length == 64 ? plugin.Publisher[..8] + "…" + plugin.Publisher[^8..] : plugin.Publisher;
+            Children.Add(new TextBlock { Text = plugin.Descriptor.DisplayName + " · " + publisher,
                 TextWrapping = TextWrapping.Wrap });
             Children.Add(_state);
             Children.Add(_actions);

@@ -51,7 +51,7 @@ public class AudioServiceMediaInfoTests
     }
 
     /// <summary>生成静音 WAV（16bit 单声道 8kHz），与 DurabilityTests 同规格。</summary>
-    private static string WriteSilenceWav(string path, int durationMs)
+    internal static string WriteSilenceWav(string path, int durationMs)
     {
         const int rate = 8000;
         var dataLen = (int)(rate * durationMs / 1000.0) * 2;

@@ -15,5 +15,6 @@
     <PackageReference Include="VideoLAN.LibVLC.Windows" Version="3.0.23.1" />
     <Compile Include="../../../AIRadio.Desktop/Services/LibVlcPlaybackEngine.cs;../../../AIRadio.Desktop/Services/MediaCodecNames.cs;../../../AIRadio.Desktop/Services/MediaHttpOptions.cs" />
     <Compile Include="../ExampleSource.cs;../Probe.cs;../ToneServer.cs" />
+    <Compile Include="../../../AIRadio.Desktop/Services/PluginMediaInput.cs" />
   </ItemGroup>
 </Project>

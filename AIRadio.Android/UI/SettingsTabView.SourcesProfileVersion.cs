@@ -64,6 +64,7 @@ public sealed partial class SettingsTabView
         _sourcesSignature = signature;
 
         UnlockPageScroll();
+        var management = _sourcesList.Children.OfType<AIRadio.Desktop.Views.PluginManagementPanel>().FirstOrDefault();
         _sourcesList.Children.Clear();
         var rowBorders = new List<Border>(sources.Count);
         for (var i = 0; i < sources.Count; i++)
@@ -233,7 +234,9 @@ public sealed partial class SettingsTabView
             _sourcesList.Children.Add(rowBorder);
         }
 
-        if (host.MusicBroker.Plugins.Count != 0)
+        if (host.MusicBroker.PluginManager is { } manager)
+            _sourcesList.Children.Add(management ?? new AIRadio.Desktop.Views.PluginManagementPanel(manager));
+        if (host.MusicBroker.PluginManager != null || host.MusicBroker.Plugins.Count != 0)
             _sourcesList.Children.Add(new AIRadio.Desktop.Views.MusicPluginPanel(host.MusicBroker, host.Audio));
 
         PopulateSegmentedBar(_sourcePolicyBar,

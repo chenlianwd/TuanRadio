@@ -25,6 +25,11 @@ internal sealed class PluginGrant(PluginMusicProvider owner, long generation, Ti
 
     internal bool TryConsume(string? source, string path) =>
         ValidFor(source, path) && Interlocked.Exchange(ref _used, 1) == 0;
+
+    // A consumed grant covers only this playback's network opens, including seeks and redirects.
+    internal bool AllowsRequest(Uri uri) => Volatile.Read(ref _used) == 1 &&
+        owner.Generation == generation && !owner.IsSuspended && clock.GetUtcNow() < expiresAt &&
+        uri.IsAbsoluteUri && owner.Allows(uri);
 }
 
 internal sealed partial class PluginMusicProvider : IMusicProvider
@@ -93,7 +98,7 @@ internal sealed partial class PluginMusicProvider : IMusicProvider
         var state = Volatile.Read(ref _sessionState);
         if (operation != Operation.SignOut && Volatile.Read(ref _signingOut) != 0)
             throw new OperationCanceledException("Plugin signing out");
-        if (Volatile.Read(ref _disabled) != 0) throw new OperationCanceledException("Plugin disabled");
+        if (IsDisabled) throw new OperationCanceledException("Plugin disabled");
         var request = new Request(MusicProtocol.Version, Guid.NewGuid(), state.Generation,
             MusicProtocol.MaxTimeoutMs, operation, value, limit, cursor);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token, state.Cts.Token);

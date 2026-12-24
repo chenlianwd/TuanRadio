@@ -4,6 +4,7 @@
     <SupportedOSPlatformVersion>28</SupportedOSPlatformVersion>
     <OutputType>Exe</OutputType>
     <ApplicationId>fm.tuanradio.probe.source</ApplicationId>
+    <ApplicationVersion>1</ApplicationVersion>
     <ApplicationTitle>TuanRadio Plugin source</ApplicationTitle>
     <AndroidPackageFormats>apk</AndroidPackageFormats>
     <Nullable>enable</Nullable>

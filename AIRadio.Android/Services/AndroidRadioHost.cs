@@ -304,7 +304,14 @@ public sealed partial class AndroidRadioHost : IDisposable
         _storesReady = InitializeStoresAsync();
         _onlineFavoritesReady = LoadOnlineFavoritesAsync();
         _stationFavoritesReady = LoadStationFavoritesAsync();
-        AppendLog("AndroidRadioHost ready (AIRadio.Core + Native Providers + Media3)");
+        if (plugins.Count == 0)
+        {
+            MusicBroker.PluginsChanged += OnPluginsChanged;
+            var manager = new PluginManager(MusicBroker, Paths.GetAppDataPath("music-plugin-approvals.json"),
+                new AndroidPluginPlatform(appContext));
+            _ = manager.RefreshAsync();
+        }
+        AppendLog("AndroidRadioHost ready (AIRadio.Core + Media3)");
 
         // 天气只给 DJ 当背景：启动与回到前台时刷新，切语言时地名要换成新语言；更新检查跟着同一节奏
         WindowResumed += () =>
@@ -334,8 +341,16 @@ public sealed partial class AndroidRadioHost : IDisposable
         return PlatformBridge.TryShareText(AppLanguage.T("TuanRadio 诊断日志", "TuanRadio diagnostics log"), text);
     }
 
+    private void OnPluginsChanged() => AndroidUiDispatcher.Instance.Post(() =>
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        ApplyMusicSources();
+        NotifyUpdated();
+    });
+
     public void NotifyWindowResumed()
     {
+        if (MusicBroker.PluginManager is { } manager) _ = manager.RefreshAsync();
         WindowResumed?.Invoke();
         OnUpdateWindowResumed();
     }
@@ -1485,6 +1500,8 @@ public sealed partial class AndroidRadioHost : IDisposable
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
 
+        MusicBroker.PluginsChanged -= OnPluginsChanged;
+        MusicBroker.PluginManager?.Dispose();
         PlaybackEngine.BufferingChanged -= OnPlaybackEngineBufferingChanged;
         _playbackSessionChanges.Writer.TryComplete();
         UnbindPlaybackSession();

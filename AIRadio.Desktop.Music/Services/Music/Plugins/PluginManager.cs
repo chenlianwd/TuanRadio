@@ -1,0 +1,218 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using TuanRadio.Plugins;
+
+namespace AIRadio.Desktop.Services.Music;
+
+internal sealed record PluginSnapshot(PluginListing[] Listings, PluginApproval[] Approvals,
+    int Rejected, string[] Failed, bool StorageError = false);
+
+// Serializes package snapshots and durable changes off the UI thread. Opening a transport does
+// not hold the queue: a disable, uninstall or shutdown can cancel a pending handshake.
+internal sealed class PluginManager : IDisposable
+{
+    private readonly IPluginPlatform _platform;
+    private readonly MusicSourceBroker _broker;
+    private readonly string _file;
+    private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly CancellationTokenSource _stop = new();
+    private readonly Dictionary<string, int> _failures = new();
+    private readonly Dictionary<string, object> _waiting = new();
+    private PluginRegistry? _registry;
+    private PluginScan _scan = new([]);
+    private int _scheduled;
+    private int _disposed;
+    internal event Action? Changed;
+    private volatile PluginSnapshot _snapshot = new([], [], 0, []);
+    internal PluginSnapshot Snapshot => _snapshot;
+    internal bool CanImport => _platform is IPluginImporter;
+
+    internal PluginManager(MusicSourceBroker broker, string file, IPluginPlatform platform)
+    {
+        _broker = broker;
+        _file = file;
+        _platform = platform;
+        _platform.Changed += ScheduleRefresh;
+        broker.PluginManager = this;
+    }
+
+    private void ScheduleRefresh()
+    {
+        if (Interlocked.Exchange(ref _scheduled, 1) != 0) return;
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(350).ConfigureAwait(false);
+            Interlocked.Exchange(ref _scheduled, 0);
+            await RefreshAsync().ConfigureAwait(false);
+        });
+    }
+
+    internal Task<bool> RefreshAsync() => RunAsync(null, true);
+    internal Task<bool> ImportAsync(Stream input) => RunAsync(async () =>
+    {
+        await ((IPluginImporter)_platform).ImportAsync(input, _stop.Token).ConfigureAwait(false);
+    }, true);
+
+    internal Task<bool> PairAsync(VerifiedPlugin item, string fingerprint, Capability selected) =>
+        ModifyAsync(item.Manifest.ProviderId, r => r.Pair(item, fingerprint, selected));
+    internal Task<bool> ForgetAsync(string id) => ModifyAsync(id, r => r.Forget(id));
+    internal Task<bool> RemoveAsync(VerifiedPlugin item) => RunAsync(() =>
+    {
+        if (_registry!.Approvals.Any(a => a.Manifest.ProviderId == item.Manifest.ProviderId))
+            throw new InvalidOperationException("Forget the pairing first");
+        ((IPluginImporter)_platform).Remove(item);
+        return Task.CompletedTask;
+    }, true);
+    internal Task<bool> EnableAsync(string id, bool enabled) => ModifyAsync(id, r => r.SetEnabled(id, enabled));
+    internal Task<bool> RetryAsync(string id) => ModifyAsync(id, _ => { });
+
+    private Task<bool> ModifyAsync(string id, Action<PluginRegistry> change) => RunAsync(() =>
+    {
+        change(_registry!);
+        _failures.Remove(id);
+        _restarts.Remove(id);
+        _waiting.Remove(id);
+        return Task.CompletedTask;
+    }, false);
+
+    private Task<bool> RunAsync(Func<Task>? change, bool scan) => Task.Run(async () =>
+    {
+        await _gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (_stop.IsCancellationRequested) return false;
+            _registry ??= new PluginRegistry(_file, [], manualPairing: true);
+            bool success = true;
+            try { if (change != null) await change().ConfigureAwait(false); }
+            catch (Exception) { success = false; }
+            if (scan)
+            {
+                try { _scan = _platform.Scan(); }
+                catch (Exception) { _scan = new([], 1); success = false; }
+            }
+            Publish(_registry);
+            return success;
+        }
+        catch (Exception)
+        {
+            _registry?.Dispose();
+            _registry = null;
+            _waiting.Clear();
+            _broker.ReplacePlugins([]);
+            _snapshot = new([], [], 0, [], true);
+            Changed?.Invoke();
+            return false;
+        }
+        finally { _gate.Release(); }
+    });
+
+    private void Publish(PluginRegistry registry)
+    {
+        var reserved = _broker.GetProviderDescriptors().Where(d => !d.Id.StartsWith("plugin.", StringComparison.Ordinal))
+            .Select(d => d.DisplayName);
+        var approvals = registry.Approvals;
+        var listings = registry.Discover(_scan.Items, reserved).ToList();
+        foreach (var entry in approvals)
+        {
+            var manifest = entry.Manifest;
+            if (!listings.Any(l => l.Plugin.Manifest.ProviderId == manifest.ProviderId))
+                listings.Add(new(new(manifest, manifest.Package, entry.SignerSha256, manifest.Version,
+                    Capability.None, entry.Revision), PluginStatus.Missing, Capability.None));
+        }
+        _broker.ReplacePlugins(registry.Connected);
+        foreach (var pending in _waiting.Keys.ToArray())
+            if (!listings.Any(l => l.Plugin.Manifest.ProviderId == pending &&
+                l.Status is PluginStatus.Connecting or PluginStatus.Connected or PluginStatus.Ready))
+            {
+                _waiting.Remove(pending);
+                _restarts.Remove(pending);
+                _failures.Remove(pending);
+            }
+        for (int i = 0; i < listings.Count; i++)
+        {
+            var row = listings[i];
+            var id = row.Plugin.Manifest.ProviderId;
+            if (row.Status != PluginStatus.Ready || _waiting.ContainsKey(id) || _stop.IsCancellationRequested) continue;
+            var ticket = _waiting[id] = new object();
+            listings[i] = row with { Status = PluginStatus.Connecting };
+            _ = ConnectAsync(registry, id, ticket);
+        }
+        _snapshot = new(listings.ToArray(), approvals, _scan.Rejected,
+            _failures.Keys.ToArray());
+        Changed?.Invoke();
+    }
+
+    private async Task ConnectAsync(PluginRegistry registry, string id, object ticket)
+    {
+        var lost = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        CancellationToken lifetime = default;
+        PluginMusicProvider? provider = null;
+        try
+        {
+            provider = await registry.ConnectAsync(id, (plugin, stop) =>
+            {
+                lifetime = stop;
+                return Task.Run(() => _platform.OpenAsync(plugin, () => lost.TrySetResult(), stop), stop);
+            }, _stop.Token).ConfigureAwait(false);
+        }
+        catch (Exception) { }
+        var active = provider;
+        var started = Environment.TickCount64;
+        if (active != null)
+        {
+            await RunAsync(() =>
+            {
+                if (registry == _registry && registry.Connected.Contains(active))
+                {
+                    _waiting.Remove(id);
+                    _failures.Remove(id);
+                }
+                return Task.CompletedTask;
+            }, false).ConfigureAwait(false);
+            try { await lost.Task.WaitAsync(lifetime).ConfigureAwait(false); }
+            catch (OperationCanceledException) { return; }
+        }
+        int attempt = 0;
+        await RunAsync(() =>
+        {
+            if (registry != _registry || (active == null ? _waiting.GetValueOrDefault(id) != ticket :
+                !registry.Connected.Contains(active))) return Task.CompletedTask;
+            if (active != null) registry.Disconnect(active);
+            if (Environment.TickCount64 - started > 60000) _restarts.Remove(id);
+            _waiting[id] = ticket;
+            attempt = _restarts[id] = _restarts.GetValueOrDefault(id) + 1;
+            _failures[id] = attempt;
+            return Task.CompletedTask;
+        }, false).ConfigureAwait(false);
+        if (attempt is < 1 or > 2) return;
+        try { await Task.Delay(500 * attempt, _stop.Token).ConfigureAwait(false); }
+        catch (OperationCanceledException) { return; }
+        await RunAsync(() =>
+        {
+            if (_waiting.GetValueOrDefault(id) == ticket) _waiting.Remove(id);
+            return Task.CompletedTask;
+        }, true).ConfigureAwait(false);
+    }
+
+    private readonly Dictionary<string, int> _restarts = new();
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        _platform.Changed -= ScheduleRefresh;
+        _stop.Cancel();
+        _gate.Wait();
+        try
+        {
+            _registry?.Dispose();
+            _platform.Dispose();
+            _broker.ReplacePlugins([]);
+            _broker.PluginManager = null;
+        }
+        finally { _gate.Release(); }
+    }
+}

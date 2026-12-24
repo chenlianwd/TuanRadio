@@ -141,7 +141,8 @@ public static class Probe
             if (request.Source != Address || request.TrackId != "plugin.example:tone")
                 throw new InvalidDataException("Unexpected media");
             Interlocked.Increment(ref Opens);
-            inner.OpenAndPlay(request with { Source = path, IsUrl = true, CollectMediaInfo = true });
+            // The synthetic server is loopback-only and never part of a shipping player.
+            inner.OpenAndPlay(request with { Source = path, IsUrl = true, CollectMediaInfo = true, PluginOrigin = null });
         }
         public void Play() => inner.Play();
         public void Pause() => inner.Pause();

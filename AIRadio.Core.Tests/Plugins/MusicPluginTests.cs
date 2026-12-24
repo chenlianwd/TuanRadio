@@ -219,7 +219,7 @@ public class MusicPluginTests
         audio.PlayTrack(track);
         engine.Verify(e => e.OpenAndPlay(It.Is<PlaybackMediaRequest>(r =>
             r.Source == "https://media.example.invalid/tone.wav" && r.MusicProviderId == ExampleSource.Id &&
-            r.Headers == null)),
+            r.Headers == null && r.PluginOrigin != null)),
             Times.Once);
         Assert.False(track.PluginGrant!.ValidFor(track.SourceId, track.FilePath));
     }
@@ -249,12 +249,18 @@ public class MusicPluginTests
         Assert.Equal(expiry, first!.ExpiresAt);
         var queued = input.ToTrack(first);
         var grant = Assert.IsType<PluginGrant>(queued.PluginGrant);
+        var hop = new Uri("https://media.example.invalid/next");
+        Assert.False(grant.AllowsRequest(hop));
         Assert.False(grant.TryConsume("plugin.example:other", queued.FilePath));
         Assert.False(grant.TryConsume(queued.SourceId, queued.FilePath + "?changed"));
         Assert.True(grant.TryConsume(queued.SourceId, queued.FilePath));
+        Assert.True(grant.AllowsRequest(hop));
+        Assert.False(grant.AllowsRequest(new Uri("https://elsewhere.invalid/next")));
+        Assert.False(grant.AllowsRequest(new Uri("http://media.example.invalid/next")));
         Assert.False(grant.TryConsume(queued.SourceId, queued.FilePath));
         var second = await broker.ResolveTrackAsync(input, false, default);
         clock.Now = expiry.AddSeconds(1);
+        Assert.False(grant.AllowsRequest(hop));
         Assert.False(second!.Grant!.TryConsume(queued.SourceId, queued.FilePath));
         Assert.Null(await broker.ResolveTrackAsync(input, false, default));
         Assert.Equal(3, channel.Requests.Count(r => r.Operation == Operation.Resolve));

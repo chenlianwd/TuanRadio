@@ -55,8 +55,11 @@ public partial class SettingsView : UserControl
         if (DataContext is not SettingsViewModel vm)
             return;
 
-        if (vm.PluginBroker is { Plugins.Count: > 0 } broker && vm.PluginAudio is { } audio)
+        if (vm.PluginBroker is { } broker && vm.PluginAudio is { } audio &&
+            (broker.PluginManager != null || broker.Plugins.Count > 0))
         {
+            if (broker.PluginManager != null)
+                PluginLibraryHost.Children.Add(new PluginManagementPanel(broker.PluginManager));
             PluginLibraryHost.Children.Add(new MusicPluginPanel(broker, audio));
             PluginLibraryHost.IsVisible = true;
         }
