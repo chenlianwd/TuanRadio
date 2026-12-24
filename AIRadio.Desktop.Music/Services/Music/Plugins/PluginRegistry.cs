@@ -10,7 +10,10 @@ using TuanRadio.Plugins;
 namespace AIRadio.Desktop.Services.Music;
 
 internal enum PluginStatus { Missing, Pairing, Conflict, Untrusted, Downgrade, NeedsConsent, Disabled, Ready, Connecting, Connected }
-internal sealed record PluginListing(VerifiedPlugin Plugin, PluginStatus Status, Capability Available);
+internal enum PluginFailure { Transport, Timeout, Identity, Protocol, Disconnected }
+internal sealed record PluginListing(VerifiedPlugin Plugin, PluginStatus Status, Capability Available,
+    Capability Granted = Capability.None, PluginFailure? Failure = null, int Attempts = 0,
+    VerifiedPlugin? Previous = null);
 
 // One registry per host profile. Platform discovery supplies a complete snapshot, never live channels.
 // Policy is independently provisioned by the host, not derived from the discovered manifests.
@@ -117,7 +120,8 @@ internal sealed class PluginRegistry : IDisposable
             { Provider: null } => PluginStatus.Connecting,
             _ => PluginStatus.Connected
         };
-        return new(plugin, approval.Enabled ? status : PluginStatus.Disabled, available);
+        return new(plugin, approval.Enabled ? status : PluginStatus.Disabled, available,
+            _connections.GetValueOrDefault(id)?.Provider?.Granted ?? Capability.None);
     }
 
     internal IReadOnlyList<PluginListing> Discover(IEnumerable<VerifiedPlugin> snapshot,

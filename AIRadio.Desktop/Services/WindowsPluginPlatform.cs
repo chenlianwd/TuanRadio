@@ -12,7 +12,7 @@ using TuanRadio.Plugins;
 
 namespace AIRadio.Desktop.Services;
 
-internal sealed class WindowsPluginPlatform(string folder) : IPluginPlatform, IPluginImporter
+internal sealed class WindowsPluginPlatform(string folder) : IPluginPlatform, IPluginImporter, IPluginRecovery
 {
     private const int MaxPackage = 128 * 1024 * 1024;
     private readonly string _root = Path.GetFullPath(folder);
@@ -44,12 +44,27 @@ internal sealed class WindowsPluginPlatform(string folder) : IPluginPlatform, IP
 
     private string Location(string id) => Path.Combine(_root, id + ".trplugin");
 
+    private static bool IsUpdate(VerifiedPlugin old, VerifiedPlugin next) =>
+        old.Manifest.ProviderId == next.Manifest.ProviderId && old.Package == next.Package &&
+        old.SignerSha256 == next.SignerSha256 && old.Version < next.Version;
+
+    public void Restore(VerifiedPlugin current, VerifiedPlugin previous)
+    {
+        if (!current.Manifest.IsValid() || !IsUpdate(previous, current)) throw new UnauthorizedAccessException();
+        RejectLink(_root);
+        var path = Location(current.Manifest.ProviderId);
+        if (Verify(path) != current || Verify(path + ".previous") != previous)
+            throw new UnauthorizedAccessException("Package changed since review");
+        File.Replace(path + ".previous", path, null);
+    }
+
     public void Remove(VerifiedPlugin reviewed)
     {
         if (!reviewed.Manifest.IsValid()) throw new InvalidDataException();
         RejectLink(_root);
         var path = Location(reviewed.Manifest.ProviderId);
         if (Verify(path) != reviewed) throw new UnauthorizedAccessException();
+        File.Delete(path + ".previous");
         File.Delete(path);
     }
 
@@ -57,6 +72,7 @@ internal sealed class WindowsPluginPlatform(string folder) : IPluginPlatform, IP
     {
         Watch();
         var items = new List<VerifiedPlugin>();
+        var backups = new Dictionary<string, VerifiedPlugin>();
         int rejected = 0;
         foreach (var path in Directory.EnumerateFiles(_root, "*.trplugin").Take(33))
         {
@@ -67,6 +83,12 @@ internal sealed class WindowsPluginPlatform(string folder) : IPluginPlatform, IP
                 if (!path.Equals(Location(item.Manifest.ProviderId), StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("Misplaced package");
                 items.Add(item);
+                if (File.Exists(path + ".previous"))
+                {
+                    var previous = Verify(path + ".previous");
+                    if (IsUpdate(previous, item)) backups.Add(item.Manifest.ProviderId, previous);
+                    else rejected++;
+                }
             }
             catch (Exception ex) when (ex is IOException or InvalidDataException or CryptographicException
                 or UnauthorizedAccessException or System.Text.Json.JsonException or ArgumentException)
@@ -74,7 +96,7 @@ internal sealed class WindowsPluginPlatform(string folder) : IPluginPlatform, IP
                 rejected++;
             }
         }
-        return new(items, rejected);
+        return new(items, rejected, backups);
     }
 
     public async Task ImportAsync(Stream package, CancellationToken token)
@@ -100,12 +122,16 @@ internal sealed class WindowsPluginPlatform(string folder) : IPluginPlatform, IP
             if (File.Exists(path))
             {
                 var old = Verify(path);
-                if (old.SignerSha256 != plugin.SignerSha256 || old.Package != plugin.Package ||
-                    old.Version > plugin.Version || (old.Version == plugin.Version && old != plugin))
+                if (old == plugin) return;
+                if (!IsUpdate(old, plugin))
                     throw new UnauthorizedAccessException("Unexpected replacement");
+                token.ThrowIfCancellationRequested();
+                if (File.Exists(path + ".previous")) RejectLink(path + ".previous");
+                File.Replace(temp, path, path + ".previous");
+                return;
             }
             token.ThrowIfCancellationRequested();
-            File.Move(temp, path, true);
+            File.Move(temp, path);
         }
         finally { File.Delete(temp); }
     }

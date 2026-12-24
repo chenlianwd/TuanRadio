@@ -24,6 +24,14 @@ public sealed class ProbeActivity : Activity, IServiceConnection
         MediaSession? session = null;
         try
         {
+            if (Intent?.GetBooleanExtra("dual", false) == true)
+            {
+                bool upgrade = Intent.GetBooleanExtra("upgrade", false);
+                await Task.Run(() => TestDualAsync(upgrade, _stop.Token));
+                label.Text = "PASS: dual plugins";
+                Log.Info("TuanPluginProbe", label.Text);
+                return;
+            }
             if (Intent?.GetBooleanExtra("managed", false) == true)
             {
                 await Task.Run(() => TestManagerAsync(_stop.Token));
@@ -53,6 +61,58 @@ public sealed class ProbeActivity : Activity, IServiceConnection
             }
         }
         finally { Disconnect(); StopService(service); }
+    }
+
+    private async Task TestDualAsync(bool upgrade, CancellationToken token)
+    {
+        var broker = new AIRadio.Desktop.Services.Music.MusicSourceBroker();
+        var path = Path.Combine(CacheDir!.AbsolutePath, Guid.NewGuid().ToString("N") + ".json");
+        using var manager = new AIRadio.Desktop.Services.Music.PluginManager(broker, path,
+            new AIRadio.Android.Platform.AndroidPluginPlatform(this));
+        await manager.RefreshAsync();
+        var info = PackageManager!.GetPackageInfo(PackageName!, PackageInfoFlags.SigningCertificates)!;
+        var signer = info.SigningInfo!.GetApkContentsSigners()!.Single();
+        var pin = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(signer.ToByteArray()!));
+        var fixtures = manager.Snapshot.Listings.Select(l => l.Plugin)
+            .Where(p => p.SignerSha256 == pin && p.Manifest.MediaHost == "media.example.invalid" &&
+                p.Manifest.DisplayName.EndsWith(" Offline", StringComparison.Ordinal))
+            .OrderBy(p => p.Package, StringComparer.Ordinal).ToArray();
+        if (fixtures.Length != 2) throw new InvalidDataException();
+        if (upgrade)
+        {
+            var before = fixtures[0];
+            if (!await manager.PairAsync(before, pin, Capability.Search)) throw new InvalidDataException();
+            while (broker.Plugins.Count == 0) await Task.Delay(100, token);
+            var active = broker.Plugins.Single();
+            Log.Info("TuanPluginProbe", "upgrade ready " + before.Package);
+            while (true)
+            {
+                token.ThrowIfCancellationRequested();
+                var update = manager.Snapshot.Listings.SingleOrDefault(l => l.Plugin.Package == before.Package &&
+                    l.Plugin.Version > before.Version && l.Plugin.SignerSha256 == pin &&
+                    l.Plugin.Manifest.ProviderId == before.Manifest.ProviderId &&
+                    l.Plugin.Manifest.MediaHost == "media.example.invalid" &&
+                    l.Plugin.Manifest.LoginHost == "login.example.invalid");
+                if (update != null)
+                {
+                    if (!active.IsSuspended || broker.Plugins.Count != 0 ||
+                        await manager.EnableAsync(before.Manifest.ProviderId, true)) throw new InvalidDataException();
+                    if (update.Status == AIRadio.Desktop.Services.Music.PluginStatus.Untrusted)
+                    {
+                        if (!await manager.ForgetAsync(before.Manifest.ProviderId)) throw new InvalidDataException();
+                    }
+                    else if (update.Status != AIRadio.Desktop.Services.Music.PluginStatus.NeedsConsent)
+                        throw new InvalidDataException();
+                    fixtures[0] = update.Plugin;
+                    Log.Info("TuanPluginProbe", "PASS upgrade requires consent");
+                    break;
+                }
+                await Task.Delay(100, token);
+            }
+        }
+        await DualProbe.RunAsync(manager, broker, fixtures[0], pin, fixtures[1], pin,
+            () => { Log.Info("TuanPluginProbe", "dual bound " + fixtures[0].Package); return Task.CompletedTask; }, token);
+        File.Delete(path);
     }
 
     private async Task TestManagerAsync(CancellationToken token)

@@ -90,6 +90,8 @@ public sealed class PluginManagerTests : IDisposable
         await manager.RefreshAsync();
         await manager.PairAsync(Item, Pin, Capability.Search);
         await Until(() => platform.Starts == 3 && manager.Snapshot.Listings.Single().Status == PluginStatus.Ready);
+        Assert.Equal(PluginFailure.Transport, manager.Snapshot.Listings.Single().Failure);
+        Assert.Equal(3, manager.Snapshot.Listings.Single().Attempts);
         platform.Fail = false;
         await manager.RefreshAsync();
         Assert.Equal(3, platform.Starts);

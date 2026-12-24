@@ -82,9 +82,28 @@ public sealed class PluginManagementPanelTests
             Click("Confirm and enable");
             Assert.Equal(0, platform.Calls);
             input.Text = Pin;
+            var baseItem = platform.Items.Single();
+            platform.Items = [baseItem, baseItem with
+            {
+                Manifest = baseItem.Manifest with { ProviderId = "plugin.peer", Package = "org.peer", DisplayName = "Peer" },
+                Package = "org.peer"
+            }];
+            await manager.RefreshAsync();
+            await Wait(() => Controls<Button>().Count(b => b.Content as string == "Pair") == 2);
+            Assert.Same(input, Assert.Single(Controls<TextBox>()));
+            Assert.Equal(Pin, input.Text);
+            Assert.True(checks[0].IsChecked);
+            platform.Items = [baseItem];
+            await manager.RefreshAsync();
+            await Wait(() => Controls<Button>().Count(b => b.Content as string == "Pair") == 1);
             Click("Confirm and enable");
             await Wait(() => Find("Disable") != null && broker.Plugins.Count == 1);
             Assert.Equal(Capability.Search, broker.Plugins.Single().Granted);
+            await Wait(() => Find("Permissions") != null);
+            Click("Permissions");
+            Assert.True(Controls<CheckBox>().First().IsChecked);
+            Assert.False(Controls<CheckBox>().Last().IsChecked);
+            Click("Cancel");
             Click("Details");
             Assert.Equal(1, platform.Calls);
             Click("Disable");

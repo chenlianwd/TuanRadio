@@ -19,7 +19,7 @@
     <PackageReference Include="Xamarin.AndroidX.Media3.ExoPlayer" Version="1.11.1" />
     <PackageReference Include="Xamarin.AndroidX.Media3.Session" Version="1.11.1" />
     <Compile Include="../../../../AIRadio.Android/Platform/AndroidPlaybackEngine.cs;../../../../AIRadio.Android/Platform/AndroidSpectrumTap.cs;../../../../AIRadio.Android/Platform/AndroidCheckedMediaDataSource.cs" />
-    <Compile Include="../../Probe.cs;../../ToneServer.cs;../Peer.cs" />
+    <Compile Include="../../Probe.cs;../../DualProbe.cs;../../ToneServer.cs;../Peer.cs" />
     <Compile Include="../../../../AIRadio.Android/Platform/AndroidPluginPlatform.cs" />
   </ItemGroup>
 </Project>

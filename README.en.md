@@ -48,7 +48,7 @@ No build tools or API keys required to start listening right away (local library
 
 > **Public candidate from this branch** removes built-in NetEase and Kugou access, QR login, proxies and cross-platform lyrics and artwork lookups. Windows also drops the legacy Kuwo, Migu and YouTube integrations. No replacement plugins are installed automatically. Published Windows v1.6.1 and Android v1.0.1 packages are unchanged. Extract portable builds to a new folder.
 
-**Music plugins** — Open **Manage music plugins** in the source settings. Import a signed local package on Windows or install a companion app separately on Android. Verify the publisher certificate fingerprint through an independent channel before granting permissions. Windows plugins run with your user privileges. See the [plugin guide and test fixtures](plugins/README.md).
+**Music plugins** — Open **Manage music plugins** in the source settings. Windows supports manual updates and restoring the preceding signed package. Plugins run with your user privileges. On Android, install or update the companion app through the system. Verify the publisher certificate fingerprint independently and review permissions after each update. See the [plugin guide and test fixtures](plugins/README.md).
 
 ### Option 2: Run from Source in 3 Minutes (For Developers)
 

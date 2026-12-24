@@ -9,7 +9,7 @@ using TuanRadio.Plugins;
 namespace AIRadio.Desktop.Services.Music;
 
 internal sealed record PluginSnapshot(PluginListing[] Listings, PluginApproval[] Approvals,
-    int Rejected, string[] Failed, bool StorageError = false);
+    int Rejected, bool StorageError = false);
 
 // Serializes package snapshots and durable changes off the UI thread. Opening a transport does
 // not hold the queue: a disable, uninstall or shutdown can cancel a pending handshake.
@@ -20,14 +20,14 @@ internal sealed class PluginManager : IDisposable
     private readonly string _file;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly CancellationTokenSource _stop = new();
-    private readonly Dictionary<string, int> _failures = new();
+    private readonly Dictionary<string, PluginFailure> _failures = new();
     private readonly Dictionary<string, object> _waiting = new();
     private PluginRegistry? _registry;
     private PluginScan _scan = new([]);
     private int _scheduled;
     private int _disposed;
     internal event Action? Changed;
-    private volatile PluginSnapshot _snapshot = new([], [], 0, []);
+    private volatile PluginSnapshot _snapshot = new([], [], 0);
     internal PluginSnapshot Snapshot => _snapshot;
     internal bool CanImport => _platform is IPluginImporter;
 
@@ -60,6 +60,16 @@ internal sealed class PluginManager : IDisposable
     internal Task<bool> PairAsync(VerifiedPlugin item, string fingerprint, Capability selected) =>
         ModifyAsync(item.Manifest.ProviderId, r => r.Pair(item, fingerprint, selected));
     internal Task<bool> ForgetAsync(string id) => ModifyAsync(id, r => r.Forget(id));
+    internal Task<bool> RestoreAsync(VerifiedPlugin item, VerifiedPlugin previous) => RunAsync(() =>
+    {
+        var id = item.Manifest.ProviderId;
+        if (_platform is not IPluginRecovery recovery || _scan.Backups?.GetValueOrDefault(id) != previous ||
+            !_scan.Items.Contains(item)) throw new UnauthorizedAccessException();
+        recovery.Restore(item, previous);
+        // A user-confirmed recovery must never run the old binary with the newer grant.
+        _registry!.Forget(id);
+        return Task.CompletedTask;
+    }, true);
     internal Task<bool> RemoveAsync(VerifiedPlugin item) => RunAsync(() =>
     {
         if (_registry!.Approvals.Any(a => a.Manifest.ProviderId == item.Manifest.ProviderId))
@@ -103,7 +113,9 @@ internal sealed class PluginManager : IDisposable
             _registry = null;
             _waiting.Clear();
             _broker.ReplacePlugins([]);
-            _snapshot = new([], [], 0, [], true);
+            _failures.Clear();
+            _restarts.Clear();
+            _snapshot = new([], [], 0, true);
             Changed?.Invoke();
             return false;
         }
@@ -136,13 +148,16 @@ internal sealed class PluginManager : IDisposable
         {
             var row = listings[i];
             var id = row.Plugin.Manifest.ProviderId;
+            if (_scan.Backups?.GetValueOrDefault(id) is { } backup)
+                listings[i] = row = row with { Previous = backup };
+            if (_failures.TryGetValue(id, out var error) && row.Status is PluginStatus.Ready or PluginStatus.Connecting)
+                listings[i] = row = row with { Failure = error, Attempts = _restarts.GetValueOrDefault(id) };
             if (row.Status != PluginStatus.Ready || _waiting.ContainsKey(id) || _stop.IsCancellationRequested) continue;
             var ticket = _waiting[id] = new object();
             listings[i] = row with { Status = PluginStatus.Connecting };
             _ = ConnectAsync(registry, id, ticket);
         }
-        _snapshot = new(listings.ToArray(), approvals, _scan.Rejected,
-            _failures.Keys.ToArray());
+        _snapshot = new(listings.ToArray(), approvals, _scan.Rejected);
         Changed?.Invoke();
     }
 
@@ -151,6 +166,7 @@ internal sealed class PluginManager : IDisposable
         var lost = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         CancellationToken lifetime = default;
         PluginMusicProvider? provider = null;
+        var failure = PluginFailure.Disconnected;
         try
         {
             provider = await registry.ConnectAsync(id, (plugin, stop) =>
@@ -159,7 +175,16 @@ internal sealed class PluginManager : IDisposable
                 return Task.Run(() => _platform.OpenAsync(plugin, () => lost.TrySetResult(), stop), stop);
             }, _stop.Token).ConfigureAwait(false);
         }
-        catch (Exception) { }
+        catch (Exception ex)
+        {
+            failure = ex switch
+            {
+                OperationCanceledException or TimeoutException => PluginFailure.Timeout,
+                UnauthorizedAccessException => PluginFailure.Identity,
+                InvalidDataException or System.Text.Json.JsonException => PluginFailure.Protocol,
+                _ => PluginFailure.Transport
+            };
+        }
         var active = provider;
         var started = Environment.TickCount64;
         if (active != null)
@@ -185,7 +210,7 @@ internal sealed class PluginManager : IDisposable
             if (Environment.TickCount64 - started > 60000) _restarts.Remove(id);
             _waiting[id] = ticket;
             attempt = _restarts[id] = _restarts.GetValueOrDefault(id) + 1;
-            _failures[id] = attempt;
+            _failures[id] = failure;
             return Task.CompletedTask;
         }, false).ConfigureAwait(false);
         if (attempt is < 1 or > 2) return;
