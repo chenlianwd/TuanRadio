@@ -97,6 +97,14 @@ public static class SourceStatusText
                 $"{name} authentication failed; check the private library server and account in Settings");
         return status.FailureKind switch
         {
+            MusicSourceFailureKind.PluginSignIn => AppLanguage.T(
+                $"{name}需要登录，请检查音乐插件的账号和授权",
+                $"{name} requires sign-in. Check the music plugin account and permissions."),
+            MusicSourceFailureKind.PluginVerification => AppLanguage.T(
+                $"{name}需要额外验证，请按音源提供方的提示操作",
+                $"{name} requires additional verification. Follow the provider's instructions."),
+            MusicSourceFailureKind.PluginRegion => AppLanguage.T(
+                $"{name}在当前地区不可用", $"{name} is unavailable in your region."),
             MusicSourceFailureKind.NotSignedIn => AppLanguage.T(
                 $"{name}未登录，请到设置的音源账号扫码登录",
                 $"{name} is not signed in; scan the QR code under Music accounts in Settings"),

@@ -1,3 +1,4 @@
+using AIRadio.Desktop.Models;
 using AIRadio.Desktop.Services;
 using AIRadio.Desktop.Services.Music;
 
@@ -5,6 +6,51 @@ namespace AIRadio.Android.Services;
 
 public sealed partial class AndroidRadioHost
 {
+    private int _searchCount;
+    public bool IsSearching => Volatile.Read(ref _searchCount) != 0;
+
+    internal Task<SearchOutcome> SearchOpenCatalogAsync(string query, string? providerId = null,
+        CancellationToken cancellationToken = default)
+        => SearchCatalogAsync(query, providerId, 15, false, cancellationToken);
+
+    private async Task<IReadOnlyList<OnlineTrack>> SearchDjCatalogAsync(string query, int limit = 15)
+        => (await SearchCatalogAsync(query, null, limit, true, CancellationToken.None).ConfigureAwait(false)).Tracks;
+
+    private async Task<SearchOutcome> SearchCatalogAsync(string query, string? providerId, int limit,
+        bool forDj, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(query))
+            return new([], []);
+
+        Interlocked.Increment(ref _searchCount);
+        HasFailure = false;
+        NotifyUpdated();
+        try
+        {
+            AppendLog(forDj ? "DJ search" : "Catalog search");
+            await SourceCredentials.Ready.WaitAsync(cancellationToken).ConfigureAwait(false);
+            var results = await (forDj
+                ? MusicBroker.SearchForDjAcrossProvidersAsync(query.Trim(), limit, cancellationToken)
+                : MusicBroker.SearchAcrossProvidersWithReportAsync(query.Trim(), limit, providerId, cancellationToken))
+                .WaitAsync(cancellationToken)
+                .ConfigureAwait(false);
+            AppendLog($"Search hits: {results.Tracks.Count}");
+            return results;
+        }
+        catch (Exception ex)
+        {
+            HasFailure = true;
+            AppendLog($"Search failed: {ex.GetType().Name}");
+            return new([], [new SourceSearchStatus(AppLanguage.T("搜索", "Search"), "failed", 0,
+                AppLanguage.T("请稍后重试", "Please try again later"))]);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _searchCount);
+            NotifyUpdated();
+        }
+    }
+
     private int _musicSourcesVersion;
     internal AndroidSourceCredentials SourceCredentials { get; }
 

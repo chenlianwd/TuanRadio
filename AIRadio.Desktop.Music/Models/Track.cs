@@ -138,7 +138,8 @@ public class Track : System.ComponentModel.INotifyPropertyChanged
             PlaybackFailureKind.None => TrackPlayability.Playable,
             PlaybackFailureKind.PreviewOnly or PlaybackFailureKind.SubscriptionRequired or
                 PlaybackFailureKind.PurchaseRequired or PlaybackFailureKind.RegionRestricted or
-                PlaybackFailureKind.AuthRequired or PlaybackFailureKind.RiskVerificationRequired
+                PlaybackFailureKind.AuthRequired or PlaybackFailureKind.RiskVerificationRequired or
+                PlaybackFailureKind.PluginPermissionRequired or PlaybackFailureKind.OfflineAuthorized
                 => TrackPlayability.Limited,
             _ => TrackPlayability.Failed
         };
@@ -158,6 +159,8 @@ public class Track : System.ComponentModel.INotifyPropertyChanged
             PlaybackFailureKind.RegionRestricted => AppLanguage.T("地区受限", "Region restricted"),
             PlaybackFailureKind.AuthRequired => AppLanguage.T("需要登录", "Sign in required"),
             PlaybackFailureKind.RiskVerificationRequired => AppLanguage.T("需要安全验证", "Verification required"),
+            PlaybackFailureKind.PluginPermissionRequired => AppLanguage.T("未授权播放", "Playback not granted"),
+            PlaybackFailureKind.OfflineAuthorized => AppLanguage.T("离线授权通过", "Offline check passed"),
             _ => AppLanguage.T("播放受限", "Restricted")
         },
         TrackPlayability.Failed => PlaybackFailure switch

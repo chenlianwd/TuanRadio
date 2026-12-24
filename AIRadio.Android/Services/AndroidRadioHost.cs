@@ -74,7 +74,6 @@ public sealed partial class AndroidRadioHost : IDisposable
     public string LastLiveMetadata { get; private set; } = string.Empty;
     public LyricResult? CurrentLyrics { get; private set; }
     public TrackMediaInfo? CurrentMediaInfo { get; private set; }
-    public bool IsSearching { get; private set; }
     public bool IsProcessing { get; private set; }
     public bool IsTtsSpeaking { get; private set; }
     public bool HasFailure { get; private set; }
@@ -689,39 +688,6 @@ public sealed partial class AndroidRadioHost : IDisposable
         }
     }
 
-    public async Task<IReadOnlyList<OnlineTrack>> SearchOpenCatalogAsync(
-        string query, CancellationToken cancellationToken = default, int limit = 15, string? providerId = null)
-    {
-        if (string.IsNullOrWhiteSpace(query))
-            return Array.Empty<OnlineTrack>();
-
-        IsSearching = true;
-        HasFailure = false;
-        NotifyUpdated();
-        try
-        {
-            AppendLog(string.IsNullOrWhiteSpace(providerId) ? $"Search: {query}" : $"Search [{providerId}]: {query}");
-            await SourceCredentials.Ready.WaitAsync(cancellationToken).ConfigureAwait(false);
-            var results = await MusicBroker
-                .SearchAcrossProvidersAsync(query.Trim(), limit, providerId, cancellationToken)
-                .WaitAsync(cancellationToken)
-                .ConfigureAwait(false);
-            AppendLog($"Search hits: {results.Count}");
-            return results;
-        }
-        catch (Exception ex)
-        {
-            HasFailure = true;
-            AppendLog($"Search failed: {ex.GetType().Name}");
-            return Array.Empty<OnlineTrack>();
-        }
-        finally
-        {
-            IsSearching = false;
-            NotifyUpdated();
-        }
-    }
-
     internal async Task<TrackSelectionResult> PlayOnlineTrackAsync(
         OnlineTrack onlineTrack, CancellationToken cancellationToken = default)
         => (await ResolveAndPlayOnlineTrackAsync(onlineTrack, cancellationToken).ConfigureAwait(false)).Result;
@@ -779,13 +745,13 @@ public sealed partial class AndroidRadioHost : IDisposable
             {
                 if (resolvedTrack is null)
                 {
-                    if (!Audio.IsPlaying)
+                    if (!Audio.IsPlaying && failure != PlaybackFailureKind.OfflineAuthorized)
                         HasFailure = true;
                     AppendLog(error is null
                         ? $"Resolve URL failed: {failure}"
                         : $"Play online error: {error.GetType().Name}");
                     result = LegacyMusicData.IsUnavailable(selectedOnline.Id)
-                        ? TrackSelectionResult.MissingSource : SelectionFailure(failure);
+                        ? TrackSelectionResult.MissingSource : SelectionFailure(failure, MusicSourceBroker.IsPluginTrack(selectedOnline.Id));
                 }
                 else
                 {
@@ -844,13 +810,13 @@ public sealed partial class AndroidRadioHost : IDisposable
                 if (track is null)
                 {
                     // 若当前仍有其他曲目/播客在正常播放，发现页横幅已提示本次点播失败，不把电台舞台误置为 ERROR。
-                    if (!Audio.IsPlaying)
+                    if (!Audio.IsPlaying && failure != PlaybackFailureKind.OfflineAuthorized)
                         HasFailure = true;
                     AppendLog(error is null
                         ? $"Resolve URL failed: {failure}"
                         : $"Play online error: {error.GetType().Name}");
                     result = LegacyMusicData.IsUnavailable(onlineTrack.Id)
-                        ? TrackSelectionResult.MissingSource : SelectionFailure(failure);
+                        ? TrackSelectionResult.MissingSource : SelectionFailure(failure, MusicSourceBroker.IsPluginTrack(onlineTrack.Id));
                 }
                 else if ((queueGuard = Audio.TryPlayTrackSelection(track, activeVersion)).HasValue)
                 {
@@ -1061,7 +1027,7 @@ public sealed partial class AndroidRadioHost : IDisposable
                 clean = found;
             else
             {
-                var fresh = (await SearchOpenCatalogAsync(query, CancellationToken.None, limit: 3).ConfigureAwait(false))
+                var fresh = (await SearchDjCatalogAsync(query, limit: 3).ConfigureAwait(false))
                     .Where(hit => !CandidateRanker.IsUnwantedVersion(hit, query)).ToList();
                 searched[query] = fresh;
                 clean = fresh;
@@ -1083,7 +1049,7 @@ public sealed partial class AndroidRadioHost : IDisposable
         if (!superseded && placed.Count < count && fallback is not null &&
             !string.IsNullOrWhiteSpace(fallback.Query) && IsCurrent())
         {
-            var hits = await SearchOpenCatalogAsync(fallback.Query).ConfigureAwait(false);
+            var hits = await SearchDjCatalogAsync(fallback.Query).ConfigureAwait(false);
             var clean = hits.Where(hit => !CandidateRanker.IsUnwantedVersion(hit, fallback.Query)).ToList();
             var candidates = DjSetArtistMatcher.OrderFallbackCandidates(fallback, clean);
             foreach (var hit in candidates)

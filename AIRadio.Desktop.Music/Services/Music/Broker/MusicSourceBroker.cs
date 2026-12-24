@@ -155,7 +155,7 @@ public partial class MusicSourceBroker : IMusicSourceBroker
         foreach (var id in disabled)
             _mediaCache.ClearProvider(id);
         Volatile.Write(ref _activeProviders, active);
-        foreach (var plugin in Plugins)
+        foreach (var plugin in _providers.OfType<PluginMusicProvider>())
             plugin.SetEnabled(!disabled.Contains(plugin.Descriptor.Id));
     }
 
@@ -317,8 +317,9 @@ public partial class MusicSourceBroker : IMusicSourceBroker
             }
             foreach (var plugin in plugins.Except(Plugins)) plugin.SessionChanged += OnPluginSessionChanged;
             _providers = next;
-            Plugins = Array.AsReadOnly(plugins.ToArray());
             UpdateActive(_order, _disabledIds);
+            // Once a newly paired plugin is visible, searches must already see its configured state.
+            Plugins = Array.AsReadOnly(plugins.ToArray());
         }
         ProviderConfigurationChanged?.Invoke(this, EventArgs.Empty);
         PluginsChanged?.Invoke();
@@ -359,6 +360,8 @@ public partial class MusicSourceBroker : IMusicSourceBroker
 
     private static string? GetUnconfiguredDiagnosticReason(IMusicProvider provider) => provider switch
     {
+        PluginMusicProvider plugin when !plugin.Granted.HasFlag(TuanRadio.Plugins.Capability.Search)
+            => AppLanguage.T("插件未获搜索权限", "Plugin search permission not granted"),
         OpenSubsonicProvider { IsConfigured: false } => AppLanguage.T("尚未配置服务器", "Server not configured"),
         JamendoProvider { IsConfigured: false } => AppLanguage.T("尚未配置 Client ID", "Client ID not configured"),
         SoundCloudProvider { IsConfigured: false } => AppLanguage.T("尚未配置 Client ID / Secret", "Client ID & Secret not configured"),
@@ -389,11 +392,19 @@ public partial class MusicSourceBroker : IMusicSourceBroker
         CancellationToken cancellationToken)
         => SearchCoreAsync(keyword, limit, intent, cancellationToken, includeSlow: true, allowPureInstrumental: allowPureInstrumental);
 
-    public async Task<List<OnlineTrack>> SearchAcrossProvidersAsync(
+    public Task<List<OnlineTrack>> SearchAcrossProvidersAsync(
         string keyword,
         int limitPerSource,
         string? providerId,
         CancellationToken cancellationToken)
+        => SearchAcrossCoreAsync(keyword, limitPerSource, providerId, cancellationToken, includePlugins: true);
+
+    // Preserve the same interleaving for DJ requests without sending generated terms to plugins.
+    internal Task<SearchOutcome> SearchForDjAcrossProvidersAsync(string keyword, int limit, CancellationToken token)
+        => SearchInReportScopeAsync(() => SearchAcrossCoreAsync(keyword, limit, null, token, includePlugins: false));
+
+    private async Task<List<OnlineTrack>> SearchAcrossCoreAsync(
+        string keyword, int limitPerSource, string? providerId, CancellationToken cancellationToken, bool includePlugins)
     {
         lock (_reportGate)
         {
@@ -429,7 +440,8 @@ public partial class MusicSourceBroker : IMusicSourceBroker
             return hits.Take(perSource).ToList();
         }
 
-        var fastProviders = providers.Where(p => !p.Descriptor.IsSlowSource).ToArray();
+        var fastProviders = providers.Where(p => !p.Descriptor.IsSlowSource &&
+            (includePlugins || p is not PluginMusicProvider)).ToArray();
         if (fastProviders.Length == 0)
             return new List<OnlineTrack>();
 
@@ -1150,6 +1162,18 @@ public partial class MusicSourceBroker : IMusicSourceBroker
         }
         catch (Exception ex)
         {
+            if (plugin != null)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (generation != plugin.Generation || plugin.IsSuspended ||
+                    !Volatile.Read(ref _activeProviders).Contains(plugin)) return [];
+                RecordSourceOutcome(provider.Descriptor.Id, ex, SourceOperation.Search);
+                var kind = ClassifyFailure(ex);
+                AddSearchReport(new SourceSearchStatus(provider.Descriptor.DisplayName, "failed", 0,
+                    AppLanguage.T("插件搜索失败", "Plugin search failed"), FailureKind: kind));
+                Log.Warning("Plugin {Name} search failed ({Kind})", provider.Descriptor.DisplayName, kind);
+                return [];
+            }
             RecordSourceOutcome(provider.Descriptor.Id, ex, SourceOperation.Search);
             AddSearchReport(new SourceSearchStatus(
                 provider.Descriptor.DisplayName, "failed", 0, ex.Message, FailureKind: ClassifyFailure(ex)));
@@ -1444,7 +1468,9 @@ public partial class MusicSourceBroker : IMusicSourceBroker
         {
             CurrentResolutionCapture.Value?.Record(PlaybackFailureKind.SourceUnavailable);
             RecordSourceOutcome(provider.Descriptor.Id, ex, SourceOperation.Resolution);
-            Log.Debug(ex, "Source {Name} play URL failed for {Id}", provider.Descriptor.DisplayName, bareTrackId);
+            if (plugin != null)
+                Log.Debug("Plugin {Name} playback request failed", provider.Descriptor.DisplayName);
+            else Log.Debug(ex, "Source {Name} play URL failed for {Id}", provider.Descriptor.DisplayName, bareTrackId);
             return null;
         }
     }

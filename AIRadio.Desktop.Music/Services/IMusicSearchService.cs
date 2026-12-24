@@ -112,7 +112,10 @@ public enum MusicSourceFailureKind
     PreviewOnly,
     /// <summary>网页接口/工具链失效（酷我、咪咕门户劫持、yt-dlp 不可用）。</summary>
     ApiBroken,
-    Unknown
+    Unknown,
+    PluginSignIn,
+    PluginVerification,
+    PluginRegion
 }
 
 /// <summary>

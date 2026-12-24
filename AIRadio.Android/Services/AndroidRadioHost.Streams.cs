@@ -5,7 +5,11 @@ using AIRadio.Desktop.Services.Music;
 
 namespace AIRadio.Android.Services;
 
-internal enum TrackSelectionResult { Superseded, Submitted, Unavailable, Restricted, PreviewOnly, SignIn, Timeout, MissingSource }
+internal enum TrackSelectionResult
+{
+    Superseded, Submitted, Unavailable, Restricted, PreviewOnly, SignIn, Timeout, MissingSource,
+    Subscription, Purchase, Region, Rejected, Permission, OfflineAuthorized, PluginSignIn, PluginMissing
+}
 
 public sealed partial class AndroidRadioHost
 {
@@ -83,8 +87,16 @@ public sealed partial class AndroidRadioHost
         return new TrackUrlResolution(url, sourceId, updated.ProviderMetadata, updated.DeclaredCodec, updated.DeclaredBitrateKbps);
     }
 
-    internal static TrackSelectionResult SelectionFailure(PlaybackFailureKind failure) => failure switch
+    internal static TrackSelectionResult SelectionFailure(PlaybackFailureKind failure, bool plugin = false) => failure switch
     {
+        PlaybackFailureKind.AuthRequired when plugin => TrackSelectionResult.PluginSignIn,
+        PlaybackFailureKind.NotFound when plugin => TrackSelectionResult.PluginMissing,
+        PlaybackFailureKind.SubscriptionRequired => TrackSelectionResult.Subscription,
+        PlaybackFailureKind.PurchaseRequired => TrackSelectionResult.Purchase,
+        PlaybackFailureKind.RegionRestricted => TrackSelectionResult.Region,
+        PlaybackFailureKind.TransportRejected => TrackSelectionResult.Rejected,
+        PlaybackFailureKind.PluginPermissionRequired => TrackSelectionResult.Permission,
+        PlaybackFailureKind.OfflineAuthorized => TrackSelectionResult.OfflineAuthorized,
         PlaybackFailureKind.RiskVerificationRequired => TrackSelectionResult.Restricted,
         PlaybackFailureKind.PreviewOnly => TrackSelectionResult.PreviewOnly,
         PlaybackFailureKind.AuthRequired => TrackSelectionResult.SignIn,
@@ -97,9 +109,15 @@ public sealed partial class AndroidRadioHost
         TrackSelectionResult.Submitted or TrackSelectionResult.Superseded => null,
         TrackSelectionResult.MissingSource => LegacyMusicData.MissingMessage,
         _ when local => AppLanguage.T($"「{title}」本地文件无法访问，请检查目录。", $"“{title}” is inaccessible. Check the folder."),
-        TrackSelectionResult.Restricted => AppLanguage.T(
-            "音源暂时限制了播放请求，请稍后重试或选择其他音源。",
-            "The source temporarily restricted playback. Try again later or choose another source."),
+        TrackSelectionResult.PluginSignIn => PluginPlaybackFeedback.Message(PlaybackFailureKind.AuthRequired),
+        TrackSelectionResult.PluginMissing => PluginPlaybackFeedback.Message(PlaybackFailureKind.NotFound),
+        TrackSelectionResult.Subscription => PluginPlaybackFeedback.Message(PlaybackFailureKind.SubscriptionRequired),
+        TrackSelectionResult.Purchase => PluginPlaybackFeedback.Message(PlaybackFailureKind.PurchaseRequired),
+        TrackSelectionResult.Region => PluginPlaybackFeedback.Message(PlaybackFailureKind.RegionRestricted),
+        TrackSelectionResult.Rejected => PluginPlaybackFeedback.Message(PlaybackFailureKind.TransportRejected),
+        TrackSelectionResult.Permission => PluginPlaybackFeedback.Message(PlaybackFailureKind.PluginPermissionRequired),
+        TrackSelectionResult.OfflineAuthorized => PluginPlaybackFeedback.Message(PlaybackFailureKind.OfflineAuthorized),
+        TrackSelectionResult.Restricted => PluginPlaybackFeedback.Message(PlaybackFailureKind.RiskVerificationRequired),
         TrackSelectionResult.PreviewOnly => AppLanguage.T(
             $"「{title}」当前仅提供试听，请选择其他音源版本。",
             $"Only a preview of “{title}” is available. Try another source."),

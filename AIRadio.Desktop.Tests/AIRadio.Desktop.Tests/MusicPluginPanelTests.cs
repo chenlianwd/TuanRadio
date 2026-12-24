@@ -24,6 +24,8 @@ public sealed class MusicPluginPanelTests
         public int Calls;
         public Operation Last;
         public bool SignedIn;
+        public Status LibraryStatus = Status.Ok;
+        public Status PlaybackStatus = Status.Ok;
 
         public Task<byte[]> ExchangeAsync(byte[] bytes, CancellationToken token)
         {
@@ -40,9 +42,12 @@ public sealed class MusicPluginPanelTests
                     : new(LoginState.SignedOut) },
                 Operation.SignOut => reply with { Account = new(LoginState.SignedOut) },
                 Operation.CancelLogin => reply with { Account = new(LoginState.SignedOut) },
+                Operation.Resolve => reply with { Status = PlaybackStatus,
+                    MediaUrl = "https://offline.invalid/grant/" + Guid.NewGuid().ToString("N"),
+                    ExpiresAt = DateTimeOffset.UtcNow.AddSeconds(60) },
                 Operation.BeginLogin => reply with { Account = new(LoginState.Waiting,
                     Challenge: "login", QrUrl: "https://login.example.invalid/qr") },
-                Operation.Playlists => reply with { Lists = [new("one", "List 1")] },
+                Operation.Playlists => reply with { Status = LibraryStatus, Lists = [new("one", "List 1")] },
                 Operation.Tracks => reply with { Songs = [new("one", "Song 1", "Artist", "", 5000),
                     new("two", "Song 2", "Artist", "", 4000)] },
                 _ => throw new InvalidOperationException()
@@ -94,12 +99,58 @@ public sealed class MusicPluginPanelTests
             await Task.Delay(20);
             Dispatcher.UIThread.RunJobs();
             Assert.Equal(Operation.SignOut, channel.Last);
+            channel.LibraryStatus = Status.SignIn;
+            Click("Playlists");
+            await Task.Delay(20);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Contains("Scan to sign in", Labels());
+            Assert.Contains(panel.GetVisualDescendants().OfType<TextBlock>(),
+                text => text.Text == "Sign in to read playlists.");
         }
         finally
         {
             window.Close();
             AppLanguage.Apply(previousLanguage);
         }
+    }
+
+    [AvaloniaFact]
+    public async Task OfflineCheckShowsRestrictionsAndOffersLoginWithoutStartingAudio()
+    {
+        var channel = new Channel();
+        var plugin = await PluginMusicProvider.ConnectAsync(new("plugin.demo", "Demo", "publisher", "pkg",
+            "offline.invalid", Capability.Playlists | Capability.Resolve | Capability.Account,
+            "login.example.invalid"), "publisher", "pkg", channel, default);
+        var audio = new Mock<IAudioService>(MockBehavior.Strict);
+        var panel = new MusicPluginPanel(new MusicSourceBroker(plugin), audio.Object);
+        var window = new Window { Content = panel, Width = 450, Height = 700 };
+        void Click(string text)
+        {
+            var button = panel.GetVisualDescendants().OfType<Button>()
+                .Single(b => (b.Content as TextBlock)?.Text == text);
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+        }
+        try
+        {
+            window.Show();
+            Dispatcher.UIThread.RunJobs();
+            Click(AppLanguage.T("我的歌单", "Playlists"));
+            Click("List 1");
+            foreach (var (status, kind) in new[] { (Status.Ok, PlaybackFailureKind.OfflineAuthorized),
+                (Status.Subscription, PlaybackFailureKind.SubscriptionRequired), (Status.SignIn, PlaybackFailureKind.AuthRequired) })
+            {
+                channel.PlaybackStatus = status;
+                Click(AppLanguage.T("验证授权 · ", "Check authorization · ") + "Song 1 · Artist");
+                Assert.Contains(panel.GetVisualDescendants().OfType<TextBlock>(),
+                    t => t.Text == PluginPlaybackFeedback.Message(kind));
+                if (status != Status.SignIn) Click(AppLanguage.T("返回曲目", "Back to tracks"));
+            }
+            Assert.Contains(panel.GetVisualDescendants().OfType<Button>(),
+                b => (b.Content as TextBlock)?.Text == AppLanguage.T("扫码登录", "Scan to sign in"));
+            audio.VerifyNoOtherCalls();
+        }
+        finally { window.Close(); }
     }
 
     [AvaloniaFact]

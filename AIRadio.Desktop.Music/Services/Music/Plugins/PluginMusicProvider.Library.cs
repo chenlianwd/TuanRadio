@@ -10,6 +10,11 @@ namespace AIRadio.Desktop.Services.Music;
 
 internal sealed record PluginPage<T>(IReadOnlyList<T> Items, string? NextCursor, long Generation);
 
+internal sealed class PluginLibraryException(Status status) : Exception("Plugin library request rejected")
+{
+    internal Status Reason { get; } = status;
+}
+
 internal sealed partial class PluginMusicProvider
 {
     private string? _accountSession;
@@ -103,6 +108,19 @@ internal sealed partial class PluginMusicProvider
         }
     }
 
+    private async Task ExpireSessionAsync(long generation, CancellationToken token)
+    {
+        // A late rejection must not invalidate a more recent login.
+        await _accountGate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            if (Generation != generation) throw new OperationCanceledException();
+            _accountSession = null;
+            InvalidateSession();
+        }
+        finally { _accountGate.Release(); }
+    }
+
     private async Task<Reply> ReadPageAsync(Operation op, string id, string? cursor, long generation,
         CancellationToken token)
     {
@@ -111,6 +129,10 @@ internal sealed partial class PluginMusicProvider
         if (Generation != generation) throw new OperationCanceledException();
         var reply = await SendAsync(op, id, MusicProtocol.MaxSongs, token, cursor).ConfigureAwait(false);
         if (Generation != generation || reply.Generation != generation) throw new OperationCanceledException();
+        if (reply.Status == Status.SignIn)
+            await ExpireSessionAsync(generation, token).ConfigureAwait(false);
+        if (reply.Status is Status.SignIn or Status.Verification or Status.Region or Status.Missing or Status.Unavailable)
+            throw new PluginLibraryException(reply.Status);
         if (reply.Status != Status.Ok || (reply.NextCursor is { } next && (!ValidId(next) || next == cursor)))
             throw new InvalidDataException("Invalid page");
         return reply;

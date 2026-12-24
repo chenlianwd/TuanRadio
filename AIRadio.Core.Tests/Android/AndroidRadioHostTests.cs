@@ -31,6 +31,43 @@ public sealed class AndroidRadioHostTests : IDisposable
         => new(Paths, _storage, _client, dispatcher, preload);
 
     [Fact]
+    public async Task OverlappingSearchesKeepSeparatePluginReportsAndBusyState()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var channel = new Mock<IMusicChannel>();
+        channel.Setup(c => c.ExchangeAsync(It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
+            .Returns<byte[], CancellationToken>(async (frame, token) =>
+            {
+                var request = MusicProtocol.ReadRequest(frame);
+                if (request.Operation != Operation.Search || request.Value != "private-query")
+                    return ExampleSource.Handle(frame);
+                started.TrySetResult();
+                await resume.Task.WaitAsync(token);
+                return MusicProtocol.Encode(new Reply(request.Version, request.RequestId, request.Generation,
+                    Operation.Search, Status.SignIn));
+            });
+        var plugin = await PluginMusicProvider.ConnectAsync(
+            new(ExampleSource.Id, "Demo", "dev", "test", "media.example.invalid", Capability.Search),
+            "dev", "test", channel.Object, default);
+        using var host = new AndroidRadioHost(Paths, _storage, _client, plugins: [plugin]);
+        await host.Ready;
+        var first = host.SearchOpenCatalogAsync("private-query", ExampleSource.Id);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        try
+        {
+            var second = await host.SearchOpenCatalogAsync("tone", ExampleSource.Id);
+            Assert.Single(second.Tracks);
+            Assert.Equal("ok", Assert.Single(second.Report).Status);
+            Assert.True(host.IsSearching);
+        }
+        finally { resume.TrySetResult(); }
+        Assert.Equal(MusicSourceFailureKind.PluginSignIn, Assert.Single((await first).Report).FailureKind);
+        Assert.False(host.IsSearching);
+        Assert.DoesNotContain(host.Logs, line => line.Contains("private-query"));
+    }
+
+    [Fact]
     public async Task PluginSnapshot_UsesHostOrderingAndRestoresDisabledStateOnRestart()
     {
         static Task<PluginMusicProvider> Connect()
@@ -48,7 +85,9 @@ public sealed class AndroidRadioHostTests : IDisposable
             await host.Ready;
             await host.MoveMusicSourceToIndexAsync(ExampleSource.Id, 0);
             Assert.Equal("Demo", host.GetMusicSources()[0].Descriptor.LocalizedName);
-            var song = Assert.Single(await host.MusicBroker.SearchAcrossProvidersAsync("tone", 1, ExampleSource.Id, default));
+            var outcome = await host.SearchOpenCatalogAsync("tone", ExampleSource.Id);
+            var song = Assert.Single(outcome.Tracks);
+            Assert.Equal("ok", Assert.Single(outcome.Report).Status);
             Assert.Equal("plugin.example:tone", song.Id);
             Assert.Null(await host.SetMusicSourceEnabledAsync(ExampleSource.Id, false));
         }

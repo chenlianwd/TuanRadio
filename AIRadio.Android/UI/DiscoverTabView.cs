@@ -535,12 +535,22 @@ public sealed partial class DiscoverTabView : UserControl
         _searchStatus.Text = AppLanguage.T($"正在搜索「{query}」…", $"Searching “{query}”…");
         _searchList.Children.Clear();
 
-        var results = await host.SearchOpenCatalogAsync(query, providerId: _selectedSearchProviderId);
+        var outcome = await host.SearchOpenCatalogAsync(query, providerId: _selectedSearchProviderId);
+        var results = outcome.Tracks;
         Dispatcher.UIThread.Post(() =>
         {
             if (version != _searchVersion || !ReferenceEquals(_host, host))
                 return;
-            _searchStatus.Text = results.Count == 0
+            var pluginIssue = outcome.Report.FirstOrDefault(item =>
+                item.Status != "ok" && host.MusicBroker.Plugins.Any(plugin => plugin.Descriptor.DisplayName == item.Name));
+            if (pluginIssue != null)
+            {
+                _searchAlertText.Text = SourceStatusText.Format(pluginIssue, hasCaptchaEntry: false);
+                _searchAlertBanner.IsVisible = true;
+            }
+            _searchStatus.Text = results.Count == 0 && !outcome.Report.Any(item => item.Status == "ok")
+                ? AppLanguage.T("搜索未完成，请检查音源后重试。", "Search incomplete. Check your sources and try again.")
+                : results.Count == 0
                 ? AppLanguage.T("没有找到相关歌曲，换个关键词或音源试试。", "No matches found. Try another keyword or source.")
                 : results.Count > MaxOnlineSearchRenderCount
                     ? AppLanguage.T($"展示前 {MaxOnlineSearchRenderCount} / 共 {results.Count} 首曲目 · {scopeLabel}", $"Showing {MaxOnlineSearchRenderCount} of {results.Count} results · {scopeLabel}")
@@ -837,7 +847,7 @@ public sealed partial class DiscoverTabView : UserControl
             async Task PlayThisTrackAsync()
             {
                 _searchAlertBanner.IsVisible = false;
-                _overlay?.ShowToast(AppLanguage.T($"正在播放：{captured.Title}", $"Playing: {captured.Title}"));
+                _overlay?.ShowToast(AppLanguage.T($"正在准备「{captured.Title}」", $"Preparing “{captured.Title}”"));
                 var outcome = playAsListContext
                     ? await host.PlayOnlineTrackListAsync(tracks, index, contextName)
                     : await host.PlayOnlineTrackAsync(captured);

@@ -243,6 +243,12 @@ public sealed class AndroidRadioHostStreamTests : IDisposable
 
     [Theory]
     [InlineData(PlaybackFailureKind.PreviewOnly, "试听", "preview")]
+    [InlineData(PlaybackFailureKind.OfflineAuthorized, "离线授权通过", "Offline authorization passed")]
+    [InlineData(PlaybackFailureKind.PluginPermissionRequired, "播放权限", "playback permission")]
+    [InlineData(PlaybackFailureKind.SubscriptionRequired, "会员", "subscription")]
+    [InlineData(PlaybackFailureKind.PurchaseRequired, "购买", "purchase")]
+    [InlineData(PlaybackFailureKind.RegionRestricted, "地区", "region")]
+    [InlineData(PlaybackFailureKind.TransportRejected, "无效", "Invalid")]
     [InlineData(PlaybackFailureKind.RiskVerificationRequired, "限制", "restricted")]
     [InlineData(PlaybackFailureKind.AuthRequired, "登录", "Sign in")]
     [InlineData(PlaybackFailureKind.Timeout, "超时", "timed out")]

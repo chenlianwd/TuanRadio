@@ -68,6 +68,63 @@ public class MusicPluginTests
             LoginHost = "login.example.invalid"
         }, "publisher", "package", channel, default);
 
+    [Theory]
+    [InlineData(Status.SignIn, MusicSourceFailureKind.PluginSignIn)]
+    [InlineData(Status.Region, MusicSourceFailureKind.PluginRegion)]
+    [InlineData(Status.Verification, MusicSourceFailureKind.PluginVerification)]
+    [InlineData(Status.Unavailable, MusicSourceFailureKind.ApiBroken)]
+    [InlineData(Status.Missing, MusicSourceFailureKind.None)]
+    [InlineData(Status.Ok, MusicSourceFailureKind.None)]
+    public async Task PluginSearchReportsBusinessFailuresSeparatelyFromEmptyPages(Status status, MusicSourceFailureKind kind)
+    {
+        var channel = new Channel();
+        var broker = new MusicSourceBroker(await Connect(channel));
+        channel.Change = reply => reply with { Status = status, Songs = [], Provider = "untrusted-text" };
+        for (int attempt = 0; attempt < 5; attempt++)
+        {
+            Assert.Empty(await broker.SearchAcrossProvidersAsync("tone", 1, ExampleSource.Id, default));
+            var report = Assert.Single(broker.LastSearchReport);
+            Assert.Equal(kind == MusicSourceFailureKind.None ? "ok" : "failed", report.Status);
+            Assert.Equal(kind, report.FailureKind);
+            var text = SourceStatusText.Format(report);
+            Assert.DoesNotContain("untrusted-text", text);
+            Assert.Equal(text, SourceStatusText.Format(report, hasCaptchaEntry: false));
+        }
+        // Business replies must not trip the transport circuit breaker.
+        channel.Change = reply => reply;
+        Assert.Single(await broker.SearchAcrossProvidersAsync("tone", 1, ExampleSource.Id, default));
+    }
+
+    [Fact]
+    public async Task DjSearchDoesNotForwardGeneratedKeywordsToPlugins()
+    {
+        var channel = new Channel();
+        var broker = new MusicSourceBroker(await Connect(channel));
+        var outcome = await broker.SearchForDjAcrossProvidersAsync("generated", 3, default);
+        Assert.Empty(outcome.Tracks);
+        Assert.Empty(outcome.Report);
+        Assert.DoesNotContain(channel.Requests, request => request.Operation == Operation.Search);
+        Assert.Single(await broker.SearchAcrossProvidersAsync("tone", 1, null, default));
+    }
+
+    [Fact]
+    public async Task SearchWithoutPermissionSkipsPluginAndHidesTransportErrorsAfterReconnection()
+    {
+        var channel = new Channel { Change = reply => reply with { Capabilities = Capability.Account } };
+        var broker = new MusicSourceBroker(await Connect(channel));
+        Assert.Empty(await broker.SearchAcrossProvidersAsync("tone", 1, ExampleSource.Id, default));
+        Assert.Equal("disabled", Assert.Single(broker.LastSearchReport).Status);
+        Assert.DoesNotContain(channel.Requests, request => request.Operation == Operation.Search);
+
+        channel.Change = reply => reply;
+        broker.ReplacePlugins([await Connect(channel)]);
+        channel.Change = _ => throw new IOException("private-payload");
+        Assert.Empty(await broker.SearchAcrossProvidersAsync("tone", 1, ExampleSource.Id, default));
+        var report = Assert.Single(broker.LastSearchReport);
+        Assert.Equal("failed", report.Status);
+        Assert.DoesNotContain("private-payload", report.Error);
+    }
+
     [Fact]
     public async Task AggregateSearchDropsCompletedPluginResultsAfterAccountChange()
     {
@@ -84,6 +141,28 @@ public class MusicPluginTests
         plugin.InvalidateSession();
         pending.SetResult([new OnlineTrack { Id = "other:1", Title = "Tone" }]);
         Assert.Equal("other:1", Assert.Single(await results).Id);
+    }
+
+    [Fact]
+    public async Task LibraryExpiryRevokesOldPagesButTemporaryErrorsPreserveTheSession()
+    {
+        var channel = new Channel();
+        var plugin = await Library(channel);
+        var begin = await plugin.AccountAsync(Operation.BeginLogin, default);
+        await plugin.AccountAsync(Operation.PollLogin, default, begin.Challenge);
+        var generation = plugin.Generation;
+        foreach (var reason in new[] { Status.Verification, Status.Region, Status.Missing, Status.Unavailable, Status.SignIn })
+        {
+            channel.Change = reply => reply with { Status = reason };
+            var error = await Assert.ThrowsAsync<PluginLibraryException>(() =>
+                plugin.PlaylistsAsync(null, generation, default));
+            Assert.Equal(reason, error.Reason);
+            Assert.Equal(reason == Status.SignIn, generation != plugin.Generation);
+        }
+        var calls = channel.Requests.Count;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            plugin.TracksAsync("demo", "next", generation, default));
+        Assert.Equal(calls, channel.Requests.Count);
     }
 
     [Fact]
@@ -228,6 +307,60 @@ public class MusicPluginTests
     {
         public DateTimeOffset Now = DateTimeOffset.UtcNow;
         public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    [Fact]
+    public async Task OfflineAuthorizationNeverReachesNetworkOrCreatesPlayableMedia()
+    {
+        var channel = new Channel();
+        var plugin = await PluginMusicProvider.ConnectAsync(Binding with { MediaHost = "offline.invalid" },
+            "publisher", "package", channel, default);
+        var networkCalls = 0;
+        var broker = new MusicSourceBroker(plugin)
+        {
+            MediaUriValidator = (_, _, _) => { networkCalls++; return Task.FromResult(false); }
+        };
+        var valid = "https://offline.invalid/grant/" + Guid.NewGuid().ToString("N");
+        foreach (var (url, seconds, expected) in new[]
+        {
+            (valid, 60, PlaybackFailureKind.OfflineAuthorized),
+            (valid, 1800, PlaybackFailureKind.TransportRejected),
+            (valid, -1, PlaybackFailureKind.TransportRejected),
+            (valid + "?extra", 60, PlaybackFailureKind.TransportRejected),
+            ("https://offline.invalid/other", 60, PlaybackFailureKind.TransportRejected)
+        })
+        {
+            channel.Change = r => r with { MediaUrl = url, ExpiresAt = DateTimeOffset.UtcNow.AddSeconds(seconds) };
+            var outcome = await broker.ResolveTrackDetailedAsync(Track(), false, default);
+            Assert.Null(outcome.Track);
+            Assert.Equal(expected, outcome.Failure);
+        }
+        Assert.Equal(0, networkCalls);
+    }
+
+    [Fact]
+    public async Task PlaybackSignInRevokesGrantsAndOldPagesWhileMembershipDenialPreservesThem()
+    {
+        var channel = new Channel();
+        var plugin = await Library(channel);
+        var prompt = await plugin.AccountAsync(Operation.BeginLogin, default);
+        await plugin.AccountAsync(Operation.PollLogin, default, prompt.Challenge);
+        var generation = plugin.Generation;
+        var track = new ProviderTrackRef(ExampleSource.Id, "tone");
+        var media = (await plugin.ResolveAsync(track, null, default)).Media!;
+        var grant = media.Grant!;
+        Assert.True(grant.TryConsume(track.ToSourceId(), media.RawUrl));
+        channel.Change = r => r with { Status = Status.Subscription };
+        Assert.Equal(PlaybackFailureKind.SubscriptionRequired, (await plugin.ResolveAsync(track, null, default)).Failure);
+        Assert.True(grant.AllowsRequest(media.Uri));
+        Assert.Equal(generation, plugin.Generation);
+        channel.Change = r => r with { Status = Status.SignIn };
+        Assert.Equal(PlaybackFailureKind.AuthRequired, (await plugin.ResolveAsync(track, null, default)).Failure);
+        Assert.False(grant.AllowsRequest(media.Uri));
+        Assert.NotEqual(generation, plugin.Generation);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            plugin.TracksAsync("demo", "next", generation, default));
+        Assert.Equal(Operation.Resolve, channel.Requests.Last().Operation);
     }
 
     [Fact]

@@ -74,7 +74,7 @@ public sealed class ProbeActivity : Activity, IServiceConnection
         var signer = info.SigningInfo!.GetApkContentsSigners()!.Single();
         var pin = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(signer.ToByteArray()!));
         var fixtures = manager.Snapshot.Listings.Select(l => l.Plugin)
-            .Where(p => p.SignerSha256 == pin && p.Manifest.MediaHost == "media.example.invalid" &&
+            .Where(p => p.SignerSha256 == pin && p.Manifest.MediaHost is ("media.example.invalid" or "offline.invalid") &&
                 p.Manifest.DisplayName.EndsWith(" Offline", StringComparison.Ordinal))
             .OrderBy(p => p.Package, StringComparer.Ordinal).ToArray();
         if (fixtures.Length != 2) throw new InvalidDataException();
@@ -91,7 +91,7 @@ public sealed class ProbeActivity : Activity, IServiceConnection
                 var update = manager.Snapshot.Listings.SingleOrDefault(l => l.Plugin.Package == before.Package &&
                     l.Plugin.Version > before.Version && l.Plugin.SignerSha256 == pin &&
                     l.Plugin.Manifest.ProviderId == before.Manifest.ProviderId &&
-                    l.Plugin.Manifest.MediaHost == "media.example.invalid" &&
+                    l.Plugin.Manifest.MediaHost is ("media.example.invalid" or "offline.invalid") &&
                     l.Plugin.Manifest.LoginHost == "login.example.invalid");
                 if (update != null)
                 {

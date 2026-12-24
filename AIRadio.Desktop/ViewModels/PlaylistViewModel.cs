@@ -424,8 +424,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
         });
         ShowAllLibraryTracksCommand = ReactiveCommand.Create(() => { SelectedSyncedPlaylist = null; });
 
-        // 同步命令：上下文化点播没有 await 窗口，无需异步重入守卫
-        PlayOnlineCommand = ReactiveCommand.Create<OnlineTrack>(PlayOnline);
+        PlayOnlineCommand = ReactiveCommand.CreateFromTask<OnlineTrack>(PlayOnlineAsync);
 
         PlaySearchNextCommand = ReactiveCommand.Create<OnlineTrack>(track =>
         {
@@ -444,6 +443,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
             try
             {
                 SetSearchStatus(() => AppLanguage.T($"正在添加《{track.Title}》...", $"Adding \"{track.Title}\"..."));
+                if (await CheckOfflineOrUnapprovedAsync(track)) return;
                 var t = await ResolvePlayableTrackAsync(track);
                 if (t == null)
                 {
@@ -1137,9 +1137,28 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
         _pendingLegacyVersion = null;
     }
 
-    private void PlayOnline(OnlineTrack track)
+    private async Task<bool> CheckOfflineOrUnapprovedAsync(OnlineTrack track)
+    {
+        if (!MusicSourceBroker.IsPluginTrack(track.Id) || _musicSearchService is not MusicSourceBroker broker)
+            return false;
+        var plugin = broker.Plugins.FirstOrDefault(p => track.Id.StartsWith(p.Descriptor.Id + ":", StringComparison.OrdinalIgnoreCase));
+        if (plugin == null || (!plugin.IsOfflineCheck && plugin.Granted.HasFlag(TuanRadio.Plugins.Capability.Resolve)))
+            return false;
+        var generation = Interlocked.Read(ref _searchGeneration);
+        try
+        {
+            var outcome = await broker.ResolveTrackDetailedAsync(track, true, _lifetimeCts.Token);
+            if (generation == Interlocked.Read(ref _searchGeneration) && Volatile.Read(ref _disposed) == 0)
+                SetSearchStatus(() => PluginPlaybackFeedback.Message(outcome.Failure));
+        }
+        catch (OperationCanceledException) { }
+        return true;
+    }
+
+    private async Task PlayOnlineAsync(OnlineTrack track)
     {
         CancelActiveSearch();
+        if (await CheckOfflineOrUnapprovedAsync(track)) return;
 
         // 搜索结果点播 = 会话级播放上下文（同酷狗歌单语义）：从点击项起连播整个结果列表，
         // 曲终按模式回落（列表循环在列表内循环、电台模式播完回归 DJ）。曲目以瞬态身份播放，

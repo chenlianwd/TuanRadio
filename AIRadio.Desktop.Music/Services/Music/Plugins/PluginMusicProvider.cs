@@ -57,6 +57,7 @@ internal sealed partial class PluginMusicProvider : IMusicProvider
     }
     internal event EventHandler? SessionChanged;
     internal Capability Granted => _granted;
+    internal bool IsOfflineCheck => string.Equals(_binding.MediaHost, "offline.invalid", StringComparison.OrdinalIgnoreCase);
     internal string Publisher => _binding.Publisher;
     public MusicProviderDescriptor Descriptor { get; }
 
@@ -117,8 +118,16 @@ internal sealed partial class PluginMusicProvider : IMusicProvider
             keyword.Length > 1024) return [];
         limit = Math.Min(limit, MusicProtocol.MaxSongs);
         var reply = await SendAsync(Operation.Search, keyword, limit, cancellationToken).ConfigureAwait(false);
-        if (reply.Status != Status.Ok) return [];
-        return ReadSongs(reply, limit);
+        // Use only the status code. Never surface a plugin's payload as diagnostic text.
+        return reply.Status switch
+        {
+            Status.Ok => ReadSongs(reply, limit),
+            Status.Missing => [],
+            Status.SignIn => throw new MusicSourceBusinessException("Plugin sign-in required", MusicSourceFailureKind.PluginSignIn),
+            Status.Verification => throw new MusicSourceBusinessException("Plugin verification required", MusicSourceFailureKind.PluginVerification),
+            Status.Region => throw new MusicSourceBusinessException("Plugin region restriction", MusicSourceFailureKind.PluginRegion),
+            _ => throw new MusicSourceBusinessException("Plugin search unavailable", MusicSourceFailureKind.ApiBroken)
+        };
     }
 
     private List<OnlineTrack> ReadSongs(Reply reply, int limit)
@@ -156,9 +165,13 @@ internal sealed partial class PluginMusicProvider : IMusicProvider
     public async Task<MediaResolutionResult> ResolveAsync(ProviderTrackRef track,
         IReadOnlyDictionary<string, string>? providerMetadata, CancellationToken cancellationToken)
     {
-        if (!_granted.HasFlag(Capability.Resolve) || track.ProviderId != Descriptor.Id || !ValidId(track.TrackId))
+        if (!_granted.HasFlag(Capability.Resolve))
+            return MediaResolutionResult.Failed(Descriptor.Id, PlaybackFailureKind.PluginPermissionRequired);
+        if (track.ProviderId != Descriptor.Id || !ValidId(track.TrackId))
             return MediaResolutionResult.Failed(Descriptor.Id, PlaybackFailureKind.TransportRejected);
         var reply = await SendAsync(Operation.Resolve, track.TrackId, 0, cancellationToken).ConfigureAwait(false);
+        if (reply.Status == Status.SignIn)
+            await ExpireSessionAsync(reply.Generation, cancellationToken).ConfigureAwait(false);
         if (reply.Status != Status.Ok)
             return MediaResolutionResult.Failed(Descriptor.Id, reply.Status switch
             {
@@ -177,6 +190,16 @@ internal sealed partial class PluginMusicProvider : IMusicProvider
             reply.ExpiresAt is not { } expiry || expiry <= now)
             return MediaResolutionResult.Failed(Descriptor.Id, PlaybackFailureKind.TransportRejected);
         var maxExpiry = now + MaxGrantLifetime;
+        // The reserved offline marker is never converted to media, probed, cached or sent to an engine.
+        if (IsOfflineCheck)
+        {
+            const string prefix = "https://offline.invalid/grant/";
+            return MediaResolutionResult.Failed(Descriptor.Id,
+                expiry <= maxExpiry && rawUrl.Length == prefix.Length + 32 &&
+                rawUrl.StartsWith(prefix, StringComparison.Ordinal) &&
+                Guid.TryParseExact(rawUrl[prefix.Length..], "N", out _)
+                    ? PlaybackFailureKind.OfflineAuthorized : PlaybackFailureKind.TransportRejected);
+        }
         if (expiry > maxExpiry) expiry = maxExpiry;
         var canonical = new Uri(uri.AbsoluteUri);
         return MediaResolutionResult.Playable(new ResolvedMedia(track, canonical, expiry)

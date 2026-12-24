@@ -386,6 +386,8 @@ public sealed partial class AndroidRadioHost
                 ? AppLanguage.T(
                     "本地歌曲已移除或无法访问。重新授权后可重试，也可以切到下一首。",
                     "This local track is missing or inaccessible. Re-authorize access and retry, or skip to the next track.")
+                : MusicSourceBroker.IsPluginTrack(track.SourceId)
+                    ? PluginPlaybackFeedback.Message(_lastPlaybackResolveFailure)
                 : _lastPlaybackResolveFailure switch
                 {
                     PlaybackFailureKind.AuthRequired => AppLanguage.T(

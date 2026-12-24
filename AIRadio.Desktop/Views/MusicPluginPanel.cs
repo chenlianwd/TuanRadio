@@ -92,12 +92,13 @@ internal sealed class MusicPluginPanel : StackPanel
         foreach (var plugin in _broker.Plugins)
             if (_broker.IsProviderEnabled(plugin.Descriptor.Id) &&
                 (plugin.Granted & (Capability.Account | Capability.Playlists)) != 0)
-                Children.Add(new Library(plugin, _audio));
+                Children.Add(new Library(plugin, _audio, _broker));
     }
 
     private sealed class Library : StackPanel
     {
         private readonly PluginMusicProvider _plugin;
+        private readonly MusicSourceBroker _broker;
         private readonly IAudioService _audio;
         private readonly TextBlock _state = new() { TextWrapping = TextWrapping.Wrap };
         private readonly StackPanel _actions = new() { Spacing = 5 };
@@ -108,8 +109,9 @@ internal sealed class MusicPluginPanel : StackPanel
         private bool _subscribedSession;
         private TopLevel? _hostTopLevel;
 
-        public Library(PluginMusicProvider plugin, IAudioService audio)
+        public Library(PluginMusicProvider plugin, IAudioService audio, MusicSourceBroker broker)
         {
+            _broker = broker;
             _plugin = plugin;
             _audio = audio;
             Spacing = 6;
@@ -249,6 +251,18 @@ internal sealed class MusicPluginPanel : StackPanel
             _actions.Children.Clear();
             AddButton(T("取消", "Cancel"), Reset);
             try { await action(request.Token); }
+            catch (PluginLibraryException ex) when (_active == request)
+            {
+                Home(ex.Reason == Status.SignIn ? new AccountInfo(LoginState.SignedOut) : null);
+                _state.Text = ex.Reason switch
+                {
+                    Status.SignIn => T("读取歌单需要重新登录。", "Sign in to read playlists."),
+                    Status.Verification => T("请先完成音源账号验证。", "Verify your account with the provider first."),
+                    Status.Region => T("当前地区无法读取歌单。", "Playlists are unavailable in your region."),
+                    Status.Missing => T("歌单或分页已失效，请重新打开歌单。", "Playlist or page expired. Reopen playlists."),
+                    _ => T("歌单暂时不可用，请稍后重试。", "Playlists unavailable. Try again later.")
+                };
+            }
             catch (Exception)
             {
                 if (_active == request)
@@ -312,7 +326,7 @@ internal sealed class MusicPluginPanel : StackPanel
             var page = await _plugin.PlaylistsAsync(cursor, _shown, token);
             token.ThrowIfCancellationRequested();
             _actions.Children.Clear();
-            _state.Text = T("我的歌单", "Playlists");
+            _state.Text = page.Items.Count == 0 ? T("暂无歌单", "No playlists") : T("我的歌单", "Playlists");
             Back();
             foreach (var item in page.Items)
                 Add(item.Title, ct => TracksAsync(item, null, ct));
@@ -325,7 +339,7 @@ internal sealed class MusicPluginPanel : StackPanel
             var page = await _plugin.TracksAsync(list.Id, cursor, _shown, token);
             token.ThrowIfCancellationRequested();
             _actions.Children.Clear();
-            _state.Text = list.Title;
+            _state.Text = page.Items.Count == 0 ? T($"{list.Title} · 暂无歌曲", $"{list.Title} · No tracks") : list.Title;
             Add(T("返回歌单", "Back to playlists"), ct => ListsAsync(null, ct));
             for (int i = 0; i < page.Items.Count; i++)
             {
@@ -334,6 +348,21 @@ internal sealed class MusicPluginPanel : StackPanel
                 var title = song.Title + " · " + song.Artist;
                 if (!_plugin.Granted.HasFlag(Capability.Resolve))
                     _actions.Children.Add(new TextBlock { Text = title });
+                else if (_plugin.IsOfflineCheck)
+                    Add(T("验证授权 · ", "Check authorization · ") + title, async ct =>
+                    {
+                        var outcome = await _broker.ResolveTrackDetailedAsync(song, true, ct);
+                        ct.ThrowIfCancellationRequested();
+                        if (outcome.Failure == PlaybackFailureKind.AuthRequired)
+                            Home(new AccountInfo(LoginState.SignedOut));
+                        else
+                        {
+                            _actions.Children.Clear();
+                            Add(T("返回曲目", "Back to tracks"), next => TracksAsync(list, cursor, next));
+                            Back();
+                        }
+                        _state.Text = PluginPlaybackFeedback.Message(outcome.Failure);
+                    });
                 else AddButton("▶ " + title, () =>
                 {
                     if (page.Generation != _plugin.Generation) { Reset(); return; }

@@ -42,10 +42,10 @@ dotnet publish plugins/Example/WindowsSource -c Release -o release/plugin-source
 
 ### 两个离线插件联合验收
 
-使用两份不同来源的离线样例，均支持搜索、账号、歌单，搜索 `demo` 各返回一条，首次模拟登录后歌单 `demo` 有 53 条。联合用例保留第二个插件的会话和分页标记，中断第一个插件，再依次重连、停用、启用、撤权，最后核对另一个插件仍能读取剩下 3 条。
+使用两份不同来源的离线样例，均支持搜索、账号、歌单，搜索 `demo` 各返回一条，模拟登录后歌单 `demo` 有 53 条。支持一次或多次轮询确认。将媒体域名为 `offline.invalid` 的授权样例放在第二位（Windows 的 B，Android 按包名排序）。联合用例会为该样例额外批准取流，验证第 1 首授权通过、第 3 首需要会员、第 8 首会话过期及重新登录后恢复。随后保留第二个插件的会话和分页标记，中断第一个插件，再依次重连、停用、启用、撤权，最后核对另一个插件仍能读取剩下 3 条。
 
 - Windows 设置 `TUANRADIO_DUAL_A`、`TUANRADIO_DUAL_B` 为本地包路径，`TUANRADIO_DUAL_PIN_A`、`TUANRADIO_DUAL_PIN_B` 为独立核对过的证书 SHA-256 大写指纹。执行下方桌面插件专项测试。不提供样例时跳过这个用例。
-- Android 仅在空白模拟器上使用专用测试宿主。构建下方 Host 时附加 `-p:ApplicationId=fm.tuanradio.testhost`，与同包名的手动验收播放器分开使用。安装同一测试证书签名的两份样例，名称以 ` Offline` 结尾，媒体域名为 `media.example.invalid`。启动 `adb -s <模拟器编号> shell am start -S -n fm.tuanradio.testhost/fm.tuanradio.probe.host.ProbeActivity --ez dual true`。在 `TuanPluginProbe` 日志出现 `dual bound` 后强停该行指示的样例包，确认 `PASS: dual plugins`。
+- Android 仅在空白模拟器上使用专用测试宿主。构建下方 Host 时附加 `-p:ApplicationId=fm.tuanradio.testhost`，与同包名的手动验收播放器分开使用。安装同一测试证书签名的两份样例，名称以 ` Offline` 结尾，媒体域名为 `media.example.invalid` 或 `offline.invalid`。启动 `adb -s <模拟器编号> shell am start -S -n fm.tuanradio.testhost/fm.tuanradio.probe.host.ProbeActivity --ez dual true`。在 `TuanPluginProbe` 日志出现 `dual bound` 后强停该行指示的样例包，确认 `PASS: dual plugins`。
 - 同签名升级场景先给按包名排序的第一份样例安装仅支持搜索的旧版，额外传入 `--ez upgrade true`。出现 `upgrade ready` 后以 `adb install -r` 在同一模拟器覆盖安装新版，确认旧会话断开、旧授权无法自动恢复，再执行上面的强停步骤。测试宿主只在临时目录配对，不使用日常配置。
 
 ## 实播复现
@@ -66,6 +66,8 @@ dotnet publish plugins/Example/WindowsSource -c Release -o release/plugin-source
 [协议](Protocol/MusicProtocol.cs)采用源生成 JSON 和 UTF-8。Windows 使用小端四字节长度前缀的独占管道，读写中断后需重连。Android 使用 Messenger，验证显式包名、已配对的签名指纹和实际发送 UID。样例服务额外要求与测试宿主同签名。单次消息最多 128 KiB，单页最多 50 条。版本、操作、请求编号和会话代次须匹配。示例开发签名与固定身份不能用于生产配对。
 
 [适配器](../AIRadio.Desktop.Music/Services/Music/Plugins/PluginMusicProvider.cs)采用宿主预先绑定的发布者、包、来源 ID、媒体域名、登录域名及能力上限。握手成功后动态更新音源列表。插件 ID 必须以 `plugin.` 开头。内置源与插件之间不会自动互补取流。
+
+离线联调可将媒体域名声明为保留域名 `offline.invalid`。授权成功时，测试插件返回 `https://offline.invalid/grant/` 后接 32 位十六进制随机标识及短期有效时间。宿主在本地检查格式和时效，显示「离线授权通过」，不解析域名、不访问音频、不启动播放器。该模式仍需用户批准取流权限。授权检查或歌单请求返回需要登录时，宿主撤销旧会话、播放授权和分页，等用户重新登录并主动重试。会员、购买、地区等曲目限制不影响其他曲目的授权。
 
 [通用界面](../AIRadio.Desktop/Views/MusicPluginPanel.cs)按能力显示账号和歌单。打开设置不主动请求账号。扫码二维码由本机生成，轮询有取消与超时。点击曲目后以当前页建立播放队列，逐首按需取流。切换账号、退出、禁用会让旧授权与在途请求失效。无账号凭据传入宿主。一次授权仅限当前会话、指定曲目与 URL，不持久化，不跨请求复用。插件不参与后台预检、远程诊断、DJ 自动搜索、替代源搜索或仅返回地址的接口。
 

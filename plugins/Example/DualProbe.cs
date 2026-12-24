@@ -29,12 +29,15 @@ internal static class DualProbe
         async Task<string> Login(PluginMusicProvider provider)
         {
             var prompt = await provider.AccountAsync(Operation.BeginLogin, token);
-            var result = await provider.AccountAsync(Operation.PollLogin, token, prompt.Challenge);
+            var result = prompt;
+            for (int attempt = 0; attempt < 4 && result.State is LoginState.Waiting or LoginState.Confirming; attempt++)
+                result = await provider.AccountAsync(Operation.PollLogin, token, prompt.Challenge);
             Require(result.State == LoginState.SignedIn && result.Session != null, "Sign in");
             return result.Session!;
         }
+        var secondScope = second.Manifest.MediaHost == "offline.invalid" ? scope | Capability.Resolve : scope;
         Require(a != b && await manager.PairAsync(first, pinA, scope) &&
-            await manager.PairAsync(second, pinB, scope), "Pairing");
+            await manager.PairAsync(second, pinB, secondScope), "Pairing");
         var left = await Wait(a);
         var right = await Wait(b);
         Require((await left.SearchAsync("demo", 1, token)).Single().Id !=
@@ -45,6 +48,25 @@ internal static class DualProbe
         var generation = right.Generation;
         var page = await right.TracksAsync("demo", null, generation, token);
         Require(page.Items.Count == 50 && page.NextCursor != null, "First page");
+        if (right.IsOfflineCheck)
+        {
+            async Task Check(int index, PlaybackFailureKind expected)
+            {
+                var outcome = await broker.ResolveTrackDetailedAsync(page.Items[index], false, token);
+                Require(outcome.Track == null && outcome.Failure == expected, "Offline authorization");
+            }
+            await Check(0, PlaybackFailureKind.OfflineAuthorized);
+            await Check(2, PlaybackFailureKind.SubscriptionRequired);
+            await Check(7, PlaybackFailureKind.AuthRequired);
+            Require(generation != right.Generation, "Session expired");
+            await Check(0, PlaybackFailureKind.AuthRequired);
+            var next = await Login(right);
+            Require(next != account, "Fresh login required");
+            account = next;
+            generation = right.Generation;
+            page = await right.TracksAsync("demo", null, generation, token);
+            await Check(7, PlaybackFailureKind.OfflineAuthorized);
+        }
         await interruptFirst();
         var recovered = await Wait(a, left);
         Require(left.IsSuspended && (await recovered.AccountAsync(Operation.Account, token)).State ==

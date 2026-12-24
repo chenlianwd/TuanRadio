@@ -999,7 +999,20 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         }
         else
         {
-            resolved = await multi.ResolveTrackAsync(onlineTrack, forceRefresh: true, cancellationToken);
+            if (MusicSourceBroker.IsPluginTrack(onlineTrack.Id))
+            {
+                var outcome = await multi.ResolveTrackDetailedAsync(onlineTrack, true, cancellationToken);
+                void UpdateFailure()
+                {
+                    if (!cancellationToken.IsCancellationRequested && track.SourceId == sourceId)
+                        track.SetPlaybackFailure(outcome.Failure);
+                }
+                if (Avalonia.Application.Current != null && !Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
+                    Avalonia.Threading.Dispatcher.UIThread.Post(UpdateFailure);
+                else UpdateFailure();
+                resolved = outcome.Track;
+            }
+            else resolved = await multi.ResolveTrackAsync(onlineTrack, forceRefresh: true, cancellationToken);
             url = resolved?.Url;
         }
 
