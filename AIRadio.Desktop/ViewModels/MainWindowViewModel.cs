@@ -295,7 +295,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             weatherService ?? new WeatherService(httpClient ?? new System.Net.Http.HttpClient()));
         LyricsVM = new LyricsViewModel(
             _audioService,
-            lyricService ?? new NoOnlineLyrics());
+            lyricService ?? new NoOnlineLyrics(),
+            musicBroker: musicSearchService as Services.Music.MusicSourceBroker);
 
         // 设置页城市/坐标变更即重新取天气（含清空回到 IP 定位）。
         // TextBox 逐键更新源：直接订阅会每个按键发一次请求，先节流；

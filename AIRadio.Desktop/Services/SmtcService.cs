@@ -1,6 +1,9 @@
 using System;
 using System.Reactive.Disposables;
+using System.Threading;
+using System.Threading.Tasks;
 using AIRadio.Desktop.Models;
+using AIRadio.Desktop.Services.Music;
 using Avalonia.Controls;
 using Serilog;
 using Windows.Media;
@@ -27,7 +30,10 @@ internal sealed class SmtcService : IDisposable
     internal const int PeriodicPushEventCount = 10;
 
     private readonly IAudioService _audio;
+    private readonly PluginArtworkService? _pluginArtwork;
+    private readonly MusicSourceBroker? _musicBroker;
     private readonly CompositeDisposable _subscriptions = new();
+    private CancellationTokenSource? _coverCts;
     private SystemMediaTransportControls? _smtc;
     private TimeSpan _trackDuration;
     private TimeSpan _lastPushedPosition;
@@ -35,7 +41,19 @@ internal sealed class SmtcService : IDisposable
     private int _eventsSincePush;
     private bool _disposed;
 
-    public SmtcService(IAudioService audio) => _audio = audio;
+    internal Action<Track, byte[]?>? ThumbnailAppliedForTest { get; set; }
+
+    public SmtcService(
+        IAudioService audio,
+        PluginArtworkService? pluginArtwork = null,
+        MusicSourceBroker? musicBroker = null)
+    {
+        _audio = audio;
+        _pluginArtwork = pluginArtwork;
+        _musicBroker = musicBroker;
+        if (_musicBroker != null)
+            _musicBroker.SessionInvalidated += OnPluginSessionInvalidated;
+    }
 
     /// <summary>窗口 Show 之后（HWND 已创建）在 UI 线程调用；失败仅记 Debug 日志。</summary>
     public bool TryAttach(Window window)
@@ -127,6 +145,7 @@ internal sealed class SmtcService : IDisposable
 
     private void OnTrackChanged(Track? track)
     {
+        CancelCoverFetch();
         _trackDuration = track?.Duration ?? TimeSpan.Zero;
         ResetTimelineBaseline();
 
@@ -148,6 +167,80 @@ internal sealed class SmtcService : IDisposable
             // （在线曲时长未知时不能带着上曲的 EndTime/Position 整曲不动）
             PushTimeline(TimeSpan.Zero);
         }, "metadata");
+
+        if (track != null &&
+            track.CoverArt is null &&
+            _pluginArtwork != null &&
+            MusicSourceBroker.IsPluginTrack(track.SourceId))
+        {
+            _ = LoadPluginArtworkForTrackAsync(track);
+        }
+    }
+
+    internal async Task LoadPluginArtworkForTrackAsync(Track track)
+    {
+        if (_disposed || _pluginArtwork == null || track.CoverArt is not null || !MusicSourceBroker.IsPluginTrack(track.SourceId))
+            return;
+
+        var cts = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+        var prev = Interlocked.Exchange(ref _coverCts, cts);
+        try { prev?.Cancel(); prev?.Dispose(); } catch { }
+
+        try
+        {
+            var cover = await _pluginArtwork.GetArtworkAsync(track, cts.Token).ConfigureAwait(false);
+            if (_disposed || cts.IsCancellationRequested || cover is not { Length: > 0 })
+                return;
+            if (!ReferenceEquals(_audio.CurrentTrack, track) || track.CoverArt is not null)
+                return;
+
+            track.CoverArt = cover;
+            ApplyThumbnail(track, cover);
+        }
+        catch (OperationCanceledException)
+        {
+            // 切歌、关闭或会话失效触发取消，静默丢弃
+        }
+        catch (Exception ex)
+        {
+            Log.Debug(ex, "SMTC plugin artwork fetch skipped");
+        }
+    }
+
+    private void OnPluginSessionInvalidated(string providerId)
+    {
+        if (_disposed || string.IsNullOrWhiteSpace(providerId))
+            return;
+
+        var prefix = providerId + ":";
+        if (_audio.CurrentTrack is not { } current ||
+            current.SourceId?.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) != true)
+            return;
+
+        CancelCoverFetch();
+        if (current.CoverArt is not null)
+            current.CoverArt = null;
+        ApplyThumbnail(current, null);
+    }
+
+    private void ApplyThumbnail(Track track, byte[]? cover)
+    {
+        ThumbnailAppliedForTest?.Invoke(track, cover);
+        var smtc = _smtc;
+        if (smtc == null || !ReferenceEquals(_audio.CurrentTrack, track))
+            return;
+        TryWrite(() =>
+        {
+            var updater = smtc.DisplayUpdater;
+            updater.Thumbnail = cover is { Length: > 0 } ? BuildThumbnail(cover) : null;
+            updater.Update();
+        }, "thumbnail");
+    }
+
+    private void CancelCoverFetch()
+    {
+        var prev = Interlocked.Exchange(ref _coverCts, null);
+        try { prev?.Cancel(); prev?.Dispose(); } catch { }
     }
 
     /// <summary>internal 供测试直测（封面写出错会静默降级为无封面，须锚定字节往返正确）。</summary>
@@ -248,6 +341,10 @@ internal sealed class SmtcService : IDisposable
         if (_disposed)
             return;
         _disposed = true;
+
+        if (_musicBroker != null)
+            _musicBroker.SessionInvalidated -= OnPluginSessionInvalidated;
+        CancelCoverFetch();
 
         var smtc = _smtc;
         _smtc = null;

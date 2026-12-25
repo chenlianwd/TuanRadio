@@ -16,10 +16,9 @@ public sealed partial class AndroidRadioHost
     private CancellationTokenSource? _coverCts;
 
     /// <summary>
-    /// 在线歌曲：网易云的曲目按编号直接取，其他音源的按「歌名 歌手」在网易云搜一条对得上的再取
-    /// （网易云音源停用时不取）。播客单集：用订阅源自带的图片。只走 HTTPS，取不到不影响播放。
-    /// 结果只贴回「现在仍是当前曲目」的那一首；没取到的不进缓存，下次换到这首歌还试。
-    /// 换歌会取消上一次还没取完的请求。
+    /// 在线歌曲：仅向原源且已授权 Artwork 能力的插件拉取受控封面；播客单集：用订阅源自带的图片。
+    /// 只走 HTTPS，取不到不影响播放。结果只贴回「现在仍是当前曲目」的那一首；没取到的不进缓存，
+    /// 下次换到这首歌还试。换歌会取消上一次还没取完的请求。
     /// </summary>
     internal async Task LoadCoverArtForTrackAsync(Track track)
     {
@@ -140,28 +139,7 @@ public sealed partial class AndroidRadioHost
         }
     }
 
-    // 仅向原源且已启用、已授权 Artwork 能力的插件请求本曲封面；严禁跨源或发送本地曲名。
-    private async Task<byte[]?> LoadPluginCoverBytesAsync(Track track, CancellationToken cancellationToken)
-    {
-        if (!MusicSourceBroker.IsPluginTrack(track.SourceId) ||
-            ProviderTrackRef.FromSourceId(track.SourceId) is not { } trackRef ||
-            !MusicBroker.IsProviderEnabled(trackRef.ProviderId))
-            return null;
-
-        var plugin = MusicBroker.Plugins.FirstOrDefault(p =>
-            string.Equals(p.Descriptor.Id, trackRef.ProviderId, StringComparison.OrdinalIgnoreCase));
-        if (plugin is null || !plugin.Granted.HasFlag(Capability.Artwork))
-            return null;
-
-        var coverUri = await plugin.ArtworkAsync(trackRef.TrackId, cancellationToken).ConfigureAwait(false);
-        if (coverUri is null)
-            return null;
-
-        if (!await MusicBroker.MediaUriValidator(ProviderNetworkScope.PublicInternet, coverUri, cancellationToken)
-                .ConfigureAwait(false))
-            return null;
-
-        return await AndroidCoverArtClient.FetchPluginImageAsync(_httpClient, coverUri, cancellationToken)
-            .ConfigureAwait(false);
-    }
+    // 仅向原源且已启用、已授权 Artwork 能力的插件请求本曲封面；严禁跨源、降级 HTTP 或自动重定向。
+    private Task<byte[]?> LoadPluginCoverBytesAsync(Track track, CancellationToken cancellationToken)
+        => _pluginArtwork.GetArtworkAsync(track, cancellationToken);
 }

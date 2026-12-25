@@ -1,8 +1,15 @@
 using System;
+using System.Collections.Generic;
+using System.Net;
+using System.Net.Http;
 using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
 using AIRadio.Desktop.Models;
 using AIRadio.Desktop.Services;
+using AIRadio.Desktop.Services.Music;
 using Moq;
+using TuanRadio.Plugins;
 using Windows.Media;
 using Windows.Storage.Streams;
 using Xunit;
@@ -150,4 +157,117 @@ public class SmtcServiceTests
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool DestroyWindow(IntPtr hwnd);
+
+    private sealed class ArtworkPluginChannel : IMusicChannel
+    {
+        public const string ProviderId = "plugin.example";
+
+        public Task<byte[]> ExchangeAsync(byte[] data, CancellationToken cancellationToken)
+        {
+            var req = MusicProtocol.ReadRequest(data);
+            var reply = new Reply(MusicProtocol.Version, req.RequestId, req.Generation, req.Operation, Status.Ok);
+            return Task.FromResult(MusicProtocol.Encode(req.Operation switch
+            {
+                Operation.Hello => reply with
+                {
+                    Provider = ProviderId,
+                    Capabilities = Capability.Search | Capability.Resolve | Capability.Artwork
+                },
+                Operation.Artwork when req.Value == "tone" => reply with
+                {
+                    CoverUrl = "https://media.example.invalid/cover.png"
+                },
+                _ => reply with { Status = Status.Missing }
+            }));
+        }
+    }
+
+    private sealed class StubArtworkHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> respond)
+        : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => respond(request, cancellationToken);
+    }
+
+    [Fact]
+    public async Task PluginArtwork_PopulatesThumbnailAndClearsOnSessionInvalidation()
+    {
+        var binding = new PluginBinding(ArtworkPluginChannel.ProviderId, "Example", "pub", "pkg",
+            "media.example.invalid", Capability.Search | Capability.Resolve | Capability.Artwork);
+        var plugin = await PluginMusicProvider.ConnectAsync(binding, "pub", "pkg", new ArtworkPluginChannel(), default);
+        var broker = new MusicSourceBroker(plugin) { MediaUriValidator = (_, _, _) => Task.FromResult(true) };
+        var expectedBytes = new byte[] { 0x89, 0x50, 0x4E, 0x47 };
+        using var http = new HttpClient(new StubArtworkHandler((_, _) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(expectedBytes)
+            })));
+        using var artwork = new PluginArtworkService(broker, http);
+
+        var track = new Track { SourceId = $"{ArtworkPluginChannel.ProviderId}:tone", Title = "Tone", Artist = "TuanRadio" };
+        var audio = new Mock<IAudioService>();
+        audio.SetupGet(a => a.CurrentTrack).Returns(track);
+
+        var events = new List<(Track Track, byte[]? Cover)>();
+        using var sut = new SmtcService(audio.Object, artwork, broker)
+        {
+            ThumbnailAppliedForTest = (t, bytes) => events.Add((t, bytes))
+        };
+
+        await sut.LoadPluginArtworkForTrackAsync(track);
+
+        Assert.Equal(expectedBytes, track.CoverArt);
+        Assert.Single(events);
+        Assert.Same(track, events[0].Track);
+        Assert.Equal(expectedBytes, events[0].Cover);
+
+        plugin.Revoke();
+
+        Assert.Null(track.CoverArt);
+        Assert.Equal(2, events.Count);
+        Assert.Same(track, events[1].Track);
+        Assert.Null(events[1].Cover);
+    }
+
+    [Fact]
+    public async Task PluginArtwork_DiscardsStaleCoverWhenTrackChangesMidFetch()
+    {
+        var binding = new PluginBinding(ArtworkPluginChannel.ProviderId, "Example", "pub", "pkg",
+            "media.example.invalid", Capability.Search | Capability.Resolve | Capability.Artwork);
+        var plugin = await PluginMusicProvider.ConnectAsync(binding, "pub", "pkg", new ArtworkPluginChannel(), default);
+        var broker = new MusicSourceBroker(plugin) { MediaUriValidator = (_, _, _) => Task.FromResult(true) };
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var http = new HttpClient(new StubArtworkHandler(async (_, _) =>
+        {
+            entered.TrySetResult();
+            await release.Task;
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent([1, 2, 3])
+            };
+        }));
+        using var artwork = new PluginArtworkService(broker, http);
+
+        var first = new Track { SourceId = $"{ArtworkPluginChannel.ProviderId}:tone", Title = "Tone", Artist = "TuanRadio" };
+        var second = new Track { SourceId = "local:2", Title = "Local", Artist = "Artist" };
+        var current = first;
+        var audio = new Mock<IAudioService>();
+        audio.SetupGet(a => a.CurrentTrack).Returns(() => current);
+
+        var applied = 0;
+        using var sut = new SmtcService(audio.Object, artwork, broker)
+        {
+            ThumbnailAppliedForTest = (_, _) => applied++
+        };
+
+        var loading = sut.LoadPluginArtworkForTrackAsync(first);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        current = second;
+        release.SetResult();
+        await loading;
+
+        Assert.Null(first.CoverArt);
+        Assert.Equal(0, applied);
+    }
 }

@@ -12,8 +12,7 @@ namespace AIRadio.Android.Services;
 
 /// <summary>
 /// Android 端专辑封面拉取器（纯 HTTPS、无反射 JSON、大小上限 512 KB）。
-/// 在线歌曲：优先按网易云曲目 ID 直接拉取封面，其余在线曲目在网易音源启用时按歌名+歌手匹配兜底；
-/// 播客单集的节目图片按 <see cref="FetchImageAsync"/> 给的地址取。
+/// 播客单集的节目图片按 <see cref="FetchImageAsync"/> 给的地址取；插件封面经 <see cref="AIRadio.Desktop.Services.PluginArtworkService"/> 独立拉取。
 /// 任何失败或超时静默返回 null，不影响主播放链路。
 /// </summary>
 internal static class AndroidCoverArtClient
@@ -41,7 +40,7 @@ internal static class AndroidCoverArtClient
         return DownloadImageBytesAsync(httpClient, imageUri.AbsoluteUri, allowRedirect: false, cancellationToken);
     }
 
-    // 封面只走 HTTPS：网易云给的 http 地址换成 https 再取
+    // 封面只走 HTTPS：订阅源给的 http 地址换成 https 再取
     private static string ToHttps(string rawUrl)
     {
         var trimmed = rawUrl.Trim();

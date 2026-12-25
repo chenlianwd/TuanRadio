@@ -2,6 +2,7 @@ using ReactiveUI;
 using ReactiveUI.SourceGenerators;
 using AIRadio.Desktop.Models;
 using AIRadio.Desktop.Services;
+using AIRadio.Desktop.Services.Music;
 using System;
 using System.Collections.Generic;
 using System.Reactive;
@@ -29,6 +30,7 @@ public partial class LyricsViewModel : ViewModelBase, IDisposable
 
     private readonly IAudioService _audioService;
     private readonly ILyricService _lyricService;
+    private readonly MusicSourceBroker? _musicBroker;
     private readonly IDisposable _trackSub;
     private readonly IDisposable _positionSub;
     private readonly CancellationTokenSource _cts = new();
@@ -58,10 +60,15 @@ public partial class LyricsViewModel : ViewModelBase, IDisposable
     public int CurrentLineIndex => _currentIndex;
     public event Action? LyricsChanged;
 
-    public LyricsViewModel(IAudioService audioService, ILyricService lyricService, TimeSpan? retryDelay = null)
+    public LyricsViewModel(
+        IAudioService audioService,
+        ILyricService lyricService,
+        TimeSpan? retryDelay = null,
+        MusicSourceBroker? musicBroker = null)
     {
         _audioService = audioService;
         _lyricService = lyricService;
+        _musicBroker = musicBroker;
         _retryDelay = retryDelay ?? DefaultRetryDelay;
 
         _trackSub = _audioService.TrackChanged
@@ -74,6 +81,32 @@ public partial class LyricsViewModel : ViewModelBase, IDisposable
 
         _onLanguageChanged = RefreshStatusText;
         AppLanguage.Changed += _onLanguageChanged;
+        if (_musicBroker != null)
+            _musicBroker.SessionInvalidated += OnPluginSessionInvalidated;
+    }
+
+    private void OnPluginSessionInvalidated(string providerId)
+    {
+        if (IsDisposed || string.IsNullOrWhiteSpace(providerId))
+            return;
+        RxApp.MainThreadScheduler.Schedule(() => ClearPluginLyrics(providerId));
+    }
+
+    private void ClearPluginLyrics(string providerId)
+    {
+        if (IsDisposed)
+            return;
+        var prefix = providerId + ":";
+        if (_audioService.CurrentTrack?.SourceId?.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) != true)
+            return;
+
+        // 递增代次同时作废在途取词与延迟重试
+        Interlocked.Increment(ref _generation);
+        _lines = null;
+        _currentIndex = -2;
+        ClearLines();
+        HasLyrics = false;
+        SetStatus(StatusKind.NoLyrics);
     }
 
     private void OnTrackChanged(Track? track)
@@ -261,5 +294,7 @@ public partial class LyricsViewModel : ViewModelBase, IDisposable
         _trackSub?.Dispose();
         _positionSub?.Dispose();
         AppLanguage.Changed -= _onLanguageChanged;
+        if (_musicBroker != null)
+            _musicBroker.SessionInvalidated -= OnPluginSessionInvalidated;
     }
 }

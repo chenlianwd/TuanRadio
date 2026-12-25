@@ -6,9 +6,11 @@ using System.Threading;
 using System.Threading.Tasks;
 using AIRadio.Desktop.Models;
 using AIRadio.Desktop.Services;
+using AIRadio.Desktop.Services.Music;
 using AIRadio.Desktop.ViewModels;
 using Moq;
 using ReactiveUI;
+using TuanRadio.Plugins;
 using Xunit;
 
 namespace AIRadio.Desktop.Tests;
@@ -466,6 +468,104 @@ public class LyricsViewModelTests
             lyrics.Verify(x => x.GetLyricsAsync(first, It.IsAny<CancellationToken>()), Times.Once);
             lyrics.Verify(x => x.GetLyricsAsync(second, It.IsAny<CancellationToken>()), Times.Once);
             Assert.Equal("第二首的词", vm.CurrentLineText); // 未被旧曲目的重试扰动
+        }
+        finally
+        {
+            RxApp.MainThreadScheduler = originalScheduler;
+        }
+    }
+
+    private sealed class StubPluginChannel : IMusicChannel
+    {
+        public const string ProviderId = "plugin.example";
+
+        public Task<byte[]> ExchangeAsync(byte[] data, CancellationToken cancellationToken)
+        {
+            var req = MusicProtocol.ReadRequest(data);
+            var reply = new Reply(MusicProtocol.Version, req.RequestId, req.Generation, req.Operation, Status.Ok);
+            return Task.FromResult(MusicProtocol.Encode(req.Operation switch
+            {
+                Operation.Hello => reply with
+                {
+                    Provider = ProviderId,
+                    Capabilities = Capability.Search | Capability.Resolve | Capability.Lyrics
+                },
+                _ => reply with { Status = Status.Missing }
+            }));
+        }
+    }
+
+    [Fact]
+    public async Task PluginSessionInvalidated_ClearsCurrentPluginLyricsAndCancelsRetry()
+    {
+        var originalScheduler = RxApp.MainThreadScheduler;
+        RxApp.MainThreadScheduler = CurrentThreadScheduler.Instance;
+        try
+        {
+            var binding = new PluginBinding(StubPluginChannel.ProviderId, "Example", "pub", "pkg",
+                "media.example.invalid", Capability.Search | Capability.Resolve | Capability.Lyrics);
+            var plugin = await PluginMusicProvider.ConnectAsync(binding, "pub", "pkg", new StubPluginChannel(), default);
+            var broker = new MusicSourceBroker(plugin);
+            var track = Track($"{StubPluginChannel.ProviderId}:tone");
+            var tracks = new Subject<Track?>();
+            var audio = new Mock<IAudioService>();
+            audio.SetupGet(x => x.TrackChanged).Returns(tracks);
+            audio.SetupGet(x => x.PositionChanged).Returns(new Subject<TimeSpan>());
+            audio.SetupGet(x => x.CurrentTrack).Returns(track);
+            audio.SetupGet(x => x.CurrentPosition).Returns(TimeSpan.Zero);
+
+            var lyrics = new Mock<ILyricService>();
+            lyrics.Setup(x => x.GetLyricsAsync(track, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(LinesResult((0, "插件第一句")));
+
+            using var vm = new LyricsViewModel(audio.Object, lyrics.Object, TimeSpan.FromMilliseconds(60), broker);
+            tracks.OnNext(track);
+            Assert.True(vm.HasLyrics);
+            Assert.Equal("插件第一句", vm.CurrentLineText);
+
+            plugin.Revoke();
+
+            Assert.False(vm.HasLyrics);
+            Assert.Equal(string.Empty, vm.CurrentLineText);
+            Assert.Equal("暂无歌词", vm.LyricStatusText);
+        }
+        finally
+        {
+            RxApp.MainThreadScheduler = originalScheduler;
+        }
+    }
+
+    [Fact]
+    public async Task PluginSessionInvalidated_DoesNotClearUnrelatedTrackLyrics()
+    {
+        var originalScheduler = RxApp.MainThreadScheduler;
+        RxApp.MainThreadScheduler = CurrentThreadScheduler.Instance;
+        try
+        {
+            var binding = new PluginBinding(StubPluginChannel.ProviderId, "Example", "pub", "pkg",
+                "media.example.invalid", Capability.Search | Capability.Resolve | Capability.Lyrics);
+            var plugin = await PluginMusicProvider.ConnectAsync(binding, "pub", "pkg", new StubPluginChannel(), default);
+            var broker = new MusicSourceBroker(plugin);
+            var otherTrack = Track("audius:1");
+            var tracks = new Subject<Track?>();
+            var audio = new Mock<IAudioService>();
+            audio.SetupGet(x => x.TrackChanged).Returns(tracks);
+            audio.SetupGet(x => x.PositionChanged).Returns(new Subject<TimeSpan>());
+            audio.SetupGet(x => x.CurrentTrack).Returns(otherTrack);
+            audio.SetupGet(x => x.CurrentPosition).Returns(TimeSpan.Zero);
+
+            var lyrics = new Mock<ILyricService>();
+            lyrics.Setup(x => x.GetLyricsAsync(otherTrack, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(LinesResult((0, "其他音源歌词")));
+
+            using var vm = new LyricsViewModel(audio.Object, lyrics.Object, musicBroker: broker);
+            tracks.OnNext(otherTrack);
+            Assert.True(vm.HasLyrics);
+
+            plugin.Revoke();
+
+            Assert.True(vm.HasLyrics);
+            Assert.Equal("其他音源歌词", vm.CurrentLineText);
         }
         finally
         {

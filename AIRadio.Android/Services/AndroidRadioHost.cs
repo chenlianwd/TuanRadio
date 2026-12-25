@@ -19,7 +19,7 @@ public sealed record FreeCloudVerifyResult(
 
 /// <summary>
 /// 进程级 Android 电台核心运行时（由前台 MediaSessionService 持有生命周期，Activity 销毁不中断播放）。
-/// 完整组装 AIRadio.Core、AIRadio.Desktop.Music（原生网易云/酷狗 + 开放曲库 + 网络电台 + 播客）与 Media3/AudioRecord。
+/// 完整组装 AIRadio.Core、AIRadio.Desktop.Music（本地曲库 + 开放曲库 + 自选音乐插件 + 网络电台 + 播客）与 Media3/AudioRecord。
 /// </summary>
 public sealed partial class AndroidRadioHost : IDisposable
 {
@@ -34,6 +34,7 @@ public sealed partial class AndroidRadioHost : IDisposable
 
     private readonly HttpClient _httpClient;
     private readonly HttpClient _llmHttpClient;
+    private readonly PluginArtworkService _pluginArtwork;
     private readonly IMediaVolumeControl MediaVolume;
 
     private CancellationTokenSource? _lyricCts;
@@ -176,6 +177,7 @@ public sealed partial class AndroidRadioHost : IDisposable
 
         StreamPolicy = new StreamTransportPolicy();
         MusicBroker = CreateMusicBroker(plugins);
+        _pluginArtwork = new PluginArtworkService(MusicBroker);
         ApplyMusicSources();
 
         CustomRadio = new CustomRadioStorage(Paths);
@@ -352,13 +354,21 @@ public sealed partial class AndroidRadioHost : IDisposable
                 _lyricCache.TryRemove(key, out _);
         }
         ClearCoverCacheForProvider(providerId);
-        if (Audio.CurrentTrack?.SourceId?.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) == true)
+        if (Audio.CurrentTrack is { } current &&
+            current.SourceId?.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) == true)
         {
+            try { _lyricCts?.Cancel(); } catch { }
+            try { _coverCts?.Cancel(); } catch { }
             AndroidUiDispatcher.Instance.Post(() =>
             {
                 if (Volatile.Read(ref _disposed) != 0) return;
                 CurrentLyrics = null;
                 LyricsUpdated?.Invoke();
+                if (ReferenceEquals(Audio.CurrentTrack, current) && current.CoverArt is not null)
+                {
+                    current.CoverArt = null;
+                    NotifyUpdated();
+                }
             });
         }
     }
@@ -1506,6 +1516,7 @@ public sealed partial class AndroidRadioHost : IDisposable
         RadioBrowser.Dispose();
         CustomRadio.Dispose();
         ListeningProfile.Dispose();
+        _pluginArtwork.Dispose();
         _llmHttpClient.Dispose();
         _httpClient.Dispose();
         // 各服务收尾时的日志也要落盘，所以放在最后

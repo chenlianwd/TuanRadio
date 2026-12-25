@@ -1,3 +1,5 @@
+using AIRadio.Desktop.Models;
+using AIRadio.Desktop.Services;
 using AIRadio.Desktop.Services.Music;
 
 namespace TuanRadio.Plugins.Example;
@@ -11,11 +13,18 @@ internal static class DualProbe
     {
         var a = first.Manifest.ProviderId;
         var b = second.Manifest.ProviderId;
-        const Capability scope = Capability.Search | Capability.Account | Capability.Playlists;
+        const Capability baseScope = Capability.Search | Capability.Account | Capability.Playlists;
         static void Require(bool ok, string message)
         {
             if (!ok) throw new InvalidDataException(message);
         }
+        static Track AsTrack(OnlineTrack item) => new()
+        {
+            SourceId = item.Id,
+            Title = item.Title,
+            Artist = item.Artist,
+            Album = item.Album
+        };
         async Task<PluginMusicProvider> Wait(string id, PluginMusicProvider? previous = null)
         {
             while (true)
@@ -35,19 +44,43 @@ internal static class DualProbe
             Require(result.State == LoginState.SignedIn && result.Session != null, "Sign in");
             return result.Session!;
         }
-        var secondScope = second.Manifest.MediaHost == "offline.invalid" ? scope | Capability.Resolve : scope;
-        Require(a != b && await manager.PairAsync(first, pinA, scope) &&
+        var firstScope = baseScope | (first.Manifest.Requested & (Capability.Lyrics | Capability.Artwork));
+        var secondScope = (second.Manifest.MediaHost == "offline.invalid" ? baseScope | Capability.Resolve : baseScope)
+            | (second.Manifest.Requested & (Capability.Lyrics | Capability.Artwork));
+        Require(a != b && await manager.PairAsync(first, pinA, firstScope) &&
             await manager.PairAsync(second, pinB, secondScope), "Pairing");
         var left = await Wait(a);
         var right = await Wait(b);
-        Require((await left.SearchAsync("demo", 1, token)).Single().Id !=
-            (await right.SearchAsync("demo", 1, token)).Single().Id, "Track identity");
+        var leftDemo = (await left.SearchAsync("demo", 1, token)).Single();
+        var rightDemo = (await right.SearchAsync("demo", 1, token)).Single();
+        Require(leftDemo.Id != rightDemo.Id, "Track identity");
         var account = await Login(right);
         Require((await left.AccountAsync(Operation.Account, token)).State == LoginState.SignedOut &&
             await Login(left) != account, "Account isolation");
         var generation = right.Generation;
         var page = await right.TracksAsync("demo", null, generation, token);
         Require(page.Items.Count == 50 && page.NextCursor != null, "First page");
+        var lyricService = new PluginLyricService(broker);
+        if (right.Granted.HasFlag(Capability.Lyrics))
+        {
+            var demoMeta = page.Items[0].ProviderMetadata;
+            Require(demoMeta != null &&
+                demoMeta.TryGetValue("version", out var version) && version == "Demo" &&
+                demoMeta.TryGetValue("codec", out var codec) && codec == "FLAC" &&
+                demoMeta.TryGetValue("bitrate", out var bitrate) && bitrate == "960",
+                "Track version and quality metadata");
+            var bilingual = await lyricService.GetLyricsAsync(AsTrack(page.Items[0]), token);
+            Require(bilingual is { IsInstrumental: false, Lines.Count: >= 2 } &&
+                bilingual.Lines[1].Text.Contains('\n'), "Bilingual lyrics");
+            var instrumental = await lyricService.GetLyricsAsync(AsTrack(page.Items[1]), token);
+            Require(instrumental is { IsInstrumental: true }, "Instrumental lyrics");
+        }
+        if (right.Granted.HasFlag(Capability.Artwork) && right.IsOfflineCheck)
+        {
+            using var artworkService = new PluginArtworkService(broker);
+            Require(await artworkService.GetArtworkAsync(AsTrack(page.Items[0]), token) == null,
+                "Offline artwork must never reach network");
+        }
         if (right.IsOfflineCheck)
         {
             async Task Check(int index, PlaybackFailureKind expected)
@@ -73,6 +106,9 @@ internal static class DualProbe
             LoginState.SignedOut, "Stale connection");
         Require(await manager.EnableAsync(a, false) && recovered.IsSuspended &&
             broker.Plugins.Single() == right, "Independent disable");
+        if (left.Granted.HasFlag(Capability.Lyrics))
+            Require(await lyricService.GetLyricsAsync(AsTrack(leftDemo), token) == null,
+                "Disabled plugin must not serve lyrics");
         Require(await manager.EnableAsync(a, true), "Enable");
         var enabled = await Wait(a);
         Require(await manager.ForgetAsync(a) && enabled.IsSuspended, "Forget");
@@ -81,5 +117,8 @@ internal static class DualProbe
             (await right.TracksAsync("demo", page.NextCursor, generation, token)).Items.Count == 3,
             "Peer session and cursor must survive");
         Require(await manager.ForgetAsync(b) && broker.Plugins.Count == 0, "Cleanup");
+        if (right.Granted.HasFlag(Capability.Lyrics))
+            Require(await lyricService.GetLyricsAsync(AsTrack(page.Items[0]), token) == null,
+                "Forgotten plugin must not serve lyrics");
     }
 }

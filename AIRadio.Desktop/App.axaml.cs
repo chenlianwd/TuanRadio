@@ -91,7 +91,10 @@ public partial class App : Application
                 desktop.ShutdownRequested += OnShutdownRequested;
                 // SMTC（系统媒体面板 + 耳机媒体键）挂载须待窗口 Show 后：Win32 HWND
                 // 在 Show 时才创建，此处拿不到句柄；失败静默降级（同 KillOnCloseJob 语义）
-                _smtcService = new SmtcService(_serviceProvider.GetRequiredService<IAudioService>());
+                _smtcService = new SmtcService(
+                    _serviceProvider.GetRequiredService<IAudioService>(),
+                    _serviceProvider.GetRequiredService<PluginArtworkService>(),
+                    _serviceProvider.GetRequiredService<Services.Music.MusicSourceBroker>());
                 mainWindow.Opened += OnMainWindowOpenedForSmtc;
                 // 任务栏悬停缩略图下方的媒体按钮行（上一首/播放暂停/下一首/心形收藏，
                 // ITaskbarList3 Thumbnail Toolbar）：SMTC 无自定义按钮通道故走此路。
@@ -296,6 +299,8 @@ public partial class App : Application
         services.AddSingleton<ISttService, WhisperSttService>();
         services.AddSingleton<ILyricService>(sp =>
             new PluginLyricService(sp.GetRequiredService<Services.Music.MusicSourceBroker>()));
+        services.AddSingleton(sp =>
+            new PluginArtworkService(sp.GetRequiredService<Services.Music.MusicSourceBroker>()));
         services.AddSingleton<IWeatherService>(sp =>
             new WeatherService(sp.GetRequiredService<System.Net.Http.HttpClient>()));
         services.AddSingleton<IAppUpdateService>(sp =>

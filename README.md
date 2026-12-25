@@ -47,7 +47,7 @@ TuanRadio 是一款基于 **.NET 10** 与 **Avalonia** 的复古 AI 电台。你
 > - **SmartScreen 提示**：应用未购买商用数字签名，首次运行如遇「Windows 已保护你的电脑」，点击「更多信息」→「仍要运行」。
 > - **按需下载说明**：「按住说话」语音识别首次使用时自动下载离线 Whisper 模型（约 140MB，可手动放置 `ggml-base.bin` 至 `%LOCALAPPDATA%\AIRadio\models\ggml-base.bin`）；选择「在本机离线运行」时按需下载本地 AI 运行时与模型（约 4.7GB，存放在 `%LOCALAPPDATA%\AIRadio\ollama`，可在「设置 → AI 服务」里一键删除）。
 
-> **当前源码的公开候选版** 已移除内置网易云、酷狗及其扫码登录、专用代理和自动补词图。Windows 也移除了酷我、咪咕与 YouTube 的旧接入。没有自动下载或启用替代插件。此前发布的 Windows v1.6.1 和 Android v1.0.1 不受本次源码修改影响。绿色版请解压到新目录。
+> **公开单轨版（Windows v1.7.0 / Android v1.1.0 起）** 已移除内置网易云、酷狗、酷我、咪咕、YouTube 与 SoundCloud 接入，不再随包携带本地代理，清空硬编码第三方电台流并停止跨源补词补图。旧收藏、歌单标识与音源偏好完整保留，旧凭据可在设置中确认清理；绿色版请解压到新目录。
 
 **音乐插件**　在设置的音源区域打开「管理音乐插件」。Windows 支持手动更新和恢复上一份签名包，插件以当前用户权限运行。Android 通过系统安装或更新配套应用。请通过独立渠道核对证书指纹后按需授权，更新后重新确认。详见[配对、故障诊断与恢复](plugins/README.md)。
 
@@ -77,7 +77,7 @@ dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests/AIRadio.Desktop.Tests.cs
 
 ## Android 独立版
 
-适用于 **Android 8.0 及以上的 ARM64 手机**。首个正式版 `android-v1.0.0` 已发布。已在魅族 20（Android 16）上验证基础播放、歌词、后台暂停和多音源搜索，长时间熄屏播放、来电和蓝牙切换仍在验收中。[查看真机验收记录](docs/plans/2026-12-10-android-port-design.md#32-首轮真机验收与音源修复)
+适用于 **Android 8.0 及以上的 ARM64 手机**（当前已发布至 `android-v1.1.0`）。已在魅族 20（Android 16）上验证基础播放、播客封面与码率徽标、锁屏通知栏控制、蓝牙输出、同签名插件升级与多音源搜索，长时间熄屏播放、来电和蓝牙切换仍在持续验收中。[查看真机验收记录](docs/plans/2026-12-10-android-port-design.md#32-首轮真机验收与音源修复)
 
 到 [Releases](https://github.com/chenlianwd/TuanRadio/releases) 找标签以 `android-v` 开头的那一版（页面上标着 Latest 的是 Windows 版），下载 `TuanRadio-Android-vX.Y.Z-arm64.apk` 安装。也可以从 [Android 构建记录](https://github.com/chenlianwd/TuanRadio/actions/workflows/android.yml) 打开一次成功的构建，在 **Artifacts** 下载 `tuanradio-android-arm64`，解压后安装 APK。若系统提示签名不一致，请先保留需要的数据，卸载会清除应用内记录。应用只提示带 APK 的 `android-vX.Y.Z` 正式更新，并显示几条更新内容；点「更新」会在应用里下载并校验安装包，再交给系统安装器（第一次要在系统设置里允许「安装未知应用」），也可以从「发布页」自己下载安装；自动检查可在设置里关闭。（更新内容、自动检查的开关与应用内下载安装从 v1.0.0 之后的版本起才有，v1.0.0 里发现新版本后只给出发布页入口。）
 
