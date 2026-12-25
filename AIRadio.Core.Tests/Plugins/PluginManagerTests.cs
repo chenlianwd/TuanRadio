@@ -102,7 +102,7 @@ public sealed class PluginManagerTests : IDisposable
         broker.ConfigureProviders([], []);
         var lose = platform.Lose!;
         lose();
-        await Until(() => broker.Plugins.Count == 1 && broker.Plugins[0] != previous);
+        await Until(() => broker.Plugins is [var current] && current != previous);
         Assert.True(previous.IsSuspended);
         Assert.True(broker.IsProviderEnabled(Id));
         lose();

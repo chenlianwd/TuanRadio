@@ -382,3 +382,13 @@
   2. 为两份插件准备各自长期签名证书（仓库外保管），传入正式宿主证书指纹演练正式签名打包，在真机上用正式宿主完成双向身份校验与升级验收。
   3. 确认网易云与酷狗开放平台正式授权范围后，按先网易云（Windows → Android）再酷狗的顺序接入真实接口与词图。
   4. 零散硬件实测项：Android 物理蓝牙耳机实体按键、30 分钟以上熄屏长时耐久；Windows 睡眠唤醒、无输出设备、切回 Realtek 频谱恢复及 `1.6.1 → 1.7.0` 差分升级。
+
+### 10.14 剩余音源合规收口、插件协议词图扩展与发版前同步（2026-12-25）
+
+- **合规收口（`c82d598`）**：移除 SoundCloud 默认接入并纳入历史数据/旧凭据清理；清空硬编码第三方电台预置流（SomaFM / Radio Swiss 等）、过滤 Radio-Browser 受限域名并支持空列表待机；为 Jamendo 补齐逐曲创作者署名、CC 许可与原页直链，为 Audius 补齐条款隐私入口并停止诊断主动探测。
+- **音乐插件协议扩展（`1d39fab`）**：保持协议 v1 向后兼容，新增可选歌词翻译（`Lyrics = 16`）与受控封面（`Artwork = 32`）授权项并支持在插件管理页逐项勾选，两端仅按原源曲目标识向已授权插件拉取且会话变更/停用时自动清缓存；透传曲目版本、音质声明并拦截试听绕过；歌单支持累计加载更多与接近队尾按需续载。
+- **发版前收口与缺陷修复**：
+  - 同步更新 `.github/workflows/release.yml`（桌面 `1.7.0`）与 `.github/workflows/android.yml`（Android `1.1.0`）发版说明，完整覆盖 `c82d598` 与 `1d39fab` 变更。
+  - 修复 `AIRadio.Core.Tests/Plugins/PluginManagerTests.cs` 第 105 行在并发重连下先读 `Count` 再索引 `[0]` 的竞态（改为模式匹配快照）；修复后 `PluginManagerTests` 连续多轮稳定通过，`tools/check-public.ps1` 校验桌面公开宿主通过。
+  - 修复 `AIRadio.Android/Properties/AndroidManifest.xml` 中 `FileProvider` 的 `android:authorities` 硬编码为 `fm.tuanradio.android.fileprovider` 导致隔离测试包（`fm.tuanradio.testhost`）与已装正式版（`fm.tuanradio.android`）在真机上冲突（`INSTALL_FAILED_CONFLICTING_PROVIDER`）的问题，改为 `${applicationId}.fileprovider` 并与 C# 侧 `$"{appContext.PackageName}.fileprovider"` 对齐；已在魅族 20（Android 16，arm64-v8a）上验证隔离测试包与正式版可共存安装，验收后已卸载测试包且未影响正式版。
+- **下一步**：推送本批收口修复并确认 GitHub Actions 双端 CI 全绿，按维护者决定打 `v1.7.0` 与 `android-v1.1.0` 标签发布公开单轨主程序；随后推进两份私有插件仓的协议词图适配、正式签名打包与真机正式宿主双向验收。
