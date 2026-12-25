@@ -356,16 +356,29 @@
 - 曲目位置与联调程序一致：第 03 首会员限制，第 08 首首次模拟登录失效。取消、过期、重复轮询以及登录失效后重新登录都保持同一位听众，只有主动退出后的下一次登录才换人。联调时因此修正了酷狗最初每次登录都换人的设计。
 - 验证：酷狗契约测试及 Windows 进程联调通过；主仓桌面 TwoProcessesKeepIndependentAccountsAcrossFailureAndRevocation 在网易云在前、酷狗在后与酷狗在前、网易云在后两种顺序下均通过；Android arm64 构建 0 警告 0 错误（需在仓库外副本用 SDK 11.0.101 构建）。2026-12-25 在 x86_64 模拟器（API 36，16 KB 页）上用最终代码重建 x64 测试宿主、酷狗与网易云 0.3.0 APK 并安装，Android 双插件联合验收以 `PASS: dual plugins` 结束：酷狗按包名排在第一位，强停后网易云的会话与分页仍可用。酷狗放在第二位的顺序只在 Windows 验证过，Android 按包名排序无法交换。未验证同签名升级场景和真机。真实平台权限、返回字段、签名发布和真机播放仍未验证。
 
-### 10.12 魅族 20 真机验收与国产 ROM 适配修复（2026-12-25，本地工作区）
+### 10.12 魅族 20 真机验收与国产 ROM 适配修复（2026-12-25，已提交推送）
 
-- **设备与隔离**：魅族 20（MEIZU 20，Android 16，arm64-v8a，蓝牙 A2DP 耳机已连接）。全部使用仓库外副本构建的独立测试包名（m.tuanradio.probe.source、m.tuanradio.probe.host、m.tuanradio.testhost 及双离线插件），未改动手机上已安装的正式版 m.tuanradio.android（v1.0.0），验收结束后已清理全部 5 个临时测试包。
+- **设备与隔离**：魅族 20（`MEIZU 20`，Android 16，arm64-v8a，蓝牙 A2DP 耳机已连接）。全部使用仓库外副本构建的独立测试包名（`fm.tuanradio.probe.source`、`fm.tuanradio.probe.host`、`fm.tuanradio.testhost` 及双离线插件），未改动手机上已安装的正式版 `fm.tuanradio.android`（v1.0.0），验收结束后已清理全部 5 个临时测试包及临时构建目录。
 - **真机通过项**：
-  1. 实播全链路在蓝牙 A2DP 音频路由（t_a2dp(80)）下以 PASS 结束，覆盖握手、登录、歌单、搜歌、播放、暂停、跳至 4 秒、续播至 7 秒、撤权、重绑、短授权刷新、HTTP 302 传输、退出停播与取消晚到请求。
-  2. 熄屏（mWakefulness=Dozing）期间 Media3 前台服务保持 isForeground=true (mediaPlayback)，系统媒体会话保持 ctive=true, state=PLAYING(3)，0 崩溃。
-  3. 酷狗同签名覆盖升级（v0.1.0 → v0.3.0）通过（PASS upgrade requires consent），旧会话断开且旧授权不可自动沿用；换包签名酷狗 v0.3.0 被宿主立刻拒收（FAIL: InvalidDataException）。
-  4. 酷狗 0.3.0 + 网易云 0.3.0 双插件配对、曲目标识隔离、独立账号、第 1 页 50 条分页及第 1/3/8 首离线授权与失效恢复在真机上跑通至 dual bound。
-  5. 正式公开宿主独立测试包（m.tuanradio.testhost，arm64 Release，0 错误、0 条 IL2026，保留 2 条既有第三方 IL2104）冷启动 2.05s，未弹出通知权限询问；音源页仅展示 5 个公开源且零旧源外联；插件管理页正确扫描出 Kugou Offline v3、Netease Offline v3 与 Example v1；播客（NPR News Now）实播正常显示 MP3 128k 徽标、实时频谱与节目封面，通知栏出现 MediaStyle 播控卡片且退后台后 MEDIA_PAUSE / MEDIA_PLAY 控制准确。
-- **真机发现与本批修复**：
-  1. **国产 ROM 跨应用绑定拦截**：原版无启动图标的纯 Service 插件在 Flyme 上停留在 stopped=true, notLaunched=true，且不出现在应用列表与「自启动管理」中，BindService 被系统 IntentFirewall 拦截（ifw permit[3rd app inter-call]）；强停后若未在系统放行后台关联启动，自动重绑同样会被拦截。修复：为样例测试源及酷狗、网易云两个插件仓的 Android 工程补齐极简启动状态页（解除首次安装停止状态、展示并复制签名指纹、一键跳转系统应用信息）；在主仓插件管理页为 Android 增加「应用信息」按钮，并在绑定失败提示中补充先打开插件与放行自启动/关联启动的指引。
-  2. **Android 16 测试宿主前台服务崩溃**：ProbeActivity 原在 BindAsync() 之前调用 StartForegroundService()，绑定快速失败进 inally 调 StopService() 时触发 ForegroundServiceDidNotStartInTimeException。已改为绑定成功后再启动前台服务并按标志位清理。
-- **仍未覆盖项**：物理蓝牙耳机实体按键、30 分钟以上长时熄屏耐久、Windows 1.6.0→1.6.1 真实升级，以及真实平台接口权限、签名发布与真机实播。
+  1. 实播全链路在蓝牙 A2DP 音频路由（`bt_a2dp(80)`）下以 `PASS` 结束，覆盖握手、登录、歌单、搜歌、播放、暂停、跳至 4 秒、续播至 7 秒、撤权、重绑、短授权刷新、HTTP 302 传输、退出停播与取消晚到请求。
+  2. 熄屏（`mWakefulness=Dozing`）期间 Media3 前台服务保持 `isForeground=true (mediaPlayback)`，系统媒体会话保持 `active=true, state=PLAYING(3)`，0 崩溃。
+  3. 酷狗同签名覆盖升级（v0.1.0 → v0.3.0）通过（`PASS upgrade requires consent`），旧会话断开且旧授权不可自动沿用；换包签名酷狗 v0.3.0 被宿主立刻拒收（`FAIL: InvalidDataException`）。
+  4. 酷狗 0.3.0 + 网易云 0.3.0 双插件配对、曲目标识隔离、独立账号、第 1 页 50 条分页及第 1/3/8 首离线授权与失效恢复在真机上跑通至 `dual bound`。
+  5. 正式公开宿主独立测试包（`fm.tuanradio.testhost`，arm64 Release，0 错误、0 条 `IL2026`，保留 2 条既有第三方 `IL2104`）冷启动 2.05s，未弹出通知权限询问；音源页仅展示 5 个公开源且零旧源外联；插件管理页正确扫描出 `Kugou Offline v3`、`Netease Offline v3` 与 `Example v1`；播客（NPR News Now）实播正常显示 `MP3 128k` 徽标、实时频谱与节目封面，通知栏出现 `MediaStyle` 播控卡片且退后台后 `MEDIA_PAUSE` / `MEDIA_PLAY` 控制准确。
+- **真机发现与修复**：
+  1. **国产 ROM 跨应用绑定拦截**：原版无启动图标的纯 Service 插件在 Flyme 上停留在 `stopped=true, notLaunched=true`，且不出现在应用列表与「自启动管理」中，`BindService` 被系统 IntentFirewall 拦截（`ifw permit[3rd app inter-call]`）；强停后若未在系统放行后台关联启动，自动重绑同样会被拦截。修复：为样例测试源及酷狗、网易云两个插件仓的 Android 工程补齐极简启动状态页（解除首次安装停止状态、展示并复制签名指纹、一键跳转系统应用信息）；在主仓插件管理页为 Android 增加「应用信息」按钮，并在绑定失败提示中补充先打开插件与放行自启动/关联启动的指引（主仓 `59ec019`、酷狗 `8dc1b0f`、网易云 `44a09e0`）。
+  2. **Android 16 测试宿主前台服务崩溃**：`ProbeActivity` 原在 `BindAsync()` 之前调用 `StartForegroundService()`，绑定快速失败进 `finally` 调 `StopService()` 时触发 `ForegroundServiceDidNotStartInTimeException`。已改为绑定成功后再启动前台服务并按标志位清理。
+
+### 10.13 发版准备、正式宿主身份绑定与三仓推送收口（2026-12-25）
+
+- **公开单轨主程序发版准备（未打标签、未发布）**：主仓桌面版本号升至 `1.7.0`，同步更新 `.github/workflows/release.yml`（桌面 1.7.0）与 `.github/workflows/android.yml`（Android 1.1.0）发版说明。本机全量回归通过：核心库 2,214/2,214、公开宿主升级检查 17/17、桌面 1,779 通过 / 0 失败 / 3 跳过、`tools/check-public.ps1` 通过（主仓 `fb0a261`）。
+- **双插件正式宿主双向身份校验配置**：酷狗（`9a1d207`）与网易云（`53f3e54`）插件仓均新增编译期宿主信任策略：开发模式默认仅接受同签名的隔离测试宿主 `fm.tuanradio.testhost`；正式打包可通过 `build/package.ps1 -HostPackage fm.tuanradio.android -HostSignerSha256 <64位指纹>` 绑定正式宿主包名与证书 SHA-256 指纹（失败关闭，缺少或格式错误的指纹一律拒绝，私钥与正式指纹均不写入仓库）。两仓契约测试与开发/指定宿主两种模式 arm64 构建均 0 警 0 错。
+- **三仓推送与远端 CI**：
+  - 酷狗 `9a1d207`：CI #3（Windows + Android）全部通过（run `51753685309`）。
+  - 网易云 `53f3e54`：CI #4（Windows + Android）全部通过（run `51753689570`）。
+  - 主仓 `fb0a261`：Windows CI #119 全部通过（run `51753678843`）；Android #36（run `51753678864`）红在既有偶发用例 `PlaybackSession_ExhaustedQueueIsClearedInTheSavedSnapshot`（高负载 CI 下写盘慢于 100ms 异步清空导致断言竞态）。本笔已将该用例改为在末曲结束回调同步捕获旧快照后再等待清空通知覆写，消除 100ms 竞态（连跑 5 次及整组 40 条测试全通过）。
+- **下一阶段交接顺序**：
+  1. 推送本笔测试与文档修复后确认主仓双 CI 全绿，并按维护者决定打 `v1.7.0` 与 `android-v1.1.0` 标签发布公开单轨主程序。
+  2. 为两份插件准备各自长期签名证书（仓库外保管），传入正式宿主证书指纹演练正式签名打包，在真机上用正式宿主完成双向身份校验与升级验收。
+  3. 确认网易云与酷狗开放平台正式授权范围后，按先网易云（Windows → Android）再酷狗的顺序接入真实接口与词图。
+  4. 零散硬件实测项：Android 物理蓝牙耳机实体按键、30 分钟以上熄屏长时耐久；Windows 睡眠唤醒、无输出设备、切回 Realtek 频谱恢复及 `1.6.1 → 1.7.0` 差分升级。

@@ -509,20 +509,33 @@ public class AudioServiceEngineContractTests
                 SingleReader = true,
                 FullMode = BoundedChannelFullMode.DropWrite
             });
+            var first = MakeSessionTrack("audius:1");
+            var second = MakeSessionTrack("audius:2");
+            // 短曲目不会被判成早停，完播走自然结束
+            first.Duration = TimeSpan.FromSeconds(30);
+            second.Duration = TimeSpan.FromSeconds(30);
+
             void RequestSave() => changes.Writer.TryWrite(true);
-            audio.PlaybackQueueChanged += RequestSave;
-            using var stateSubscription = audio.StateChanged.Subscribe(_ => RequestSave());
+            int queueClearedNotifications = 0;
+            audio.PlaybackQueueChanged += () =>
+            {
+                if (audio.PlaybackQueue.Count == 0)
+                    Interlocked.Increment(ref queueClearedNotifications);
+                RequestSave();
+            };
+            PlaybackSessionSnapshot? snapshotAtEnded = null;
+            using var stateSubscription = audio.StateChanged.Subscribe(state =>
+            {
+                if (state == PlaybackState.Ended && audio.CurrentTrack == second)
+                    snapshotAtEnded = audio.CapturePlaybackSession();
+                RequestSave();
+            });
             async Task SavePendingAsync()
             {
                 while (changes.Reader.TryRead(out _))
                     await store.SaveAsync(audio.CapturePlaybackSession());
             }
 
-            var first = MakeSessionTrack("audius:1");
-            var second = MakeSessionTrack("audius:2");
-            // 短曲目不会被判成早停，完播走自然结束
-            first.Duration = TimeSpan.FromSeconds(30);
-            second.Duration = TimeSpan.FromSeconds(30);
             audio.StartPlaybackContext([first, second], contextName: "Test queue");
 
             engine.EmitPlaying(engine.OpenedRequests.Last().Generation);
@@ -530,14 +543,19 @@ public class AudioServiceEngineContractTests
             Assert.True(await WaitUntilAsync(() => audio.CurrentTrack == second));
 
             engine.EmitPlaying(engine.OpenedRequests.Last().Generation);
+            Interlocked.Exchange(ref queueClearedNotifications, 0);
+            while (changes.Reader.TryRead(out _)) { }
             engine.EmitEndReached(engine.OpenedRequests.Last().Generation);
 
-            // 保存任务在清空前消费 Ended：此刻写下的快照仍有两首
-            await SavePendingAsync();
+            // 模拟保存任务在队列清空前消费 Ended：同步截下的快照仍有两首，先落盘复现旧缺陷场景
+            Assert.NotNull(snapshotAtEnded);
+            Assert.Equal(2, snapshotAtEnded!.Queue.Length);
+            await store.SaveAsync(snapshotAtEnded);
             Assert.Equal(2, (await store.LoadAsync())!.Queue.Length);
 
-            // 队列耗尽清空后补发通知，随后的保存写下空队列
-            Assert.True(await WaitUntilAsync(() => changes.Reader.TryPeek(out _)));
+            // 队列耗尽清空后补发 PlaybackQueueChanged，随后的保存覆写为空队列（不依赖 100ms 写盘竞态）
+            Assert.True(await WaitUntilAsync(() => Volatile.Read(ref queueClearedNotifications) > 0));
+            Assert.True(changes.Reader.TryPeek(out _));
             await SavePendingAsync();
             Assert.Empty((await store.LoadAsync())!.Queue);
 
