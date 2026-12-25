@@ -58,7 +58,7 @@ public sealed class PluginRegistryTests : IDisposable
     [InlineData("media.example.invalid", "https://example.invalid")]
     [InlineData("media.example.invalid", "127.0.0.1")]
     [InlineData("Probe", " Probe ")]
-    [InlineData("\"requested\":3", "\"requested\":16")]
+    [InlineData("\"requested\":3", "\"requested\":64")]
     [InlineData("\"requested\":3", "\"requested\":4")]
     [InlineData("\"version\":2", "\"version\":0")]
     public void InvalidDeclarationsAreRejected(string original, string replacement)

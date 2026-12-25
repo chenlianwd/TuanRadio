@@ -84,8 +84,7 @@ internal sealed partial class PluginMusicProvider : IMusicProvider
         var hello = await provider.SendAsync(Operation.Hello, "", 0, token).ConfigureAwait(false);
         if (hello.Provider != binding.ProviderId || hello.Status != Status.Ok)
             throw new InvalidDataException("Unexpected plugin identity");
-        provider._granted = hello.Capabilities & binding.Allowed &
-            (Capability.Search | Capability.Resolve | Capability.Account | Capability.Playlists);
+        provider._granted = hello.Capabilities & binding.Allowed & PluginManifest.Supported;
         return provider;
     }
 
@@ -141,10 +140,23 @@ internal sealed partial class PluginMusicProvider : IMusicProvider
                 song.Album is not { Length: <= 512 } || song.DurationMs is < 0 or > 86400000 ||
                 song.Title.Any(char.IsControl) || song.Artist.Any(char.IsControl) || song.Album.Any(char.IsControl))
                 throw new InvalidDataException("Invalid plugin track");
+            var metadata = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (!string.IsNullOrWhiteSpace(song.Version))
+            {
+                var version = song.Version.Trim();
+                if (version.Length > 128 || version.Any(char.IsControl))
+                    throw new InvalidDataException("Invalid plugin track version");
+                metadata["version"] = version;
+            }
+            if (SanitizeCodec(song.Codec) is { } songCodec)
+                metadata["codec"] = songCodec;
+            if (SanitizeBitrate(song.BitrateKbps) is { } songBitrate)
+                metadata["bitrate"] = songBitrate.ToString(System.Globalization.CultureInfo.InvariantCulture);
             tracks.Add(new OnlineTrack
             {
                 Id = Descriptor.Id + ":" + song.Id, Source = Descriptor.DisplayName, Title = song.Title,
-                Artist = song.Artist, Album = song.Album, DurationMs = song.DurationMs
+                Artist = song.Artist, Album = song.Album, DurationMs = song.DurationMs,
+                ProviderMetadata = metadata
             });
         }
         return tracks;
@@ -184,6 +196,8 @@ internal sealed partial class PluginMusicProvider : IMusicProvider
                 Status.Missing => PlaybackFailureKind.NotFound,
                 _ => PlaybackFailureKind.SourceUnavailable
             });
+        if (reply.IsPreview == true)
+            return MediaResolutionResult.Failed(Descriptor.Id, PlaybackFailureKind.PreviewOnly);
         var now = _clock.GetUtcNow();
         if (reply.MediaUrl is not { Length: > 0 and <= 2048 } rawUrl || HasUnsafeUriChars(rawUrl) ||
             !Uri.TryCreate(rawUrl, UriKind.Absolute, out var uri) || !Allows(uri) ||
@@ -202,9 +216,25 @@ internal sealed partial class PluginMusicProvider : IMusicProvider
         }
         if (expiry > maxExpiry) expiry = maxExpiry;
         var canonical = new Uri(uri.AbsoluteUri);
-        return MediaResolutionResult.Playable(new ResolvedMedia(track, canonical, expiry)
+        var codec = SanitizeCodec(reply.Codec);
+        var bitrate = SanitizeBitrate(reply.BitrateKbps);
+        return MediaResolutionResult.Playable(new ResolvedMedia(
+            track, canonical, expiry, Codec: codec, BitrateKbps: bitrate)
         {
             Grant = new PluginGrant(this, reply.Generation, _clock, expiry, track.ToSourceId(), canonical.OriginalString)
         });
     }
+
+    internal static string? SanitizeCodec(string? codec)
+    {
+        if (string.IsNullOrWhiteSpace(codec))
+            return null;
+        var clean = codec.Trim().ToUpperInvariant();
+        if (clean.Length is < 1 or > 32)
+            return null;
+        return clean.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '+' or '.') ? clean : null;
+    }
+
+    internal static int? SanitizeBitrate(int? bitrateKbps)
+        => bitrateKbps is > 0 and <= 10_000 ? bitrateKbps : null;
 }

@@ -303,6 +303,7 @@ public sealed partial class AndroidRadioHost : IDisposable
         _storesReady = InitializeStoresAsync();
         _onlineFavoritesReady = LoadOnlineFavoritesAsync();
         _stationFavoritesReady = LoadStationFavoritesAsync();
+        MusicBroker.SessionInvalidated += OnPluginSessionInvalidated;
         if (plugins.Count == 0)
         {
             MusicBroker.PluginsChanged += OnPluginsChanged;
@@ -338,6 +339,28 @@ public sealed partial class AndroidRadioHost : IDisposable
         if (string.IsNullOrWhiteSpace(text))
             return false;
         return PlatformBridge.TryShareText(AppLanguage.T("TuanRadio 诊断日志", "TuanRadio diagnostics log"), text);
+    }
+
+    private void OnPluginSessionInvalidated(string providerId)
+    {
+        if (string.IsNullOrWhiteSpace(providerId))
+            return;
+        var prefix = providerId + ":";
+        foreach (var key in _lyricCache.Keys)
+        {
+            if (key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                _lyricCache.TryRemove(key, out _);
+        }
+        ClearCoverCacheForProvider(providerId);
+        if (Audio.CurrentTrack?.SourceId?.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) == true)
+        {
+            AndroidUiDispatcher.Instance.Post(() =>
+            {
+                if (Volatile.Read(ref _disposed) != 0) return;
+                CurrentLyrics = null;
+                LyricsUpdated?.Invoke();
+            });
+        }
     }
 
     private void OnPluginsChanged() => AndroidUiDispatcher.Instance.Post(() =>
@@ -1241,7 +1264,7 @@ public sealed partial class AndroidRadioHost : IDisposable
 
         try
         {
-            var result = await new NoOnlineLyrics().GetLyricsAsync(track, cts.Token).ConfigureAwait(false);
+            var result = await new PluginLyricService(MusicBroker).GetLyricsAsync(track, cts.Token).ConfigureAwait(false);
 
             if (result is not null)
             {
@@ -1464,6 +1487,7 @@ public sealed partial class AndroidRadioHost : IDisposable
             return;
 
         MusicBroker.PluginsChanged -= OnPluginsChanged;
+        MusicBroker.SessionInvalidated -= OnPluginSessionInvalidated;
         MusicBroker.PluginManager?.Dispose();
         PlaybackEngine.BufferingChanged -= OnPlaybackEngineBufferingChanged;
         _playbackSessionChanges.Writer.TryComplete();

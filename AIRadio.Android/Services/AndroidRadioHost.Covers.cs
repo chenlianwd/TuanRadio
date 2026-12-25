@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
 using AIRadio.Desktop.Models;
 using AIRadio.Desktop.Services;
+using AIRadio.Desktop.Services.Music;
+using TuanRadio.Plugins;
 
 namespace AIRadio.Android.Services;
 
@@ -44,7 +46,7 @@ public sealed partial class AndroidRadioHost
         {
             var bytes = track.IsPodcastEpisode
                 ? await LoadPodcastCoverBytesAsync(track, cts.Token).ConfigureAwait(false)
-                : null;
+                : await LoadPluginCoverBytesAsync(track, cts.Token).ConfigureAwait(false);
 
             if (bytes is not { Length: > 0 })
                 return;
@@ -124,5 +126,42 @@ public sealed partial class AndroidRadioHost
         return string.IsNullOrWhiteSpace(imageUrl)
             ? null
             : await AndroidCoverArtClient.FetchImageAsync(_httpClient, imageUrl, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal void ClearCoverCacheForProvider(string providerId)
+    {
+        if (string.IsNullOrWhiteSpace(providerId))
+            return;
+        var prefix = providerId + ":";
+        foreach (var key in _coverCache.Keys)
+        {
+            if (key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                _coverCache.TryRemove(key, out _);
+        }
+    }
+
+    // 仅向原源且已启用、已授权 Artwork 能力的插件请求本曲封面；严禁跨源或发送本地曲名。
+    private async Task<byte[]?> LoadPluginCoverBytesAsync(Track track, CancellationToken cancellationToken)
+    {
+        if (!MusicSourceBroker.IsPluginTrack(track.SourceId) ||
+            ProviderTrackRef.FromSourceId(track.SourceId) is not { } trackRef ||
+            !MusicBroker.IsProviderEnabled(trackRef.ProviderId))
+            return null;
+
+        var plugin = MusicBroker.Plugins.FirstOrDefault(p =>
+            string.Equals(p.Descriptor.Id, trackRef.ProviderId, StringComparison.OrdinalIgnoreCase));
+        if (plugin is null || !plugin.Granted.HasFlag(Capability.Artwork))
+            return null;
+
+        var coverUri = await plugin.ArtworkAsync(trackRef.TrackId, cancellationToken).ConfigureAwait(false);
+        if (coverUri is null)
+            return null;
+
+        if (!await MusicBroker.MediaUriValidator(ProviderNetworkScope.PublicInternet, coverUri, cancellationToken)
+                .ConfigureAwait(false))
+            return null;
+
+        return await AndroidCoverArtClient.FetchPluginImageAsync(_httpClient, coverUri, cancellationToken)
+            .ConfigureAwait(false);
     }
 }

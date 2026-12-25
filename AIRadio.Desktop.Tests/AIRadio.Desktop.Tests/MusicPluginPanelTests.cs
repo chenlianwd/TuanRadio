@@ -245,4 +245,70 @@ public sealed class MusicPluginPanelTests
             AppLanguage.Apply(previousLanguage);
         }
     }
+
+    [Fact]
+    public async Task PluginPlaylistContinuation_AppendsNextPageNearQueueEndAndStopsOnSessionChange()
+    {
+        var page2Requested = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var requests = new List<Request>();
+        var channel = new Mock<IMusicChannel>();
+        channel.Setup(c => c.ExchangeAsync(It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
+            .Returns<byte[], CancellationToken>((raw, _) =>
+            {
+                var req = MusicProtocol.ReadRequest(raw);
+                requests.Add(req);
+                var reply = new Reply(MusicProtocol.Version, req.RequestId, req.Generation, req.Operation, Status.Ok);
+                if (req.Operation == Operation.Hello)
+                    return Task.FromResult(MusicProtocol.Encode(reply with
+                    {
+                        Provider = "plugin.demo",
+                        Capabilities = Capability.Playlists | Capability.Resolve
+                    }));
+                if (req.Operation == Operation.Tracks && req.Cursor == "p2")
+                {
+                    page2Requested.TrySetResult(req.Cursor);
+                    return Task.FromResult(MusicProtocol.Encode(reply with
+                    {
+                        Songs = [new Song("s3", "Track 3", "Artist", "", 1000, Version: "Acoustic")],
+                        NextCursor = "p3"
+                    }));
+                }
+                return Task.FromResult(MusicProtocol.Encode(reply with { Songs = [] }));
+            });
+
+        var plugin = await PluginMusicProvider.ConnectAsync(new PluginBinding("plugin.demo", "Demo", "publisher", "pkg",
+            "media.example.invalid", Capability.Playlists | Capability.Resolve), "publisher", "pkg", channel.Object, default);
+
+        var trackChanged = new System.Reactive.Subjects.Subject<Track?>();
+        var queue = new List<Track>
+        {
+            new() { Id = "plugin.demo:s1", SourceId = "plugin.demo:s1", Title = "Track 1" },
+            new() { Id = "plugin.demo:s2", SourceId = "plugin.demo:s2", Title = "Track 2" }
+        };
+        var audio = new Mock<IAudioService>();
+        audio.SetupGet(a => a.PlaybackContextName).Returns("My List");
+        audio.SetupGet(a => a.PlaybackQueue).Returns(queue);
+        audio.SetupGet(a => a.PlaybackQueueIndex).Returns(1);
+        audio.SetupGet(a => a.TrackChanged).Returns(trackChanged);
+        var added = new TaskCompletionSource<Track>(TaskCreationOptions.RunContinuationsAsynchronously);
+        audio.Setup(a => a.AddToQueue(It.IsAny<Track>())).Callback<Track>(t =>
+        {
+            queue.Add(t);
+            added.TrySetResult(t);
+        });
+
+        using var continuation = new MusicPluginPanel.PluginPlaylistContinuation(
+            plugin, audio.Object, new Playlist("pl1", "My List"), "p2", plugin.Generation);
+
+        Assert.Equal("p2", await page2Requested.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+        var appended = await added.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("plugin.demo:s3", appended.SourceId);
+        Assert.Equal("Acoustic", appended.ProviderMetadata["version"]);
+
+        // Invalidating the session must stop continuation so page 3 is never fetched.
+        plugin.InvalidateSession();
+        trackChanged.OnNext(appended);
+        await Task.Delay(50);
+        Assert.DoesNotContain(requests, r => r.Cursor == "p3");
+    }
 }

@@ -9,6 +9,7 @@ using TuanRadio.Plugins;
 namespace AIRadio.Desktop.Services.Music;
 
 internal sealed record PluginPage<T>(IReadOnlyList<T> Items, string? NextCursor, long Generation);
+internal sealed record PluginLyrics(bool IsInstrumental, string? Lyrics, string? TranslatedLyrics, string? Attribution);
 
 internal sealed class PluginLibraryException(Status status) : Exception("Plugin library request rejected")
 {
@@ -153,5 +154,66 @@ internal sealed partial class PluginMusicProvider
     {
         var reply = await ReadPageAsync(Operation.Tracks, playlist, cursor, generation, token).ConfigureAwait(false);
         return new(ReadSongs(reply, MusicProtocol.MaxSongs), reply.NextCursor, generation);
+    }
+
+    private const int MaxLyricsChars = 64 * 1024;
+
+    internal async Task<PluginLyrics?> LyricsAsync(string trackId, CancellationToken token)
+    {
+        if (!Granted.HasFlag(Capability.Lyrics) || IsSuspended || !ValidId(trackId))
+            return null;
+        try
+        {
+            var reply = await SendAsync(Operation.Lyrics, trackId, 0, token).ConfigureAwait(false);
+            if (reply.Status != Status.Ok)
+                return null;
+            var attribution = SanitizeAttribution(reply.Attribution);
+            if (reply.IsInstrumental == true)
+                return new PluginLyrics(true, null, null, attribution);
+            if (!ValidLyricsText(reply.Lyrics))
+                return null;
+            var translated = ValidLyricsText(reply.TranslatedLyrics) ? reply.TranslatedLyrics : null;
+            return new PluginLyrics(false, reply.Lyrics, translated, attribution);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    internal async Task<Uri?> ArtworkAsync(string trackId, CancellationToken token)
+    {
+        if (!Granted.HasFlag(Capability.Artwork) || IsSuspended || IsOfflineCheck || !ValidId(trackId))
+            return null;
+        try
+        {
+            var reply = await SendAsync(Operation.Artwork, trackId, 0, token).ConfigureAwait(false);
+            if (reply.Status != Status.Ok ||
+                reply.CoverUrl is not { Length: > 0 and <= 2048 } rawUrl ||
+                HasUnsafeUriChars(rawUrl) ||
+                !Uri.TryCreate(rawUrl, UriKind.Absolute, out var uri) ||
+                !Allows(uri))
+            {
+                return null;
+            }
+            return new Uri(uri.AbsoluteUri);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    private static bool ValidLyricsText(string? value)
+        => !string.IsNullOrWhiteSpace(value) &&
+           value.Length <= MaxLyricsChars &&
+           value.IndexOf('\0') < 0;
+
+    private static string? SanitizeAttribution(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return null;
+        var clean = value.Trim();
+        return clean.Length <= 256 && !clean.Any(char.IsControl) ? clean : null;
     }
 }

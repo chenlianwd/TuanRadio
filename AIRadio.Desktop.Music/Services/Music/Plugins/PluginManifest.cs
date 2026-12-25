@@ -12,7 +12,7 @@ internal sealed record PluginManifest(int Protocol, string ProviderId, string Di
     string Package, long Version, Capability Requested, string MediaHost, string? LoginHost = null)
 {
     internal const Capability Supported = Capability.Search | Capability.Resolve |
-        Capability.Account | Capability.Playlists;
+        Capability.Account | Capability.Playlists | Capability.Lyrics | Capability.Artwork;
 
     internal static PluginManifest Parse(ReadOnlySpan<byte> data)
     {

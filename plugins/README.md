@@ -69,13 +69,15 @@ dotnet publish plugins/Example/WindowsSource -c Release -o release/plugin-source
 
 离线联调可将媒体域名声明为保留域名 `offline.invalid`。授权成功时，测试插件返回 `https://offline.invalid/grant/` 后接 32 位十六进制随机标识及短期有效时间。宿主在本地检查格式和时效，显示「离线授权通过」，不解析域名、不访问音频、不启动播放器。该模式仍需用户批准取流权限。授权检查或歌单请求返回需要登录时，宿主撤销旧会话、播放授权和分页，等用户重新登录并主动重试。会员、购买、地区等曲目限制不影响其他曲目的授权。
 
-[通用界面](../AIRadio.Desktop/Views/MusicPluginPanel.cs)按能力显示账号和歌单。打开设置不主动请求账号。扫码二维码由本机生成，轮询有取消与超时。点击曲目后以当前页建立播放队列，逐首按需取流。切换账号、退出、禁用会让旧授权与在途请求失效。无账号凭据传入宿主。一次授权仅限当前会话、指定曲目与 URL，不持久化，不跨请求复用。插件不参与后台预检、远程诊断、DJ 自动搜索、替代源搜索或仅返回地址的接口。
+[通用界面](../AIRadio.Desktop/Views/MusicPluginPanel.cs)按能力显示账号和歌单。打开设置不主动请求账号。扫码二维码由本机生成，轮询有取消与超时。歌单支持累计加载更多、展示同名曲目的版本标签，以及播放接近当前队列末尾时按同一会话代次自动续载后续分页（不提前取流，换号、停用或切换播放上下文立即中止）。点击曲目后以已加载列表建立播放队列，逐首按需取流。切换账号、退出、禁用会让旧授权与在途请求失效。无账号凭据传入宿主。一次授权仅限当前会话、指定曲目与 URL，不持久化，不跨请求复用。插件不参与后台预检、远程诊断、DJ 自动搜索、替代源搜索或仅返回地址的接口。
+
+协议 v1 同时支持可选的词图能力（`Lyrics = 16`、`Artwork = 32`）与音质/版本字段透传：仅当用户明确勾选授权且当前曲目属于该插件原源时，宿主才向该插件请求歌词/翻译（最多 500 行，单段上限 64 KiB）或同 `mediaHost` 的 HTTPS 封面地址（严禁跨源或发送本地曲目，封面下载禁止跨域名重定向且限制 512 KiB）；解析时若插件声明试听标识仍按试听受限处理。
 
 ## 清单与管理流程
 
 [清单](../AIRadio.Desktop.Music/Services/Music/Plugins/PluginManifest.cs)、[注册表](../AIRadio.Desktop.Music/Services/Music/Plugins/PluginRegistry.cs)和[连接管理](../AIRadio.Desktop.Music/Services/Music/Plugins/PluginManager.cs)供双端宿主共用。
 
-下面是一份可供测试的 UTF-8 清单。上限为 8 KiB，协议版本为 1，安装版本为递增正整数。能力按位组合，搜索为 1，取流为 2，账号为 4，歌单为 8。请求账号时还要提供登录域名。清单不接受重复键、未知字段、启动命令或自报信任状态。
+下面是一份可供测试的 UTF-8 清单。上限为 8 KiB，协议版本为 1，安装版本为递增正整数。能力按位组合，搜索为 1，取流为 2，账号为 4，歌单为 8，歌词为 16，封面为 32。请求账号时还要提供登录域名。清单不接受重复键、未知字段、启动命令或自报信任状态。
 
 ```json
 {
@@ -103,4 +105,4 @@ dotnet publish plugins/Example/WindowsSource -c Release -o release/plugin-source
 - `dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests -c Release --filter FullyQualifiedName~Plugin`
 - Windows 进程实测需设置 `TUANRADIO_TEST_PLUGIN` 为自己生成的完整样例包路径，`TUANRADIO_TEST_SIGNER` 为生成时的指纹。
 
-真实平台、词图和完整歌单跨页连播不在本批范围。
+真实平台接入仍待单独核实开放授权后推进。

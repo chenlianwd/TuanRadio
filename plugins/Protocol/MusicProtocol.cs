@@ -8,15 +8,16 @@ using System.Threading.Tasks;
 namespace TuanRadio.Plugins;
 
 // v1 pilot. Only the host supplies provider identity, deadlines and generation.
-public enum Operation { Hello = 1, Search, Resolve, Account, BeginLogin, PollLogin, CancelLogin, SignOut, Playlists, Tracks }
+public enum Operation { Hello = 1, Search, Resolve, Account, BeginLogin, PollLogin, CancelLogin, SignOut, Playlists, Tracks, Lyrics, Artwork }
 [Flags]
-public enum Capability { None = 0, Search = 1, Resolve = 2, Account = 4, Playlists = 8 }
+public enum Capability { None = 0, Search = 1, Resolve = 2, Account = 4, Playlists = 8, Lyrics = 16, Artwork = 32 }
 public enum Status { Unknown, Ok, Missing, SignIn, Subscription, Purchase, Region, Preview, Verification, Unavailable }
 
 public sealed record Request(int Version, Guid RequestId, long Generation, int TimeoutMs,
     Operation Operation, string Value = "", int Limit = 0, string? Cursor = null);
 
-public sealed record Song(string Id, string Title, string Artist, string Album, long DurationMs);
+public sealed record Song(string Id, string Title, string Artist, string Album, long DurationMs,
+    string? Version = null, string? Codec = null, int? BitrateKbps = null);
 public sealed record Playlist(string Id, string Title);
 public enum LoginState { SignedOut, Waiting, Confirming, SignedIn, Expired }
 public sealed record AccountInfo(LoginState State, string? DisplayName = null, string? Challenge = null,
@@ -25,7 +26,10 @@ public sealed record AccountInfo(LoginState State, string? DisplayName = null, s
 public sealed record Reply(int Version, Guid RequestId, long Generation, Operation Operation, Status Status,
     string? Provider = null, Capability Capabilities = Capability.None, Song[]? Songs = null,
     string? MediaUrl = null, DateTimeOffset? ExpiresAt = null, AccountInfo? Account = null,
-    Playlist[]? Lists = null, string? NextCursor = null);
+    Playlist[]? Lists = null, string? NextCursor = null,
+    string? Codec = null, int? BitrateKbps = null, bool? IsPreview = null,
+    string? Lyrics = null, string? TranslatedLyrics = null, bool? IsInstrumental = null,
+    string? CoverUrl = null, string? Attribution = null);
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]

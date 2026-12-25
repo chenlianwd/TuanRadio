@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -103,6 +104,7 @@ internal sealed class MusicPluginPanel : StackPanel
         private readonly TextBlock _state = new() { TextWrapping = TextWrapping.Wrap };
         private readonly StackPanel _actions = new() { Spacing = 5 };
         private CancellationTokenSource? _active;
+        private PluginPlaylistContinuation? _continuation;
         private long _shown;
         private bool _needsReset;
         private bool _pendingSignOut;
@@ -168,12 +170,20 @@ internal sealed class MusicPluginPanel : StackPanel
             _active?.Cancel();
             _active = null;
             _pendingSignOut = false;
+            StopContinuation();
+        }
+
+        private void StopContinuation()
+        {
+            _continuation?.Dispose();
+            _continuation = null;
         }
 
         private void OnTopLevelClosed(object? sender, EventArgs e) => DetachLifetimeSubscriptions();
 
         private void SessionChanged(object? sender, EventArgs args) => Dispatcher.UIThread.Post(() =>
         {
+            StopContinuation();
             if (_subscribedSession && _active == null && _shown != _plugin.Generation) Reset();
         });
 
@@ -334,18 +344,35 @@ internal sealed class MusicPluginPanel : StackPanel
                 Add(T("下一页", "Next page"), ct => ListsAsync(page.NextCursor, ct));
         }
 
-        private async Task TracksAsync(Playlist list, string? cursor, CancellationToken token)
+        private async Task TracksAsync(Playlist list, string? cursor, CancellationToken token,
+            List<OnlineTrack>? accumulated = null)
         {
             var page = await _plugin.TracksAsync(list.Id, cursor, _shown, token);
             token.ThrowIfCancellationRequested();
+            var items = accumulated != null ? new List<OnlineTrack>(accumulated) : new List<OnlineTrack>();
+            items.AddRange(page.Items);
+            RenderTracks(list, items, page.NextCursor, page.Generation, cursor);
+        }
+
+        private void RenderTracks(Playlist list, List<OnlineTrack> items, string? nextCursor, long generation,
+            string? currentCursor)
+        {
             _actions.Children.Clear();
-            _state.Text = page.Items.Count == 0 ? T($"{list.Title} · 暂无歌曲", $"{list.Title} · No tracks") : list.Title;
+            _state.Text = items.Count == 0
+                ? T($"{list.Title} · 暂无歌曲", $"{list.Title} · No tracks")
+                : nextCursor != null
+                    ? T($"{list.Title} · 已加载 {items.Count} 首（还有更多）", $"{list.Title} · {items.Count} loaded (more available)")
+                    : T($"{list.Title} · 共 {items.Count} 首", $"{list.Title} · {items.Count} tracks");
             Add(T("返回歌单", "Back to playlists"), ct => ListsAsync(null, ct));
-            for (int i = 0; i < page.Items.Count; i++)
+            for (int i = 0; i < items.Count; i++)
             {
                 var index = i;
-                var song = page.Items[index];
-                var title = song.Title + " · " + song.Artist;
+                var song = items[index];
+                var versionSuffix = song.ProviderMetadata.TryGetValue("version", out var version) &&
+                    !string.IsNullOrWhiteSpace(version)
+                    ? $" ({version})"
+                    : string.Empty;
+                var title = song.Title + versionSuffix + " · " + song.Artist;
                 if (!_plugin.Granted.HasFlag(Capability.Resolve))
                     _actions.Children.Add(new TextBlock { Text = title });
                 else if (_plugin.IsOfflineCheck)
@@ -358,19 +385,134 @@ internal sealed class MusicPluginPanel : StackPanel
                         else
                         {
                             _actions.Children.Clear();
-                            Add(T("返回曲目", "Back to tracks"), next => TracksAsync(list, cursor, next));
+                            Add(T("返回曲目", "Back to tracks"), next => TracksAsync(list, currentCursor, next));
                             Back();
                         }
                         _state.Text = PluginPlaybackFeedback.Message(outcome.Failure);
                     });
                 else AddButton("▶ " + title, () =>
                 {
-                    if (page.Generation != _plugin.Generation) { Reset(); return; }
-                    _audio.StartPlaybackContext(page.Items.Select(t => t.ToTrack("")), index, contextName: list.Title);
+                    if (generation != _plugin.Generation) { Reset(); return; }
+                    StopContinuation();
+                    var snapshot = items.Select(t => t.ToTrack("")).ToList();
+                    _audio.StartPlaybackContext(snapshot, index, contextName: list.Title);
+                    if (nextCursor != null)
+                        _continuation = new PluginPlaylistContinuation(_plugin, _audio, list, nextCursor, generation);
                 });
             }
-            if (page.NextCursor != null)
-                Add(T("下一页", "Next page"), ct => TracksAsync(list, page.NextCursor, ct));
+            if (nextCursor != null)
+                Add(T("加载更多", "Load more"), ct => TracksAsync(list, nextCursor, ct, items));
+        }
+    }
+
+    /// <summary>
+    /// 歌单跨页按需续载器：当播放位置接近当前已入队曲目末尾（≤ 3 首）时，按同一会话代次拉取下一页并追加至队列；
+    /// 绝不提前取流，换号、停用、切换播放上下文或达到页数上限时自动停止。
+    /// </summary>
+    internal sealed class PluginPlaylistContinuation : IDisposable
+    {
+        private const int MaxExtraPages = 20;
+        private const int PrefetchTailThreshold = 3;
+
+        private readonly PluginMusicProvider _plugin;
+        private readonly IAudioService _audio;
+        private readonly Playlist _list;
+        private readonly long _generation;
+        private readonly CancellationTokenSource _cts = new();
+        private readonly IDisposable? _trackSub;
+        private string? _nextCursor;
+        private int _loadedExtraPages;
+        private int _loading;
+        private int _disposed;
+
+        internal PluginPlaylistContinuation(PluginMusicProvider plugin, IAudioService audio, Playlist list,
+            string nextCursor, long generation)
+        {
+            _plugin = plugin;
+            _audio = audio;
+            _list = list;
+            _nextCursor = nextCursor;
+            _generation = generation;
+            _plugin.SessionChanged += OnSessionChanged;
+            _trackSub = _audio.TrackChanged?.Subscribe(_ => TryLoadNextPageIfNearEnd());
+            TryLoadNextPageIfNearEnd();
+        }
+
+        private void OnSessionChanged(object? sender, EventArgs e) => Dispose();
+
+        internal void TryLoadNextPageIfNearEnd()
+        {
+            if (Volatile.Read(ref _disposed) != 0 || _nextCursor is null || _loadedExtraPages >= MaxExtraPages)
+                return;
+            if (_plugin.Generation != _generation || _plugin.IsSuspended)
+            {
+                Dispose();
+                return;
+            }
+            if (!string.Equals(_audio.PlaybackContextName, _list.Title, StringComparison.Ordinal))
+            {
+                Dispose();
+                return;
+            }
+            var queue = _audio.PlaybackQueue;
+            var currentIndex = _audio.PlaybackQueueIndex;
+            if (queue.Count == 0)
+                return;
+            if (currentIndex >= 0 && queue.Count - 1 - currentIndex > PrefetchTailThreshold)
+                return;
+            if (Interlocked.Exchange(ref _loading, 1) != 0)
+                return;
+            _ = LoadNextPageAsync();
+        }
+
+        private async Task LoadNextPageAsync()
+        {
+            try
+            {
+                var cursor = _nextCursor;
+                if (cursor is null || Volatile.Read(ref _disposed) != 0)
+                    return;
+                var page = await _plugin.TracksAsync(_list.Id, cursor, _generation, _cts.Token).ConfigureAwait(false);
+                if (Volatile.Read(ref _disposed) != 0 ||
+                    page.Generation != _generation ||
+                    _plugin.Generation != _generation ||
+                    _plugin.IsSuspended ||
+                    !string.Equals(_audio.PlaybackContextName, _list.Title, StringComparison.Ordinal))
+                {
+                    Dispose();
+                    return;
+                }
+
+                _loadedExtraPages++;
+                _nextCursor = page.NextCursor;
+                foreach (var song in page.Items)
+                {
+                    if (Volatile.Read(ref _disposed) != 0)
+                        return;
+                    _audio.AddToQueue(song.ToTrack(""));
+                }
+
+                if (_nextCursor is null || _loadedExtraPages >= MaxExtraPages)
+                    Dispose();
+            }
+            catch (Exception)
+            {
+                Dispose();
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _loading, 0);
+            }
+        }
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+                return;
+            _plugin.SessionChanged -= OnSessionChanged;
+            _trackSub?.Dispose();
+            try { _cts.Cancel(); } catch { }
+            _cts.Dispose();
         }
     }
 }

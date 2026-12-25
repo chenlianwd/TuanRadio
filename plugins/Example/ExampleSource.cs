@@ -61,7 +61,19 @@ public sealed class ExampleSource
             Operation.Resolve when request.Value == Demo.Id => reply with
             {
                 MediaUrl = "https://media.example.invalid/tone.wav",
-                ExpiresAt = NextExpiry()
+                ExpiresAt = NextExpiry(),
+                Codec = "WAV",
+                BitrateKbps = 64
+            },
+            Operation.Lyrics when request.Value == Demo.Id => reply with
+            {
+                Lyrics = "[00:00.00]TuanRadio Test Tone\n[00:04.00]Signal Check",
+                TranslatedLyrics = "[00:00.00]测试音\n[00:04.00]信号检查",
+                Attribution = "Example Source"
+            },
+            Operation.Artwork when request.Value == Demo.Id => reply with
+            {
+                CoverUrl = "https://media.example.invalid/cover.png"
             },
             _ => reply with { Status = Status.Missing }
         });

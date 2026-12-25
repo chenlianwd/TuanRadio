@@ -294,7 +294,8 @@ public partial class App : Application
                 sp.GetRequiredService<ILLMService>(),
                 sp.GetRequiredService<IAppPaths>()));
         services.AddSingleton<ISttService, WhisperSttService>();
-        services.AddSingleton<ILyricService, NoOnlineLyrics>();
+        services.AddSingleton<ILyricService>(sp =>
+            new PluginLyricService(sp.GetRequiredService<Services.Music.MusicSourceBroker>()));
         services.AddSingleton<IWeatherService>(sp =>
             new WeatherService(sp.GetRequiredService<System.Net.Http.HttpClient>()));
         services.AddSingleton<IAppUpdateService>(sp =>

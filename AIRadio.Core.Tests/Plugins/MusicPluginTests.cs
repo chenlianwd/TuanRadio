@@ -620,4 +620,111 @@ public class MusicPluginTests
         await Assert.ThrowsAsync<InvalidDataException>(() => pipe.ExchangeAsync([], default));
         Assert.Equal(new byte[] { 9, 8, 7 }, await pipe.ExchangeAsync([1], default));
     }
+
+    [Fact]
+    public async Task PluginTrackVersionQualityAndPreviewFlagAreEnforced()
+    {
+        var channel = new Channel
+        {
+            Change = reply => reply.Operation switch
+            {
+                Operation.Search => reply with
+                {
+                    Songs = [new Song("tone", "Tone", "Artist", "Album", 8000, Version: "Live", Codec: "flac", BitrateKbps: 960)]
+                },
+                Operation.Resolve => reply with { Codec = "flac", BitrateKbps = 960 },
+                _ => reply
+            }
+        };
+        var provider = await Connect(channel);
+        var tracks = await provider.SearchAsync("tone", 5, default);
+        var song = Assert.Single(tracks);
+        Assert.Equal("Live", song.ProviderMetadata["version"]);
+        Assert.Equal("FLAC", song.ProviderMetadata["codec"]);
+        Assert.Equal("960", song.ProviderMetadata["bitrate"]);
+
+        var resolved = await provider.ResolveAsync(new ProviderTrackRef(ExampleSource.Id, "tone"), null, default);
+        Assert.Equal(PlaybackFailureKind.None, resolved.Failure);
+        Assert.Equal("FLAC", resolved.Media!.Codec);
+        Assert.Equal(960, resolved.Media.BitrateKbps);
+
+        // IsPreview=true on Status.Ok must still be rejected as PreviewOnly.
+        channel.Change = reply => reply.Operation == Operation.Resolve
+            ? reply with { IsPreview = true }
+            : reply;
+        var preview = await provider.ResolveAsync(new ProviderTrackRef(ExampleSource.Id, "tone"), null, default);
+        Assert.Null(preview.Media);
+        Assert.Equal(PlaybackFailureKind.PreviewOnly, preview.Failure);
+    }
+
+    [Fact]
+    public async Task PluginLyricsAndArtworkRespectOriginPermissionsAndBounds()
+    {
+        var channel = new Channel
+        {
+            Change = reply => reply.Operation == Operation.Hello
+                ? reply with { Capabilities = Capability.Search | Capability.Resolve | Capability.Lyrics | Capability.Artwork }
+                : reply
+        };
+
+        // 1. Without Lyrics/Artwork permissions granted, never send those operations.
+        var restricted = await Connect(channel);
+        var restrictedBroker = new MusicSourceBroker(restricted);
+        var restrictedLyrics = new PluginLyricService(restrictedBroker);
+        Assert.Null(await restrictedLyrics.GetLyricsAsync(new Track { SourceId = "plugin.example:tone" }, default));
+        Assert.Null(await restricted.ArtworkAsync("tone", default));
+        Assert.DoesNotContain(channel.Requests, r => r.Operation is Operation.Lyrics or Operation.Artwork);
+
+        // 2. With permissions granted, strictly isolate to own plugin tracks only.
+        var full = await PluginMusicProvider.ConnectAsync(
+            Binding with { Allowed = Binding.Allowed | Capability.Lyrics | Capability.Artwork },
+            "publisher", "package", channel, default);
+        var broker = new MusicSourceBroker(full);
+        var lyricService = new PluginLyricService(broker);
+
+        // Non-plugin tracks must never trigger plugin requests.
+        Assert.Null(await lyricService.GetLyricsAsync(new Track { SourceId = "local:C:/a.mp3", Title = "Private" }, default));
+        Assert.Null(await lyricService.GetLyricsAsync(new Track { SourceId = "audius:123", Title = "Other" }, default));
+        Assert.DoesNotContain(channel.Requests, r => r.Operation == Operation.Lyrics);
+
+        // Own plugin track parses LRC and merges translated lines by timestamp.
+        var result = await lyricService.GetLyricsAsync(new Track { SourceId = "plugin.example:tone" }, default);
+        Assert.NotNull(result);
+        Assert.False(result!.IsInstrumental);
+        Assert.Equal(2, result.Lines.Count);
+        Assert.Equal("TuanRadio Test Tone\n测试音", result.Lines[0].Text);
+        Assert.Equal("Signal Check\n信号检查", result.Lines[1].Text);
+
+        // Instrumental flag is respected.
+        channel.Change = reply => reply.Operation == Operation.Lyrics
+            ? reply with { IsInstrumental = true, Lyrics = null, TranslatedLyrics = null }
+            : reply;
+        var instrumental = await lyricService.GetLyricsAsync(new Track { SourceId = "plugin.example:tone" }, default);
+        Assert.NotNull(instrumental);
+        Assert.True(instrumental!.IsInstrumental);
+
+        // Artwork allows same MediaHost HTTPS only; rejects other hosts, HTTP, and local paths.
+        channel.Change = reply => reply;
+        var validCover = await full.ArtworkAsync("tone", default);
+        Assert.Equal(new Uri("https://media.example.invalid/cover.png"), validCover);
+
+        foreach (var badCover in new[]
+        {
+            "https://other.example.invalid/cover.png",
+            "http://media.example.invalid/cover.png",
+            "file:///C:/Windows/win.ini",
+            "C:\\secret.png"
+        })
+        {
+            channel.Change = reply => reply.Operation == Operation.Artwork
+                ? reply with { CoverUrl = badCover }
+                : reply;
+            Assert.Null(await full.ArtworkAsync("tone", default));
+        }
+
+        // Disabling the plugin stops lyrics immediately.
+        channel.Change = reply => reply;
+        broker.ConfigureProviders([], [ExampleSource.Id]);
+        Assert.Null(await lyricService.GetLyricsAsync(new Track { SourceId = "plugin.example:tone" }, default));
+    }
 }

@@ -234,7 +234,9 @@ internal sealed class PluginManagementPanel : StackPanel
             [Capability.Search] = T("搜索（发送关键词）", "Search (sends queries)"),
             [Capability.Resolve] = T("取流（发送曲目标识）", "Resolve (sends track IDs)"),
             [Capability.Account] = T("登录与账号状态", "Sign-in and account status"),
-            [Capability.Playlists] = T("读取歌单和曲目", "Read playlists and tracks")
+            [Capability.Playlists] = T("读取歌单和曲目", "Read playlists and tracks"),
+            [Capability.Lyrics] = T("读取歌词与翻译（仅限本源曲目）", "Read lyrics and translations (this source only)"),
+            [Capability.Artwork] = T("读取专辑封面（仅限本源曲目）", "Read cover art (this source only)")
         };
         if (approval != null)
         {

@@ -27,7 +27,19 @@ internal static class AndroidCoverArtClient
         string imageUrl,
         CancellationToken cancellationToken)
         // 失败与超时在下载方法里已经兜住，这里不用再包一层
-        => DownloadImageBytesAsync(httpClient, ToHttps(imageUrl), cancellationToken);
+        => DownloadImageBytesAsync(httpClient, ToHttps(imageUrl), allowRedirect: true, cancellationToken);
+
+    /// <summary>拉取受插件 MediaHost 约束的封面图：严禁降级 HTTP，严禁跟随重定向，大小封顶 512 KB。</summary>
+    public static Task<byte[]?> FetchPluginImageAsync(
+        HttpClient httpClient,
+        Uri imageUri,
+        CancellationToken cancellationToken)
+    {
+        if (!imageUri.IsAbsoluteUri ||
+            !string.Equals(imageUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            return Task.FromResult<byte[]?>(null);
+        return DownloadImageBytesAsync(httpClient, imageUri.AbsoluteUri, allowRedirect: false, cancellationToken);
+    }
 
     // 封面只走 HTTPS：网易云给的 http 地址换成 https 再取
     private static string ToHttps(string rawUrl)
@@ -41,6 +53,7 @@ internal static class AndroidCoverArtClient
     private static async Task<byte[]?> DownloadImageBytesAsync(
         HttpClient httpClient,
         string url,
+        bool allowRedirect,
         CancellationToken cancellationToken)
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
@@ -52,6 +65,16 @@ internal static class AndroidCoverArtClient
             using var req = new HttpRequestMessage(HttpMethod.Get, uri);
             req.Headers.TryAddWithoutValidation("User-Agent", BrowserUa);
             using var resp = await httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+            if (!allowRedirect)
+            {
+                if ((int)resp.StatusCode is >= 300 and < 400)
+                    return null;
+                var finalUri = resp.RequestMessage?.RequestUri;
+                if (finalUri != null &&
+                    (!string.Equals(finalUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
+                     !string.Equals(finalUri.IdnHost, uri.IdnHost, StringComparison.OrdinalIgnoreCase)))
+                    return null;
+            }
             if (!resp.IsSuccessStatusCode)
                 return null;
             if (resp.Content.Headers.ContentLength is > MaxCoverBytes)
