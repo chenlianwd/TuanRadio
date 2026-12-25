@@ -360,6 +360,16 @@ public sealed partial class AndroidRadioHost : IDisposable
 
     public bool TryCopyClipboard(string label, string text) => PlatformBridge.TryCopyClipboardText(_appContext, label, text);
 
+    public bool TryOpenPluginAppInfo(string packageName)
+    {
+        if (string.IsNullOrWhiteSpace(packageName))
+            return false;
+
+        using var uri = global::Android.Net.Uri.Parse($"package:{packageName}");
+        using var intent = new global::Android.Content.Intent(global::Android.Provider.Settings.ActionApplicationDetailsSettings, uri);
+        return PlatformBridge.TryStartActivity(intent, _appContext);
+    }
+
     public static string GetLlmApiKeySlot(string presetId, string credentialDomain)
     {
         var p = string.IsNullOrWhiteSpace(presetId) ? LlmProviderCatalog.CustomId : presetId.Trim().ToLowerInvariant();

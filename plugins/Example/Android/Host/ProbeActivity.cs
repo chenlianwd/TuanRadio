@@ -21,6 +21,7 @@ public sealed class ProbeActivity : Activity, IServiceConnection
         var label = new TextView(this) { Text = "Testing music IPC…" };
         SetContentView(label);
         var service = new Intent(this, typeof(ProbePlaybackService));
+        var foregroundStarted = false;
         MediaSession? session = null;
         try
         {
@@ -39,8 +40,10 @@ public sealed class ProbeActivity : Activity, IServiceConnection
                 Log.Info("TuanPluginProbe", label.Text);
                 return;
             }
+            var channel = await BindAsync();
             StartForegroundService(service);
-            await Probe.RunAsync(await BindAsync(),
+            foregroundStarted = true;
+            await Probe.RunAsync(channel,
                 () =>
                 {
                     var engine = new AIRadio.Android.Platform.AndroidPlaybackEngine(this, _ => false);
@@ -60,7 +63,11 @@ public sealed class ProbeActivity : Activity, IServiceConnection
                 Log.Error("TuanPluginProbe", label.Text);
             }
         }
-        finally { Disconnect(); StopService(service); }
+        finally
+        {
+            Disconnect();
+            if (foregroundStarted) StopService(service);
+        }
     }
 
     private async Task TestDualAsync(bool upgrade, CancellationToken token)

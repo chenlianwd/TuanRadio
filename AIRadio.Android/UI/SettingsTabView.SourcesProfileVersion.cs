@@ -235,7 +235,7 @@ public sealed partial class SettingsTabView
         }
 
         if (host.MusicBroker.PluginManager is { } manager)
-            _sourcesList.Children.Add(management ?? new AIRadio.Desktop.Views.PluginManagementPanel(manager));
+            _sourcesList.Children.Add(management ?? new AIRadio.Desktop.Views.PluginManagementPanel(manager, host.TryOpenPluginAppInfo));
         if (host.MusicBroker.PluginManager != null || host.MusicBroker.Plugins.Count != 0)
             _sourcesList.Children.Add(new AIRadio.Desktop.Views.MusicPluginPanel(host.MusicBroker, host.Audio));
 

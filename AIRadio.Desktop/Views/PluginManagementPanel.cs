@@ -23,6 +23,7 @@ internal sealed class PluginManagementPanel : StackPanel
 {
     private readonly Button _heading = new() { HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 40 };
     private readonly PluginManager _manager;
+    private readonly Func<string, bool>? _openAppInfo;
     private readonly StackPanel _body = new() { Spacing = 8 };
     private readonly TextBlock _notice = Label("");
     private readonly StackPanel _cards = new() { Spacing = 12 };
@@ -32,9 +33,10 @@ internal sealed class PluginManagementPanel : StackPanel
     private TopLevel? _window;
     private PluginSnapshot? _last;
 
-    internal PluginManagementPanel(PluginManager manager)
+    internal PluginManagementPanel(PluginManager manager, Func<string, bool>? openAppInfo = null)
     {
         _manager = manager;
+        _openAppInfo = openAppInfo;
         Spacing = 6;
         _body.IsVisible = false;
         _heading.Click += (_, _) =>
@@ -218,7 +220,10 @@ internal sealed class PluginManagementPanel : StackPanel
                 PluginFailure.Protocol => T("协议或权限不兼容，请检查版本。", "Check protocol version and supported permissions."),
                 PluginFailure.Identity => T("启动核验失败，请重新扫描。", "Identity check failed. Rescan the plugin."),
                 PluginFailure.Disconnected => T("插件已断开。", "Plugin disconnected."),
-                _ => T("插件无法启动或绑定，请检查安装。", "Cannot start or bind. Check installation.")
+                _ => _openAppInfo != null
+                    ? T("插件无法启动或绑定。请先打开一次插件，并在系统应用信息中允许自启动或关联启动后重试。",
+                        "Cannot start or bind. Open the plugin once and allow auto-start or background launch in App Info, then retry.")
+                    : T("插件无法启动或绑定，请检查安装。", "Cannot start or bind. Check installation.")
             }));
         if (entry.Attempts >= 3) box.Children.Add(Label(T("自动重试已停止，可手动重新连接。", "Automatic retries stopped. Reconnect manually.")));
         box.Children.Add(Label($"{id}  /  {m.Package}"));
@@ -324,6 +329,8 @@ internal sealed class PluginManagementPanel : StackPanel
                 detail.Children.Add(Label(T($"连续失败 {entry.Attempts} 次", $"Consecutive failures: {entry.Attempts}")));
             return Task.FromResult(true);
         });
+        if (_openAppInfo != null)
+            ActionButton(row, T("应用信息", "App info"), () => Task.FromResult(_openAppInfo(plugin.Package)));
         if (approval != null || (_manager.CanImport && entry.Status is PluginStatus.Pairing or PluginStatus.Conflict))
             ActionButton(row, approval != null ? T("解除信任", "Forget") : T("移除本地包", "Remove package"), () =>
             {
