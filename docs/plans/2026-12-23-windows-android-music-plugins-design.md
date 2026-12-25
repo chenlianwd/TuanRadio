@@ -1,6 +1,6 @@
 # Windows 与 Android 音乐插件重构方案
 
-**当前进度**　公开宿主已完成单轨清理、通用插件托管、双插件离线联调、手动升级及签名演练，见 §10.5–10.8。第 3、4 批真实音源尚未接入。
+**当前进度**　公开单轨主程序已正式发布 Windows `v1.7.0` 与 Android `android-v1.1.0` 并完成双端实机升级验证；两份离线插件仓均升级至 `0.4.0` 并通过双端联调与正式宿主绑定打包演练，见 §10.5–§10.15。第 3、4 批真实音源尚未接入。
 
 设计基线为 `8f9a56b`，Windows v1.6.1、Android v1.0.1。前八节记录当时的设计和验收目标，代码链接指向当时版本。第九节起按实施顺序记录变化。相关背景见[复审与原始调研](2026-12-23-music-plugins-review-and-research.md)和[音源合规评估](2026-12-23-music-source-compliance.md)。
 
@@ -392,3 +392,20 @@
   - 修复 `AIRadio.Core.Tests/Plugins/PluginManagerTests.cs` 第 105 行在并发重连下先读 `Count` 再索引 `[0]` 的竞态（改为模式匹配快照）；修复后 `PluginManagerTests` 连续多轮稳定通过，`tools/check-public.ps1` 校验桌面公开宿主通过。
   - 修复 `AIRadio.Android/Properties/AndroidManifest.xml` 中 `FileProvider` 的 `android:authorities` 硬编码为 `fm.tuanradio.android.fileprovider` 导致隔离测试包（`fm.tuanradio.testhost`）与已装正式版（`fm.tuanradio.android`）在真机上冲突（`INSTALL_FAILED_CONFLICTING_PROVIDER`）的问题，改为 `${applicationId}.fileprovider` 并与 C# 侧 `$"{appContext.PackageName}.fileprovider"` 对齐；已在魅族 20（Android 16，arm64-v8a）上验证隔离测试包与正式版可共存安装，验收后已卸载测试包且未影响正式版。
 - **下一步**：推送本批收口修复并确认 GitHub Actions 双端 CI 全绿，按维护者决定打 `v1.7.0` 与 `android-v1.1.0` 标签发布公开单轨主程序；随后推进两份私有插件仓的协议词图适配、正式签名打包与真机正式宿主双向验收。
+
+### 10.15 双端正式发版、桌面端插件封面补齐、0.4.0 真机验收与全量复审（2026-12-25）
+
+- **公开单轨主程序双端正式发布与实机升级验证**：
+  - `v1.7.0`（`85d33f0`，[Release 51840799432](https://github.com/chenlianwd/TuanRadio/actions/runs/51840799432)）已公开并设为 `Latest`，6 个附件齐全；在线核验 `releases/latest/download/releases.win.json` 指向 `1.7.0`（`TuanRadio-1.7.0-full.nupkg`），本机 Windows 日常安装经官方 `TuanRadio-win-Setup.exe`（SHA-256 核对通过）完成 `1.6.0 → 1.7.0` 静默覆盖升级，`check-public.ps1` 验证零旧 Node/代理残留且 `%APPDATA%\AIRadio` 用户数据完整。
+  - `android-v1.1.0`（`85d33f0`，[Android 51840799145](https://github.com/chenlianwd/TuanRadio/actions/runs/51840799145)）已由草稿转正发布且未覆盖 `Latest`；下载公开 `TuanRadio-Android-v1.1.0-arm64.apk` 核对 `SHA256SUMS.txt`（`efb33464...1356d4a0`）与 `v2+v3` 同签证书（`2D00BA02...97A8DCBA`）后，在魅族 20（Android 16）完成 `v1.0.0 (10000) → v1.1.0 (10100)` 同签名覆盖升级，原播放队列保留、零崩溃且在线更新检查返回 `Update check: up to date`。
+- **共享受控插件封面服务与桌面端词图闭环（`ca06a4f`，双端 CI 全绿：[CI 51844610295](https://github.com/chenlianwd/TuanRadio/actions/runs/51844610295) / [Android 51844610220](https://github.com/chenlianwd/TuanRadio/actions/runs/51844610220)）**：
+  - 在 `AIRadio.Core` 新增 `PluginArtworkService`：独立 `HttpClientHandler { AllowAutoRedirect = false }`，严格限制原源已启用且授权 `Artwork` 的插件、HTTPS、`MediaUriValidator`、拒绝 `3xx`、512 KB 上限与 48 条有界缓存，监听 `SessionInvalidated` 自动清缓存并丢弃下载途中撤权的素材；同步接入 Android 宿主与 Windows 桌面端 `SmtcService`（异步更新系统媒体缩略图，会话失效立即清封面）。
+  - `LyricsViewModel` 订阅 `MusicSourceBroker.SessionInvalidated`，当前插件曲目退出/停用/撤权时立即清空界面歌词并作废延迟重试。
+  - 升级 `plugins/Example/DualProbe.cs` 向后兼容验证 `0.4.0`（版本/音质元数据、双语歌词、纯音乐标记、离线封面零外联与停用/撤权即停歌词）；同步中英文 README 与 `docs/data-and-feedback.md`。
+- **双插件仓 `0.4.0` 双向联调、正式宿主绑定演练与魅族 20 真机通过**：
+  - 网易云（`5b78f0e` / `bceb2d2`）与酷狗（`7cb7cf3` / `1df02b4`）均已升至 `0.4.0`（版本 4、权限 63）并同步文档。Windows 端 `TwoProcessesKeepIndependentAccountsAcrossFailureAndRevocation` 在「网易云→酷狗」与「酷狗→网易云」两种顺序下均通过。
+  - 在仓库外隔离副本提取正式宿主公钥指纹 `2D00BA02...97A8DCBA`，使用外部临时演练密钥库完成绑定正式宿主（`-p:HostPackage=fm.tuanradio.android -p:HostSignerSha256=...`）的 arm64 签名与 16 KB 对齐验证；魅族 20 隔离测试宿主通过 `0.4.0` 双插件联合验收（`PASS: dual plugins`），且替换为正式宿主绑定包后立刻拒收（`FAIL: InvalidDataException`）；全部临时包与演练目录已清理。
+- **2026-12-25 全量提交复审与修复**：
+  - 修复 `MusicPluginPanel` 脱离视觉树（离开设置/切回电台页）时误停歌单跨页续载器的缺陷，改为按 `IAudioService` 单槽托管（脱离视觉树保活、重播新歌单替换旧实例、窗口关闭或会话失效立即停止）并补回归测试。
+  - 加固 `TrackAttribution.TryNormalizeHttpUrl` 拒绝携带 `UserInfo` 的欺骗性链接并补回归测试。
+  - 两个插件仓的 `HostIdentity.IsAllowed` 捕获 `NameNotFoundException` 与 `SecurityException` 按失败关闭处理，防止调用方包状态瞬变时击穿服务主线程。

@@ -311,4 +311,117 @@ public sealed class MusicPluginPanelTests
         await Task.Delay(50);
         Assert.DoesNotContain(requests, r => r.Cursor == "p3");
     }
+
+    [AvaloniaFact]
+    public async Task PluginPlaylistContinuation_SurvivesPanelDetachAndStopsOnWindowClose()
+    {
+        var page2Requested = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var requests = new List<Request>();
+        var channel = new Mock<IMusicChannel>();
+        channel.Setup(c => c.ExchangeAsync(It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
+            .Returns<byte[], CancellationToken>((raw, _) =>
+            {
+                var req = MusicProtocol.ReadRequest(raw);
+                requests.Add(req);
+                var reply = new Reply(MusicProtocol.Version, req.RequestId, req.Generation, req.Operation, Status.Ok);
+                return Task.FromResult(MusicProtocol.Encode(req.Operation switch
+                {
+                    Operation.Hello => reply with
+                    {
+                        Provider = "plugin.demo",
+                        Capabilities = Capability.Playlists | Capability.Resolve
+                    },
+                    Operation.Playlists => reply with { Lists = [new Playlist("pl1", "My List")] },
+                    Operation.Tracks when req.Cursor == null => reply with
+                    {
+                        Songs = Enumerable.Range(1, 5).Select(i => new Song($"s{i}", $"Track {i}", "Artist", "", 1000)).ToArray(),
+                        NextCursor = "p2"
+                    },
+                    Operation.Tracks when req.Cursor == "p2" => ReturnPage2(reply),
+                    _ => reply with { Songs = [] }
+                }));
+            });
+
+        Reply ReturnPage2(Reply reply)
+        {
+            page2Requested.TrySetResult("p2");
+            return reply with
+            {
+                Songs = [new Song("s6", "Track 6", "Artist", "", 1000)],
+                NextCursor = null
+            };
+        }
+
+        var plugin = await PluginMusicProvider.ConnectAsync(new PluginBinding("plugin.demo", "Demo", "publisher", "pkg",
+            "media.example.invalid", Capability.Playlists | Capability.Resolve), "publisher", "pkg", channel.Object, default);
+        var broker = new MusicSourceBroker(plugin);
+        var trackChanged = new System.Reactive.Subjects.Subject<Track?>();
+        var queue = new List<Track>();
+        var queueIndex = 0;
+        var contextName = string.Empty;
+        var audio = new Mock<IAudioService>();
+        audio.Setup(a => a.StartPlaybackContext(It.IsAny<IEnumerable<Track>>(), It.IsAny<int>(), It.IsAny<bool>(), It.IsAny<string?>()))
+            .Callback<IEnumerable<Track>, int, bool, string?>((items, idx, _, name) =>
+            {
+                queue.Clear();
+                queue.AddRange(items);
+                queueIndex = idx;
+                contextName = name ?? string.Empty;
+            });
+        audio.Setup(a => a.AddToQueue(It.IsAny<Track>())).Callback<Track>(t => queue.Add(t));
+        audio.SetupGet(a => a.PlaybackContextName).Returns(() => contextName);
+        audio.SetupGet(a => a.PlaybackQueue).Returns(() => queue);
+        audio.SetupGet(a => a.PlaybackQueueIndex).Returns(() => queueIndex);
+        audio.SetupGet(a => a.TrackChanged).Returns(trackChanged);
+
+        var panel = new MusicPluginPanel(broker, audio.Object);
+        var container = new StackPanel { Children = { panel } };
+        var window = new Window { Content = container, Width = 400, Height = 500 };
+
+        try
+        {
+            window.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            static Button? FindButton(Control root, string prefix)
+                => root.GetVisualDescendants().OfType<Button>()
+                    .FirstOrDefault(b => (b.Content as TextBlock)?.Text?.StartsWith(prefix, StringComparison.Ordinal) == true);
+
+            var playlistsBtn = FindButton(panel, "我的歌单") ?? FindButton(panel, "Playlists");
+            Assert.NotNull(playlistsBtn);
+            playlistsBtn!.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await Task.Delay(50);
+            Dispatcher.UIThread.RunJobs();
+
+            var listBtn = FindButton(panel, "My List");
+            Assert.NotNull(listBtn);
+            listBtn!.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await Task.Delay(50);
+            Dispatcher.UIThread.RunJobs();
+
+            // Start from track 1 (index 0 of 5, far enough from tail > 3 that page 2 is not fetched yet).
+            var firstTrackBtn = FindButton(panel, "▶ Track 1");
+            Assert.NotNull(firstTrackBtn);
+            firstTrackBtn!.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(5, queue.Count);
+            Assert.DoesNotContain(requests, r => r.Cursor == "p2");
+
+            // Detach MusicPluginPanel (simulates leaving Settings / switching back to Radio tab).
+            container.Children.Clear();
+            Dispatcher.UIThread.RunJobs();
+
+            // Advance near tail of queue: continuation MUST still be alive after leaving Settings!
+            queueIndex = 3;
+            trackChanged.OnNext(queue[3]);
+
+            Assert.Equal("p2", await page2Requested.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.Contains(queue, t => t.SourceId == "plugin.demo:s6");
+        }
+        finally
+        {
+            plugin.InvalidateSession();
+            window.Close();
+        }
+    }
 }

@@ -582,6 +582,16 @@ public class JamendoProviderTests
         }
     }
 
+    [Theory]
+    [InlineData("https://jamendo.com@evil.example/track/1")]
+    [InlineData("http://user:pass@www.jamendo.com/track/1")]
+    [InlineData("javascript:alert(1)")]
+    [InlineData("https://www.jamendo.com/track\\1")]
+    public void TrackAttribution_TryNormalizeHttpUrl_RejectsUnsafeOrUserInfoUrls(string raw)
+    {
+        Assert.False(TrackAttribution.TryNormalizeHttpUrl(raw, out _));
+    }
+
     private static HttpResponseMessage JsonResponse(string json)
         => new(HttpStatusCode.OK)
         {

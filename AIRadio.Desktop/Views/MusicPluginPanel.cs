@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using AIRadio.Android.UI;
@@ -102,6 +103,39 @@ internal sealed class MusicPluginPanel : StackPanel
         private readonly MusicSourceBroker _broker;
         private readonly IAudioService _audio;
         private readonly TextBlock _state = new() { TextWrapping = TextWrapping.Wrap };
+        private static readonly ConditionalWeakTable<IAudioService, ContinuationSlot> ActiveContinuations = new();
+
+        private sealed class ContinuationSlot
+        {
+            private readonly object _gate = new();
+            private PluginPlaylistContinuation? _current;
+
+            internal void Replace(PluginPlaylistContinuation? next)
+            {
+                PluginPlaylistContinuation? previous;
+                lock (_gate)
+                {
+                    previous = _current;
+                    _current = next;
+                }
+                previous?.Dispose();
+            }
+
+            internal void ClearIf(PluginPlaylistContinuation? expected)
+            {
+                PluginPlaylistContinuation? toDispose = null;
+                lock (_gate)
+                {
+                    if (expected == null || ReferenceEquals(_current, expected))
+                    {
+                        toDispose = _current;
+                        _current = null;
+                    }
+                }
+                toDispose?.Dispose();
+            }
+        }
+
         private readonly StackPanel _actions = new() { Spacing = 5 };
         private CancellationTokenSource? _active;
         private PluginPlaylistContinuation? _continuation;
@@ -144,7 +178,7 @@ internal sealed class MusicPluginPanel : StackPanel
                     Reset();
                 }
             };
-            DetachedFromVisualTree += (_, _) => DetachLifetimeSubscriptions();
+            DetachedFromVisualTree += (_, _) => DetachLifetimeSubscriptions(stopContinuation: false);
             EffectiveViewportChanged += (_, e) =>
             {
                 if (!IsEffectivelyVisible && (_active != null || _pendingSignOut)) Reset();
@@ -152,7 +186,7 @@ internal sealed class MusicPluginPanel : StackPanel
             Reset();
         }
 
-        private void DetachLifetimeSubscriptions()
+        private void DetachLifetimeSubscriptions(bool stopContinuation)
         {
             if (_subscribedSession)
             {
@@ -170,16 +204,27 @@ internal sealed class MusicPluginPanel : StackPanel
             _active?.Cancel();
             _active = null;
             _pendingSignOut = false;
-            StopContinuation();
+            if (stopContinuation)
+                StopContinuation();
         }
 
         private void StopContinuation()
         {
-            _continuation?.Dispose();
+            var current = _continuation;
             _continuation = null;
+            if (ActiveContinuations.TryGetValue(_audio, out var slot))
+                slot.ClearIf(current);
+            else
+                current?.Dispose();
         }
 
-        private void OnTopLevelClosed(object? sender, EventArgs e) => DetachLifetimeSubscriptions();
+        private void SetContinuation(PluginPlaylistContinuation? next)
+        {
+            _continuation = next;
+            ActiveContinuations.GetOrCreateValue(_audio).Replace(next);
+        }
+
+        private void OnTopLevelClosed(object? sender, EventArgs e) => DetachLifetimeSubscriptions(stopContinuation: true);
 
         private void SessionChanged(object? sender, EventArgs args) => Dispatcher.UIThread.Post(() =>
         {
@@ -393,11 +438,11 @@ internal sealed class MusicPluginPanel : StackPanel
                 else AddButton("▶ " + title, () =>
                 {
                     if (generation != _plugin.Generation) { Reset(); return; }
-                    StopContinuation();
+                    SetContinuation(null);
                     var snapshot = items.Select(t => t.ToTrack("")).ToList();
                     _audio.StartPlaybackContext(snapshot, index, contextName: list.Title);
                     if (nextCursor != null)
-                        _continuation = new PluginPlaylistContinuation(_plugin, _audio, list, nextCursor, generation);
+                        SetContinuation(new PluginPlaylistContinuation(_plugin, _audio, list, nextCursor, generation));
                 });
             }
             if (nextCursor != null)
