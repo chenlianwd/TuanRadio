@@ -12,7 +12,7 @@ internal static class LegacyMusicData
     public static bool IsUnavailable(string? sourceId)
     {
         if (sourceId is { Length: > 0 } && sourceId.IndexOf(':') is > 0 and var end)
-            return sourceId[..end].ToLowerInvariant() is "netease" or "kugou" or "kuwo" or "migu" or "youtube";
+            return sourceId[..end].ToLowerInvariant() is "netease" or "kugou" or "kuwo" or "migu" or "youtube" or "soundcloud";
         return false;
     }
 
@@ -42,7 +42,8 @@ internal static class LegacyMusicData
     {
         if (storage is not ICredentialCleanup cleanup || !cleanup.TryDeleteCredentials(
                 MusicAccountStore.NeteaseCredentialService, MusicAccountStore.KugouCredentialService,
-                MusicAccountStore.KugouDeviceIdentityService, MusicAccountStore.KugouDfidOwnerService))
+                MusicAccountStore.KugouDeviceIdentityService, MusicAccountStore.KugouDfidOwnerService,
+                MusicAccountStore.SoundCloudClientIdService, MusicAccountStore.SoundCloudClientSecretService))
             throw new IOException("Credential cleanup incomplete");
         var cachePath = paths.GetAppDataPath("kugou-playlists-cache.json");
         if (File.Exists(cachePath))

@@ -3,7 +3,7 @@ using AIRadio.Desktop.Services.Music;
 
 namespace AIRadio.Android.Services;
 
-internal enum CredentialSource { OpenSubsonic, Jamendo, SoundCloud }
+internal enum CredentialSource { OpenSubsonic, Jamendo }
 
 /// <summary>凭据只经音源本身读写安全存储，界面不回填密钥。读取某一项失败不阻断其他音源。</summary>
 internal sealed class AndroidSourceCredentials
@@ -11,20 +11,17 @@ internal sealed class AndroidSourceCredentials
     private readonly SemaphoreSlim _gate = new(1, 1);
     public OpenSubsonicProvider OpenSubsonic { get; }
     public JamendoProvider Jamendo { get; }
-    public SoundCloudProvider SoundCloud { get; }
     public Task Ready { get; }
 
     internal AndroidSourceCredentials(ISecureStorage storage, HttpClient? client = null)
     {
         OpenSubsonic = new(storage, client, requireHttps: true);
         Jamendo = new(client, storage);
-        SoundCloud = new(client, storage);
         // AndroidKeyStore 的读写是同步的，避免在主线程上解密。
         Ready = Task.Run(async () =>
         {
             await LoadAsync(OpenSubsonic.LoadAsync);
             await LoadAsync(Jamendo.LoadAsync);
-            await LoadAsync(SoundCloud.LoadAsync);
         });
     }
 
@@ -41,7 +38,6 @@ internal sealed class AndroidSourceCredentials
     {
         CredentialSource.OpenSubsonic => OpenSubsonic.IsConfigured,
         CredentialSource.Jamendo => Jamendo.IsConfigured,
-        CredentialSource.SoundCloud => SoundCloud.IsConfigured,
         _ => false
     };
 
@@ -62,10 +58,6 @@ internal sealed class AndroidSourceCredentials
                     case CredentialSource.Jamendo:
                         if (clear) Jamendo.ClearClientId();
                         else await Jamendo.SaveClientIdAsync(id);
-                        break;
-                    case CredentialSource.SoundCloud:
-                        if (clear) SoundCloud.ClearCredentials();
-                        else await SoundCloud.SaveCredentialsAsync(id, secret);
                         break;
                     default:
                         throw new ArgumentOutOfRangeException(nameof(source));

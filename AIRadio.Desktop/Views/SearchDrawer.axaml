@@ -83,6 +83,25 @@
                                                Foreground="{DynamicResource C_FF9B9BA8}" TextTrimming="CharacterEllipsis"/>
                                     <TextBlock Text="{Binding DisplaySource}" FontSize="10"
                                                Foreground="{DynamicResource C_FF9B9BA8}" TextTrimming="CharacterEllipsis"/>
+                                    <StackPanel Orientation="Horizontal" Spacing="6"
+                                                IsVisible="{Binding HasAttribution}">
+                                        <Button Padding="0" MinHeight="0" Height="16" FontSize="10"
+                                                Background="Transparent" BorderThickness="0"
+                                                Foreground="{DynamicResource C_FF56F5C4}"
+                                                IsVisible="{Binding HasAttributionUrl}"
+                                                Content="{Binding DisplaySource, StringFormat={}{0} ↗}"
+                                                ToolTip.Tip="{Binding AttributionUrl}"
+                                                Command="{Binding $parent[ListBox].((vm:MainWindowViewModel)DataContext).PlaylistVM.OpenExternalUrlCommand}"
+                                                CommandParameter="{Binding AttributionUrl}"/>
+                                        <Button Padding="0" MinHeight="0" Height="16" FontSize="10"
+                                                Background="Transparent" BorderThickness="0"
+                                                Foreground="{DynamicResource C_FF9B9BA8}"
+                                                IsVisible="{Binding HasLicenseUrl}"
+                                                Content="{Binding LicenseLabel}"
+                                                ToolTip.Tip="{Binding LicenseUrl}"
+                                                Command="{Binding $parent[ListBox].((vm:MainWindowViewModel)DataContext).PlaylistVM.OpenExternalUrlCommand}"
+                                                CommandParameter="{Binding LicenseUrl}"/>
+                                    </StackPanel>
                                 </StackPanel>
                                 <Button Grid.Column="1" Content="{DynamicResource S_Play}"
                                         Command="{Binding $parent[ListBox].((vm:MainWindowViewModel)DataContext).PlaylistVM.PlayOnlineCommand}"

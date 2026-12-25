@@ -139,7 +139,7 @@ public sealed class AndroidRadioHostTests : IDisposable
         using (var initial = Create())
         {
             await initial.Ready;
-            Assert.Equal(new[] { "local", "opensubsonic", "audius", "jamendo", "soundcloud" },
+            Assert.Equal(new[] { "local", "opensubsonic", "audius", "jamendo" },
                 initial.GetMusicSources().Select(s => s.Descriptor.Id), StringComparer.OrdinalIgnoreCase);
             await initial.MoveMusicSourceToIndexAsync("opensubsonic", 0);
             await initial.SetMusicSourcePolicyAsync(MusicSourcePolicy.Quality);
@@ -153,8 +153,7 @@ public sealed class AndroidRadioHostTests : IDisposable
         Assert.False(host.LocalMusicEnabled);
         Assert.False(host.Audio.IsMusicProviderEnabled!("local"));
         await DisableOtherCatalogsAsync(host);
-        foreach (var source in new[] { "jamendo", "soundcloud" })
-            Assert.Null(await host.SetMusicSourceEnabledAsync(source, false));
+        Assert.Null(await host.SetMusicSourceEnabledAsync("jamendo", false));
         Assert.NotNull(await host.SetMusicSourceEnabledAsync("opensubsonic", false));
         Assert.True(host.MusicBroker.IsProviderEnabled("opensubsonic"));
     }
@@ -864,9 +863,8 @@ public sealed class AndroidRadioHostTests : IDisposable
         await DisableOtherCatalogsAsync(host);
         await host.UpdateSourceCredentialsAsync(CredentialSource.OpenSubsonic, false, "https://music.example", "user", "password");
         await host.UpdateSourceCredentialsAsync(CredentialSource.Jamendo, false, id: "app-id");
-        await host.UpdateSourceCredentialsAsync(CredentialSource.SoundCloud, false, id: "app-id", secret: "secret");
         var songs = await host.MusicBroker.SearchAsync("test", 10);
-        Assert.Equal(new[] { "jamendo:2", "opensubsonic:1", "soundcloud:3" }, songs.Select(s => s.Id).Order());
+        Assert.Equal(new[] { "jamendo:2", "opensubsonic:1" }, songs.Select(s => s.Id).Order());
         var provider = host.SourceCredentials.OpenSubsonic;
         var resolved = await provider.ResolveAsync(new("opensubsonic", "1"), null, default);
         var stream = resolved.Media!.Uri;
@@ -911,11 +909,10 @@ public sealed class AndroidRadioHostTests : IDisposable
             await host.SetMusicSourceEnabledAsync("jamendo", false);
             await host.UpdateSourceCredentialsAsync(CredentialSource.OpenSubsonic, false, "https://server.example/music", "alice", "test-password");
             await host.UpdateSourceCredentialsAsync(CredentialSource.Jamendo, false, id: "jamendo-key");
-            await host.UpdateSourceCredentialsAsync(CredentialSource.SoundCloud, false, id: "client-id", secret: "client-secret");
             Assert.False(host.MusicBroker.IsProviderEnabled("jamendo"));
-            Assert.True(host.Audio.IsMusicProviderEnabled!("soundcloud"));
+            Assert.True(host.Audio.IsMusicProviderEnabled!("opensubsonic"));
             var settings = await File.ReadAllTextAsync(Paths.GetAppDataPath("android-settings.json"));
-            foreach (var value in new[] { "alice", "server.example", "test-password", "jamendo-key", "client-id", "client-secret" })
+            foreach (var value in new[] { "alice", "server.example", "test-password", "jamendo-key" })
                 Assert.DoesNotContain(value, settings);
         }
 
@@ -969,13 +966,18 @@ public sealed class AndroidRadioHostTests : IDisposable
     {
         var legacy = new OpenSubsonicProvider(_storage, _client);
         await legacy.ConnectAsync("http://old.example", "user", "password");
-        await new SoundCloudProvider(_client, _storage).SaveCredentialsAsync("id", "secret");
-        _storage.FailJamendo = true;
+        await new JamendoProvider(_client, _storage).SaveClientIdAsync("jamendo-id");
+        _storage.FailJamendo = false;
         using var host = Create();
         await host.Ready;
         Assert.False(host.SourceCredentials.OpenSubsonic.IsConfigured);
-        Assert.False(host.SourceCredentials.Jamendo.IsConfigured);
-        Assert.True(host.SourceCredentials.SoundCloud.IsConfigured);
+        Assert.True(host.SourceCredentials.Jamendo.IsConfigured);
+
+        _storage.FailJamendo = true;
+        using var faulty = Create();
+        await faulty.Ready;
+        Assert.False(faulty.SourceCredentials.OpenSubsonic.IsConfigured);
+        Assert.False(faulty.SourceCredentials.Jamendo.IsConfigured);
     }
 
     [Fact]
@@ -1061,10 +1063,7 @@ public sealed class AndroidRadioHostTests : IDisposable
             {
                 "/rest/search3.view" => """{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"1","title":"Private test"}]}}}""",
                 "/v3.0/tracks/" when request.RequestUri.Query.Contains("client_id=app-id") =>
-                    """{"results":[{"id":"2","name":"Jamendo test","audio":"https://cdn.example/song.mp3"}]}""",
-                "/oauth/token" => """{"access_token":"test-token","expires_in":3600}""",
-                "/tracks" when request.Headers.Authorization?.Parameter == "test-token" =>
-                    """[{"id":3,"title":"SoundCloud test","permalink_url":"https://soundcloud.com/demo/test"}]""",
+                    """{"results":[{"id":"2","name":"Jamendo test","artist_name":"Creator","audio":"https://cdn.example/song.mp3","shareurl":"https://www.jamendo.com/track/2/test","license_ccurl":"https://creativecommons.org/licenses/by/3.0/"}]}""",
                 _ => """{"subsonic-response":{"status":"ok"}}"""
             };
             return new HttpResponseMessage(Status) { Content = new StringContent(body) };

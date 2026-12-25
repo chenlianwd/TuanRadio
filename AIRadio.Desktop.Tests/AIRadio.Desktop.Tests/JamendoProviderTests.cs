@@ -98,28 +98,52 @@ public class JamendoProviderTests
               "duration": 215,
               "artist_name": "Quiet Static",
               "album_name": "Late Tape",
-              "audio": "https://prod-1.storage.jamendo.com/?trackid=1884567&format=mp32"
+              "audio": "https://prod-1.storage.jamendo.com/?trackid=1884567&format=mp32",
+              "shareurl": "https://www.jamendo.com/track/1884567/nocturnal-drift",
+              "license_ccurl": "https://creativecommons.org/licenses/by-nc-sa/3.0/"
+            },
+            {
+              "id": "1884568",
+              "name": "Missing Attribution Track",
+              "duration": 180,
+              "artist_name": "Quiet Static",
+              "audio": "https://prod-1.storage.jamendo.com/?trackid=1884568&format=mp32",
+              "shareurl": "https://www.jamendo.com/track/1884568/missing-license"
+            },
+            {
+              "id": "1884569",
+              "name": "Missing ShareUrl Track",
+              "duration": 180,
+              "artist_name": "Quiet Static",
+              "audio": "https://prod-1.storage.jamendo.com/?trackid=1884569&format=mp32",
+              "license_ccurl": "https://creativecommons.org/licenses/by/3.0/"
             },
             {
               "id": "../bad",
               "name": "Bad Id",
               "duration": 100,
               "artist_name": "Nope",
-              "audio": "https://prod-1.storage.jamendo.com/bad.mp3"
+              "audio": "https://prod-1.storage.jamendo.com/bad.mp3",
+              "shareurl": "https://www.jamendo.com/track/1/bad",
+              "license_ccurl": "https://creativecommons.org/licenses/by/3.0/"
             },
             {
               "id": "999",
               "name": "Missing Audio Scheme",
               "duration": 90,
               "artist_name": "Nope",
-              "audio": "javascript:alert(1)"
+              "audio": "javascript:alert(1)",
+              "shareurl": "https://www.jamendo.com/track/999/bad",
+              "license_ccurl": "https://creativecommons.org/licenses/by/3.0/"
             },
             {
               "id": "2001",
               "name": "   ",
               "duration": 60,
               "artist_name": "Blank Title",
-              "audio": "https://prod-1.storage.jamendo.com/blank.mp3"
+              "audio": "https://prod-1.storage.jamendo.com/blank.mp3",
+              "shareurl": "https://www.jamendo.com/track/2001/blank",
+              "license_ccurl": "https://creativecommons.org/licenses/by/3.0/"
             }
           ]
         }
@@ -148,6 +172,10 @@ public class JamendoProviderTests
         Assert.Equal("Late Tape", track.Album);
         Assert.Equal(215_000, track.DurationMs);
         Assert.Equal("Jamendo", track.Source);
+        Assert.Equal("https://www.jamendo.com/track/1884567/nocturnal-drift", track.AttributionUrl);
+        Assert.Equal("https://creativecommons.org/licenses/by-nc-sa/3.0/", track.LicenseUrl);
+        Assert.Equal("CC BY-NC-SA 3.0", track.LicenseLabel);
+        Assert.Equal("Jamendo · CC BY-NC-SA 3.0", track.AttributionSummary);
     }
 
     [Theory]
@@ -186,7 +214,10 @@ public class JamendoProviderTests
             {
               "id": "1884567",
               "name": "Nocturnal Drift",
-              "audio": "{{streamUrl}}"
+              "artist_name": "Quiet Static",
+              "audio": "{{streamUrl}}",
+              "shareurl": "https://www.jamendo.com/track/1884567/nocturnal-drift",
+              "license_ccurl": "https://creativecommons.org/licenses/by-sa/4.0/"
             }
           ]
         }
@@ -207,6 +238,42 @@ public class JamendoProviderTests
         Assert.Equal(new Uri(streamUrl), result.Media!.Uri);
         Assert.Equal("MP3", result.Media.Codec);
         Assert.Equal(192, result.Media.BitrateKbps);
+        Assert.NotNull(result.Media.AttributionMetadata);
+        Assert.Equal("https://www.jamendo.com/track/1884567/nocturnal-drift",
+            result.Media.AttributionMetadata![TrackAttribution.UrlKey]);
+        Assert.Equal("CC BY-SA 4.0", result.Media.AttributionMetadata[TrackAttribution.LicenseLabelKey]);
+    }
+
+    [Fact]
+    public async Task ResolveAsync_WhenAttributionFieldsMissing_ReturnsNotFound()
+    {
+        var storage = new MemoryStorage { Value = "client-abc" };
+        const string json = """
+        {
+          "headers": { "status": "success", "code": 0 },
+          "results": [
+            {
+              "id": "1884567",
+              "name": "Nocturnal Drift",
+              "artist_name": "Quiet Static",
+              "audio": "https://prod-1.storage.jamendo.com/?trackid=1884567&format=mp32"
+            }
+          ]
+        }
+        """;
+
+        var provider = new JamendoProvider(
+            new HttpClient(new Handler(_ => JsonResponse(json))),
+            storage);
+        await provider.LoadAsync();
+
+        var result = await provider.ResolveAsync(
+            new ProviderTrackRef("jamendo", "1884567"),
+            null,
+            CancellationToken.None);
+
+        Assert.Null(result.Media);
+        Assert.Equal(PlaybackFailureKind.NotFound, result.Failure);
     }
 
     [Theory]
@@ -282,7 +349,9 @@ public class JamendoProviderTests
                       "name": "Warm Horizon",
                       "duration": 180,
                       "artist_name": "Signal",
-                      "audio": "https://prod-1.storage.jamendo.com/42.mp3"
+                      "audio": "https://prod-1.storage.jamendo.com/42.mp3",
+                      "shareurl": "https://www.jamendo.com/track/42/warm-horizon",
+                      "license_ccurl": "https://creativecommons.org/licenses/by/3.0/"
                     }
                   ]
                 }
@@ -296,7 +365,10 @@ public class JamendoProviderTests
                 {
                   "id": "42",
                   "name": "Warm Horizon",
-                  "audio": "https://93.184.216.34/jamendo/{{resolveCalls}}.mp3"
+                  "artist_name": "Signal",
+                  "audio": "https://93.184.216.34/jamendo/{{resolveCalls}}.mp3",
+                  "shareurl": "https://www.jamendo.com/track/42/warm-horizon",
+                  "license_ccurl": "https://creativecommons.org/licenses/by/3.0/"
                 }
               ]
             }
@@ -356,7 +428,9 @@ public class JamendoProviderTests
                   "name": "Morning Mist",
                   "duration": 150,
                   "artist_name": "Dawn",
-                  "audio": "https://prod-1.storage.jamendo.com/77.mp3"
+                  "audio": "https://prod-1.storage.jamendo.com/77.mp3",
+                  "shareurl": "https://www.jamendo.com/track/77/morning-mist",
+                  "license_ccurl": "https://creativecommons.org/publicdomain/zero/1.0/"
                 }
               ]
             }
@@ -394,6 +468,64 @@ public class JamendoProviderTests
         Assert.Equal("Jamendo", AppLanguage.MusicSourceName("jamendo"));
         Assert.True(AppLanguage.GetStringTable("zh").ContainsKey("S_JamendoTitle"));
         Assert.True(AppLanguage.GetStringTable("en").ContainsKey("S_JamendoTitle"));
+    }
+
+    [Fact]
+    public void TrackAttribution_FlowsThroughPlayerAndPlaylistOpenExternalUrlSafely()
+    {
+        var trackChanged = new System.Reactive.Subjects.Subject<Track?>();
+        var audioMock = new Mock<IAudioService>();
+        audioMock.Setup(a => a.TrackChanged).Returns(trackChanged);
+        audioMock.Setup(a => a.StateChanged).Returns(new System.Reactive.Subjects.Subject<PlaybackState>());
+        audioMock.Setup(a => a.PositionChanged).Returns(new System.Reactive.Subjects.Subject<TimeSpan>());
+        audioMock.Setup(a => a.TrackEnded).Returns(new System.Reactive.Subjects.Subject<Track?>());
+        audioMock.Setup(a => a.Playlist).Returns(Array.Empty<Track>());
+
+        var opened = new List<string>();
+        using var playerVm = new PlayerViewModel(audioMock.Object);
+        playerVm.OpenExternalUrl = url => opened.Add(url);
+
+        var track = new Track
+        {
+            Id = "jamendo:42",
+            SourceId = "jamendo:42",
+            Title = "Warm Horizon",
+            Artist = "Signal"
+        };
+        TrackAttribution.ApplyTo(
+            track.ProviderMetadata,
+            "Jamendo",
+            "https://www.jamendo.com/track/42/warm-horizon",
+            "https://creativecommons.org/licenses/by-nc/4.0/");
+
+        trackChanged.OnNext(track);
+
+        Assert.True(playerVm.HasTrackAttributionUrl);
+        Assert.True(playerVm.HasTrackLicenseUrl);
+        Assert.Equal("https://www.jamendo.com/track/42/warm-horizon", playerVm.TrackAttributionUrl);
+        Assert.Equal("https://creativecommons.org/licenses/by-nc/4.0/", playerVm.TrackLicenseUrl);
+        Assert.Equal("CC BY-NC 4.0", playerVm.TrackLicenseLabel);
+
+        playerVm.OpenTrackAttributionUrlCommand.Execute().Subscribe();
+        playerVm.OpenTrackLicenseUrlCommand.Execute().Subscribe();
+        Assert.Equal(new[]
+        {
+            "https://www.jamendo.com/track/42/warm-horizon",
+            "https://creativecommons.org/licenses/by-nc/4.0/"
+        }, opened);
+
+        trackChanged.OnNext(null);
+        Assert.False(playerVm.HasTrackAttributionUrl);
+        Assert.False(playerVm.HasTrackLicenseUrl);
+
+        opened.Clear();
+        var tempFile = Path.Combine(Path.GetTempPath(), "AIRadio_AttrTest_" + Guid.NewGuid().ToString("N"), "playlist.json");
+        using var playlistVm = new PlaylistViewModel(audioMock.Object, new MusicSourceBroker(), tempFile);
+        playlistVm.OpenExternalUrl = url => opened.Add(url);
+        playlistVm.OpenExternalUrlCommand.Execute("javascript:alert(1)").Subscribe();
+        playlistVm.OpenExternalUrlCommand.Execute("file:///C:/Windows/win.ini").Subscribe();
+        playlistVm.OpenExternalUrlCommand.Execute("https://www.jamendo.com/track/42/warm-horizon").Subscribe();
+        Assert.Equal(new[] { "https://www.jamendo.com/track/42/warm-horizon" }, opened);
     }
 
     [Fact]

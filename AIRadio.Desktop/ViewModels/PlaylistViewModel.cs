@@ -192,6 +192,8 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
     [Reactive] public partial string FavoriteStationsTabTitle { get; set; } = AppLanguage.T("电台 (0)", "Radio (0)");
 
     public ReactiveCommand<int, Unit> SetFavoriteSubTabCommand { get; }
+    public ReactiveCommand<string?, Unit> OpenExternalUrlCommand { get; }
+    internal Action<string> OpenExternalUrl { get; set; } = OpenExternalUrlSafe;
 
     public ReactiveCommand<Unit, Unit> SearchRadioStationsCommand { get; }
     public ReactiveCommand<Unit, Unit> RefreshRadioStationsCommand { get; }
@@ -611,6 +613,11 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
             return LoadRadioStationsByCategoryAsync(key, force: true);
         });
         PlayRadioStationCommand = ReactiveCommand.Create<RadioStation>(PlayRadioStation);
+        OpenExternalUrlCommand = ReactiveCommand.Create<string?>(url =>
+        {
+            if (TrackAttribution.TryNormalizeHttpUrl(url, out var normalized))
+                OpenExternalUrl(normalized);
+        });
         FavoriteRadioStationCommand = ReactiveCommand.Create<RadioStation>(FavoriteRadioStation);
         OpenAddCustomStationCommand = ReactiveCommand.Create(OpenAddCustomStationPanel);
         CloseCustomStationPanelCommand = ReactiveCommand.Create(CloseCustomStationPanel);
@@ -2186,6 +2193,23 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
             filterBroker.ProviderConfigurationChanged -= _onProviderConfigChanged;
     }
 
+    private static void OpenExternalUrlSafe(string url)
+    {
+        if (!TrackAttribution.TryNormalizeHttpUrl(url, out var normalized))
+            return;
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = normalized,
+                UseShellExecute = true
+            });
+        }
+        catch
+        {
+        }
+    }
+
     private void PopulateRadioCategories()
     {
         var selectedKey = SelectedRadioCategory?.Key ?? "lofi";
@@ -2293,7 +2317,9 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
             if (HasRadioStations)
                 ClearRadioStatus();
             else
-                SetRadioStatus(() => AppLanguage.T("暂无可用电台", "No stations available"));
+                SetRadioStatus(() => AppLanguage.T(
+                    "暂无可用电台，请稍后重试，或切到「自定义」添加 / 导入 M3U、PLS 电台。",
+                    "No stations available right now. Retry later or switch to Custom to add or import M3U/PLS streams."));
         }
         catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested)
         {

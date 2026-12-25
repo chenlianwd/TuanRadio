@@ -92,26 +92,35 @@ public sealed class JamendoProvider : IMusicProvider
             if (item.ValueKind != JsonValueKind.Object) continue;
             var id = ReadString(item, "id");
             var title = ReadString(item, "name");
+            var artist = ReadString(item, "artist_name");
             var audio = ReadString(item, "audio");
+            var shareUrl = ReadString(item, "shareurl");
+            var licenseUrl = ReadString(item, "license_ccurl");
+            // Jamendo API 条款要求逐曲署名创作者/平台、提供原页直链并标明 CC 许可；缺任一关键字段则不展示该曲。
             if (string.IsNullOrWhiteSpace(id) ||
                 !NumericIdRegex.IsMatch(id) ||
                 string.IsNullOrWhiteSpace(title) ||
-                !TryParseHttpUri(audio, out _))
+                string.IsNullOrWhiteSpace(artist) ||
+                !TryParseHttpUri(audio, out _) ||
+                !TrackAttribution.TryNormalizeHttpUrl(shareUrl, out var normalizedShareUrl) ||
+                !TrackAttribution.TryNormalizeHttpUrl(licenseUrl, out var normalizedLicenseUrl))
             {
                 continue;
             }
 
-            var artist = ReadString(item, "artist_name");
             var album = ReadString(item, "album_name");
             var durationMs = ReadDurationMs(item);
+            var metadata = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            TrackAttribution.ApplyTo(metadata, Descriptor.DisplayName, normalizedShareUrl, normalizedLicenseUrl);
             tracks.Add(new OnlineTrack
             {
                 Id = "jamendo:" + id,
                 Title = title,
-                Artist = artist ?? string.Empty,
+                Artist = artist.Trim(),
                 Album = album ?? string.Empty,
                 DurationMs = durationMs,
-                Source = Descriptor.DisplayName
+                Source = Descriptor.DisplayName,
+                ProviderMetadata = metadata
             });
             if (tracks.Count >= limit) break;
         }
@@ -175,16 +184,28 @@ public sealed class JamendoProvider : IMusicProvider
             return MediaResolutionResult.Failed(track.ProviderId, PlaybackFailureKind.NotFound);
 
         var audioUrl = ReadString(trackJson, "audio");
-        if (!TryParseHttpUri(audioUrl, out var audioUri))
+        var artist = ReadString(trackJson, "artist_name");
+        var shareUrl = ReadString(trackJson, "shareurl");
+        var licenseUrl = ReadString(trackJson, "license_ccurl");
+        if (!TryParseHttpUri(audioUrl, out var audioUri) ||
+            string.IsNullOrWhiteSpace(artist) ||
+            !TrackAttribution.TryNormalizeHttpUrl(shareUrl, out var normalizedShareUrl) ||
+            !TrackAttribution.TryNormalizeHttpUrl(licenseUrl, out var normalizedLicenseUrl))
         {
             return MediaResolutionResult.Failed(track.ProviderId, PlaybackFailureKind.NotFound);
         }
+
+        var attribution = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        TrackAttribution.ApplyTo(attribution, Descriptor.DisplayName, normalizedShareUrl, normalizedLicenseUrl);
 
         return MediaResolutionResult.Playable(new ResolvedMedia(
             track,
             audioUri,
             Codec: "MP3",
-            BitrateKbps: 192));
+            BitrateKbps: 192)
+        {
+            AttributionMetadata = attribution
+        });
     }
 
     private async Task<JsonDocument> GetJsonAsync(Uri uri, CancellationToken cancellationToken)

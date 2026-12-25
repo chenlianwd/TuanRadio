@@ -162,6 +162,22 @@
                                        Foreground="{DynamicResource C_FF9A9AA8}"/>
                         </Border>
                     </StackPanel>
+                    <StackPanel Orientation="Horizontal" Spacing="4" MaxWidth="156"
+                                IsVisible="{Binding PlayerVM.HasTrackAttributionUrl}">
+                        <Button Padding="4,0" MinHeight="0" Height="16" FontSize="9"
+                                Background="Transparent" BorderThickness="0"
+                                Foreground="{DynamicResource C_FF56F5C4}"
+                                Content="{Binding PlayerVM.TrackAttributionSource, StringFormat={}{0} ↗}"
+                                ToolTip.Tip="{Binding PlayerVM.TrackAttributionUrl}"
+                                Command="{Binding PlayerVM.OpenTrackAttributionUrlCommand}"/>
+                        <Button Padding="4,0" MinHeight="0" Height="16" FontSize="9"
+                                Background="Transparent" BorderThickness="0"
+                                Foreground="{DynamicResource C_FF9A9AA8}"
+                                IsVisible="{Binding PlayerVM.HasTrackLicenseUrl}"
+                                Content="{Binding PlayerVM.TrackLicenseLabel}"
+                                ToolTip.Tip="{Binding PlayerVM.TrackLicenseUrl}"
+                                Command="{Binding PlayerVM.OpenTrackLicenseUrlCommand}"/>
+                    </StackPanel>
                 </StackPanel>
             </StackPanel>
 

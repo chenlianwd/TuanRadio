@@ -99,7 +99,7 @@ public sealed class RadioBrowserClientTests
     }
 
     [Fact]
-    public async Task GetStationsByCategoryAsync_AllMirrorsFail_FallsBackToCuratedStations()
+    public async Task GetStationsByCategoryAsync_AllMirrorsFail_ReturnsEmptyWithoutHardcodedFallback()
     {
         using var http = new HttpClient(new Handler(_ =>
             throw new HttpRequestException("Network failure")));
@@ -107,8 +107,7 @@ public sealed class RadioBrowserClientTests
         using var client = new RadioBrowserClient(http, ["https://mirror1.invalid", "https://mirror2.invalid"]);
         var result = await client.GetStationsByCategoryAsync("classical", forceRefresh: true, CancellationToken.None);
 
-        Assert.NotEmpty(result);
-        Assert.All(result, s => Assert.StartsWith("curated-classical-", s.StationUuid));
+        Assert.Empty(result);
     }
 
     [Fact]
@@ -130,20 +129,19 @@ public sealed class RadioBrowserClientTests
     }
 
     [Fact]
-    public async Task SearchStationsAsync_WhenAllMirrorsFail_FallsBackToCuratedSearch()
+    public async Task SearchStationsAsync_WhenAllMirrorsFail_ReturnsEmptyWithoutHardcodedFallback()
     {
         using var http = new HttpClient(new Handler(_ =>
             throw new HttpRequestException("Network down")));
 
         using var client = new RadioBrowserClient(http, ["https://mirror1.invalid"]);
-        var result = await client.SearchStationsAsync("SomaFM", CancellationToken.None);
+        var result = await client.SearchStationsAsync("Jazz", CancellationToken.None);
 
-        Assert.NotEmpty(result);
-        Assert.All(result, s => Assert.Contains("SomaFM", s.Name, StringComparison.OrdinalIgnoreCase));
+        Assert.Empty(result);
     }
 
     [Fact]
-    public async Task ResolveStationUrlAsync_CuratedStation_DirectlyResolvesWithoutNetwork()
+    public async Task ResolveStationUrlAsync_RetiredCuratedStation_ReturnsNullWithoutNetwork()
     {
         var networkCalled = false;
         using var http = new HttpClient(new Handler(_ =>
@@ -156,8 +154,38 @@ public sealed class RadioBrowserClientTests
         var url = await client.ResolveStationUrlAsync("curated-lofi-1", CancellationToken.None);
 
         Assert.False(networkCalled);
-        Assert.NotNull(url);
-        Assert.Equal("https://play.streamafrica.net/lofigirl", url);
+        Assert.Null(url);
+    }
+
+    [Fact]
+    public async Task ParseStationElement_BlockedSomaFmHost_FilteredOut()
+    {
+        var json = """
+            [
+              {
+                "stationuuid": "blocked-1",
+                "name": "SomaFM Groove Salad",
+                "url_resolved": "https://ice2.somafm.com/groovesalad-128-mp3",
+                "codec": "MP3",
+                "lastcheckok": 1
+              },
+              {
+                "stationuuid": "allowed-1",
+                "name": "Community Jazz",
+                "url_resolved": "https://stream.example.org/jazz.mp3",
+                "codec": "MP3",
+                "lastcheckok": 1
+              }
+            ]
+            """;
+        using var http = new HttpClient(new Handler(_ =>
+            new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json) }));
+
+        using var client = new RadioBrowserClient(http, ["https://mirror1.invalid"]);
+        var result = await client.GetStationsByCategoryAsync("top", forceRefresh: true, CancellationToken.None);
+
+        var station = Assert.Single(result);
+        Assert.Equal("allowed-1", station.StationUuid);
     }
 
     [Fact]
@@ -312,25 +340,14 @@ public sealed class RadioBrowserClientTests
     }
 
     [Theory]
-    [InlineData("lofi")]
-    [InlineData("jazz")]
-    [InlineData("classical")]
-    [InlineData("synthwave")]
-    [InlineData("news")]
-    [InlineData("pop")]
-    [InlineData("chinese")]
-    [InlineData("top")]
-    public void CuratedStationRegistry_ContainsAll8Categories(string category)
+    [InlineData("somafm.com", true)]
+    [InlineData("ice2.somafm.com", true)]
+    [InlineData("ICE1.SOMAFM.COM.", true)]
+    [InlineData("stream.example.org", false)]
+    [InlineData("notsomafm.com", false)]
+    public void IsBlockedStationHost_RejectsSomaFmDomainsOnly(string host, bool expectedBlocked)
     {
-        var stations = CuratedStationRegistry.GetCuratedStations(category);
-        Assert.NotEmpty(stations);
-        Assert.All(stations, s =>
-        {
-            Assert.False(string.IsNullOrWhiteSpace(s.StationUuid));
-            Assert.False(string.IsNullOrWhiteSpace(s.Name));
-            Assert.False(string.IsNullOrWhiteSpace(s.StreamUrl));
-            Assert.True(s.StreamUrl.StartsWith("http://") || s.StreamUrl.StartsWith("https://"));
-        });
+        Assert.Equal(expectedBlocked, RadioBrowserClient.IsBlockedStationHost(host));
     }
 
     [Fact]

@@ -111,7 +111,6 @@ public partial class MusicSourceBroker : IMusicSourceBroker
         LocalLibraryProvider library => library.TrackCount > 0,
         OpenSubsonicProvider server => server.IsConfigured,
         JamendoProvider jamendo => jamendo.IsConfigured,
-        SoundCloudProvider soundCloud => soundCloud.IsConfigured,
         PluginMusicProvider => false, // Pilot plugins accept explicit searches only.
         _ => true
     });
@@ -258,6 +257,12 @@ public partial class MusicSourceBroker : IMusicSourceBroker
                         "disabled", 0, AppLanguage.T("插件不参与远程探测", "Remote plugin probes disabled")));
                     continue;
                 }
+                if (provider is AudiusProvider)
+                {
+                    AddSearchReport(new SourceSearchStatus(provider.Descriptor.DisplayName,
+                        "ready", 0, AppLanguage.T("按条款不做主动探测", "Remote probe skipped per API terms")));
+                    continue;
+                }
                 if (GetUnconfiguredDiagnosticReason(provider) is { } reason)
                 {
                     AddSearchReport(new SourceSearchStatus(provider.Descriptor.DisplayName,
@@ -348,14 +353,6 @@ public partial class MusicSourceBroker : IMusicSourceBroker
                 _healthRegistry.Reset(jamendo.Descriptor.Id);
             };
         }
-        foreach (var soundCloud in providers.OfType<SoundCloudProvider>())
-        {
-            soundCloud.ConfigurationChanged += (_, _) =>
-            {
-                _mediaCache.ClearProvider(soundCloud.Descriptor.Id);
-                _healthRegistry.Reset(soundCloud.Descriptor.Id);
-            };
-        }
     }
 
     private static string? GetUnconfiguredDiagnosticReason(IMusicProvider provider) => provider switch
@@ -364,7 +361,6 @@ public partial class MusicSourceBroker : IMusicSourceBroker
             => AppLanguage.T("插件未获搜索权限", "Plugin search permission not granted"),
         OpenSubsonicProvider { IsConfigured: false } => AppLanguage.T("尚未配置服务器", "Server not configured"),
         JamendoProvider { IsConfigured: false } => AppLanguage.T("尚未配置 Client ID", "Client ID not configured"),
-        SoundCloudProvider { IsConfigured: false } => AppLanguage.T("尚未配置 Client ID / Secret", "Client ID & Secret not configured"),
         _ => null
     };
 
@@ -793,17 +789,31 @@ public partial class MusicSourceBroker : IMusicSourceBroker
         OnlineTrack track,
         string beforeId,
         ResolvedMedia? declaredMedia = null)
-        => new(
+    {
+        var metadata = new Dictionary<string, string>(track.ProviderMetadata, StringComparer.OrdinalIgnoreCase);
+        if (declaredMedia?.AttributionMetadata is { Count: > 0 } attribution)
+        {
+            foreach (var (key, value) in attribution)
+            {
+                if (!string.IsNullOrWhiteSpace(value))
+                {
+                    metadata[key] = value;
+                    track.ProviderMetadata[key] = value;
+                }
+            }
+        }
+        return new(
             url,
             ProviderTrackRef.FromSourceId(track.Id) ?? new ProviderTrackRef(string.Empty, track.Id),
             track.Source,
-            new Dictionary<string, string>(track.ProviderMetadata, StringComparer.OrdinalIgnoreCase),
+            metadata,
             FellBack: !string.Equals(beforeId, track.Id, StringComparison.Ordinal),
             Codec: declaredMedia?.Codec,
             BitrateKbps: declaredMedia?.BitrateKbps,
             IsPreview: declaredMedia?.IsPreview ?? false,
             Headers: declaredMedia?.Headers,
             ExpiresAt: declaredMedia?.ExpiresAt) { Grant = declaredMedia?.Grant };
+    }
 
     /// <summary>
     /// 当前音源已经提前结束时，跳过该音源并按歌曲元数据寻找替代播放地址。

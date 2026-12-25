@@ -55,8 +55,7 @@ public sealed partial class AndroidRadioHost
     internal AndroidSourceCredentials SourceCredentials { get; }
 
     private MusicSourceBroker CreateMusicBroker(IReadOnlyList<PluginMusicProvider> plugins)
-        => new([LocalLibrary, SourceCredentials.OpenSubsonic, Audius, SourceCredentials.Jamendo,
-            SourceCredentials.SoundCloud, .. plugins]);
+        => new([LocalLibrary, SourceCredentials.OpenSubsonic, Audius, SourceCredentials.Jamendo, .. plugins]);
 
     // 撤销凭据后，队列里的旧直链也必须经过音源重新解析。
     private bool IsPlayableSource(string id) => MusicBroker.IsProviderEnabled(id) &&
@@ -64,7 +63,6 @@ public sealed partial class AndroidRadioHost
         {
             "opensubsonic" => SourceCredentials.OpenSubsonic.IsConfigured,
             "jamendo" => SourceCredentials.Jamendo.IsConfigured,
-            "soundcloud" => SourceCredentials.SoundCloud.IsConfigured,
             _ => true
         });
 

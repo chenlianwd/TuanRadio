@@ -120,6 +120,27 @@ public sealed class AudiusProviderTests
         Assert.Null(storage.Value);
     }
 
+    [Fact]
+    public async Task DiagnoseAsync_SkipsRemoteProbeForAudiusPerApiTerms()
+    {
+        var calls = 0;
+        using var http = new HttpClient(new Handler(_ =>
+        {
+            calls++;
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        }));
+        var provider = new AudiusProvider(http);
+        var broker = new MusicSourceBroker(provider);
+
+        var report = await broker.DiagnoseAsync(CancellationToken.None);
+
+        var status = Assert.Single(report);
+        Assert.Equal("Audius", status.Name);
+        Assert.Equal("ready", status.Status);
+        Assert.Equal(0, calls);
+        Assert.Contains("Audius", SourceStatusText.Format(status));
+    }
+
     private sealed class MemoryStorage : ISecureStorage
     {
         public string? Value { get; private set; }

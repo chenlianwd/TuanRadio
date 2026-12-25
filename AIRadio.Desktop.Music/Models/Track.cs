@@ -243,6 +243,27 @@ public class Track : System.ComponentModel.INotifyPropertyChanged
         ? AppLanguage.T("未知专辑", "Unknown album")
         : Album;
 
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? AttributionUrl => TrackAttribution.GetAttributionUrl(ProviderMetadata);
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool HasAttributionUrl => !string.IsNullOrEmpty(AttributionUrl);
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? LicenseUrl => TrackAttribution.GetLicenseUrl(ProviderMetadata);
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool HasLicenseUrl => !string.IsNullOrEmpty(LicenseUrl);
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string LicenseLabel => TrackAttribution.GetLicenseLabel(ProviderMetadata);
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string AttributionSummary => TrackAttribution.BuildSummary(ProviderMetadata);
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool HasAttribution => !string.IsNullOrEmpty(AttributionSummary);
+
     public void RefreshLocalization()
     {
         PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(DisplayArtist)));

@@ -70,14 +70,14 @@ public sealed class AndroidRadioHostStreamTests : IDisposable
     }
 
     [Fact]
-    public async Task Station_Curated_ResolvesFromTheBuiltInList()
+    public async Task Station_CuratedPreset_IsNoLongerResolvedFromBuiltInList()
     {
         using var host = await CreateAsync();
-        var uuid = "curated:" + AndroidRadioHost.VerifiedHttpsStations[0].Name;
+        Assert.Empty(AndroidRadioHost.VerifiedHttpsStations);
 
-        var resolution = await host.ResolveStationForPlaybackAsync(StationTrack(uuid), CancellationToken.None);
+        var resolution = await host.ResolveStationForPlaybackAsync(StationTrack("curated:Radio Swiss Jazz"), CancellationToken.None);
 
-        Assert.Equal(AndroidRadioHost.VerifiedHttpsStations[0].StreamUrl, resolution!.Url);
+        Assert.Null(resolution);
     }
 
     [Fact]

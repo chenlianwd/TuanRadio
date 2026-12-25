@@ -14,7 +14,7 @@ namespace AIRadio.Desktop.Services.Music;
 
 /// <summary>
 /// Radio-Browser 开放网络电台客户端。
-/// 具备官方集群多镜像故障感知、请求级自动容灾轮转、15 分钟内存缓存与公开电台兜底库。
+/// 具备官方集群多镜像故障感知、请求级自动容灾轮转与 15 分钟内存缓存；不内置硬编码第三方电台流。
 /// </summary>
 public sealed class RadioBrowserClient : IRadioBrowserService, IDisposable
 {
@@ -81,9 +81,9 @@ public sealed class RadioBrowserClient : IRadioBrowserService, IDisposable
             return stations;
         }
 
-        // 所有镜像均不可达或返回空：降级至内置精选电台库
-        Log.Warning("Radio-Browser mirrors unavailable; falling back to curated stations for category '{Category}'", key);
-        return CuratedStationRegistry.GetCuratedStations(key);
+        // 所有镜像均不可达或返回空：不回退内置第三方流，返回空列表由界面引导重试或导入自定义电台
+        Log.Warning("Radio-Browser mirrors unavailable for category '{Category}'; returning empty list", key);
+        return Array.Empty<RadioStation>();
     }
 
     public async Task<IReadOnlyList<RadioStation>> SearchStationsAsync(
@@ -111,8 +111,8 @@ public sealed class RadioBrowserClient : IRadioBrowserService, IDisposable
             return stations;
         }
 
-        // 搜索失败降级至内置精选库匹配
-        return CuratedStationRegistry.SearchCuratedStations(clean);
+        // 所有镜像均不可达时返回空列表
+        return Array.Empty<RadioStation>();
     }
 
     public async Task<string?> ResolveStationUrlAsync(
@@ -124,10 +124,12 @@ public sealed class RadioBrowserClient : IRadioBrowserService, IDisposable
 
         var cleanUuid = stationUuid.Trim();
 
-        // 离线精选库优先直接命中
-        var curated = CuratedStationRegistry.FindByUuid(cleanUuid);
-        if (curated != null && !string.IsNullOrWhiteSpace(curated.StreamUrl))
-            return curated.StreamUrl;
+        // 历史上硬编码的 curated-* 预置电台已随合规收口下线，不再解析硬编码直链
+        if (cleanUuid.StartsWith("curated-", StringComparison.OrdinalIgnoreCase) ||
+            cleanUuid.StartsWith("curated:", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
 
         var path = $"/json/stations/byuuid?uuids={Uri.EscapeDataString(cleanUuid)}";
         var stations = await FetchStationsWithMirrorFailoverAsync(path, cancellationToken).ConfigureAwait(false);
@@ -257,6 +259,11 @@ public sealed class RadioBrowserClient : IRadioBrowserService, IDisposable
             return null;
         }
 
+        if (IsBlockedStationHost(uri.Host))
+        {
+            return null;
+        }
+
         // 过滤已知失效电台
         if (item.TryGetProperty("lastcheckok", out var checkEl) &&
             checkEl.TryGetInt32(out var check) && check == 0)
@@ -289,6 +296,16 @@ public sealed class RadioBrowserClient : IRadioBrowserService, IDisposable
             Votes = votes,
             ClickCount = clickCount
         };
+    }
+
+    internal static bool IsBlockedStationHost(string? host)
+    {
+        if (string.IsNullOrWhiteSpace(host))
+            return false;
+        var clean = host.Trim().TrimEnd('.');
+        // SomaFM 明确禁止未经许可的第三方客户端嵌入或分发其直播流（含非商业开源项目）。
+        return clean.Equals("somafm.com", StringComparison.OrdinalIgnoreCase) ||
+               clean.EndsWith(".somafm.com", StringComparison.OrdinalIgnoreCase);
     }
 
     private static string? GetString(JsonElement element, string propertyName)

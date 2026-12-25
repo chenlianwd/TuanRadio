@@ -56,8 +56,7 @@ public sealed partial class SettingsTabView
         var policy = host.SourcePolicy;
         var credSig = string.Join(",",
             host.SourceCredentials.IsConfigured(CredentialSource.OpenSubsonic),
-            host.SourceCredentials.IsConfigured(CredentialSource.Jamendo),
-            host.SourceCredentials.IsConfigured(CredentialSource.SoundCloud));
+            host.SourceCredentials.IsConfigured(CredentialSource.Jamendo));
         var signature = policy + "#" + credSig + "#" + string.Join("|", sources.Select(item => $"{item.Descriptor.Id}:{item.Enabled}"));
         if (signature == _sourcesSignature)
             return;
@@ -136,6 +135,23 @@ public sealed partial class SettingsTabView
                 };
                 cfgBtn.Click += (_, _) => _ = OpenCredentialSheetAsync(capturedCred);
                 trailing.Children.Add(cfgBtn);
+            }
+            else if (string.Equals(captured.Descriptor.Id, "audius", StringComparison.OrdinalIgnoreCase))
+            {
+                var termsBtn = new Button
+                {
+                    Content = AppLanguage.T("条款", "Terms"),
+                    FontSize = 11,
+                    Padding = new Thickness(10, 5),
+                    CornerRadius = new CornerRadius(999),
+                    Background = _palette.BrushGlassChip,
+                    Foreground = _palette.BrushTextSecondary,
+                    BorderBrush = _palette.BrushGlassBorder,
+                    BorderThickness = new Thickness(1),
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                termsBtn.Click += (_, _) => OpenAudiusInfoSheet(host);
+                trailing.Children.Add(termsBtn);
             }
             trailing.Children.Add(toggle);
 

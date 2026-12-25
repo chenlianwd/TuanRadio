@@ -186,7 +186,6 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
     private readonly OpenSubsonicProvider? _openSubsonic;
     private readonly AudiusProvider? _audius;
     private readonly JamendoProvider? _jamendo;
-    private readonly SoundCloudProvider? _soundCloud;
     private readonly LocalLibraryProvider? _localLibrary;
     private readonly IWeatherService _weather;
     // 音色试听：合成与播放都复用生产链（null 时试听按钮静默无动作）
@@ -207,7 +206,6 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
     private int _weatherRelocalizeEpoch;
     private Func<string>? _audiusStatusFactory;
     private Func<string>? _jamendoStatusFactory;
-    private Func<string>? _soundCloudStatusFactory;
     private Func<string>? _openSubsonicStatusFactory;
     private readonly IDisposable _listenerProfileToggleSub;
     private readonly IDisposable _localModelSettingsSub;
@@ -417,17 +415,12 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
     [Reactive] public partial bool IsAudiusExpanded { get; set; }
     /// <summary>Jamendo 区块折叠态：同私有曲库（需填写 Client ID 后启用），永远默认折叠。</summary>
     [Reactive] public partial bool IsJamendoExpanded { get; set; }
-    /// <summary>SoundCloud 区块折叠态：同私有曲库（需填写 Client ID 与 Client Secret 后启用），永远默认折叠。</summary>
-    [Reactive] public partial bool IsSoundCloudExpanded { get; set; }
     /// <summary>YouTube(yt-dlp) 区块折叠态：同私有曲库（国内默认不可达，登录态是高级配置），永远默认折叠。</summary>
     [Reactive] public partial bool IsYtdlpExpanded { get; set; }
     [Reactive] public partial string AudiusApiKeyInput { get; set; } = string.Empty;
     [Reactive] public partial string AudiusStatus { get; set; } = string.Empty;
     [Reactive] public partial string JamendoClientIdInput { get; set; } = string.Empty;
     [Reactive] public partial string JamendoStatus { get; set; } = string.Empty;
-    [Reactive] public partial string SoundCloudClientIdInput { get; set; } = string.Empty;
-    [Reactive] public partial string SoundCloudClientSecretInput { get; set; } = string.Empty;
-    [Reactive] public partial string SoundCloudStatus { get; set; } = string.Empty;
     // 清除画像的二次确认态：首次点击进入确认，5 秒内再点执行
     [Reactive] public partial string ResetProfileButtonText { get; set; } = AppLanguage.T("清除收听画像", "Clear listening profile");
     // 「DJ 对你的印象」展示卡（数据源 GetSnapshot 现算，四态见 RefreshProfileCard）
@@ -557,10 +550,10 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
     public ReactiveCommand<Unit, Unit> DisconnectOpenSubsonicCommand { get; }
     public ReactiveCommand<Unit, Unit> SaveAudiusApiKeyCommand { get; }
     public ReactiveCommand<Unit, Unit> ClearAudiusApiKeyCommand { get; }
+    public ReactiveCommand<Unit, Unit> OpenAudiusTermsCommand { get; }
+    public ReactiveCommand<Unit, Unit> OpenAudiusPrivacyCommand { get; }
     public ReactiveCommand<Unit, Unit> SaveJamendoClientIdCommand { get; }
     public ReactiveCommand<Unit, Unit> ClearJamendoClientIdCommand { get; }
-    public ReactiveCommand<Unit, Unit> SaveSoundCloudCredentialsCommand { get; }
-    public ReactiveCommand<Unit, Unit> ClearSoundCloudCredentialsCommand { get; }
     public ReactiveCommand<GeoPlace, Unit> SelectWeatherCityCommand { get; }
     public ReactiveCommand<Unit, Unit> LocateWeatherCityCommand { get; }
 
@@ -595,7 +588,6 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         IAppUpdateService? appUpdateService = null,
         Action<string>? openExternalUrl = null,
         JamendoProvider? jamendo = null,
-        SoundCloudProvider? soundCloud = null,
         LocalLibraryProvider? localLibrary = null,
         ICustomCharacterStore? customCharacterStore = null)
     {
@@ -613,7 +605,6 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         _openSubsonic = openSubsonic;
         _audius = audius;
         _jamendo = jamendo;
-        _soundCloud = soundCloud;
         _localLibrary = localLibrary;
         _tts = ttsService;
         _audio = audioService;
@@ -645,10 +636,10 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         DisconnectOpenSubsonicCommand = ReactiveCommand.Create(DisconnectOpenSubsonic);
         SaveAudiusApiKeyCommand = ReactiveCommand.CreateFromTask(SaveAudiusApiKeyAsync);
         ClearAudiusApiKeyCommand = ReactiveCommand.Create(ClearAudiusApiKey);
+        OpenAudiusTermsCommand = ReactiveCommand.Create(() => OpenExternalUrl("https://audius.co/legal/terms-of-use"));
+        OpenAudiusPrivacyCommand = ReactiveCommand.Create(() => OpenExternalUrl("https://audius.co/legal/privacy-policy"));
         SaveJamendoClientIdCommand = ReactiveCommand.CreateFromTask(SaveJamendoClientIdAsync);
         ClearJamendoClientIdCommand = ReactiveCommand.Create(ClearJamendoClientId);
-        SaveSoundCloudCredentialsCommand = ReactiveCommand.CreateFromTask(SaveSoundCloudCredentialsAsync);
-        ClearSoundCloudCredentialsCommand = ReactiveCommand.Create(ClearSoundCloudCredentials);
         SelectWeatherCityCommand = ReactiveCommand.Create<GeoPlace>(SelectWeatherCity);
         LocateWeatherCityCommand = ReactiveCommand.CreateFromTask(
             LocateWeatherCityAsync,
@@ -980,8 +971,6 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                 AudiusStatus = _audiusStatusFactory();
             if (_jamendoStatusFactory != null)
                 JamendoStatus = _jamendoStatusFactory();
-            if (_soundCloudStatusFactory != null)
-                SoundCloudStatus = _soundCloudStatusFactory();
             RefreshUpdateLocalization();
             if (_voicePreviewStatusFactory != null)
                 VoicePreviewStatus = _voicePreviewStatusFactory();
@@ -1975,22 +1964,6 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                 }
             }
 
-            if (_soundCloud != null)
-            {
-                try
-                {
-                    await _soundCloud.LoadAsync(cancellationToken);
-                    SetSoundCloudStatus(_soundCloud.HasCredentials
-                        ? () => AppLanguage.T("凭据已安全保存", "Credentials saved securely")
-                        : () => AppLanguage.T("未配置", "Not configured"));
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
-                    Log.Warning("SoundCloud credentials could not be loaded: {Type}", ex.GetType().Name);
-                    SetSoundCloudStatus(() => AppLanguage.T("凭据读取失败", "Could not load credentials"));
-                }
-            }
-
             if (_openSubsonic != null)
             {
                 try
@@ -2199,56 +2172,6 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         {
             Log.Warning("Jamendo Client ID clear failed: {Type}", ex.GetType().Name);
             SetJamendoStatus(() => AppLanguage.T("清除失败，请重试", "Could not clear the Client ID; try again"));
-        }
-    }
-
-    private async Task SaveSoundCloudCredentialsAsync()
-    {
-        if (_soundCloud == null) return;
-        if (string.IsNullOrWhiteSpace(SoundCloudClientIdInput) ||
-            string.IsNullOrWhiteSpace(SoundCloudClientSecretInput))
-        {
-            SetSoundCloudStatus(() => AppLanguage.T(
-                "请输入 SoundCloud Client ID 与 Client Secret",
-                "Enter both SoundCloud Client ID and Client Secret"));
-            return;
-        }
-        try
-        {
-            await _soundCloud.SaveCredentialsAsync(
-                SoundCloudClientIdInput,
-                SoundCloudClientSecretInput,
-                _lifetimeCts.Token);
-            SoundCloudClientIdInput = string.Empty;
-            SoundCloudClientSecretInput = string.Empty;
-            SetSoundCloudStatus(() => AppLanguage.T("凭据已安全保存", "Credentials saved securely"));
-        }
-        catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested)
-        {
-        }
-        catch (Exception ex)
-        {
-            Log.Warning("SoundCloud credentials save failed: {Type}", ex.GetType().Name);
-            SetSoundCloudStatus(() => AppLanguage.T(
-                "保存失败，请检查 Client ID 与 Client Secret 并重试",
-                "Could not save credentials; check Client ID and Client Secret and retry"));
-        }
-    }
-
-    private void ClearSoundCloudCredentials()
-    {
-        if (_soundCloud == null) return;
-        try
-        {
-            _soundCloud.ClearCredentials();
-            SoundCloudClientIdInput = string.Empty;
-            SoundCloudClientSecretInput = string.Empty;
-            SetSoundCloudStatus(() => AppLanguage.T("未配置", "Not configured"));
-        }
-        catch (Exception ex)
-        {
-            Log.Warning("SoundCloud credentials clear failed: {Type}", ex.GetType().Name);
-            SetSoundCloudStatus(() => AppLanguage.T("清除失败，请重试", "Could not clear credentials; try again"));
         }
     }
 
@@ -2476,12 +2399,6 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         JamendoStatus = factory();
     }
 
-    private void SetSoundCloudStatus(Func<string> factory)
-    {
-        _soundCloudStatusFactory = factory;
-        SoundCloudStatus = factory();
-    }
-
     private void SetOpenSubsonicStatus(Func<string> factory)
     {
         _openSubsonicStatusFactory = factory;
@@ -2594,7 +2511,6 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
             "opensubsonic" => FormatOpenSubsonicDiagnostics(),
             "audius" => FormatAudiusDiagnostics(),
             "jamendo" => FormatJamendoDiagnostics(),
-            "soundcloud" => FormatSoundCloudDiagnostics(),
             _ => string.Empty
         };
         return string.IsNullOrWhiteSpace(specific) ? enabledLabel : $"{enabledLabel}；{specific}";
@@ -2625,11 +2541,6 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         => _jamendo?.IsConfigured == true
             ? AppLanguage.T("账号：已配置 Client ID", "account: Client ID configured")
             : AppLanguage.T("账号：未配置 Client ID", "account: Client ID not configured");
-
-    private string FormatSoundCloudDiagnostics()
-        => _soundCloud?.IsConfigured == true
-            ? AppLanguage.T("账号：已配置 OAuth 凭据", "account: OAuth credentials configured")
-            : AppLanguage.T("账号：未配置 Client ID / Secret", "account: Client ID & Secret not configured");
 
 
 

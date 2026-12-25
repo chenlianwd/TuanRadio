@@ -161,8 +161,8 @@ internal sealed class LegacyMusicCleanupPanel : StackPanel
     internal void RefreshLabels()
     {
         ExplanationText.Text = T(
-            "本版不再内置网易云和酷狗。原收藏、歌单和队列仍保留，旧登录不会自动恢复。清理只删除本机的两个账号凭据、酷狗设备标识和云歌单缓存，无法撤销平台授权。",
-            "NetEase and Kugou are no longer built in. Favorites, playlists and queues are retained. Previous sign-ins are inactive. Cleanup removes only local credentials for both services, the Kugou device ID and its playlist cache. It does not revoke access on either platform.");
+            "本版不再内置网易云、酷狗和 SoundCloud。原收藏、歌单和队列仍保留，旧登录与凭据不会自动恢复。清理只删除本机的历史账号/API 凭据、酷狗设备标识和云歌单缓存，无法撤销平台授权。",
+            "NetEase, Kugou and SoundCloud are no longer built in. Favorites, playlists and queues are retained. Previous sign-ins and credentials are inactive. Cleanup removes only local legacy credentials, the Kugou device ID and its playlist cache. It does not revoke access on any platform.");
         _confirmLabel.Text = T("确认删除本机数据", "Confirm local deletion");
         _cancelLabel.Text = T("取消", "Cancel");
         _startLabel.Text = _state switch

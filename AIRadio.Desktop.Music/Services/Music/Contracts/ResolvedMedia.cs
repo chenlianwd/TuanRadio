@@ -78,6 +78,8 @@ public sealed record ResolvedMedia(
     /// <summary>解析得到的原始 URL 字符串，与音源返回逐字一致。</summary>
     public string RawUrl => Uri.OriginalString;
     internal PluginGrant? Grant { get; init; }
+    /// <summary>音源在解析详情时补全的署名与许可元数据（仅非敏感公开信息）。</summary>
+    public IReadOnlyDictionary<string, string>? AttributionMetadata { get; init; }
 }
 
 /// <summary>

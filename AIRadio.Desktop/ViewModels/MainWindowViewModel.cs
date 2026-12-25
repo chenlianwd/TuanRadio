@@ -249,8 +249,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         Services.WebRemote.IWebRemoteService? webRemoteService = null,
         IPodcastOpmlService? podcastOpmlService = null,
         IPodcastTranscriptionService? podcastTranscriptionService = null,
-        JamendoProvider? jamendo = null,
-        SoundCloudProvider? soundCloud = null)
+        JamendoProvider? jamendo = null)
     {
         _audioService = audioService;
         _djService = djService;
@@ -287,7 +286,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         SettingsVM = new SettingsViewModel(_llmService, secureStorage, settingsFile, accountStore, httpClient,
             listeningProfile, musicSearchService, openSubsonic, audius, recommendationService: _recommendationService,
             weatherService: weatherService, ttsService: ttsService, audioService: _audioService,
-            appUpdateService: appUpdateService, jamendo: jamendo, soundCloud: soundCloud, localLibrary: localLibrary);
+            appUpdateService: appUpdateService, jamendo: jamendo, localLibrary: localLibrary);
         SelectedCharacter = Characters[0];
         SpectrumVM = new SpectrumViewModel(_audioService);
         // 聊天区首次撞上「未配置」时自动打开向导（会话内一次）
@@ -325,7 +324,6 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
                 SettingsVM.IsOpenSubsonicExpanded = false;
                 SettingsVM.IsAudiusExpanded = false;
                 SettingsVM.IsJamendoExpanded = false;
-                SettingsVM.IsSoundCloudExpanded = false;
                 SettingsVM.IsYtdlpExpanded = false;
                 SettingsVM.IsMultiFrameAvatarExpanded = false;
                 if (!SettingsVM.IsExternalTtsSelected)

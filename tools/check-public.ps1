@@ -7,7 +7,7 @@ param(
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $blockedPaths = '(^|/)(node_modules|server(-kugou)?|node(\.exe)?|providers-manifest\.json|yt-dlp(\.exe)?|probe_network\.xml|TuanRadio\.PlaybackProbe[^/]*)(/|$)'
-$blockedCode = 'Native(Netease|Kugou)ApiClient|(Netease|Kugou|Kuwo|Migu|YouTube)MusicService|(Netease|Kugou)AccountService|KugouVerificationService|KugouPlaylistCacheStore|MusicApiServer|YtdlpManager|NeteaseCloudMusicApi|music\.163\.com|music\.126\.net|\.kugou\.com|\.kuwo\.cn|\.migu\.cn|nodejs\.org|127\.0\.0\.1:3725[01]'
+$blockedCode = 'Native(Netease|Kugou)ApiClient|(Netease|Kugou|Kuwo|Migu|YouTube)MusicService|(Netease|Kugou)AccountService|KugouVerificationService|KugouPlaylistCacheStore|MusicApiServer|YtdlpManager|NeteaseCloudMusicApi|SoundCloudProvider|api\.soundcloud\.com|secure\.soundcloud\.com|ice[0-9]*\.somafm\.com|stream\.srg-ssr\.ch|play\.streamafrica\.net|music\.163\.com|music\.126\.net|\.kugou\.com|\.kuwo\.cn|\.migu\.cn|nodejs\.org|127\.0\.0\.1:3725[01]'
 function Test-HostAssembly([string]$file) {
     # CLR metadata names are UTF-8. User strings are UTF-16.
     $data = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($file)).Replace([string][char]0, '')

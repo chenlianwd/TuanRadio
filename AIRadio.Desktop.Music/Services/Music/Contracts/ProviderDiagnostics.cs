@@ -30,6 +30,9 @@ public static class SourceStatusText
             "ok" => LocalizeDetail(status.Note) is { Length: > 0 } note
                 ? AppLanguage.T($"{name}搜到{status.Count}条({note})", $"{name}: {status.Count} results ({note})")
                 : AppLanguage.T($"{name}成功{status.Count}条", $"{name}: {status.Count} result(s)"),
+            "ready" => LocalizeDetail(status.Note ?? status.Error) is { Length: > 0 } info
+                ? AppLanguage.T($"{name}已就绪（{info}）", $"{name} ready ({info})")
+                : AppLanguage.T($"{name}已就绪", $"{name} ready"),
             "timeout" => AppLanguage.T($"{name}超时", $"{name} timed out"),
             "disabled" => LocalizeDetail(status.Note ?? status.Error) is { Length: > 0 } reason
                 ? AppLanguage.T($"{name}已停用（{reason}）", $"{name} disabled ({reason})")
@@ -50,8 +53,8 @@ public static class SourceStatusText
                 => AppLanguage.T("尚未配置服务器", "Server not configured"),
             "尚未配置 Client ID" or "Client ID not configured"
                 => AppLanguage.T("尚未配置 Client ID", "Client ID not configured"),
-            "尚未配置 Client ID / Secret" or "Client ID & Secret not configured"
-                => AppLanguage.T("尚未配置 Client ID / Secret", "Client ID & Secret not configured"),
+            "按条款不做主动探测" or "Remote probe skipped per API terms"
+                => AppLanguage.T("按条款不做主动探测", "Remote probe skipped per API terms"),
             "可播性检查超时，已跳过" or "playability check timed out, skipped"
                 => AppLanguage.T("可播性检查超时，已跳过", "playability check timed out, skipped"),
             "试听或失效片段，已过滤" or "preview or stale clips only, filtered"

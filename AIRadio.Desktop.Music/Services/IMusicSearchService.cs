@@ -66,6 +66,13 @@ public class OnlineTrack
         ? string.Empty
         : System.TimeSpan.FromMilliseconds(DurationMs).ToString(
             DurationMs >= 3_600_000 ? @"h\:mm\:ss" : @"m\:ss");
+    public string? AttributionUrl => Music.TrackAttribution.GetAttributionUrl(ProviderMetadata);
+    public bool HasAttributionUrl => !string.IsNullOrEmpty(AttributionUrl);
+    public string? LicenseUrl => Music.TrackAttribution.GetLicenseUrl(ProviderMetadata);
+    public bool HasLicenseUrl => !string.IsNullOrEmpty(LicenseUrl);
+    public string LicenseLabel => Music.TrackAttribution.GetLicenseLabel(ProviderMetadata);
+    public string AttributionSummary => Music.TrackAttribution.BuildSummary(ProviderMetadata, DisplaySource);
+    public bool HasAttribution => !string.IsNullOrEmpty(AttributionSummary);
 
     public Track ToTrack(string playUrl) => new()
     {
@@ -86,6 +93,11 @@ public class OnlineTrack
     public Track ToTrack(Music.ResolveTrackResult resolution)
     {
         var track = ToTrack(resolution.Url);
+        foreach (var (key, value) in resolution.ProviderMetadata)
+        {
+            if (!string.IsNullOrWhiteSpace(value))
+                track.ProviderMetadata[key] = value;
+        }
         track.DeclaredCodec = resolution.Codec;
         track.DeclaredBitrateKbps = resolution.BitrateKbps;
         track.IsPreviewStream = resolution.IsPreview;

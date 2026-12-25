@@ -40,6 +40,13 @@ public partial class PlayerViewModel : ViewModelBase, IDisposable
     [Reactive] public partial bool HasQuality { get; set; }
     [Reactive] public partial string TrackPreviewText { get; set; } = AppLanguage.T("试听片段", "Preview");
     [Reactive] public partial bool TrackIsPreview { get; set; }
+    [Reactive] public partial string TrackAttributionUrl { get; set; } = "";
+    [Reactive] public partial bool HasTrackAttributionUrl { get; set; }
+    [Reactive] public partial string TrackLicenseUrl { get; set; } = "";
+    [Reactive] public partial bool HasTrackLicenseUrl { get; set; }
+    [Reactive] public partial string TrackLicenseLabel { get; set; } = "";
+    [Reactive] public partial string TrackAttributionSource { get; set; } = "";
+    internal Action<string> OpenExternalUrl { get; set; } = OpenExternalUrlSafe;
     public static readonly float[] PodcastPlaybackRates = [0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f];
     public const int PodcastSkipBackwardSeconds = 15;
     public const int PodcastSkipForwardSeconds = 30;
@@ -78,6 +85,8 @@ public partial class PlayerViewModel : ViewModelBase, IDisposable
     public ReactiveCommand<Unit, Unit> SkipBackwardCommand { get; }
     public ReactiveCommand<Unit, Unit> SkipForwardCommand { get; }
     public ReactiveCommand<Unit, Unit> CyclePlaybackRateCommand { get; }
+    public ReactiveCommand<Unit, Unit> OpenTrackAttributionUrlCommand { get; }
+    public ReactiveCommand<Unit, Unit> OpenTrackLicenseUrlCommand { get; }
 
     /// <summary>用户主动调整播客倍速时触发，供宿主持久化至 settings.json。</summary>
     public event Action<float>? PodcastPlaybackRateChanged;
@@ -135,6 +144,16 @@ public partial class PlayerViewModel : ViewModelBase, IDisposable
         SkipBackwardCommand = ReactiveCommand.Create(() => SkipRelative(-PodcastSkipBackwardSeconds));
         SkipForwardCommand = ReactiveCommand.Create(() => SkipRelative(PodcastSkipForwardSeconds));
         CyclePlaybackRateCommand = ReactiveCommand.Create(CyclePlaybackRate);
+        OpenTrackAttributionUrlCommand = ReactiveCommand.Create(() =>
+        {
+            if (HasTrackAttributionUrl)
+                OpenExternalUrl(TrackAttributionUrl);
+        });
+        OpenTrackLicenseUrlCommand = ReactiveCommand.Create(() =>
+        {
+            if (HasTrackLicenseUrl)
+                OpenExternalUrl(TrackLicenseUrl);
+        });
 
         IsPodcast = _audioService.CurrentTrack?.IsPodcastEpisode ?? false;
         SyncPlaybackRateFromService();
@@ -153,6 +172,13 @@ public partial class PlayerViewModel : ViewModelBase, IDisposable
                     TrackTitle = track.Title;
                     TrackArtist = track.DisplayArtist;
                     TrackSource = GetTrackSource(track);
+                    TrackAttributionUrl = track.AttributionUrl ?? "";
+                    HasTrackAttributionUrl = track.HasAttributionUrl;
+                    TrackLicenseUrl = track.LicenseUrl ?? "";
+                    HasTrackLicenseUrl = track.HasLicenseUrl;
+                    TrackLicenseLabel = track.LicenseLabel;
+                    TrackAttributionSource = AIRadio.Desktop.Services.Music.TrackAttribution.GetAttributionSource(
+                        track.ProviderMetadata, TrackSource);
                     if (IsLiveStream)
                     {
                         TotalSeconds = 0;
@@ -174,6 +200,12 @@ public partial class PlayerViewModel : ViewModelBase, IDisposable
                     TrackTitle = AppLanguage.T("未播放", "Nothing playing");
                     TrackArtist = "";
                     TrackSource = "";
+                    TrackAttributionUrl = "";
+                    HasTrackAttributionUrl = false;
+                    TrackLicenseUrl = "";
+                    HasTrackLicenseUrl = false;
+                    TrackLicenseLabel = "";
+                    TrackAttributionSource = "";
                     TotalSeconds = 0;
                     DurationText = "0:00";
                     TrackQualityText = "";
@@ -504,6 +536,23 @@ public partial class PlayerViewModel : ViewModelBase, IDisposable
     {
         UpdateRepeatMode(_audioService.RepeatMode);
         UpdateShuffleState(_audioService.IsShuffled);
+    }
+
+    private static void OpenExternalUrlSafe(string url)
+    {
+        if (!AIRadio.Desktop.Services.Music.TrackAttribution.TryNormalizeHttpUrl(url, out var normalized))
+            return;
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = normalized,
+                UseShellExecute = true
+            });
+        }
+        catch
+        {
+        }
     }
 
     private void UpdateShuffleState(bool shuffled)

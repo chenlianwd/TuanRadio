@@ -19,13 +19,13 @@ namespace AIRadio.Android.UI;
 /// </summary>
 public sealed partial class DiscoverTabView
 {
-    private const string FeaturedCategory = "featured";
+    private const string DefaultDirectoryCategory = "top";
     private const string FavoriteCategory = "favorites";
     private const string CustomCategory = "custom";
 
     private static readonly (string Key, string Zh, string En)[] RadioCategories =
     [
-        (FeaturedCategory, "精选", "Featured"),
+        ("top", "热门", "Top"),
         ("lofi", "Lofi", "Lofi"),
         ("jazz", "爵士", "Jazz"),
         ("classical", "古典", "Classical"),
@@ -33,7 +33,6 @@ public sealed partial class DiscoverTabView
         ("pop", "流行", "Pop"),
         ("news", "资讯", "News"),
         ("chinese", "中文", "Chinese"),
-        ("top", "热门", "Top"),
         (FavoriteCategory, "★ 收藏", "★ Favorites"),
         (CustomCategory, "自定义", "Custom")
     ];
@@ -44,7 +43,7 @@ public sealed partial class DiscoverTabView
     private readonly Grid _customActionsBar = new() { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8, IsVisible = false };
     private readonly TextBlock _radioStatus = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
     private readonly StackPanel _radioList = new() { Spacing = 8 };
-    private string _radioCategory = FeaturedCategory;
+    private string _radioCategory = DefaultDirectoryCategory;
     private string? _radioLoadedCategory;
     private bool _radioShowingSearch;
     private IReadOnlyList<RadioStation> _shownStations = [];
@@ -166,16 +165,12 @@ public sealed partial class DiscoverTabView
         _radioLoadedCategory = category;
         RebuildRadioCategories();
         _customActionsBar.IsVisible = category == CustomCategory;
-        _radioStatus.Text = category == FeaturedCategory
-            ? AppLanguage.T("精选电台（点击即听）", "Featured stations (tap to play)")
-            : AppLanguage.T("正在加载…", "Loading…");
+        _radioStatus.Text = AppLanguage.T("正在加载…", "Loading…");
         _radioList.Children.Clear();
 
         var version = ++_radioVersion;
         IReadOnlyList<RadioStation> stations;
-        if (category == FeaturedCategory)
-            stations = FeaturedRadioStations();
-        else if (category == CustomCategory)
+        if (category == CustomCategory)
             stations = await host.CustomRadio.LoadStationsAsync();
         else if (category == FavoriteCategory)
         {
@@ -207,23 +202,11 @@ public sealed partial class DiscoverTabView
                 ? AppLanguage.T("还没有收藏的电台，点任意电台的心形即可收藏。",
                     "No favorite stations yet. Tap the heart on any station to save it.")
                 : AppLanguage.T($"共 {stations.Count} 个收藏电台", $"{stations.Count} favorite stations");
-        if (category == FeaturedCategory)
-            return AppLanguage.T("精选电台（点击即听）", "Featured stations (tap to play)");
         return stations.Count == 0
-            ? AppLanguage.T("这个流派暂时没有可用电台。", "No stations available in this genre right now.")
+            ? AppLanguage.T("目录暂时无可用电台，请稍后重试，或切到「自定义」添加/导入 M3U、PLS 电台。",
+                "No stations available from the directory right now. Retry later or switch to Custom to add or import M3U/PLS streams.")
             : AppLanguage.T($"共 {stations.Count} 个电台", $"{stations.Count} stations");
     }
-
-    private static List<RadioStation> FeaturedRadioStations()
-        => AndroidRadioHost.VerifiedHttpsStations
-            .Select(preset => new RadioStation
-            {
-                StationUuid = $"curated:{preset.Name}",
-                Name = preset.Name,
-                StreamUrl = preset.StreamUrl,
-                Tags = preset.Genre
-            })
-            .ToList();
 
     private async Task SearchRadioStationsAsync()
     {

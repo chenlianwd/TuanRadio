@@ -584,17 +584,6 @@ public sealed partial class AndroidRadioHost : IDisposable
         }
     }
 
-    public void PlayCuratedStation(string name, string streamUrl)
-    {
-        PlayRadioStation(new RadioStation
-        {
-            StationUuid = $"curated:{name}",
-            Name = name,
-            StreamUrl = streamUrl,
-            Tags = "HTTPS Live"
-        });
-    }
-
     public bool PlayRadioStation(RadioStation station, bool userConfigured = false)
     {
         if (string.IsNullOrWhiteSpace(station.StreamUrl))
@@ -681,9 +670,7 @@ public sealed partial class AndroidRadioHost : IDisposable
             var ok = await Orchestrator.StartStationAsync(cancellationToken).ConfigureAwait(false);
             if (!ok)
             {
-                AppendLog("No recommended track returned; falling back to verified HTTPS Jazz");
-                var fallback = VerifiedHttpsStations[0];
-                PlayCuratedStation(fallback.Name, fallback.StreamUrl);
+                AppendLog("No recommended track returned; staying idle");
             }
         }
         catch (Exception ex)

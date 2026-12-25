@@ -11,7 +11,7 @@ using Button = Avalonia.Controls.Button;
 namespace AIRadio.Android.UI;
 
 /// <summary>
-/// 音源凭据配置底部抽屉：直接从音源管理对应行唤起（OpenSubsonic / Jamendo / SoundCloud），
+/// 音源凭据配置底部抽屉：直接从音源管理对应行唤起（OpenSubsonic / Jamendo），
 /// 不再在设置页底部另起一块割裂的「音源连接」表单。
 /// </summary>
 public sealed partial class SettingsTabView
@@ -25,9 +25,6 @@ public sealed partial class SettingsTabView
                 return true;
             case "jamendo":
                 source = CredentialSource.Jamendo;
-                return true;
-            case "soundcloud":
-                source = CredentialSource.SoundCloud;
                 return true;
             default:
                 source = default;
@@ -197,5 +194,52 @@ public sealed partial class SettingsTabView
         {
             _overlay?.ShowToast(AppLanguage.T("清除失败，请重试", "Couldn't remove credentials"));
         }
+    }
+
+    private void OpenAudiusInfoSheet(AndroidRadioHost host)
+    {
+        if (_overlay is null)
+            return;
+
+        var desc = new TextBlock
+        {
+            FontSize = 12.5,
+            Foreground = _palette.BrushTextSecondary,
+            TextWrapping = TextWrapping.Wrap,
+            Text = AppLanguage.T(
+                "Audius 为公开只读音乐目录，本应用仅在当前会话内请求搜索与流播，不进行主动服务监测探测。使用 Audius 音源须遵守其使用条款与隐私政策。",
+                "Audius is a public read-only music catalog used for session streaming only, without active monitoring probes. Using Audius is subject to its Terms of Use and Privacy Policy.")
+        };
+
+        Button MakeLinkButton(string text, string url)
+        {
+            var btn = new Button
+            {
+                Content = text,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Center,
+                CornerRadius = new CornerRadius(14),
+                Padding = new Thickness(14, 10),
+                FontSize = 13,
+                Background = _palette.BrushGlassChip,
+                Foreground = _palette.BrushTextPrimary,
+                BorderBrush = _palette.BrushGlassBorder,
+                BorderThickness = new Thickness(1)
+            };
+            btn.Click += (_, _) => host.ExternalLauncher.TryOpenUrl(url);
+            return btn;
+        }
+
+        var stack = new StackPanel
+        {
+            Spacing = 10,
+            Children =
+            {
+                desc,
+                MakeLinkButton(AppLanguage.T("查看 Audius 使用条款 ↗", "Audius Terms of Use ↗"), "https://audius.co/legal/terms-of-use"),
+                MakeLinkButton(AppLanguage.T("查看 Audius 隐私政策 ↗", "Audius Privacy Policy ↗"), "https://audius.co/legal/privacy-policy")
+            }
+        };
+        _overlay.ShowSheet(AppLanguage.T("Audius 条款与说明", "Audius Terms & Info"), stack);
     }
 }

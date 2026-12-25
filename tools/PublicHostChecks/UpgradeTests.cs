@@ -31,7 +31,7 @@ public sealed class UpgradeTests : IDisposable
         services.AddSingleton(Mock.Of<ISecureStorage>());
         using var host = services.BuildServiceProvider();
         var broker = host.GetRequiredService<MusicSourceBroker>();
-        Assert.Equal(new[] { "local", "opensubsonic", "audius", "jamendo", "soundcloud" },
+        Assert.Equal(new[] { "local", "opensubsonic", "audius", "jamendo" },
             broker.GetProviderDescriptors().Select(d => d.Id.ToLowerInvariant()));
         Assert.True(broker.HasReadySource);
         broker.ConfigureProviders(["netease", "kugou"], ["audius"]);
@@ -47,6 +47,7 @@ public sealed class UpgradeTests : IDisposable
     [InlineData("kuwo:4")]
     [InlineData("migu:5")]
     [InlineData("youtube:6")]
+    [InlineData("soundcloud:7")]
     public async Task NoCachedUrlOrTitleFallback(string id)
     {
         var provider = new Mock<IMusicProvider>(MockBehavior.Strict);
@@ -129,7 +130,11 @@ public sealed class UpgradeTests : IDisposable
         Assert.True(File.Exists(cache));
         LegacyMusicData.ClearLocalAccounts(storage.Object, _paths);
         Assert.False(File.Exists(cache));
-        Assert.Equal(new[] { "netease-cookie", "kugou-cookie", "kugou-device-v1", "kugou-dfid-owner-v1" }, deleted);
+        Assert.Equal(new[]
+        {
+            "netease-cookie", "kugou-cookie", "kugou-device-v1", "kugou-dfid-owner-v1",
+            "soundcloud-client-id-v1", "soundcloud-client-secret-v1"
+        }, deleted);
         var saved = await AndroidOnlineFavoritesStore.LoadAsync(_paths);
         Assert.Equal(new[] { "kugou:abc", "netease:123" }, saved.Select(t => t.Id));
         Assert.Equal("42", saved[0].ProviderMetadata["album_id"]);
@@ -233,7 +238,7 @@ public sealed class UpgradeTests : IDisposable
         using var host = services.BuildServiceProvider();
 
         var broker = host.GetRequiredService<MusicSourceBroker>();
-        broker.ConfigureProviders(["netease", "kugou"], ["local", "opensubsonic", "audius", "jamendo", "soundcloud"]);
+        broker.ConfigureProviders(["netease", "kugou"], ["local", "opensubsonic", "audius", "jamendo"]);
         Assert.False(broker.HasReadySource);
 
         var lyrics = host.GetRequiredService<ILyricService>();
@@ -243,7 +248,8 @@ public sealed class UpgradeTests : IDisposable
             new OnlineTrack { Id = "kugou:abc", Title = "Old Kugou", Artist = "Artist", ProviderMetadata = new Dictionary<string, string> { ["album_id"] = "42" } },
             new OnlineTrack { Id = "kuwo:4", Title = "Old Kuwo", Artist = "Artist" },
             new OnlineTrack { Id = "migu:5", Title = "Old Migu", Artist = "Artist" },
-            new OnlineTrack { Id = "youtube:6", Title = "Old YouTube", Artist = "Artist" }
+            new OnlineTrack { Id = "youtube:6", Title = "Old YouTube", Artist = "Artist" },
+            new OnlineTrack { Id = "soundcloud:7", Title = "Old SoundCloud", Artist = "Artist" }
         };
 
         foreach (var song in legacyTracks)

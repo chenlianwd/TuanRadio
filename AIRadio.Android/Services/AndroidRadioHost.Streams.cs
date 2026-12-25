@@ -13,16 +13,8 @@ internal enum TrackSelectionResult
 
 public sealed partial class AndroidRadioHost
 {
-    /// <summary>经 HTTPS 实测验证的全链路 HTTPS 精选电台（零明文降级）。</summary>
-    public static readonly IReadOnlyList<(string Name, string Genre, string StreamUrl)> VerifiedHttpsStations =
-    [
-        ("Radio Swiss Jazz", "Jazz", "https://stream.srg-ssr.ch/srgssr/rsj/mp3/128"),
-        ("Radio Swiss Classic", "Classical", "https://stream.srg-ssr.ch/srgssr/rsc_de/mp3/128"),
-        ("Radio Swiss Pop", "Pop", "https://stream.srg-ssr.ch/srgssr/rsp/mp3/128"),
-        ("SomaFM Groove Salad", "Ambient", "https://ice1.somafm.com/groovesalad-128-mp3"),
-        ("SomaFM Beat Blender", "Lofi", "https://ice2.somafm.com/beatblender-128-mp3"),
-        ("SomaFM Secret Agent", "Lounge", "https://ice2.somafm.com/secretagent-128-mp3"),
-    ];
+    /// <summary>保留空集合占位；公开版不再硬编码第三方电台直链，改为依赖目录检索与用户自定义导入。</summary>
+    public static readonly IReadOnlyList<(string Name, string Genre, string StreamUrl)> VerifiedHttpsStations = [];
 
     internal async Task<TrackUrlResolution?> ResolveStationForPlaybackAsync(Track track, CancellationToken cancellationToken)
     {
@@ -37,9 +29,10 @@ public sealed partial class AndroidRadioHost
             var custom = await CustomRadio.LoadStationsAsync(cancellationToken).ConfigureAwait(false);
             url = custom.FirstOrDefault(station => station.StationUuid == uuid)?.StreamUrl;
         }
-        else if (uuid.StartsWith("curated:", StringComparison.Ordinal))
+        else if (uuid.StartsWith("curated:", StringComparison.Ordinal) ||
+                 uuid.StartsWith("curated-", StringComparison.OrdinalIgnoreCase))
         {
-            url = VerifiedHttpsStations.FirstOrDefault(station => $"curated:{station.Name}" == uuid).StreamUrl;
+            url = null;
         }
         else
         {

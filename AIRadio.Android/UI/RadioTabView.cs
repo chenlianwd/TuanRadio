@@ -63,6 +63,11 @@ public sealed class RadioTabView : UserControl
     private readonly Image _cover = new() { Width = 56, Height = 56, Stretch = Stretch.UniformToFill };
     private readonly TextBlock _titleText;
     private readonly TextBlock _artistText;
+    private readonly WrapPanel _attributionRow = new() { Orientation = Orientation.Horizontal, ItemSpacing = 6, LineSpacing = 4, IsVisible = false };
+    private readonly Button _attributionLinkButton = new() { Padding = new Thickness(8, 3), FontSize = 11, CornerRadius = new CornerRadius(999), BorderThickness = new Thickness(1), IsVisible = false };
+    private readonly Button _licenseLinkButton = new() { Padding = new Thickness(8, 3), FontSize = 11, CornerRadius = new CornerRadius(999), BorderThickness = new Thickness(1), IsVisible = false };
+    private string? _currentAttributionUrl;
+    private string? _currentLicenseUrl;
     private readonly TextBlock _sessionError = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap, IsVisible = false };
     private byte[]? _coverBytes;
     private readonly Slider _progressSlider;
@@ -311,11 +316,24 @@ public sealed class RadioTabView : UserControl
         Grid.SetColumn(drawerSlot, 1);
         Grid.SetColumn(queueSlot, 2);
 
+        _attributionLinkButton.Click += (_, _) =>
+        {
+            if (_host is { } h && _currentAttributionUrl is { } url)
+                h.ExternalLauncher.TryOpenUrl(url);
+        };
+        _licenseLinkButton.Click += (_, _) =>
+        {
+            if (_host is { } h && _currentLicenseUrl is { } url)
+                h.ExternalLauncher.TryOpenUrl(url);
+        };
+        _attributionRow.Children.Add(_attributionLinkButton);
+        _attributionRow.Children.Add(_licenseLinkButton);
+
         var titleStack = new StackPanel
         {
             Spacing = 3,
             VerticalAlignment = VerticalAlignment.Center,
-            Children = { _titleText, _artistText }
+            Children = { _titleText, _artistText, _attributionRow }
         };
         var trackInfo = new Grid
         {
@@ -686,6 +704,8 @@ public sealed class RadioTabView : UserControl
             playHalo.BoxShadow = palette.AccentGlowShadow;
         _titleText.Foreground = palette.BrushTextPrimary;
         _artistText.Foreground = palette.BrushTextSecondary;
+        StyleSecondaryButton(_attributionLinkButton, palette);
+        StyleSecondaryButton(_licenseLinkButton, palette);
         _sessionError.Foreground = palette.BrushTextPrimary;
         _elapsedText.Foreground = palette.BrushTextMuted;
         _totalText.Foreground = palette.BrushTextMuted;
@@ -790,6 +810,22 @@ public sealed class RadioTabView : UserControl
             : isBusy && !host.Audio.IsPlaying
                 ? AppLanguage.T($"{track.DisplayArtist} · 正在连接音频流…", $"{track.DisplayArtist} · Connecting…")
                 : string.IsNullOrWhiteSpace(track.Album) ? track.DisplayArtist : $"{track.DisplayArtist} · {track.Album}";
+
+        _currentAttributionUrl = track?.AttributionUrl;
+        _currentLicenseUrl = track?.LicenseUrl;
+        var attrSource = track is null ? string.Empty
+            : AIRadio.Desktop.Services.Music.TrackAttribution.GetAttributionSource(track.ProviderMetadata);
+        _attributionLinkButton.IsVisible = !string.IsNullOrEmpty(_currentAttributionUrl);
+        if (_attributionLinkButton.IsVisible)
+        {
+            _attributionLinkButton.Content = string.IsNullOrEmpty(attrSource)
+                ? AppLanguage.T("原页 ↗", "Track page ↗")
+                : $"{attrSource} ↗";
+        }
+        _licenseLinkButton.IsVisible = !string.IsNullOrEmpty(_currentLicenseUrl);
+        if (_licenseLinkButton.IsVisible)
+            _licenseLinkButton.Content = string.IsNullOrEmpty(track?.LicenseLabel) ? "CC ↗" : $"{track!.LicenseLabel} ↗";
+        _attributionRow.IsVisible = _attributionLinkButton.IsVisible || _licenseLinkButton.IsVisible;
 
         var showSpinner = isBusy && !host.Audio.IsPlaying;
         _playPauseIcon.IsVisible = !showSpinner;
@@ -1277,7 +1313,9 @@ public sealed class RadioTabView : UserControl
             TextTrimming = TextTrimming.CharacterEllipsis,
             MaxLines = 1
         };
-        var subText = track.DisplayArtist;
+        var subText = track.HasAttribution
+            ? $"{track.DisplayArtist} · {track.AttributionSummary}"
+            : track.DisplayArtist;
         if (isCurrent)
         {
             subText += host.Audio.IsPlaying

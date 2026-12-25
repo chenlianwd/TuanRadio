@@ -779,7 +779,12 @@ public sealed partial class DiscoverTabView : UserControl
             var artistText = string.IsNullOrWhiteSpace(captured.Artist)
                 ? AppLanguage.T("未知艺术家", "Unknown artist")
                 : captured.Artist;
-            var subText = string.IsNullOrEmpty(sourceLabel) ? artistText : $"{artistText} · {sourceLabel}";
+            var metaParts = new List<string>(3) { artistText };
+            if (!string.IsNullOrEmpty(sourceLabel))
+                metaParts.Add(sourceLabel);
+            if (!string.IsNullOrEmpty(captured.LicenseLabel))
+                metaParts.Add(captured.LicenseLabel);
+            var subText = string.Join(" · ", metaParts);
 
             var titleBlock = new TextBlock
             {
@@ -880,28 +885,41 @@ public sealed partial class DiscoverTabView : UserControl
                 if (_overlay is null)
                     return;
                 var saved = local ? host.IsLocalFavorite(captured.Id) : host.IsOnlineFavorite(captured.Id);
-                _overlay.ShowActions(
-                    captured.Title,
-                    subText,
-                    [
-                        new SheetAction(AppLanguage.T("立即播放", "Play now"), () => _ = PlayThisTrackAsync(), IsPrimary: true),
-                        new SheetAction(AppLanguage.T("下一首播放", "Play next"), () => _ = QueueTrackSafeAsync(host, captured, playNext: true)),
-                        new SheetAction(AppLanguage.T("加入播放队列", "Add to queue"), () => _ = QueueTrackSafeAsync(host, captured, playNext: false)),
-                        new SheetAction(
-                            AppLanguage.T(saved ? "取消收藏" : "收藏歌曲", saved ? "Remove favorite" : "Add to favorites"),
-                            () =>
+                var sheetActions = new List<SheetAction>
+                {
+                    new(AppLanguage.T("立即播放", "Play now"), () => _ = PlayThisTrackAsync(), IsPrimary: true),
+                    new(AppLanguage.T("下一首播放", "Play next"), () => _ = QueueTrackSafeAsync(host, captured, playNext: true)),
+                    new(AppLanguage.T("加入播放队列", "Add to queue"), () => _ = QueueTrackSafeAsync(host, captured, playNext: false)),
+                    new(
+                        AppLanguage.T(saved ? "取消收藏" : "收藏歌曲", saved ? "Remove favorite" : "Add to favorites"),
+                        () =>
+                        {
+                            if (local)
                             {
-                                if (local)
-                                {
-                                    host.ToggleLocalFavorite(captured.Id);
-                                    if (_musicViewMode == MusicViewMode.Favorites) ShowFavorites(0); else RefreshFavorite();
-                                }
-                                else
-                                {
-                                    _ = ToggleOnlineFavoriteAsync(host, captured, RefreshFavorite);
-                                }
-                            })
-                    ]);
+                                host.ToggleLocalFavorite(captured.Id);
+                                if (_musicViewMode == MusicViewMode.Favorites) ShowFavorites(0); else RefreshFavorite();
+                            }
+                            else
+                            {
+                                _ = ToggleOnlineFavoriteAsync(host, captured, RefreshFavorite);
+                            }
+                        })
+                };
+                if (captured.AttributionUrl is { } attributionUrl)
+                {
+                    var label = string.IsNullOrEmpty(sourceLabel)
+                        ? AppLanguage.T("查看曲目原页", "Open track page")
+                        : AppLanguage.T($"查看原页（{sourceLabel}）", $"Open track page ({sourceLabel})");
+                    sheetActions.Add(new(label, () => host.ExternalLauncher.TryOpenUrl(attributionUrl)));
+                }
+                if (captured.LicenseUrl is { } licenseUrl)
+                {
+                    var licenseTitle = string.IsNullOrEmpty(captured.LicenseLabel)
+                        ? AppLanguage.T("查看许可协议", "View license")
+                        : AppLanguage.T($"查看许可协议（{captured.LicenseLabel}）", $"View license ({captured.LicenseLabel})");
+                    sheetActions.Add(new(licenseTitle, () => host.ExternalLauncher.TryOpenUrl(licenseUrl)));
+                }
+                _overlay.ShowActions(captured.Title, subText, sheetActions);
             };
 
             var actions = new StackPanel
