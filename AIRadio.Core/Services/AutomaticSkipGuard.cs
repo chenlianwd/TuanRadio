@@ -31,8 +31,8 @@ internal sealed class AutomaticSkipGuard
                 _consecutiveFailures,
                 blocked
                     ? AppLanguage.T(
-                        "连续 3 首歌曲无法播放，已暂停自动切歌。请检查音源账号或重新选择歌曲。",
-                        "Three consecutive tracks failed. Automatic skipping has paused; check the source account or choose another track.")
+                        $"连续 {FailureLimit} 次播放失败，已停止自动切歌。检查音源后点播放重试，或换一首。",
+                        $"Playback failed {FailureLimit} times. Auto-skip paused. Check the source and press Play to retry, or choose another track.")
                     : AppLanguage.T(
                         $"当前歌曲无法播放，正在尝试下一首（{_consecutiveFailures}/{FailureLimit}）",
                         $"This track could not play; trying the next ({_consecutiveFailures}/{FailureLimit})"),

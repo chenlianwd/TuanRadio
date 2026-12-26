@@ -853,7 +853,7 @@ public sealed class RadioTabView : UserControl
                 ? AppLanguage.T("暂停", "Pause")
                 : host.CanResumePlaybackSession ? AppLanguage.T("续播", "Resume") : AppLanguage.T("播放", "Play"));
 
-        _sessionError.Text = host.PlaybackSessionError;
+        _sessionError.Text = host.PlaybackSessionError ?? host.PlaybackRecoveryMessage;
         _sessionError.IsVisible = !string.IsNullOrEmpty(_sessionError.Text);
 
         _sceneButton.Content = host.SceneMode.CurrentMode switch

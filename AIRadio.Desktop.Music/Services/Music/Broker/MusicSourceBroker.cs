@@ -1132,7 +1132,8 @@ public partial class MusicSourceBroker : IMusicSourceBroker
             var note = AppLanguage.T(
                 $"连续接口故障，暂停请求 {Math.Ceiling(remaining.TotalSeconds):0} 秒",
                 $"circuit open for {Math.Ceiling(remaining.TotalSeconds):0}s after repeated transport failures");
-            AddSearchReport(new SourceSearchStatus(provider.Descriptor.DisplayName, "disabled", 0, note));
+            AddSearchReport(new SourceSearchStatus(provider.Descriptor.DisplayName, "disabled", 0, note)
+                { RetryAfter = remaining });
             Log.Debug("Source {Name} skipped while circuit is open for {Seconds}s", provider.Descriptor.DisplayName, remaining.TotalSeconds);
             return new List<OnlineTrack>();
         }
@@ -1523,13 +1524,11 @@ public partial class MusicSourceBroker : IMusicSourceBroker
     private void AddSearchReport(SourceSearchStatus status)
     {
         // 逐源报告会透传到 UI 与日志：异常文本可能带上游 URL/凭据参数，入库前统一脱敏
-        var sanitized = new SourceSearchStatus(
-            status.Name,
-            status.Status,
-            status.Count,
-            SensitiveDataSanitizer.Sanitize(status.Error),
-            SensitiveDataSanitizer.Sanitize(status.Note),
-            status.FailureKind);
+        var sanitized = status with
+        {
+            Error = SensitiveDataSanitizer.Sanitize(status.Error),
+            Note = SensitiveDataSanitizer.Sanitize(status.Note)
+        };
         lock (_reportGate)
             (CurrentSearchReport.Value ?? _lastSearchReport).Add(sanitized);
     }

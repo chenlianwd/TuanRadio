@@ -88,6 +88,38 @@ public class PlaylistViewModelTests
     }
 
     [Fact]
+    public async Task SearchRetry_UsesSameQueryAndClearsAfterSuccessOrEdit()
+    {
+        var audio = new Mock<IAudioService>();
+        audio.Setup(x => x.TrackEnded).Returns(new Subject<Track?>());
+        audio.Setup(x => x.TrackChanged).Returns(new Subject<Track?>());
+        audio.Setup(x => x.StateChanged).Returns(new Subject<PlaybackState>());
+        audio.Setup(x => x.Playlist).Returns(new List<Track>().AsReadOnly());
+        var broker = new Mock<IMusicSourceBroker>();
+        var timeout = new SearchOutcome([], [new SourceSearchStatus("Fast", "timeout", 0, null)]);
+        broker.SetupSequence(x => x.SearchAcrossProvidersWithReportAsync("song", 20, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(timeout)
+            .ReturnsAsync(new SearchOutcome([new OnlineTrack { Id = "fast:1", Title = "Song" }],
+                [new SourceSearchStatus("Fast", "ok", 1, null)]))
+            .ReturnsAsync(timeout);
+        broker.Setup(x => x.SearchSlowWithReportAsync("song", 20, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SearchOutcome([], []));
+        using var vm = new PlaylistViewModel(audio.Object, broker.Object, CreateTempPlaylistFile());
+        vm.SearchText = "song";
+        await vm.SearchCommand.Execute();
+        Assert.Contains("搜索未完成", vm.SearchStatusMessage);
+        Assert.Equal("重试", vm.SearchButtonText);
+        await vm.SearchCommand.Execute();
+        Assert.Equal("fast:1", Assert.Single(vm.SearchResults).Id);
+        Assert.Equal("搜索", vm.SearchButtonText);
+        await vm.SearchCommand.Execute();
+        Assert.Equal("重试", vm.SearchButtonText);
+        vm.SearchText = "other";
+        Assert.Equal("搜索", vm.SearchButtonText);
+        Assert.DoesNotContain("Fast", vm.SearchStatusMessage);
+    }
+
+    [Fact]
     public async Task DeferredSlowSearch_PreservesFastSourceDiagnostics()
     {
         var audio = new Mock<IAudioService>();
@@ -110,8 +142,13 @@ public class PlaylistViewModelTests
         await vm.SearchCommand.Execute();
 
         Assert.Equal("slow:1", Assert.Single(vm.SearchResults).Id);
-        Assert.Contains("Fast失败:offline", vm.SearchStatusMessage);
+        Assert.Contains("Fast暂时不可用", vm.SearchStatusMessage);
+        Assert.DoesNotContain("offline", vm.SearchStatusMessage);
+        Assert.Equal("重试", vm.SearchButtonText);
         Assert.Contains("YouTube成功1条", vm.SearchStatusMessage);
+        broker.Raise(x => x.ProviderConfigurationChanged += null, EventArgs.Empty);
+        Assert.Equal("搜索", vm.SearchButtonText);
+        Assert.Contains("音源已更改", vm.SearchStatusMessage);
     }
 
     private static (PlaylistViewModel vm, Mock<IAudioService> audioMock, Mock<IMusicSearchService> searchMock)
@@ -141,8 +178,8 @@ public class PlaylistViewModelTests
     [Theory]
     [InlineData("网易云音乐", "ok", 20, null, null, "网易云音乐成功20条")]
     [InlineData("网易云音乐", "ok", 20, "试听或失效片段，已过滤", null, "网易云音乐搜到20条(试听或失效片段，已过滤)")]
-    [InlineData("YouTube", "timeout", 0, null, "超时(30s)", "YouTube超时")]
-    [InlineData("酷我音乐", "failed", 0, null, "连接被拒绝", "酷我音乐失败:连接被拒绝")]
+    [InlineData("YouTube", "timeout", 0, null, "超时(30s)", "YouTube响应超时，请重试或切换音源")]
+    [InlineData("酷我音乐", "failed", 0, null, "连接被拒绝", "酷我音乐暂时不可用，请检查网络后重试或切换音源")]
     public void FormatSourceStatus_CoversOkNoteTimeoutAndFailure(
         string name, string status, int count, string? note, string? error, string expected)
     {
@@ -979,7 +1016,7 @@ public class PlaylistViewModelTests
     }
 
     [Fact]
-    public void FormatSourceStatus_UnknownOrNoneFallsBackToRawErrorText()
+    public void FormatSourceStatus_UnknownOrNoneShowsRecoveryAdviceWithoutRawError()
     {
         var originalLanguage = AppLanguage.Current;
         try
@@ -988,11 +1025,13 @@ public class PlaylistViewModelTests
 
             var unknown = PlaylistViewModel.FormatSourceStatus(
                 new Services.SourceSearchStatus("酷我音乐", "failed", 0, "业务码异常(301)", FailureKind: MusicSourceFailureKind.Unknown));
-            Assert.Contains("业务码异常(301)", unknown);
+            Assert.DoesNotContain("业务码异常(301)", unknown);
+            Assert.Contains("重试", unknown);
 
             var none = PlaylistViewModel.FormatSourceStatus(
                 new Services.SourceSearchStatus("酷我音乐", "failed", 0, "传输故障", FailureKind: MusicSourceFailureKind.None));
-            Assert.Contains("传输故障", none);
+            Assert.DoesNotContain("传输故障", none);
+            Assert.Contains("切换音源", none);
         }
         finally
         {

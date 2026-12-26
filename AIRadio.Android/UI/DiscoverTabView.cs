@@ -68,6 +68,14 @@ public sealed partial class DiscoverTabView : UserControl
     private bool _libraryBusy;
     private string? _libraryError;
     private int _searchVersion;
+    private bool _canRetrySearch;
+    private string SearchActionText => _canRetrySearch ? AppLanguage.T("重试", "Retry") : AppLanguage.T("搜索", "Search");
+
+    private void SetSearchRetry(bool enabled)
+    {
+        _canRetrySearch = enabled;
+        _searchPrimaryButton.Content = SearchActionText;
+    }
     private int _musicSourcesVersion;
     private string? _selectedSearchProviderId;
     private string? _sourceFilterSignature;
@@ -147,8 +155,15 @@ public sealed partial class DiscoverTabView : UserControl
                 _ = DoSearchAsync();
             }
         };
-        var searchBtn = MakeLocalizedButton(() => AppLanguage.T("搜索", "Search"), () => _ = DoSearchAsync(), registerSecondary: false);
+        var searchBtn = MakeLocalizedButton(() => SearchActionText, () => _ = DoSearchAsync(force: _canRetrySearch), registerSecondary: false);
         _searchPrimaryButton = searchBtn;
+        _searchBox.TextChanged += (_, _) =>
+        {
+            if (_musicViewMode != MusicViewMode.Search || _lastSearchQuery == null ||
+                _lastSearchQuery == $"{_selectedSearchProviderId ?? "*"}|{_searchBox.Text?.Trim()}") return;
+            _lastSearchQuery = null;
+            ShowSearchPrompt();
+        };
         var searchRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8, Children = { _searchBox, searchBtn } };
         Grid.SetColumn(_searchBox, 0);
         Grid.SetColumn(searchBtn, 1);
@@ -392,6 +407,8 @@ public sealed partial class DiscoverTabView : UserControl
             _listHeaderActions.Children.Clear();
             _searchAlertBanner.IsVisible = false;
             _musicViewMode = MusicViewMode.Search;
+            SetSearchRetry(false);
+            _lastSearchQuery = null;
             _searchStatus.Text = AppLanguage.T("输入歌名或歌手开始搜索", "Search by song or artist");
             BackStateChanged?.Invoke();
         }
@@ -475,6 +492,7 @@ public sealed partial class DiscoverTabView : UserControl
     private void SetMusicViewMode(MusicViewMode mode)
     {
         _musicViewMode = mode;
+        SetSearchRetry(false);
         UpdateShortcutStyles();
         BackStateChanged?.Invoke();
     }
@@ -566,15 +584,16 @@ public sealed partial class DiscoverTabView : UserControl
         {
             if (version != _searchVersion || !ReferenceEquals(_host, host))
                 return;
-            var pluginIssue = outcome.Report.FirstOrDefault(item =>
-                item.Status != "ok" && host.MusicBroker.Plugins.Any(plugin => plugin.Descriptor.DisplayName == item.Name));
-            if (pluginIssue != null)
+            SetSearchRetry(outcome.CanRetry);
+            if (outcome.PrimaryIssue is { } issue)
             {
-                _searchAlertText.Text = SourceStatusText.Format(pluginIssue, hasCaptchaEntry: false);
+                _searchAlertText.Text = SourceStatusText.Format(issue, hasCaptchaEntry: false);
                 _searchAlertBanner.IsVisible = true;
             }
-            _searchStatus.Text = results.Count == 0 && !outcome.Report.Any(item => item.Status == "ok")
-                ? AppLanguage.T("搜索未完成，请检查音源后重试。", "Search incomplete. Check your sources and try again.")
+            _searchStatus.Text = outcome.IsIncomplete
+                ? outcome.Report.Count == 0
+                    ? AppLanguage.T("没有可用音源，请到设置检查音源或导入本地音乐。", "No sources available. Check sources in Settings or import local music.")
+                    : AppLanguage.T("搜索未完成，请检查音源。", "Search incomplete. Check your sources.")
                 : results.Count == 0
                 ? AppLanguage.T("没有找到相关歌曲，换个关键词或音源试试。", "No matches found. Try another keyword or source.")
                 : results.Count > MaxOnlineSearchRenderCount
@@ -876,6 +895,7 @@ public sealed partial class DiscoverTabView : UserControl
 
             async Task PlayThisTrackAsync()
             {
+                var searchVersion = _searchVersion;
                 _searchAlertBanner.IsVisible = false;
                 _overlay?.ShowToast(AppLanguage.T($"正在准备「{captured.Title}」", $"Preparing “{captured.Title}”"));
                 var outcome = playAsListContext
@@ -885,6 +905,7 @@ public sealed partial class DiscoverTabView : UserControl
                 {
                     Dispatcher.UIThread.Post(() =>
                     {
+                        if (searchVersion != _searchVersion || !ReferenceEquals(host, _host)) return;
                         _searchAlertText.Text = msg;
                         _searchAlertBanner.IsVisible = true;
                         _overlay?.ShowToast(msg);

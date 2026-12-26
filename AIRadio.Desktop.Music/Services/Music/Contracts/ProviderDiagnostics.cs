@@ -1,10 +1,23 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace AIRadio.Desktop.Services;
 
 /// <summary>带逐源报告的搜索结果：报告与结果同源，杜绝读到别的并发请求的状态。</summary>
-public sealed record SearchOutcome(List<OnlineTrack> Tracks, IReadOnlyList<SourceSearchStatus> Report);
+public sealed record SearchOutcome(List<OnlineTrack> Tracks, IReadOnlyList<SourceSearchStatus> Report)
+{
+    public bool CanRetry => Report.Any(item => item.CanRetry);
+
+    public bool IsIncomplete => Tracks.Count == 0 &&
+        (Report.Any(item => item.IsSearchIssue) || !Report.Any(item => item.Status == "ok"));
+
+    // 优先展示需要用户处理的故障，未配置的可选源不干扰其他音源的正常结果。
+    public SourceSearchStatus? PrimaryIssue =>
+        Report.FirstOrDefault(item => item.IsSearchIssue && !item.CanRetry)
+        ?? Report.FirstOrDefault(item => item.IsSearchIssue)
+        ?? (IsIncomplete ? Report.FirstOrDefault(item => item.Status == "disabled") : null);
+}
 
 /// <summary>单个音源搜索状态（成功/超时/失败 + 原因；Note 附加说明如"已过滤"；
 /// FailureKind 为业务失败的结构化分类，供 UI 渲染用户可读文案，默认 None=非业务失败）。
@@ -16,7 +29,15 @@ public record SourceSearchStatus(
     int Count,
     string? Error,
     string? Note = null,
-    MusicSourceFailureKind FailureKind = MusicSourceFailureKind.None);
+    MusicSourceFailureKind FailureKind = MusicSourceFailureKind.None)
+{
+    public TimeSpan? RetryAfter { get; init; }
+
+    public bool CanRetry => RetryAfter != null || Status == "timeout" ||
+        (Status == "failed" && FailureKind is MusicSourceFailureKind.None or MusicSourceFailureKind.Unknown);
+
+    public bool IsSearchIssue => RetryAfter != null || Status is "timeout" or "failed";
+}
 
 /// <summary>把单个音源的搜索状态写成给听众看的一行话。桌面的搜索状态行与安卓的诊断面板共用。
 /// hasCaptchaEntry：这一端的设置页有没有「滑块验证」入口，决定风控那条怎么指路。</summary>
@@ -25,6 +46,12 @@ public static class SourceStatusText
     public static string Format(SourceSearchStatus status, bool hasCaptchaEntry = true)
     {
         var name = AppLanguage.MusicSourceName(status.Name);
+        if (status.RetryAfter is { } delay)
+        {
+            var seconds = Math.Max(1, (int)Math.Ceiling(delay.TotalSeconds));
+            return AppLanguage.T($"{name}连续连接失败，已暂停请求，请在 {seconds} 秒后重试",
+                $"{name} paused after repeated connection failures. Retry in {seconds}s.");
+        }
         return status.Status switch
         {
             "ok" => LocalizeDetail(status.Note) is { Length: > 0 } note
@@ -33,7 +60,7 @@ public static class SourceStatusText
             "ready" => LocalizeDetail(status.Note ?? status.Error) is { Length: > 0 } info
                 ? AppLanguage.T($"{name}已就绪（{info}）", $"{name} ready ({info})")
                 : AppLanguage.T($"{name}已就绪", $"{name} ready"),
-            "timeout" => AppLanguage.T($"{name}超时", $"{name} timed out"),
+            "timeout" => AppLanguage.T($"{name}响应超时，请重试或切换音源", $"{name} timed out. Retry or switch sources."),
             "disabled" => LocalizeDetail(status.Note ?? status.Error) is { Length: > 0 } reason
                 ? AppLanguage.T($"{name}已停用（{reason}）", $"{name} disabled ({reason})")
                 : AppLanguage.T($"{name}已停用", $"{name} disabled"),
@@ -87,7 +114,7 @@ public static class SourceStatusText
 
     /// <summary>
     /// failed 状态按结构化分类渲染用户可读文案与恢复建议；
-    /// None（非业务失败）与 Unknown（未标注业务异常）回退到原始错误文本。
+    /// 未分类异常不向用户显示上游错误原文。
     /// AuthExpired 同时覆盖"酷狗登录态失效"（扫码可解）与"网易 code≠200"（常见为本地
     /// 代理未就绪，扫码无效），文案必须取两类场景皆不误导的措辞。
     /// </summary>
@@ -124,7 +151,8 @@ public static class SourceStatusText
             MusicSourceFailureKind.ApiBroken => AppLanguage.T(
                 $"{name}接口暂时不可用，已跳过",
                 $"{name} is temporarily unavailable; skipped"),
-            _ => AppLanguage.T($"{name}失败:{status.Error}", $"{name} failed: {status.Error}")
+            _ => AppLanguage.T($"{name}暂时不可用，请检查网络后重试或切换音源",
+                $"{name} is unavailable. Check your connection and retry or switch sources.")
         };
     }
 }

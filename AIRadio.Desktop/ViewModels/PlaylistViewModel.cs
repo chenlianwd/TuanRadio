@@ -129,6 +129,8 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
     [Reactive] public partial string SearchStatusMessage { get; set; } = string.Empty;
     [Reactive] public partial bool HasKugouNotSignedInSearchHint { get; private set; }
     [Reactive] public partial string SearchButtonText { get; set; } = AppLanguage.T("搜索", "Search");
+    private bool _canRetrySearch;
+    private string SearchActionText => _canRetrySearch ? AppLanguage.T("重试", "Retry") : AppLanguage.T("搜索", "Search");
     [Reactive] public partial string LocalLibraryStatus { get; set; } = string.Empty;
     [Reactive] public partial bool IsLocalLibraryScanning { get; set; }
     [Reactive] public partial KugouPlaylistInfo? SelectedKugouPlaylist { get; set; }
@@ -382,7 +384,11 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
         {
             void Refresh()
             {
-                if (Volatile.Read(ref _disposed) == 0) RefreshSearchSourceFilters();
+                if (Volatile.Read(ref _disposed) != 0) return;
+                RefreshSearchSourceFilters();
+                if (!_isSearching && !_canRetrySearch && Volatile.Read(ref _slowSearchCts) == null) return;
+                CancelActiveSearch();
+                SetSearchStatus(() => AppLanguage.T("音源已更改，请重新搜索。", "Sources changed. Search again."));
             }
             if (Avalonia.Application.Current != null && !Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
                 Avalonia.Threading.Dispatcher.UIThread.Post(Refresh);
@@ -707,7 +713,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
             RebindOnlineTracks(SearchResults);
             // 搜索进行中保留"搜索中..."文案，结束后由 finally 按新语言复位
             if (!IsSearching)
-                SearchButtonText = AppLanguage.T("搜索", "Search");
+                SearchButtonText = SearchActionText;
             if (_searchStatusFactory != null)
                 SearchStatusMessage = _searchStatusFactory();
             if (_kugouStatusFactory != null)
@@ -734,7 +740,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
         _searchTextSub = this.WhenAnyValue(x => x.SearchText).Skip(1)
             .Subscribe(_ =>
             {
-                if (!_isSearching && Volatile.Read(ref _slowSearchCts) == null) return;
+                if (!_isSearching && !_canRetrySearch && Volatile.Read(ref _slowSearchCts) == null) return;
                 CancelActiveSearch();
                 SetSearchStatus(() => AppLanguage.T(
                     "搜索词已更改，请重新搜索。", "Query changed; search again."));
@@ -1875,7 +1881,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
                 _ = SearchSlowAndPublishAsync(broker, query, 20, generation, report, slowCts);
             }
             else
-                SetSearchStatus(() => BuildSearchStatusMessage(SearchResults.Count, report), preserveKugouHint: true);
+                PublishSearchReport(new SearchOutcome(results, report));
             Log.Information("Search '{Query}' returned {Count} fast result(s)", query, results.Count);
         }
         catch (OperationCanceledException) when (searchToken.IsCancellationRequested)
@@ -1886,7 +1892,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
         {
             Log.Warning(ex, "Search failed");
             if (generation == Interlocked.Read(ref _searchGeneration) && Volatile.Read(ref _disposed) == 0)
-                SetSearchStatus(() => AppLanguage.T("搜索失败，可能是网络异常或音乐 API 服务不可用。", "Search failed; check the network or the music API service."));
+                SetSearchStatus(() => AppLanguage.T("搜索失败，请检查网络后重试。", "Search failed. Check your connection and retry."), canRetry: true);
         }
         finally
         {
@@ -1896,7 +1902,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
             {
                 _isSearching = false;
                 IsSearching = false;
-                SearchButtonText = AppLanguage.T("搜索", "Search");
+                SearchButtonText = SearchActionText;
             }
         }
     }
@@ -1916,7 +1922,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
             foreach (var track in outcome.Tracks)
                 SearchResults.Add(track);
             var combinedReport = fastReport.Concat(outcome.Report).ToArray();
-            SetSearchStatus(() => BuildSearchStatusMessage(outcome.Tracks.Count, combinedReport), preserveKugouHint: true);
+            PublishSearchReport(outcome with { Report = combinedReport });
         }
         catch (OperationCanceledException) when (source.IsCancellationRequested)
         {
@@ -1926,7 +1932,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
             Log.Warning(ex, "Slow music search failed");
             if (generation == Interlocked.Read(ref _searchGeneration) && Volatile.Read(ref _disposed) == 0)
                 SetSearchStatus(() => AppLanguage.T(
-                    "慢源搜索失败，请稍后重试。", "Slow-source search failed; try again later."));
+                    "慢源搜索失败，请稍后重试。", "Slow-source search failed; try again later."), canRetry: true);
         }
         finally
         {
@@ -1958,16 +1964,23 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
     }
 
     /// <summary>构造搜索状态消息：透传各音源成功/超时/失败（子项目 5）。</summary>
-    private string BuildSearchStatusMessage(int totalCount, IReadOnlyList<Services.SourceSearchStatus> report)
+    private void PublishSearchReport(SearchOutcome outcome)
+        => SetSearchStatus(() => BuildSearchStatusMessage(outcome), preserveKugouHint: true, canRetry: outcome.CanRetry);
+
+    private static string BuildSearchStatusMessage(SearchOutcome outcome)
     {
+        var totalCount = outcome.Tracks.Count;
+        var report = outcome.Report;
         if (report.Count == 0)
             return totalCount == 0
                 ? AppLanguage.T(
-                    "没有找到可用结果。可以换个关键词，或检查网络/音乐 API 服务。",
-                    "No results found. Try another keyword or check the network / music API service.")
+                    "没有可用结果。请换个关键词，或到设置检查音源。",
+                    "No results. Try another keyword or check your sources in Settings.")
                 : AppLanguage.T($"找到 {totalCount} 个结果。", $"Found {totalCount} result(s).");
 
         var perSource = string.Join(AppLanguage.T("；", "; "), report.Select(FormatSourceStatus));
+        if (outcome.IsIncomplete)
+            return AppLanguage.T($"搜索未完成。{perSource}", $"Search incomplete. {perSource}");
         return totalCount == 0
             ? AppLanguage.T($"未找到结果。{perSource}", $"No results. {perSource}")
             : AppLanguage.T($"找到 {totalCount} 个结果。{perSource}", $"Found {totalCount} result(s). {perSource}");
@@ -1977,8 +1990,10 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
         => SourceStatusText.Format(status);
 
     /// <summary>写搜索状态行并登记工厂委托（语言切换时按新语言重算，code-behind 复制反馈共用）。</summary>
-    internal void SetSearchStatus(Func<string> messageFactory, bool preserveKugouHint = false)
+    internal void SetSearchStatus(Func<string> messageFactory, bool preserveKugouHint = false, bool canRetry = false)
     {
+        _canRetrySearch = canRetry;
+        if (!IsSearching) SearchButtonText = SearchActionText;
         _searchStatusFactory = messageFactory;
         SearchStatusMessage = messageFactory();
         if (!preserveKugouHint)

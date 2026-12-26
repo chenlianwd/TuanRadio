@@ -981,6 +981,23 @@ public sealed class AndroidRadioHostTests : IDisposable
     }
 
     [Fact]
+    public async Task PlaybackRecovery_ShowsBlockedNoticeAndClearsOnManualSelection()
+    {
+        using var host = Create();
+        await host.Ready;
+        var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.StateUpdated += () =>
+        {
+            if (host.PlaybackRecoveryMessage != null) blocked.TrySetResult();
+        };
+        host.Audio.StartPlaybackContext([new Track { Id = "netease:a", SourceId = "netease:a", Title = "A" }]);
+        await blocked.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(LegacyMusicData.MissingMessage, host.PlaybackRecoveryMessage);
+        host.Audio.StartPlaybackContext([new Track { Id = "local:b", Title = "B", FilePath = "b.wav" }]);
+        Assert.Null(host.PlaybackRecoveryMessage);
+    }
+
+    [Fact]
     public async Task PlaybackRecovery_ClearsHasFailureWhenSubsequentTrackPlays()
     {
         using var host = Create();

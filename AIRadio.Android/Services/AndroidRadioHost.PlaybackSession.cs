@@ -18,6 +18,8 @@ public sealed partial class AndroidRadioHost
     private long _nextPlaybackCheckpoint;
     private volatile PlaybackFailureKind _lastPlaybackResolveFailure;
     private IDisposable? _trackFailureResetSub;
+    private IDisposable? _recoverySub;
+    public string? PlaybackRecoveryMessage { get; private set; }
     private IDisposable? _stateFailureResetSub;
     private IDisposable? _podcastPositionSub;
 
@@ -30,6 +32,13 @@ public sealed partial class AndroidRadioHost
         Audio.RestoredPlaybackUnavailable += OnRestoredPlaybackUnavailable;
         // 曲终耗尽后的清空既不换曲也不变状态，单独订阅队列变化。
         Audio.PlaybackQueueChanged += CheckpointPlaybackSession;
+        _recoverySub = Audio.PlaybackRecoveryNotices.Subscribe(notice =>
+        {
+            var message = notice.IsBlocked ? notice.Message : null;
+            if (PlaybackRecoveryMessage == message) return;
+            PlaybackRecoveryMessage = message;
+            NotifyUpdated();
+        });
         // 新曲目切换或进入播放态后立即清除上一轮遗留的失败标记，避免舞台长期卡在 ERROR。
         _trackFailureResetSub = Audio.TrackChanged.Subscribe(track =>
         {
@@ -57,6 +66,8 @@ public sealed partial class AndroidRadioHost
 
     private void UnbindPlaybackSession()
     {
+        _recoverySub?.Dispose();
+        _recoverySub = null;
         _trackFailureResetSub?.Dispose();
         _trackFailureResetSub = null;
         _podcastPositionSub?.Dispose();
