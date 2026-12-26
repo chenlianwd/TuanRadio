@@ -95,14 +95,22 @@ public class RecommendationService : IRecommendationService
     public Task<RadioProgram> CreateProgramAsync(RecommendationRequest request)
         => CreateProgramAsync(request, CancellationToken.None);
 
-    public async Task<RadioProgram> CreateProgramAsync(
+    public Task<RadioProgram> CreateProgramAsync(
         RecommendationRequest request,
         CancellationToken cancellationToken)
+        => CreateProgramAsync(request, ProgramSize, cancellationToken);
+
+    // 开台只等第一首可播曲目，开播后由已有的低水位预取补齐下一期。
+    internal Task<RadioProgram> CreateOpeningProgramAsync(RecommendationRequest request, CancellationToken cancellationToken)
+        => CreateProgramAsync(request, 1, cancellationToken);
+
+    private async Task<RadioProgram> CreateProgramAsync(
+        RecommendationRequest request, int targetSize, CancellationToken cancellationToken)
     {
         await _programGate.WaitAsync(cancellationToken);
         try
         {
-            return await CreateProgramCoreAsync(request, cancellationToken);
+            return await CreateProgramCoreAsync(request, cancellationToken, targetSize);
         }
         finally
         {
@@ -112,7 +120,7 @@ public class RecommendationService : IRecommendationService
 
     private async Task<RadioProgram> CreateProgramCoreAsync(
         RecommendationRequest request,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, int targetSize = ProgramSize)
     {
         CancellationTokenSource? stalePrefetchCts;
         lock (_stateGate)
@@ -124,7 +132,7 @@ public class RecommendationService : IRecommendationService
 
         try
         {
-            var program = await BuildProgramSnapshotAsync(request, additionalExcluded: null, cancellationToken);
+            var program = await BuildProgramSnapshotAsync(request, additionalExcluded: null, cancellationToken, targetSize);
             lock (_stateGate)
             {
                 // 新节目单生成即清空已播记忆：记忆只防"同一节目单内反复返回同一首"，
@@ -144,7 +152,7 @@ public class RecommendationService : IRecommendationService
     private async Task<RadioProgram> BuildProgramSnapshotAsync(
         RecommendationRequest request,
         IReadOnlyList<Track>? additionalExcluded,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, int targetSize = ProgramSize)
     {
         string? moodBias;
         RadioSceneMode sceneMode;
@@ -177,14 +185,14 @@ public class RecommendationService : IRecommendationService
         var deferred = new List<(OnlineTrack Result, string Query)>();
         foreach (var query in queries)
         {
-            if (playableCount >= ProgramSize) break;
+            if (playableCount >= targetSize) break;
 
             cancellationToken.ThrowIfCancellationRequested();
             var results = await SearchMusicAsync(query, 8, allowPureInstrumental, cancellationToken);
             var addedForQuery = 0;
             foreach (var result in results)
             {
-                if (playableCount >= ProgramSize) break;
+                if (playableCount >= targetSize) break;
                 if (!IsEligibleCandidate(result, query, tracks, excluded, allowPureInstrumental, filterAgitated))
                     continue;
 
@@ -205,11 +213,11 @@ public class RecommendationService : IRecommendationService
         // 回填：各搜索词限量后仍不足满单，消费顺延候选（全局入单，不再受单查询限量约束）。
         // 逐条消费：后一条的查重必须看到前一条已入单——deferred 内部可能互重复，
         // 也可能与后续查询已抢先入单的同曲重复
-        if (playableCount < ProgramSize && deferred.Count > 0)
+        if (playableCount < targetSize && deferred.Count > 0)
         {
             foreach (var (result, query) in deferred)
             {
-                if (playableCount >= ProgramSize) break;
+                if (playableCount >= targetSize) break;
                 cancellationToken.ThrowIfCancellationRequested();
                 if (!IsEligibleCandidate(result, query, tracks, excluded, allowPureInstrumental, filterAgitated))
                     continue;

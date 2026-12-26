@@ -26,14 +26,16 @@ public sealed class RadioBrowserClient : IRadioBrowserService, IDisposable
     private static readonly string[] DefaultMirrors =
     [
         "https://de1.api.radio-browser.info",
-        "https://nl1.api.radio-browser.info",
+        "https://fi1.api.radio-browser.info",
         "https://at1.api.radio-browser.info"
     ];
 
     private readonly HttpClient _http;
     private readonly bool _ownsHttpClient;
     private readonly IReadOnlyList<string> _mirrors;
-    private readonly object _mirrorGate = new();
+    public Action<string>? Diagnostic { get; init; }
+    // 宿主先过滤不可播地址，避免把整页不可用的结果当作成功并缓存。
+    public Func<RadioStation, bool>? StationFilter { get; init; }
     private int _mirrorIndex;
     private readonly ConcurrentDictionary<string, (DateTimeOffset CachedAt, IReadOnlyList<RadioStation> Stations)> _cache = new(StringComparer.OrdinalIgnoreCase);
     private int _disposed;
@@ -73,7 +75,7 @@ public sealed class RadioBrowserClient : IRadioBrowserService, IDisposable
         }
 
         var path = MapCategoryPath(key);
-        var stations = await FetchStationsWithMirrorFailoverAsync(path, cancellationToken).ConfigureAwait(false);
+        var stations = await FetchStationsWithMirrorFailoverAsync(path, cancellationToken, category: true).ConfigureAwait(false);
 
         if (stations != null && stations.Count > 0)
         {
@@ -146,69 +148,116 @@ public sealed class RadioBrowserClient : IRadioBrowserService, IDisposable
 
     private async Task<IReadOnlyList<RadioStation>?> FetchStationsWithMirrorFailoverAsync(
         string relativePath,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool category = false)
     {
-        var mirrorCount = _mirrors.Count;
-        for (var attempt = 0; attempt < mirrorCount; attempt++)
+        var first = Volatile.Read(ref _mirrorIndex);
+        // 只对公开分类错峰试探，私人搜索词与单台解析仍按顺序请求。
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var pending = new List<Task<MirrorResult>>();
+        var attempted = 0;
+        var timedOut = false;
+        while (attempted < _mirrors.Count || pending.Count > 0)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            string mirror;
-            lock (_mirrorGate)
+            if (pending.Count == 0)
+                StartNext();
+
+            var response = Task.WhenAny(pending);
+            if (category && attempted < _mirrors.Count)
             {
-                mirror = _mirrors[_mirrorIndex];
-            }
-
-            try
-            {
-                using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                timeoutCts.CancelAfter(DefaultTimeout);
-                var attemptToken = timeoutCts.Token;
-
-                var uri = new Uri(mirror + relativePath);
-                using var request = new HttpRequestMessage(HttpMethod.Get, uri);
-                request.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
-
-                using var response = await _http.SendAsync(
-                    request,
-                    HttpCompletionOption.ResponseHeadersRead,
-                    attemptToken).ConfigureAwait(false);
-
-                if ((int)response.StatusCode is >= 300 and < 400)
-                    throw new HttpRequestException($"Redirect rejected for mirror {mirror}");
-
-                response.EnsureSuccessStatusCode();
-
-                await using var contentStream = await response.Content.ReadAsStreamAsync(attemptToken).ConfigureAwait(false);
-                using var doc = await JsonDocument.ParseAsync(contentStream, cancellationToken: attemptToken).ConfigureAwait(false);
-
-                if (doc.RootElement.ValueKind != JsonValueKind.Array)
-                    throw new JsonException("Radio-Browser response root is not an array");
-
-                var list = new List<RadioStation>();
-                foreach (var item in doc.RootElement.EnumerateArray())
+                var delay = Task.Delay(TimeSpan.FromSeconds(1), stop.Token);
+                var winner = await Task.WhenAny(response, delay).ConfigureAwait(false);
+                if (winner == delay)
                 {
-                    if (item.ValueKind != JsonValueKind.Object)
-                        continue;
-
-                    var station = ParseStationElement(item);
-                    if (station != null)
-                        list.Add(station);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    StartNext();
+                    continue;
                 }
-
-                return list;
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                Log.Warning(ex, "Radio-Browser mirror '{Mirror}' failed on '{Path}'", mirror, relativePath);
-                RotateMirror();
-            }
+            var completed = await response.ConfigureAwait(false);
+            pending.Remove(completed);
+            var result = await completed.ConfigureAwait(false);
+            timedOut |= result.TimedOut;
+            var stations = result.Stations;
+            cancellationToken.ThrowIfCancellationRequested();
+            if (stations == null || (category && stations.Count == 0))
+                continue;
+            Volatile.Write(ref _mirrorIndex, result.Index);
+            stop.Cancel();
+            return stations;
         }
-
+        // 手机冷启动 DNS 解析可能超过首轮预算。仅超时的分类请求再试一次。
+        if (category && timedOut)
+        {
+            var retry = await FetchMirrorAsync(first, relativePath, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            return retry.Stations;
+        }
         return null;
+
+        void StartNext()
+        {
+            var index = (first + attempted++) % _mirrors.Count;
+            pending.Add(FetchMirrorAsync(index, relativePath, stop.Token));
+        }
+    }
+
+    private readonly record struct MirrorResult(int Index, IReadOnlyList<RadioStation>? Stations, bool TimedOut = false);
+
+    private async Task<MirrorResult> FetchMirrorAsync(
+        int index, string relativePath, CancellationToken cancellationToken)
+    {
+        var mirror = _mirrors[index];
+        try
+        {
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(DefaultTimeout);
+            var attemptToken = timeoutCts.Token;
+
+            var uri = new Uri(mirror + relativePath);
+            using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+            request.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
+
+            using var response = await _http.SendAsync(
+                request,
+                HttpCompletionOption.ResponseHeadersRead,
+                attemptToken).ConfigureAwait(false);
+
+            if ((int)response.StatusCode is >= 300 and < 400)
+                throw new HttpRequestException($"Redirect rejected for mirror {mirror}");
+
+            response.EnsureSuccessStatusCode();
+
+            await using var contentStream = await response.Content.ReadAsStreamAsync(attemptToken).ConfigureAwait(false);
+            using var doc = await JsonDocument.ParseAsync(contentStream, cancellationToken: attemptToken).ConfigureAwait(false);
+
+            if (doc.RootElement.ValueKind != JsonValueKind.Array)
+                throw new JsonException("Radio-Browser response root is not an array");
+
+            var list = new List<RadioStation>();
+            foreach (var item in doc.RootElement.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object)
+                    continue;
+
+                var station = ParseStationElement(item);
+                if (station != null && (StationFilter == null || StationFilter(station)))
+                    list.Add(station);
+            }
+
+            return new(index, list);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return new(index, null);
+        }
+        catch (Exception ex)
+        {
+            var reason = ex is HttpRequestException http ? http.HttpRequestError.ToString() : ex.GetType().Name;
+            Diagnostic?.Invoke($"Radio directory {mirror}: {reason}");
+            Log.Warning("Radio-Browser mirror {Mirror} failed: {Reason}", mirror, reason);
+            return new(index, null, ex is OperationCanceledException);
+        }
     }
 
     private void SetCache(string key, IReadOnlyList<RadioStation> stations)
@@ -223,14 +272,6 @@ public sealed class RadioBrowserClient : IRadioBrowserService, IDisposable
             }
         }
         _cache[key] = (DateTimeOffset.UtcNow, stations);
-    }
-
-    private void RotateMirror()
-    {
-        lock (_mirrorGate)
-        {
-            _mirrorIndex = (_mirrorIndex + 1) % _mirrors.Count;
-        }
     }
 
     private static RadioStation? ParseStationElement(JsonElement item)

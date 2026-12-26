@@ -181,7 +181,11 @@ public sealed partial class AndroidRadioHost : IDisposable
         ApplyMusicSources();
 
         CustomRadio = new CustomRadioStorage(Paths);
-        RadioBrowser = new RadioBrowserClient();
+        RadioBrowser = new RadioBrowserClient
+        {
+            Diagnostic = AppendLog,
+            StationFilter = station => GetAllowedStreamUrl(station.StreamUrl) is not null
+        };
         Podcasts = new PodcastStorage(Paths);
         PodcastRss = new PodcastRssService();
         PodcastOpml = new PodcastOpmlService();
@@ -689,32 +693,45 @@ public sealed partial class AndroidRadioHost : IDisposable
         return true;
     }
 
-    public async Task StartAiRadioStationAsync(CancellationToken cancellationToken = default)
+    internal async Task<TrackSelectionResult> StartAiRadioStationAsync(CancellationToken cancellationToken = default)
     {
-        if (IsProcessing)
-            return;
+        if (IsProcessing || cancellationToken.IsCancellationRequested)
+            return TrackSelectionResult.Superseded;
 
+        var selection = _trackSelectionVersion = Audio.BeginTrackSelection();
         HasFailure = false;
         IsProcessing = true;
         NotifyUpdated();
         AppendLog("Starting AI Radio station...");
         try
         {
-            var ok = await Orchestrator.StartStationAsync(cancellationToken).ConfigureAwait(false);
-            if (!ok)
-            {
-                AppendLog("No recommended track returned; staying idle");
-            }
+            // 成功提交播放也会消耗选择代次，仅在没有提交时才判断是否被其他操作取代。
+            if (await Orchestrator.StartStationAsync(selection, cancellationToken))
+                return TrackSelectionResult.Submitted;
+            if (cancellationToken.IsCancellationRequested || !Audio.IsCurrentTrackSelection(selection))
+                return TrackSelectionResult.Superseded;
+            AppendLog("No recommended track returned; staying idle");
+            return TrackSelectionResult.Unavailable;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return TrackSelectionResult.Superseded;
         }
         catch (Exception ex)
         {
+            if (!Audio.IsCurrentTrackSelection(selection))
+                return TrackSelectionResult.Superseded;
             HasFailure = true;
             AppendLog($"Start station failed: {ex.GetType().Name}");
+            return TrackSelectionResult.Unavailable;
         }
         finally
         {
-            IsProcessing = false;
-            NotifyUpdated();
+            if (_trackSelectionVersion == selection)
+            {
+                IsProcessing = false;
+                NotifyUpdated();
+            }
         }
     }
 

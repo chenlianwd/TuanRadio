@@ -127,6 +127,7 @@ public sealed class RadioShellView : UserControl
             _settingsTab.ExpandFreeAiSetup();
         };
         _radioTab.OpenChatRequested += () => SwitchTab(1);
+        _radioTab.StationUnavailable += ShowListeningOptions;
         _radioTab.BackStateChanged += NotifyCanHandleBack;
         _discoverTab.BackStateChanged += NotifyCanHandleBack;
         _settingsTab.BackStateChanged += NotifyCanHandleBack;
@@ -740,6 +741,26 @@ public sealed class RadioShellView : UserControl
             if (visible && _activeTab == 1)
                 _chatTab.ScrollToLatest();
         });
+    }
+
+    private void ShowListeningOptions()
+    {
+        if (_overlay.IsSheetOpen || _host is not { } host)
+            return;
+
+        var actions = new List<SheetAction>
+        {
+            new(AppLanguage.T("浏览网络电台", "Browse radio stations"),
+                () => { _discoverTab.BrowseStations(); SwitchTab(2); }, IsPrimary: true),
+            new(AppLanguage.T("搜索歌曲", "Search for music"),
+                () => { SwitchTab(2); _discoverTab.BrowseMusic(local: false); })
+        };
+        if (host.LocalMusicEnabled)
+            actions.Add(new(AppLanguage.T("打开本地音乐", "Open local music"),
+                () => { SwitchTab(2); _discoverTab.BrowseMusic(local: true); }));
+        _overlay.ShowActions(AppLanguage.T("换个方式收听", "Choose what to play"),
+            AppLanguage.T("这次没找到可播放的推荐。你可以自己选台或选歌。",
+                "No playable recommendations this time. Pick a station or a song."), actions);
     }
 
     private void SwitchTab(int index)

@@ -47,7 +47,15 @@ public sealed partial class DiscoverTabView
     private string? _radioLoadedCategory;
     private bool _radioShowingSearch;
     private IReadOnlyList<RadioStation> _shownStations = [];
-    private int _radioVersion;
+    private CancellationTokenSource? _radioRequest;
+
+    private void CancelRadioRequest()
+    {
+        var previous = _radioRequest;
+        _radioRequest = null;
+        previous?.Cancel();
+        previous?.Dispose();
+    }
 
     private Control BuildRadioPanel()
     {
@@ -155,12 +163,16 @@ public sealed partial class DiscoverTabView
     }
 
     private Task SelectRadioCategoryAsync(string category)
-        => category == _radioCategory && !_radioShowingSearch ? Task.CompletedTask : LoadRadioCategoryAsync(category);
+        => category == _radioCategory && !_radioShowingSearch && (_radioRequest != null || _shownStations.Count > 0)
+            ? Task.CompletedTask : LoadRadioCategoryAsync(category);
 
     private async Task LoadRadioCategoryAsync(string category, string? notice = null)
     {
         if (_host is not { } host)
             return;
+        CancelRadioRequest();
+        var request = _radioRequest = new CancellationTokenSource();
+        _radioShowingSearch = false;
         _radioCategory = category;
         _radioLoadedCategory = category;
         RebuildRadioCategories();
@@ -168,7 +180,6 @@ public sealed partial class DiscoverTabView
         _radioStatus.Text = AppLanguage.T("正在加载…", "Loading…");
         _radioList.Children.Clear();
 
-        var version = ++_radioVersion;
         IReadOnlyList<RadioStation> stations;
         if (category == CustomCategory)
             stations = await host.CustomRadio.LoadStationsAsync();
@@ -178,13 +189,14 @@ public sealed partial class DiscoverTabView
             stations = host.GetFavoriteStations();
         }
         else
-            stations = await host.LoadStationCategoryAsync(category);
+            stations = await host.LoadStationCategoryAsync(category, request.Token);
 
         Dispatcher.UIThread.Post(() =>
         {
-            if (version != _radioVersion || !ReferenceEquals(_host, host))
+            if (request != _radioRequest || !ReferenceEquals(_host, host))
                 return;
-            _radioShowingSearch = false;
+            _radioRequest = null;
+            request.Dispose();
             _radioStatus.Text = notice ?? CategoryStatus(category, stations);
             RenderRadioStations(stations, editable: category == CustomCategory);
         });
@@ -219,15 +231,18 @@ public sealed partial class DiscoverTabView
             return;
         }
 
-        var version = ++_radioVersion;
+        CancelRadioRequest();
+        var request = _radioRequest = new CancellationTokenSource();
+        _radioShowingSearch = true;
         _radioStatus.Text = AppLanguage.T($"正在搜索「{keyword}」…", $"Searching “{keyword}”…");
         _radioList.Children.Clear();
-        var stations = await host.SearchRadioStationsAsync(keyword);
+        var stations = await host.SearchRadioStationsAsync(keyword, request.Token);
         Dispatcher.UIThread.Post(() =>
         {
-            if (version != _radioVersion || !ReferenceEquals(_host, host))
+            if (request != _radioRequest || !ReferenceEquals(_host, host))
                 return;
-            _radioShowingSearch = true;
+            _radioRequest = null;
+            request.Dispose();
             _radioLoadedCategory = null;
             _radioStatus.Text = stations.Count == 0
                 ? AppLanguage.T("没有找到匹配的电台。", "No matching stations found.")
@@ -362,6 +377,8 @@ public sealed partial class DiscoverTabView
             _overlay?.ShowToast(fav
                 ? AppLanguage.T("已收藏电台", "Station favorited")
                 : AppLanguage.T("已取消收藏", "Removed from favorites"));
+            if (_radioRequest != null)
+                return;
             if (_radioLoadedCategory == FavoriteCategory)
                 _ = LoadRadioCategoryAsync(FavoriteCategory);
             else

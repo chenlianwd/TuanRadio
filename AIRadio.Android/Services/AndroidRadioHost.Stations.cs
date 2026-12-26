@@ -186,13 +186,17 @@ public sealed partial class AndroidRadioHost
         return (imported, parsed.Stations.Count - imported + parsed.SkippedCount);
     }
 
-    // 按流派取电台，只留 HTTPS 的。接口不通时服务内部会退回精选库；这里再出错就按没有处理
+    // 按流派取电台，只留符合传输策略的地址。没有可用结果时允许重试。
     public async Task<IReadOnlyList<RadioStation>> LoadStationCategoryAsync(string category, CancellationToken cancellationToken = default)
     {
         try
         {
             var stations = await RadioBrowser.GetStationsByCategoryAsync(category, cancellationToken: cancellationToken).ConfigureAwait(false);
             return stations.Where(station => GetAllowedStreamUrl(station.StreamUrl) is not null).Take(30).ToList();
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return [];
         }
         catch (Exception ex)
         {
@@ -208,6 +212,10 @@ public sealed partial class AndroidRadioHost
         {
             var stations = await RadioBrowser.SearchStationsAsync(keyword, cancellationToken).ConfigureAwait(false);
             return stations.Where(station => GetAllowedStreamUrl(station.StreamUrl) is not null).Take(15).ToList();
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return [];
         }
         catch (Exception ex)
         {

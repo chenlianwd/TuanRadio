@@ -14,6 +14,109 @@ namespace AIRadio.Desktop.Tests;
 
 public sealed class RadioBrowserClientTests
 {
+    [Fact]
+    public async Task SlowCategoryMirror_IsCancelledWhenBackupReturnsStations()
+    {
+        using var handler = new SlowPrimaryHandler();
+        using var http = new HttpClient(handler);
+        using var client = new RadioBrowserClient(http, ["https://slow.invalid", "https://fast.invalid"]);
+        Assert.Single(await client.GetStationsByCategoryAsync("top"));
+        Assert.True(handler.BackupStartedBeforePrimaryCancellation);
+        await handler.Cancelled.Task.WaitAsync(TimeSpan.FromSeconds(3));
+    }
+
+    private sealed class SlowPrimaryHandler : HttpMessageHandler
+    {
+        public TaskCompletionSource Cancelled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool BackupStartedBeforePrimaryCancellation { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            if (request.RequestUri!.Host == "slow.invalid")
+            {
+                try { await Task.Delay(Timeout.Infinite, token); }
+                catch (OperationCanceledException) when (token.IsCancellationRequested)
+                {
+                    Cancelled.TrySetResult();
+                    throw;
+                }
+            }
+            BackupStartedBeforePrimaryCancellation = !Cancelled.Task.IsCompleted;
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(SampleStationJson) };
+        }
+    }
+
+    [Fact]
+    public async Task UnplayableCategory_IsFilteredBeforeMirrorChoiceAndCaching()
+    {
+        int calls = 0;
+        using var http = new HttpClient(new Handler(req =>
+        {
+            calls++;
+            var body = req.RequestUri!.Host == "plain.invalid"
+                ? SampleStationJson.Replace("https://", "http://") : SampleStationJson;
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body) };
+        }));
+        using var client = new RadioBrowserClient(http, ["https://plain.invalid", "https://secure.invalid"])
+        {
+            StationFilter = station => station.StreamUrl.StartsWith("https://", StringComparison.Ordinal)
+        };
+        var result = await client.GetStationsByCategoryAsync("top");
+        Assert.StartsWith("https://", Assert.Single(result).StreamUrl);
+        Assert.Same(result, await client.GetStationsByCategoryAsync("top"));
+        Assert.Equal(2, calls);
+    }
+
+    [Fact]
+    public async Task CancelledCategory_DoesNotRetryOrCache()
+    {
+        using var cancel = new CancellationTokenSource();
+        int calls = 0;
+        using var http = new HttpClient(new Handler(_ =>
+        {
+            if (++calls == 1) cancel.Cancel();
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(SampleStationJson) };
+        }));
+        using var client = new RadioBrowserClient(http, ["https://a.invalid", "https://b.invalid"]);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            client.GetStationsByCategoryAsync("top", cancellationToken: cancel.Token));
+        Assert.Equal(1, calls);
+        Assert.Single(await client.GetStationsByCategoryAsync("top"));
+        Assert.Equal(2, calls);
+    }
+
+    [Fact]
+    public async Task ColdDirectory_RetriesTimedOutRoundOnlyOnce()
+    {
+        int calls = 0;
+        using var http = new HttpClient(new Handler(_ =>
+        {
+            if (++calls <= 2) throw new TaskCanceledException();
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(SampleStationJson) };
+        }));
+        using var client = new RadioBrowserClient(http, ["https://one.invalid", "https://two.invalid"]);
+        Assert.Single(await client.GetStationsByCategoryAsync("top"));
+        Assert.Equal(3, calls);
+    }
+
+    [Fact]
+    public async Task EmptyCategory_RetriesAndRemembersWorkingMirror()
+    {
+        var visited = new List<string>();
+        using var http = new HttpClient(new Handler(req =>
+        {
+            visited.Add(req.RequestUri!.Host);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(req.RequestUri.Host == "empty.invalid" ? "[]" : SampleStationJson)
+            };
+        }));
+        using var client = new RadioBrowserClient(http, ["https://empty.invalid", "https://ok.invalid"]);
+        Assert.Single(await client.GetStationsByCategoryAsync("top"));
+        Assert.Single(await client.GetStationsByCategoryAsync("jazz"));
+        Assert.Equal(new[] { "empty.invalid", "ok.invalid", "ok.invalid" }, visited);
+    }
+
     private const string SampleStationJson = """
         [
           {

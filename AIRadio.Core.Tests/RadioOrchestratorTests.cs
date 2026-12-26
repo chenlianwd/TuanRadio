@@ -11,6 +11,85 @@ namespace AIRadio.Core.Tests;
 
 public class RadioOrchestratorTests
 {
+    [Fact]
+    public async Task OpeningCannotReplaceNewerSelectionThatIsStillResolving()
+    {
+        var engine = new StubPlaybackEngine();
+        using var audio = new AudioService(engine, new InstantTtsOutput());
+        using var timer = new SleepTimerService(audio, uiScheduler: ImmediateUiDispatcher.Instance.Scheduler);
+        var rec = new Mock<IRecommendationService>();
+        rec.Setup(x => x.CreateProgramAsync(It.IsAny<RecommendationRequest>())).ReturnsAsync(new RadioProgram());
+        rec.Setup(x => x.GetNextTrackAsync(It.IsAny<RecommendationRequest>())).ReturnsAsync(MakeTrack("Opening"));
+        using var host = new RadioOrchestrator(audio, Mock.Of<IDJService>(), rec.Object, timer,
+            uiDispatcher: ImmediateUiDispatcher.Instance);
+        long manual = 0;
+        // 在最后一次读 CurrentTrack 之后、实际提交播放之前插入用户的新选择。
+        host.ResolveExistingTrack = track =>
+        {
+            manual = audio.BeginTrackSelection();
+            return track;
+        };
+        Assert.False(await host.StartStationAsync());
+        Assert.Empty(engine.Opened);
+        Assert.NotNull(audio.TryPlayTrackSelection(MakeTrack("Manual"), manual));
+        Assert.Equal("Manual", audio.CurrentTrack?.Title);
+    }
+
+    [Fact]
+    public async Task OpeningDoesNotWaitForSpeech_AndChangingTrackDropsLateSpeech()
+    {
+        var engine = new StubPlaybackEngine();
+        var tts = new InstantTtsOutput();
+        using var audio = new AudioService(engine, tts);
+        using var timer = new SleepTimerService(audio, uiScheduler: ImmediateUiDispatcher.Instance.Scheduler);
+        using var scene = new SceneModeService(timer, uiScheduler: ImmediateUiDispatcher.Instance.Scheduler);
+        var rec = new Mock<IRecommendationService>();
+        rec.Setup(x => x.CreateProgramAsync(It.IsAny<RecommendationRequest>())).ReturnsAsync(new RadioProgram());
+        rec.Setup(x => x.GetNextTrackAsync(It.IsAny<RecommendationRequest>())).ReturnsAsync(MakeTrack("Opening"));
+        var dj = new Mock<IDJService>();
+        dj.SetupGet(x => x.TtsEnabled).Returns(true);
+        dj.Setup(x => x.GenerateTrackIntroductionAsync(null, It.IsAny<Track>())).ReturnsAsync(new DJScript { Text = "Hello" });
+        var speech = new TaskCompletionSource<byte[]?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        dj.Setup(x => x.GenerateSpeechAsync("Hello")).Returns(speech.Task);
+        using var host = new RadioOrchestrator(audio, dj.Object, rec.Object, timer, scene,
+            uiDispatcher: ImmediateUiDispatcher.Instance, clock: () => new DateTime(2026, 12, 26, 14, 0, 0));
+        Assert.True(await host.StartStationAsync().WaitAsync(TimeSpan.FromSeconds(3)));
+        Assert.Single(engine.Opened);
+        dj.Verify(x => x.GenerateSpeechAsync("Hello"), Times.Once);
+        audio.PlayTrack(MakeTrack("Manual"));
+        speech.SetResult([0x49, 0x44, 0x33, 0x03, 0, 0, 0, 0, 0, 0]);
+        await host.SpeakDjTextAsync("Barrier").WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Equal(0, tts.StartCalls);
+        Assert.Equal("Manual", audio.CurrentTrack?.Title);
+    }
+
+    [Fact]
+    public async Task OpeningProgram_StopsAtFirstPlayable_AndDoesNotShrinkNormalPrograms()
+    {
+        var search = new Mock<IMusicSearchService>();
+        var service = new RecommendationService(Mock.Of<ILLMService>(), search.Object);
+        var calls = 0;
+        search.Setup(x => x.SearchAsync(It.IsAny<string>(), 8))
+            .ReturnsAsync(() =>
+            {
+                calls++;
+                return Enumerable.Range(1, 6).Select(i => new OnlineTrack
+                {
+                    Id = $"audius:{calls}-{i}", Title = $"Song {calls}-{i}", Artist = $"Artist {i}", Source = "audius"
+                }).ToList();
+            });
+        search.Setup(x => x.GetPlayUrlAsync(It.IsAny<string>()))
+            .ReturnsAsync((string id) => id.EndsWith("-1") ? null : $"https://example.org/{id}");
+        var request = new RecommendationRequest();
+        var opening = await service.CreateOpeningProgramAsync(request, CancellationToken.None);
+        Assert.Equal(1, calls);
+        var first = Assert.Single(opening.Tracks, t => t.IsPlayable);
+        Assert.Same(first.Track, await service.GetNextTrackAsync(request));
+        Assert.Equal(1, calls);
+        var normal = await service.CreateProgramAsync(request);
+        Assert.Equal(5, normal.Tracks.Count(t => t.IsPlayable));
+    }
+
     private sealed class StubPlaybackEngine : IPlaybackEngine
     {
         public readonly List<PlaybackMediaRequest> Opened = new();

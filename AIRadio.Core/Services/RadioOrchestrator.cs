@@ -185,7 +185,8 @@ public sealed class RadioOrchestrator : IDisposable
         SemaphoreSlim ttsLock,
         string text,
         Func<bool> isDisposed,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Action? onSpeechStarting = null)
     {
         if (isDisposed() || !djService.TtsEnabled || string.IsNullOrWhiteSpace(text))
             return;
@@ -193,10 +194,10 @@ public sealed class RadioOrchestrator : IDisposable
         try
         {
             await ttsLock.WaitAsync(cancellationToken).ConfigureAwait(false);
-            cancellationToken.ThrowIfCancellationRequested();
 
             try
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var speechData = await DjTtsInterop.GenerateSpeechAsync(djService, text, cancellationToken).ConfigureAwait(false);
                 if (speechData is { Length: > 0 } && !isDisposed() && !cancellationToken.IsCancellationRequested)
                 {
@@ -216,6 +217,8 @@ public sealed class RadioOrchestrator : IDisposable
                     });
                     try
                     {
+                        onSpeechStarting?.Invoke();
+                        cancellationToken.ThrowIfCancellationRequested();
                         audioService.PlayTtsAudio(speechData);
                         if (Volatile.Read(ref sawTtsPlaying) == 1)
                         {
@@ -224,6 +227,8 @@ public sealed class RadioOrchestrator : IDisposable
                     }
                     catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested || isDisposed())
                     {
+                        if (onSpeechStarting != null && !isDisposed() && Volatile.Read(ref sawTtsPlaying) == 1)
+                            audioService.StopTts();
                     }
                     catch (TimeoutException)
                     {
@@ -306,9 +311,14 @@ public sealed class RadioOrchestrator : IDisposable
     }
 
     /// <summary>开台启动：生成初始推荐节目单并开播首曲，同时触发低水位预编排。</summary>
-    public async Task<bool> StartStationAsync(CancellationToken cancellationToken = default)
+    public Task<bool> StartStationAsync(CancellationToken cancellationToken = default)
+        => IsDisposed || cancellationToken.IsCancellationRequested
+            ? Task.FromResult(false)
+            : StartStationAsync(_audioService.BeginTrackSelection(), cancellationToken);
+
+    internal async Task<bool> StartStationAsync(long selection, CancellationToken cancellationToken)
     {
-        if (IsDisposed)
+        if (IsDisposed || !_audioService.IsCurrentTrackSelection(selection))
             return false;
 
         Start();
@@ -316,36 +326,70 @@ public sealed class RadioOrchestrator : IDisposable
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token, cancellationToken);
         var token = linkedCts.Token;
 
-        var request = BuildRecommendationRequest(_audioService.CurrentTrack, null);
+        var baseline = _audioService.CurrentTrack;
+        var request = BuildRecommendationRequest(baseline, null);
         var program = await CreateProgramCoreAsync(request, token).ConfigureAwait(false);
-        if (IsDisposed || token.IsCancellationRequested)
+        if (IsDisposed || token.IsCancellationRequested || !_audioService.IsCurrentTrackSelection(selection)
+            || !ReferenceEquals(baseline, _audioService.CurrentTrack))
             return false;
 
         ProgramUpdated?.Invoke(program);
 
+        // 空节目单已经遍历完搜索词，避免 GetNextTrackAsync 立即重复整轮搜索。
+        if (_recommendationService is RecommendationService && !program.Tracks.Any(t => t.IsPlayable))
+            return false;
+
         var next = await RequestRecommendedTrackAsync(request, token).ConfigureAwait(false);
-        if (next == null || IsDisposed || token.IsCancellationRequested)
+        if (next == null || IsDisposed || token.IsCancellationRequested || !ReferenceEquals(baseline, _audioService.CurrentTrack))
             return false;
 
         next = ResolveExistingTrack?.Invoke(next) ?? next;
 
+        // 手动点歌仍在取流时 CurrentTrack 可能未变，提交播放必须与选择代次校验在同一把锁内。
+        if (_audioService.TryPlayTrackSelection(next, selection) is not { CurrentTrack: { } playing } guard
+            || !_audioService.IsCurrentQueueAppend(guard))
+            return false;
         if (ShouldSpeakFor(stationOpening: true))
+            _ = AnnounceOpeningAsync(playing, cancellationToken);
+        TriggerPrefetchIfLow(playing);
+        return true;
+    }
+
+    // 取流与开场语并行。单独持有生命周期令牌，避免开台返回后失去取消通知。
+    private async Task AnnounceOpeningAsync(Track next, CancellationToken cancellationToken)
+    {
+        try
         {
+            using var opening = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token, cancellationToken);
+            var token = opening.Token;
+            int speaking = 0;
+            void CancelOpening()
+            {
+                try { opening.Cancel(); }
+                catch (ObjectDisposedException) { }
+            }
+            using var changed = _audioService.TrackChanged.Where(track => !ReferenceEquals(track, next))
+                .Subscribe(_ => CancelOpening());
+            // 语音已经开始后，交给音频服务处理暂停、恢复和压低音量。
+            using var stopped = _audioService.StateChanged.Where(state => state != PlaybackState.Playing
+                    && Volatile.Read(ref speaking) == 0)
+                .Subscribe(_ => CancelOpening());
             var script = await GenerateTrackIntroductionAsync(null, next, token).ConfigureAwait(false);
-            if (!string.IsNullOrWhiteSpace(script.Text) && !IsDisposed)
+            if (!string.IsNullOrWhiteSpace(script.Text) && !IsDisposed && !token.IsCancellationRequested
+                && ReferenceEquals(next, _audioService.CurrentTrack))
             {
                 MarkTransitionSpoken();
                 DjLineGenerated?.Invoke(script.Text);
-                await SpeakDjTextAsync(script.Text, token).ConfigureAwait(false);
+                await SpeakDjTextAsync(_audioService, _djService, _ttsLock, script.Text,
+                    () => IsDisposed, token, () => Volatile.Write(ref speaking, 1)).ConfigureAwait(false);
             }
         }
 
-        if (IsDisposed || token.IsCancellationRequested)
-            return false;
-
-        _audioService.PlayTrack(next);
-        TriggerPrefetchIfLow(next);
-        return true;
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "Station opening announcement failed");
+        }
     }
 
     /// <summary>供 AudioService 电台模式手动/自动 Next 回调拉取下一首推荐曲。</summary>
@@ -573,7 +617,7 @@ public sealed class RadioOrchestrator : IDisposable
 
     private Task<RadioProgram> CreateProgramCoreAsync(RecommendationRequest request, CancellationToken cancellationToken)
         => _recommendationService is RecommendationService svc
-            ? svc.CreateProgramAsync(request, cancellationToken)
+            ? svc.CreateOpeningProgramAsync(request, cancellationToken)
             : _recommendationService.CreateProgramAsync(request).WaitAsync(cancellationToken);
 
     private Task<Track?> RequestRecommendedTrackAsync(RecommendationRequest request, CancellationToken cancellationToken)

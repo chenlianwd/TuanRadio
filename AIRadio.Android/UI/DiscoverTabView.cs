@@ -328,7 +328,13 @@ public sealed partial class DiscoverTabView : UserControl
         Refresh();
     }
 
-    public void Detach() => _host = null;
+    public void Detach()
+    {
+        _host = null;
+        CancelRadioRequest();
+        _radioLoadedCategory = null;
+        _radioShowingSearch = false;
+    }
 
     public void ApplyTheme(AndroidThemePalette palette)
     {
@@ -396,6 +402,34 @@ public sealed partial class DiscoverTabView : UserControl
         if (_activeSubTab == 1) _ = EnsureRadioListAsync();
         if (_activeSubTab == 2 && _podcastFeedsPanel.Children.Count == 0)
             _ = LoadPodcastFeedsAsync();
+    }
+
+    internal void BrowseStations() => SwitchSubTab(1);
+
+    internal void BrowseMusic(bool local)
+    {
+        SwitchSubTab(0);
+        if (local)
+            _ = OpenLocalLibraryViewAsync();
+        else
+        {
+            if (_musicViewMode != MusicViewMode.Search)
+                ShowSearchPrompt();
+            _searchBox.Focus();
+        }
+    }
+
+    private void ShowSearchPrompt()
+    {
+        _searchVersion++;
+        SetMusicViewMode(MusicViewMode.Search);
+        _searchAlertBanner.IsVisible = false;
+        _listHeaderActions.Children.Clear();
+        _searchList.Children.Clear();
+        var providerId = _selectedSearchProviderId;
+        _searchStatus.Text = AppLanguage.T(
+            $"在「{(providerId is null ? "全部音源" : SourceName(providerId))}」中搜索歌曲",
+            $"Search in {(providerId is null ? "all sources" : SourceName(providerId))}");
     }
 
     private void SwitchSubTab(int index)
@@ -490,16 +524,7 @@ public sealed partial class DiscoverTabView : UserControl
                 else if (string.Equals(providerId, "local", StringComparison.OrdinalIgnoreCase))
                     _ = OpenLocalLibraryViewAsync();
                 else
-                {
-                    _searchVersion++;
-                    SetMusicViewMode(MusicViewMode.Search);
-                    _searchAlertBanner.IsVisible = false;
-                    _listHeaderActions.Children.Clear();
-                    _searchList.Children.Clear();
-                    _searchStatus.Text = AppLanguage.T(
-                        $"在「{(providerId is null ? "全部音源" : SourceName(providerId))}」中搜索歌曲",
-                        $"Search in {(providerId is null ? "all sources" : SourceName(providerId))}");
-                }
+                    ShowSearchPrompt();
             };
             _sourceFilterRow.Children.Add(chip);
         }

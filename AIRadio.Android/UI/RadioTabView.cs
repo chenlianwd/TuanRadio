@@ -141,9 +141,11 @@ public sealed class RadioTabView : UserControl
     private bool _queueShowFromStart;
     private string? _queueSheetSignature;
     private bool _isForeground = true;
+    private int _foregroundVersion;
     private string? _lastTrackKey;
 
     public event Action? OpenFreeAiSetupRequested;
+    internal event Action? StationUnavailable;
     public event Action? OpenChatRequested;
     internal event Action? BackStateChanged;
     internal bool CanHandleBack => _lyricsSheet.IsOpen;
@@ -649,6 +651,7 @@ public sealed class RadioTabView : UserControl
 
     public void Detach()
     {
+        _foregroundVersion++;
         _spinnerTimer.Stop();
         _host = null;
         _lastTrackKey = null;
@@ -658,6 +661,8 @@ public sealed class RadioTabView : UserControl
 
     public void SetForegroundActive(bool active)
     {
+        if (_isForeground && !active)
+            _foregroundVersion++;
         _isForeground = active;
         SyncStageActive();
         _djAvatar.SetForegroundActive(active);
@@ -1468,8 +1473,12 @@ public sealed class RadioTabView : UserControl
         else if (host.Audio.CurrentTrack is null && !host.CanResumePlaybackSession)
         {
             // 还没有任何曲目时，点播放即开台：AI 按时段、场景与口味选歌并开播
-            if (!host.IsProcessing)
-                await host.StartAiRadioStationAsync();
+            var version = _foregroundVersion;
+            if (!host.IsProcessing && await host.StartAiRadioStationAsync() == TrackSelectionResult.Unavailable
+                && _host == host && _isForeground && version == _foregroundVersion && !host.IsProcessing
+                && host.Audio.CurrentTrack is null && !host.CanResumePlaybackSession
+                && !IsPlaybackInProgress(host) && !_lyricsSheet.IsOpen)
+                StationUnavailable?.Invoke();
         }
         else
             await host.PlayAsync();
