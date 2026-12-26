@@ -25,6 +25,9 @@ internal sealed class PluginManagementPanel : StackPanel
     private readonly PluginManager _manager;
     private readonly Func<string, bool>? _openAppInfo;
     private readonly StackPanel _body = new() { Spacing = 8 };
+    private readonly TextBlock _overview = Label("");
+    private readonly Button _filter = new() { MinHeight = 36 };
+    private bool _attentionOnly;
     private readonly TextBlock _notice = Label("");
     private readonly StackPanel _cards = new() { Spacing = 12 };
     private readonly StackPanel _summary = new() { Spacing = 5 };
@@ -39,13 +42,20 @@ internal sealed class PluginManagementPanel : StackPanel
         _openAppInfo = openAppInfo;
         Spacing = 6;
         _body.IsVisible = false;
+        _filter.Click += (_, _) =>
+        {
+            _attentionOnly = !_attentionOnly;
+            ApplyFilter();
+        };
         _heading.Click += (_, _) =>
         {
             _body.IsVisible = !_body.IsVisible;
+            _attentionOnly = false;
             _notice.Text = "";
             RenderSnapshot();
         };
         Children.Add(_heading);
+        Children.Add(_overview);
         Children.Add(_notice);
         Children.Add(_body);
         AttachedToVisualTree += (_, _) =>
@@ -127,6 +137,51 @@ internal sealed class PluginManagementPanel : StackPanel
         return imported;
     }
 
+    private static bool NeedsAttention(PluginListing item, PluginApproval? approval) => item.Status switch
+    {
+        PluginStatus.Disabled or PluginStatus.Connecting => false,
+        PluginStatus.Connected => approval != null && (approval.Selected & ~item.Granted) != Capability.None,
+        PluginStatus.Ready => item.Attempts >= 3,
+        _ => true
+    };
+
+    private void ApplyFilter()
+    {
+        foreach (var card in _rows)
+            card.View.IsVisible = !_attentionOnly || NeedsAttention(card.Entry, card.Approval);
+        _filter.Content = _attentionOnly ? T("显示全部", "Show all") : T("只看待处理", "Needs attention");
+    }
+
+    // Only protocol numbers and fixed enum values. Keep publisher-controlled text out of the clipboard.
+    internal static string DiagnosticSummary(PluginListing entry, PluginApproval? approval)
+    {
+        var m = entry.Plugin.Manifest;
+        return string.Join("\n", new[]
+        {
+            OperatingSystem.IsAndroid() ? "TuanRadio Android" : "TuanRadio Windows",
+            $"Protocol={m.Protocol} Version={m.Version} Status={entry.Status}",
+            $"Failure={entry.Failure?.ToString() ?? "None"} Attempts={entry.Attempts}",
+            $"LastApprovedVersion={approval?.Manifest.Version.ToString() ?? "-"}",
+            $"Requested={m.Requested}", $"Available={entry.Available}",
+            $"Approved={approval?.Selected ?? Capability.None}", $"Active={entry.Granted}"
+        });
+    }
+
+    private static string? Guidance(PluginStatus status) => status switch
+    {
+        PluginStatus.Pairing => T("核对发布者证书指纹后，选择需要的权限并配对。",
+            "Verify the publisher fingerprint, then select permissions and pair."),
+        PluginStatus.Missing => T("这里只显示上次配对信息。请确认插件已安装且签名有效，再重新扫描。",
+            "Showing the last pairing. Check installation and signature, then rescan."),
+        PluginStatus.Conflict => T("有插件的标识、包名或显示名重复。请只保留可信的一份，再重新扫描。",
+            "Duplicate ID, package or display name. Keep only the trusted copy, then rescan."),
+        PluginStatus.Downgrade => T("请安装同一发布者的已授权版本或更新版本，再重新扫描。",
+            "Install the approved version or a newer one from the same publisher, then rescan."),
+        PluginStatus.Untrusted => T("请向发布者核实签名、包名及域名的变化。确认可信后，解除旧信任并重新配对。",
+            "Verify changes to the signer, package and domains with the publisher. Only then forget the old pairing and pair again."),
+        _ => null
+    };
+
     private void RenderSnapshot(bool refresh = false)
     {
         _last = _manager.Snapshot;
@@ -137,31 +192,41 @@ internal sealed class PluginManagementPanel : StackPanel
             _cards.Children.Clear();
             _rows.Clear();
         }
+        int total = _last.Listings.Length;
+        int live = _last.Listings.Count(l => l.Status == PluginStatus.Connected);
+        int disabled = _last.Listings.Count(l => l.Status == PluginStatus.Disabled);
+        var approvals = _last.Approvals.ToDictionary(a => a.Manifest.ProviderId);
+        int attention = _last.Listings.Count(l => NeedsAttention(l, approvals.GetValueOrDefault(l.Plugin.Manifest.ProviderId)));
+        _overview.Text = _last.StorageError ? T("无法读取配对记录，插件已停止。请检查存储权限后重新扫描。",
+            "Cannot read pairings. Plugins stopped. Check storage access and rescan.") :
+            T($"已连接 {live} / {total} · 待处理 {attention} · 已停用 {disabled}",
+              $"Connected {live} / {total} · Needs attention {attention} · Disabled {disabled}");
+        if (_last.Rejected > 0)
+            _overview.Text += T($" · 扫描未通过 {_last.Rejected}", $" · Rejected {_last.Rejected}");
+        _overview.IsVisible = total > 0 || _last.StorageError || _last.Rejected > 0;
         if (!_body.IsVisible) return;
+        _filter.IsVisible = attention > 0 && total > attention;
+        if (!_filter.IsVisible) _attentionOnly = false;
         if (!refresh)
         {
             var buttons = Row();
             if (_manager.CanImport) ActionButton(buttons, T("导入或更新", "Import or update"), ImportAsync);
             ActionButton(buttons, T("重新扫描", "Rescan"), _manager.RefreshAsync);
             _body.Children.Add(buttons);
+            _body.Children.Add(_filter);
             _body.Children.Add(_summary);
             _body.Children.Add(_cards);
         }
         _summary.Children.Clear();
-        int total = _last.Listings.Length;
-        int live = _last.Listings.Count(l => l.Status == PluginStatus.Connected);
-        if (total > 0) _summary.Children.Add(Label(T($"已连接 {live} / {total}", $"Connected {live} / {total}")));
         if (total > 0) _summary.Children.Add(Label(_manager.CanImport
             ? T("更新须使用同一签名的更高版本。替换后需重新授权，保留上一版副本。",
                 "Use a newer version with the same signer. Review permissions again after replacement. One backup is kept.")
             : T("请在系统中更新配套应用。更新后重新扫描并核对授权。若更新失败，请安装同签名的修复版。",
                 "Update the companion app in Android, then rescan and review permissions. For recovery install a newer fix with the same signer.")));
-        if (_last.StorageError)
-            _summary.Children.Add(Label(T("无法读取配对记录，插件已停止。", "Cannot read pairing records. Plugins stopped.")));
         if (_last.Rejected > 0)
             _summary.Children.Add(Label(T($"有 {_last.Rejected} 项未通过扫描。请检查签名和清单。",
                 $"{_last.Rejected} rejected. Check signatures and manifests.")));
-        if (total == 0 && !_last.StorageError)
+        if (total == 0 && !_last.StorageError && _last.Rejected == 0)
             _summary.Children.Add(Label(_manager.CanImport ?
                 T("尚无插件。导入后需核对发布者并授权。", "No plugins. Verify the publisher after import.") :
                 T("尚无插件。请先安装配套应用，再重新扫描。", "Install the companion app, then rescan.")));
@@ -170,12 +235,13 @@ internal sealed class PluginManagementPanel : StackPanel
         _rows.Clear();
         foreach (var entry in _last.Listings)
         {
-            var approval = _last.Approvals.FirstOrDefault(a => a.Manifest.ProviderId == entry.Plugin.Manifest.ProviderId);
+            var approval = approvals.GetValueOrDefault(entry.Plugin.Manifest.ProviderId);
             var card = remaining.Find(c => c.Entry == entry && c.Approval == approval);
             if (card == null) card = new(entry, approval, CreateCard(entry, approval));
             else remaining.Remove(card);
             _rows.Add(card);
         }
+        ApplyFilter();
         foreach (var old in remaining) _cards.Children.Remove(old.View);
         for (int i = 0; i < _rows.Count; ++i)
         {
@@ -210,9 +276,7 @@ internal sealed class PluginManagementPanel : StackPanel
         var title = Label($"{m.DisplayName} · v{m.Version} · {status}");
         title.FontWeight = FontWeight.SemiBold;
         box.Children.Add(title);
-        if (entry.Status == PluginStatus.Untrusted)
-            box.Children.Add(Label(T("请向发布者核实签名、包名及域名的变化。确认可信后，解除旧信任并重新配对。",
-                "Verify changes to the signer, package and domains with the publisher. Only then forget the old pairing and pair again.")));
+        if (Guidance(entry.Status) is { } guidance) box.Children.Add(Label(guidance));
         if (entry.Failure != null)
             box.Children.Add(Label(entry.Failure switch
             {
@@ -238,20 +302,27 @@ internal sealed class PluginManagementPanel : StackPanel
             [Capability.Lyrics] = T("读取歌词与翻译（仅限本源曲目）", "Read lyrics and translations (this source only)"),
             [Capability.Artwork] = T("读取专辑封面（仅限本源曲目）", "Read cover art (this source only)")
         };
+        string Names(Capability flags) => string.Join(" / ", options.Where(o => flags.HasFlag(o.Key)).Select(o => o.Value));
         if (approval != null)
         {
-            box.Children.Add(Label(T("上次授权 · ", "Last approved · ") +
-                string.Join(" / ", options.Where(o => approval.Selected.HasFlag(o.Key)).Select(o => o.Value))));
-            if (entry.Status == PluginStatus.Connected && entry.Granted != approval.Selected)
-                box.Children.Add(Label(T("当前可用 · ", "Active · ") +
-                    string.Join(" / ", options.Where(o => entry.Granted.HasFlag(o.Key)).Select(o => o.Value))));
+            box.Children.Add(Label(T("上次授权 · ", "Last approved · ") + Names(approval.Selected)));
+            if (entry.Status == PluginStatus.Connected && (approval.Selected & ~entry.Granted) != Capability.None)
+            {
+                box.Children.Add(Label(T("当前可用 · ", "Active · ") + Names(entry.Granted)));
+                box.Children.Add(Label(T("已授权但插件未提供 · ", "Approved but unavailable · ") + Names(approval.Selected & ~entry.Granted)));
+            }
             if (entry.Status == PluginStatus.NeedsConsent)
             {
                 box.Children.Add(Label(T($"上次确认 v{approval.Manifest.Version}，请重新核对本次安装。", $"Last approved v{approval.Manifest.Version}. Review this installation.")));
-                var added = entry.Available & ~approval.Manifest.Requested;
+                var added = m.Requested & ~approval.Manifest.Requested;
+                var removed = approval.Manifest.Requested & ~m.Requested;
                 if (added != Capability.None)
-                    box.Children.Add(Label(T("新增申请 · ", "New requests · ") +
-                        string.Join(" / ", options.Where(o => added.HasFlag(o.Key)).Select(o => o.Value))));
+                    box.Children.Add(Label(T("新增申请 · ", "New requests · ") + Names(added)));
+                if (removed != Capability.None)
+                    box.Children.Add(Label(T("不再申请 · ", "No longer requested · ") + Names(removed)));
+                if (added == Capability.None && removed == Capability.None)
+                    box.Children.Add(Label(T("申请权限未变，仍需核对指纹并确认。",
+                        "Requested permissions are unchanged. Verify the fingerprint and confirm.")));
             }
         }
         var row = Row();
@@ -281,6 +352,8 @@ internal sealed class PluginManagementPanel : StackPanel
                     checks.Add(flag, check);
                     detail.Children.Add(check);
                 }
+                var feedback = Label("");
+                detail.Children.Add(feedback);
                 var actions = Row();
                 detail.Children.Add(actions);
                 ActionButton(actions, T("确认并启用", "Confirm and enable"), async () =>
@@ -290,13 +363,15 @@ internal sealed class PluginManagementPanel : StackPanel
                         .Aggregate(Capability.None, (mask, c) => mask | c.Key);
                     if (selected == Capability.None || fingerprint != plugin.SignerSha256)
                     {
-                        _notice.Text = selected == Capability.None
+                        feedback.Text = selected == Capability.None
                             ? T("请至少选择一项权限。", "Select at least one permission.")
                             : T("证书指纹不匹配，请向发布者核对。", "Fingerprint mismatch. Verify it with the publisher.");
                         return true;
                     }
+                    feedback.Text = "";
                     bool paired = await _manager.PairAsync(plugin, fingerprint, selected);
                     if (paired) detail.Children.Clear();
+                    else feedback.Text = T("授权未完成。请重新扫描并检查配对记录。", "Could not pair. Rescan and check pairing records.");
                     return paired;
                 });
                 ActionButton(actions, T("取消", "Cancel"), () => { detail.Children.Clear(); return Task.FromResult(true); });
@@ -327,8 +402,28 @@ internal sealed class PluginManagementPanel : StackPanel
             detail.Children.Clear();
             detail.Children.Add(Label(T("协议版本 ", "Protocol ") + m.Protocol + " · " + status));
             detail.Children.Add(Label("SHA-256  " + plugin.SignerSha256));
+            if (entry.Status != PluginStatus.Missing)
+                detail.Children.Add(Label(T("申请权限 · ", "Requested · ") + Names(m.Requested)));
             if (entry.Attempts > 0)
                 detail.Children.Add(Label(T($"连续失败 {entry.Attempts} 次", $"Consecutive failures: {entry.Attempts}")));
+            var report = DiagnosticSummary(entry, approval);
+            detail.Children.Add(Label(report));
+            var result = Label("");
+            ActionButton(detail, T("复制诊断摘要", "Copy diagnostics"), async () =>
+            {
+                try
+                {
+                    if (_window?.Clipboard is not { } clipboard) throw new InvalidOperationException();
+                    await clipboard.SetTextAsync(report);
+                    result.Text = T("已复制上述摘要，未包含指纹或账号。", "Copied the summary without fingerprints or accounts.");
+                }
+                catch (Exception)
+                {
+                    result.Text = T("无法访问剪贴板，请检查系统权限。", "Clipboard unavailable. Check system permissions.");
+                }
+                return true;
+            });
+            detail.Children.Add(result);
             return Task.FromResult(true);
         });
         if (_openAppInfo != null)

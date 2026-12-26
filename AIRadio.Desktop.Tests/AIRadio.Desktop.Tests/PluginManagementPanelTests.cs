@@ -3,6 +3,7 @@ using AIRadio.Desktop.Services.Music;
 using AIRadio.Desktop.Views;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
+using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
@@ -82,6 +83,7 @@ public sealed class PluginManagementPanelTests
             checks[0].IsChecked = true;
             Click("Confirm and enable");
             Assert.Equal(0, platform.Calls);
+            Assert.Contains(Controls<TextBlock>(), t => t.Text?.Contains("Fingerprint mismatch") == true);
             input.Text = Pin;
             var baseItem = platform.Items.Single();
             platform.Items = [baseItem, baseItem with
@@ -106,6 +108,11 @@ public sealed class PluginManagementPanelTests
             Assert.False(Controls<CheckBox>().Last().IsChecked);
             Click("Cancel");
             Click("Details");
+            Assert.NotNull(Find("Copy diagnostics"));
+            var preview = Controls<TextBlock>().Single(t => t.Text?.Contains("Active=Search") == true).Text;
+            Click("Copy diagnostics");
+            await Wait(() => Controls<TextBlock>().Any(t => t.Text?.StartsWith("Copied the summary") == true));
+            Assert.Equal(preview, await window.Clipboard!.TryGetTextAsync());
             Assert.Equal(1, platform.Calls);
             Click("Disable");
             await Wait(() => Find("Enable") != null);
@@ -137,6 +144,99 @@ public sealed class PluginManagementPanelTests
             Assert.Equal(original, Assert.Single(platform.Items));
             AppLanguage.Apply("zh");
             await Wait(() => Find("配对") != null);
+        }
+        finally
+        {
+            window.Close();
+            manager.Dispose();
+            folder.Delete(true);
+            AppLanguage.Apply(lang);
+        }
+    }
+
+    [Fact]
+    public void DiagnosticSummaryExcludesPublisherTextAndLocalPairingData()
+    {
+        var plugin = new Platform().Items.Single() with { Revision = "private-revision" };
+        var report = PluginManagementPanel.DiagnosticSummary(
+            new(plugin, PluginStatus.Ready, Capability.Search, Failure: PluginFailure.Transport, Attempts: 3),
+            new(plugin.Manifest, Pin, Capability.Search, true, plugin.Revision));
+        Assert.Contains("Status=Ready", report);
+        Assert.Contains("Failure=Transport Attempts=3", report);
+        Assert.Contains("Approved=Search", report);
+        Assert.Contains("Active=None", report);
+        foreach (var secret in new[] { plugin.Manifest.ProviderId, plugin.Manifest.DisplayName, plugin.Manifest.MediaHost,
+            plugin.Package, plugin.Revision, Pin })
+            Assert.DoesNotContain(secret, report);
+    }
+
+    [AvaloniaFact]
+    public async Task AttentionFilterPreservesInputAndExplainsUpgradeAndMissingInstallation()
+    {
+        var lang = AppLanguage.Current;
+        AppLanguage.Apply("en");
+        var folder = Directory.CreateTempSubdirectory("plugin-filter-");
+        var platform = new Platform();
+        var original = platform.Items.Single();
+        var peer = original with
+        {
+            Manifest = original.Manifest with { ProviderId = "plugin.peer", Package = "org.peer", DisplayName = "Peer" },
+            Package = "org.peer"
+        };
+        var broker = new MusicSourceBroker();
+        using var manager = new PluginManager(broker, Path.Combine(folder.FullName, "state.json"), platform);
+        var panel = new PluginManagementPanel(manager);
+        var window = new Window { Content = new ScrollViewer { Content = panel }, Width = 340, Height = 640 };
+        IEnumerable<T> Visible<T>() where T : Control => panel.GetVisualDescendants().OfType<T>().Where(c => c.IsEffectivelyVisible);
+        bool Has(string text) => Visible<TextBlock>().Any(t => t.Text?.Contains(text) == true);
+        void Click(string title)
+        {
+            var button = Visible<Button>().Single(b => b.Content as string == title);
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+        }
+        try
+        {
+            Assert.True(await manager.RefreshAsync());
+            Assert.True(await manager.PairAsync(original, Pin, Capability.Search));
+            Assert.True(await manager.EnableAsync(original.Manifest.ProviderId, false));
+            platform.Items = [original, peer];
+            Assert.True(await manager.RefreshAsync());
+            window.Show();
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(Has("Needs attention 1 · Disabled 1"));
+            Click("▸  Manage music plugins");
+            Click("Pair");
+            var input = Assert.Single(Visible<TextBox>());
+            input.Text = Pin;
+            Click("Needs attention");
+            Assert.False(Has("Demo ·"));
+            Assert.True(Has("Peer ·"));
+            Click("Show all");
+            Assert.True(Has("Demo ·"));
+            Assert.Equal(Pin, Assert.Single(Visible<TextBox>()).Text);
+            Click("▾  Manage music plugins");
+            Click("▸  Manage music plugins");
+            platform.Items = [original with
+            {
+                Version = 3, Manifest = original.Manifest with { Version = 3, Requested = Capability.Search | Capability.Lyrics }
+            }];
+            Assert.True(await manager.RefreshAsync());
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(Has("New requests · Read lyrics"));
+            Assert.True(Has("No longer requested · Resolve"));
+            Click("Permissions");
+            var checks = Visible<CheckBox>().ToArray();
+            Assert.True(checks[0].IsChecked);
+            Assert.False(checks[1].IsChecked);
+            platform.Items = [];
+            Assert.True(await manager.RefreshAsync());
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(Has("Showing the last pairing"));
+            Assert.Empty(Visible<TextBox>());
+            AppLanguage.Apply("zh");
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(Has("这里只显示上次配对信息"));
         }
         finally
         {

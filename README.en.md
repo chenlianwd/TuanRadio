@@ -48,7 +48,7 @@ No build tools or API keys required to start listening right away (local library
 
 > **Public releases (Windows v1.7.0 / Android v1.1.0 and later)** remove built-in NetEase, Kugou, Kuwo, Migu, YouTube, and SoundCloud integrations along with bundled proxies, hardcoded third-party radio streams, and cross-source lyrics/artwork lookups. Existing favorites, playlist track IDs, and source preferences are preserved, and legacy local credentials can be cleared in Settings. Extract portable builds to a new folder.
 
-**Music plugins** — Open **Manage music plugins** in the source settings. Windows supports manual updates and restoring the preceding signed package. Plugins run with your user privileges. On Android, install or update the companion app through the system. Verify the publisher certificate fingerprint independently and review permissions after each update. See the [plugin guide and test fixtures](plugins/README.md).
+**Music plugins** — Open **Manage music plugins** in the source settings. Windows supports manual updates and restoring the preceding signed package. Plugins run with your user privileges. On Android, install or update the companion app through the system. Verify the publisher certificate fingerprint independently and review permissions after each update. Filter plugins that need attention, review permission changes, and copy a redacted summary from **Details**. See the [plugin guide and test fixtures](plugins/README.md).
 
 ### Option 2: Run from Source in 3 Minutes (For Developers)
 
