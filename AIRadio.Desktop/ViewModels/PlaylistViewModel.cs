@@ -675,6 +675,8 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
         SetFavoriteSubTabCommand = ReactiveCommand.Create<int>(idx => FavoriteSubTabIndex = idx);
         this.WhenAnyValue(x => x.FavoriteSubTabIndex)
             .Subscribe(idx => IsFavoriteSongsSubTab = idx == 0);
+        this.WhenAnyValue(x => x.TabIndex, x => x.IsFavoriteSongsSubTab)
+            .Subscribe(_ => RefreshBatchLabel());
 
         RebuildFavoriteSortOptions();
 
@@ -1720,6 +1722,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
                 continue;
             VisibleLibraryTracks.Add(track);
         }
+        RefreshBatchLabel();
     }
 
     /// <summary>移除单曲的完整清理（列表/收藏/同步歌单/收藏 id 与可见视图），不含落盘；单删/批删共用。</summary>
@@ -3480,6 +3483,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
             VisibleFavoriteTracks.Add(track);
 
         HasVisibleFavoriteTracks = VisibleFavoriteTracks.Count > 0;
+        RefreshBatchLabel();
         if (songs.Count == 0)
         {
             FavoriteSongStatusMessage = AppLanguage.T("暂无收藏歌曲，在播放或搜索时点击爱心即可收藏。", "No favorite songs yet. Click the heart icon while playing or searching to add favorites.");

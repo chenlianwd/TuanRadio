@@ -90,11 +90,15 @@
             Width="455" HorizontalAlignment="Right" Margin="0,72,18,34"
             Background="{DynamicResource C_FC0E0E15}" BorderBrush="{DynamicResource C_667B7898}" BorderThickness="1"
             CornerRadius="12" Padding="16">
-        <Grid RowDefinitions="Auto,Auto,*" RowSpacing="12">
-            <Grid ColumnDefinitions="*,Auto">
+        <Panel>
+        <Grid x:Name="LibraryBody" RowDefinitions="Auto,Auto,*" RowSpacing="12">
+            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
                 <TextBlock Text="{DynamicResource S_Library}" FontSize="18" FontWeight="700"
                            FontFamily="Consolas" Foreground="{DynamicResource C_FFFFFFFF}" VerticalAlignment="Center"/>
-                <Button Grid.Column="1" Width="32" Height="28" Padding="0"
+                <Button Grid.Column="1" Content="{Binding PlaylistVM.BatchRematchLabel}" Click="OnBatchRematch"
+                        IsVisible="{Binding PlaylistVM.BatchRematchLabel, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                        FontSize="12" Padding="10,5"/>
+                <Button Grid.Column="2" Width="32" Height="28" Padding="0"
                         Command="{Binding ToggleLibraryCommand}" ToolTip.Tip="{DynamicResource S_CloseLibrary}"
                         AutomationProperties.Name="{DynamicResource S_CloseLibrary}">
                     <Path Width="14" Height="14" Stretch="Uniform" Stroke="{DynamicResource C_FFEDEDF5}" StrokeThickness="2" Data="M18,6 L6,18 M6,6 L18,18"/>
@@ -979,5 +983,10 @@
                         </Grid>
                     </Grid>
                 </Grid>
+            <Grid x:Name="BatchHost" RowDefinitions="Auto,*" RowSpacing="10" IsVisible="False">
+                <Button Content="{DynamicResource S_BackToLibrary}" Click="OnCloseBatch" HorizontalAlignment="Right"/>
+                <ScrollViewer x:Name="BatchScroll" Grid.Row="1" HorizontalScrollBarVisibility="Disabled"/>
+            </Grid>
+        </Panel>
             </Border>
 </UserControl>

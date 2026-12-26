@@ -23,6 +23,50 @@ namespace AIRadio.Desktop.Tests;
 public class PlaylistViewModelTests
 {
     [Fact]
+    public async Task BatchRematch_SavesReviewedEditionInSelectedPlaylistAndFavorites()
+    {
+        var audio = new Mock<IAudioService>();
+        audio.Setup(x => x.TrackEnded).Returns(new Subject<Track?>());
+        audio.Setup(x => x.TrackChanged).Returns(new Subject<Track?>());
+        audio.Setup(x => x.StateChanged).Returns(new Subject<PlaybackState>());
+        audio.Setup(x => x.Playlist).Returns(new List<Track>().AsReadOnly());
+        var broker = new Mock<IMusicSourceBroker>();
+        var path = CreateTempPlaylistFile();
+        using var vm = new PlaylistViewModel(audio.Object, broker.Object, path);
+        var original = new OnlineTrack { Id = "kugou:old", Title = "Song", Artist = "Singer", DurationMs = 180000 }.ToTrack("");
+        vm.Tracks.Add(original);
+        vm.Tracks.Add(new OnlineTrack { Id = "kugou:outside", Title = "Outside" }.ToTrack(""));
+        await vm.ToggleFavoriteCommand.Execute(original);
+        vm.SyncedPlaylists.Add(new() { Id = "one", Name = "List", ProviderId = "kugou", RemoteId = "remote", TrackSourceIds = [original.Id] });
+        vm.SelectedSyncedPlaylist = vm.SyncedPlaylists[0];
+        var choice = new OnlineTrack { Id = "plugin.example:one", Title = "Song", Artist = "Singer", DurationMs = 182000 };
+        broker.Setup(x => x.SearchAcrossProvidersWithReportAsync("Song Singer", 10, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SearchOutcome([choice], []));
+        broker.Setup(x => x.ResolveTrackAsync(It.IsAny<OnlineTrack>(), true, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ResolveTrackResult("https://example.invalid/temporary", new("plugin.example", "one"),
+                "Example", new Dictionary<string, string>()));
+        Assert.Contains("1", vm.BatchRematchLabel);
+        using var batch = Assert.IsType<BatchRematch>(vm.CreateBatchRematch());
+        var row = Assert.Single(batch.Rows);
+        await batch.SearchAsync();
+        Assert.Null(row.Selected);
+        batch.SelectRecommended();
+        Assert.Same(choice, row.Selected);
+        await batch.SaveAsync();
+        Assert.True(row.Saved, batch.Status);
+        Assert.Same(original, vm.Tracks[0]);
+        audio.Verify(x => x.AddTracks(It.IsAny<IEnumerable<Track>>()), Times.Once);
+        Assert.DoesNotContain("temporary", await File.ReadAllTextAsync(path));
+        var (loaded, _, _) = CreateVm(path);
+        using (loaded)
+        {
+            await loaded.LoadAsync();
+            Assert.Equal(2, loaded.Favorites.Count);
+            Assert.Equal(new[] { "kugou:old", "plugin.example:one" }, Assert.Single(loaded.SyncedPlaylists).TrackSourceIds);
+        }
+    }
+
+    [Fact]
     public async Task Rematch_PreservesOriginalAndSavesOnlyChosenEditionOnce()
     {
         var path = CreateTempPlaylistFile();
@@ -61,13 +105,13 @@ public class PlaylistViewModelTests
             vm.EndRematch();
             Assert.Empty(vm.SearchResults);
         }
+        Assert.DoesNotContain("temporary", await File.ReadAllTextAsync(path));
         var (loaded, _, _) = CreateVm(path);
         using (loaded)
         {
             await loaded.LoadAsync();
             Assert.Equal(2, loaded.Favorites.Count);
             Assert.Equal(new[] { "kugou:old", "plugin.example:one" }, Assert.Single(loaded.SyncedPlaylists).TrackSourceIds);
-            Assert.DoesNotContain("temporary", await File.ReadAllTextAsync(path));
         }
     }
 

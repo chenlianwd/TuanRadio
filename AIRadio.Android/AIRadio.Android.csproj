@@ -51,6 +51,7 @@
 
   <ItemGroup>
     <Compile Include="..\AIRadio.Desktop\Views\LegacyMusicCleanupPanel.cs" Link="UI\LegacyMusicCleanupPanel.cs" />
+    <Compile Include="..\AIRadio.Desktop\Views\BatchRematchPanel.cs" Link="UI\BatchRematchPanel.cs" />
   </ItemGroup>
 
   <ItemGroup>

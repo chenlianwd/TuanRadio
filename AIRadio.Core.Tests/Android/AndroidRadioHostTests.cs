@@ -21,6 +21,25 @@ public sealed class AndroidRadioHostTests : IDisposable
 
     public AndroidRadioHostTests() => _client = new HttpClient(_handler);
 
+    [Fact]
+    public async Task BatchRematch_PreservesOriginalAndAddsFavoriteOnlyOnce()
+    {
+        using var host = Create();
+        await host.Ready;
+        var old = new OnlineTrack { Id = "netease:old", Title = "Old" };
+        await host.ToggleOnlineFavoriteAsync(old);
+        var track = old.ToTrack("");
+        var row = new RematchRow(track, LegacyTrackMatch.FromTrack(track)!);
+        var choice = new OnlineTrack { Id = "audius:1", Title = "New" };
+        var edition = new RematchEdition(row, choice, choice.ToTrack("https://example.invalid/temporary"));
+        for (int i = 0; i < 2; i++)
+            Assert.True(await host.SaveMatchedFavoritesAsync([edition], false, _ => false, default));
+        Assert.Equal(new[] { choice.Id, old.Id }, (await AndroidOnlineFavoritesStore.LoadAsync(Paths)).Select(t => t.Id));
+        await host.ToggleOnlineFavoriteAsync(old);
+        Assert.False(await host.SaveMatchedFavoritesAsync([edition], false, _ => false, default));
+        Assert.False(await host.SaveMatchedFavoritesAsync([edition], true, _ => false, default));
+    }
+
     public void Dispose()
     {
         _client.Dispose();

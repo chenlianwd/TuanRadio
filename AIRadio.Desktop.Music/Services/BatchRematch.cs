@@ -1,0 +1,199 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using AIRadio.Desktop.Models;
+using AIRadio.Desktop.Services.Music;
+
+namespace AIRadio.Desktop.Services;
+
+internal sealed class RematchRow(Track original, LegacyTrackMatch match)
+{
+    public Track Original { get; } = original;
+    public LegacyTrackMatch Match { get; } = match;
+    public IReadOnlyList<OnlineTrack> Candidates { get; private set; } = [];
+    public OnlineTrack? Recommended { get; private set; }
+    public OnlineTrack? Selected { get; set; }
+    public bool Searched { get; private set; }
+    public bool Saved { get; set; }
+    public string? Error { get; set; }
+    public bool Retryable => Searched && !Saved && Selected == null && (Candidates.Count == 0 || Error != null);
+
+    public void Complete(SearchOutcome result)
+    {
+        Searched = true;
+        Error = result.PrimaryIssue is { } issue ? SourceStatusText.Format(issue, false) : null;
+        Candidates = Match.Rank(result.Tracks).DistinctBy(t => t.Id, StringComparer.Ordinal).ToList();
+        Recommended = null;
+        if (Error != null || MusicIdentity.NormalizeMusicText(Match.Artist).Length == 0 || Match.DurationMs <= 0) return;
+        var matches = Candidates.Where(t => MusicIdentity.NormalizeMusicText(t.Artist).Length > 0 &&
+            MusicIdentity.IsSameMusicIdentity(Match.Title, Match.Artist, t.Title, t.Artist) &&
+            (t.DurationMs <= 0 || Math.Abs(t.DurationMs - Match.DurationMs) <= 5000)).Take(2).ToList();
+        if (matches.Count != 1 || matches[0].DurationMs <= 0) return;
+        var best = matches[0];
+        if (!string.IsNullOrWhiteSpace(Original.Album) && !string.IsNullOrWhiteSpace(best.Album) &&
+            MusicIdentity.NormalizeMusicText(Original.Album) != MusicIdentity.NormalizeMusicText(best.Album)) return;
+        Original.ProviderMetadata.TryGetValue("version", out var originalVersion);
+        best.ProviderMetadata.TryGetValue("version", out var candidateVersion);
+        if (!string.Equals(originalVersion?.Trim() ?? "", candidateVersion?.Trim() ?? "", StringComparison.OrdinalIgnoreCase)) return;
+        Recommended = best;
+    }
+}
+
+internal sealed record RematchEdition(RematchRow Row, OnlineTrack Candidate, Track Resolved);
+
+// A panel owns one snapshot. Pausing cancels only the in-flight request, keeping decisions in memory.
+internal sealed class BatchRematch : IDisposable
+{
+    private readonly IMusicSourceBroker _broker;
+    private readonly string? _provider;
+    private readonly Func<IReadOnlyList<RematchEdition>, CancellationToken, Task<bool>> _commit;
+    private readonly TimeSpan _spacing;
+    private CancellationTokenSource? _active;
+    public IReadOnlyList<RematchRow> Rows { get; }
+    public bool Busy => _active != null;
+    public bool Saving { get; private set; }
+    private int _closed;
+    public bool Closed => Volatile.Read(ref _closed) != 0;
+    public string Scope { get; }
+    public string Status { get; private set; } = "";
+    public event Action? Changed;
+
+    public BatchRematch(IEnumerable<Track> originals, IMusicSourceBroker broker, string? provider, string scope,
+        Func<IReadOnlyList<RematchEdition>, CancellationToken, Task<bool>> commit, TimeSpan? spacing = null)
+    {
+        _broker = broker;
+        _provider = provider;
+        Scope = scope;
+        _commit = commit;
+        _spacing = spacing ?? TimeSpan.FromMilliseconds(300);
+        Rows = originals.Select(t => LegacyTrackMatch.FromTrack(t) is { } match
+            ? new RematchRow(t, match) : null).OfType<RematchRow>().ToList();
+        broker.ProviderConfigurationChanged += SourcesChanged;
+    }
+
+    private void SourcesChanged(object? sender, EventArgs e) => Dispose();
+
+    public void SelectRecommended()
+    {
+        if (Busy || Closed) return;
+        foreach (var row in Rows.Where(r => !r.Saved && r.Error == null)) row.Selected ??= row.Recommended;
+        Changed?.Invoke();
+    }
+
+    public void Pause()
+    {
+        if (!Saving) CancelActive();
+    }
+
+    private void CancelActive()
+    {
+        try { _active?.Cancel(); }
+        catch (ObjectDisposedException) { /* A background source change raced completion. */ }
+    }
+
+    public Task SearchAsync(bool retry = false) => RunAsync(false, retry);
+    public Task SaveAsync() => RunAsync(true, false);
+
+    private async Task RunAsync(bool saving, bool retry)
+    {
+        if (Busy || Closed) return;
+        var work = Rows.Where(r => !r.Saved && (saving ? r.Selected != null :
+            retry ? r.Retryable : !r.Searched)).ToList();
+        if (work.Count == 0) return;
+        using var cts = _active = new CancellationTokenSource();
+        if (Closed) { _active = null; return; }
+        var token = cts.Token;
+        Saving = saving;
+        var editions = new List<RematchEdition>();
+        try
+        {
+            for (var i = 0; i < work.Count; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                var row = work[i];
+                Status = (saving ? AppLanguage.T("核对版本", "Checking") : AppLanguage.T("匹配中", "Searching")) +
+                    $" {i + 1}/{work.Count} · {row.Match.Title}";
+                Changed?.Invoke();
+                if (i > 0) await Task.Delay(_spacing, token);
+                try
+                {
+                    if (!saving)
+                    {
+                        var outcome = await _broker.SearchAcrossProvidersWithReportAsync(row.Match.Query, 10, _provider, token);
+                        token.ThrowIfCancellationRequested();
+                        row.Complete(outcome);
+                        if (outcome.Tracks.Count == 0 && outcome.Report.Any(s => s.RetryAfter.HasValue))
+                        {
+                            Status = row.Error ?? AppLanguage.T("音源暂时不可用", "Source temporarily unavailable");
+                            return;
+                        }
+                        continue;
+                    }
+                    var choice = row.Selected!;
+                    if (!row.Candidates.Contains(choice)) continue;
+                    var request = choice.CopyForResolution();
+                    var result = _broker is MusicSourceBroker broker
+                        ? await broker.ResolveExactEditionAsync(request, token)
+                        : await _broker.ResolveTrackAsync(request, true, token);
+                    token.ThrowIfCancellationRequested();
+                    if (result == null || result.FellBack || result.IsPreview || string.IsNullOrWhiteSpace(result.Url) ||
+                        result.Track.ToSourceId() != choice.Id || request.Id != choice.Id)
+                    {
+                        row.Error = AppLanguage.T("所选版本不可用，请换一版或重试", "Unavailable. Choose another version or retry.");
+                        continue;
+                    }
+                    editions.Add(new(row, choice, request.ToTrack(result)));
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+                catch (Exception)
+                {
+                    if (!saving) row.Complete(new SearchOutcome([], []));
+                    row.Error = AppLanguage.T("请求失败，请重试", "Request failed. Please retry.");
+                }
+            }
+            token.ThrowIfCancellationRequested();
+            if (!saving)
+            {
+                Status = AppLanguage.T("搜索完成，请核对版本", "Search complete. Review versions.");
+                return;
+            }
+            if (editions.Count > 0 && !await _commit(editions, token))
+            {
+                Status = AppLanguage.T("未能全部保存，请重试", "Some changes were not saved. Please retry.");
+                return;
+            }
+            foreach (var edition in editions)
+            {
+                edition.Row.Saved = true;
+                edition.Row.Error = null;
+                edition.Row.Selected = null;
+            }
+            Status = AppLanguage.T($"已保存 {editions.Count} 首，失败 {work.Count - editions.Count} 首",
+                $"Saved {editions.Count}, failed {work.Count - editions.Count}");
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            Status = AppLanguage.T("已暂停", "Paused");
+        }
+        catch (Exception)
+        {
+            Status = AppLanguage.T("操作失败，请重试", "Operation failed. Please retry.");
+        }
+        finally
+        {
+            Saving = false;
+            _active = null;
+            Changed?.Invoke();
+        }
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _closed, 1) != 0) return;
+        _broker.ProviderConfigurationChanged -= SourcesChanged;
+        CancelActive();
+        Changed?.Invoke();
+    }
+}

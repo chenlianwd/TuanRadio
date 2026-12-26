@@ -30,9 +30,39 @@ public partial class PlaylistDrawer : UserControl
     private bool _libraryDragStarted;
     private int _libraryDragOldIndex = -1;
 
+    private BatchRematchPanel? _batchPanel;
+
+    private void OnBatchRematch(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainWindowViewModel vm || vm.PlaylistVM.CreateBatchRematch() is not { } batch) return;
+        _batchPanel = new BatchRematchPanel(batch);
+        BatchScroll.Content = _batchPanel;
+        LibraryBody.IsVisible = false;
+        BatchHost.IsVisible = true;
+        BatchScroll.ScrollToHome();
+    }
+
+    private void OnCloseBatch(object? sender, RoutedEventArgs e) => CloseBatch();
+
+    private void CloseBatch()
+    {
+        if (_batchPanel == null) return;
+        _batchPanel.Dispose();
+        _batchPanel = null;
+        BatchScroll.Content = null;
+        BatchHost.IsVisible = false;
+        LibraryBody.IsVisible = true;
+    }
+
     public PlaylistDrawer()
     {
         InitializeComponent();
+        DrawerRoot.PropertyChanged += (_, args) =>
+        {
+            if (args.Property == IsVisibleProperty && !DrawerRoot.IsVisible) CloseBatch();
+        };
+        DetachedFromVisualTree += (_, _) => CloseBatch();
+        DataContextChanged += (_, _) => CloseBatch();
 
         AttachRowContextMenu(LibraryList, this, PlaylistListKind.Library);
         AttachRowContextMenu(FavoritesList, this, PlaylistListKind.Favorites);

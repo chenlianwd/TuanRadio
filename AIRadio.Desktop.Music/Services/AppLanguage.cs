@@ -172,6 +172,7 @@ public static class AppLanguage
         ["S_MusicProviderPriorityHint"] = "按住拖动可调整顺序，列表从上到下优先；停用的音源不会参与搜索或解析。",
         ["S_Play"] = "播放",
         ["S_Rematch"] = "重新匹配",
+        ["S_BackToLibrary"] = "返回曲库",
         ["S_SaveEdition"] = "另存新版",
         ["S_Add"] = "加入",
         // 主窗口与聊天区
@@ -519,6 +520,7 @@ public static class AppLanguage
         ["S_MusicProviderPriorityHint"] = "Drag items to reorder; sources higher in the list take priority, and disabled sources are skipped.",
         ["S_Play"] = "Play",
         ["S_Rematch"] = "Find versions",
+        ["S_BackToLibrary"] = "Back to library",
         ["S_SaveEdition"] = "Save version",
         ["S_Add"] = "Add",
         // Main window & chat area

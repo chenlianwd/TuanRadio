@@ -1205,6 +1205,15 @@ public sealed class RadioTabView : UserControl
         }
 
         var stack = new StackPanel { Spacing = 8 };
+        var originals = list.Where(t => t.CanRematch).ToList();
+        if (list.Count == 0 && current?.CanRematch == true) originals.Add(current);
+        if (originals.Count > 0 && _overlay is { } overlay)
+        {
+            var match = new Button { Content = AppLanguage.T($"批量匹配到收藏 · {originals.Count}", $"Find versions for favorites · {originals.Count}") };
+            StyleSecondaryButton(match, _palette);
+            match.Click += (_, _) => MobileBatchRematch.Show(overlay, host, originals, true);
+            stack.Children.Add(match);
+        }
         if (list.Count == 0)
         {
             if (current is not null)

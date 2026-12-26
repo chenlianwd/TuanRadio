@@ -183,6 +183,18 @@ public sealed partial class AndroidRadioHost
         }
     }
 
+    internal bool SaveMatchedLocalFavorites(IReadOnlyList<string> ids)
+    {
+        lock (_libraryPreferencesGate)
+        {
+            var favorites = ReadFavoriteIds();
+            favorites.UnionWith(ids);
+            using var editor = _libraryPreferences.Edit();
+            editor?.PutStringSet(LibraryFavoritesKey, favorites);
+            return editor?.Commit() == true;
+        }
+    }
+
     private HashSet<string> ReadFavoriteIds()
         => new(_libraryPreferences.GetStringSet(LibraryFavoritesKey, null) ?? [], StringComparer.Ordinal);
 

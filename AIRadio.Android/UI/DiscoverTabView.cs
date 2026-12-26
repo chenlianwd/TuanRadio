@@ -802,6 +802,20 @@ public sealed partial class DiscoverTabView : UserControl
         if (_host is not { } host)
             return;
         var tracks = host.GetOnlineFavorites().ToList();
+        _listHeaderActions.Children.Clear();
+        var originals = tracks.Where(t => LegacyMusicData.IsUnavailable(t.Id))
+            .Select(t => t.ToTrack(string.Empty)).Where(t => t.CanRematch).ToArray();
+        if (originals.Length > 0 && _overlay is { } overlay)
+        {
+            var button = MakeCompactButton(AppLanguage.T($"批量匹配 · {originals.Length}", $"Find versions · {originals.Length}"),
+                () => MobileBatchRematch.Show(overlay, host, originals, false, _selectedSearchProviderId,
+                    _selectedSearchProviderId is { } id ? SourceName(id) : null, () =>
+                    {
+                        if (ReferenceEquals(_host, host) && _musicViewMode == MusicViewMode.Favorites) ShowFavorites(0);
+                    }));
+            StyleAsSecondary(button);
+            _listHeaderActions.Children.Add(button);
+        }
         if (host.LocalMusicEnabled)
             tracks.AddRange(host.GetLocalFavorites());
         _searchStatus.Text = tracks.Count == 0
