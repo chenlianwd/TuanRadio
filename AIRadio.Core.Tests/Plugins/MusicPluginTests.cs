@@ -126,6 +126,28 @@ public class MusicPluginTests
     }
 
     [Fact]
+    public async Task BatchRematchClosesOnRelevantPluginAccountChange()
+    {
+        var plugin = await Connect(new Channel());
+        var broker = new MusicSourceBroker(plugin);
+        var old = new OnlineTrack { Id = "kugou:old", Title = "tone" }.ToTrack("");
+        BatchRematch Create(string? source) => new([old], broker, source, "", (_, _) => Task.FromResult(true));
+        using var all = Create(null);
+        using var selected = Create(ExampleSource.Id);
+        using var other = Create("local");
+        await selected.SearchAsync();
+        var row = Assert.Single(selected.Rows);
+        Assert.NotEmpty(row.Candidates);
+        row.Selected = row.Candidates[0];
+        plugin.InvalidateSession();
+        Assert.True(selected.Closed);
+        Assert.True(all.Closed);
+        Assert.False(other.Closed);
+        await selected.SaveAsync();
+        Assert.False(row.Saved);
+    }
+
+    [Fact]
     public async Task AggregateSearchDropsCompletedPluginResultsAfterAccountChange()
     {
         var plugin = await Connect(new Channel());

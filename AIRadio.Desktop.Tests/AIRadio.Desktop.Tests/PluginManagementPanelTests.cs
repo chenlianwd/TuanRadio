@@ -209,6 +209,13 @@ public sealed class PluginManagementPanelTests
             Click("Pair");
             var input = Assert.Single(Visible<TextBox>());
             input.Text = Pin;
+            // Android reuses the panel when rebuilding its source list after a peer reconnects.
+            var scroll = Assert.IsType<ScrollViewer>(window.Content);
+            scroll.Content = null;
+            Dispatcher.UIThread.RunJobs();
+            scroll.Content = panel;
+            Dispatcher.UIThread.RunJobs();
+            Assert.Same(input, Assert.Single(Visible<TextBox>()));
             Click("Needs attention");
             Assert.False(Has("Demo ·"));
             Assert.True(Has("Peer ·"));

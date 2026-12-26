@@ -23,6 +23,8 @@ public class BatchRematchTests
         row.Complete(new([choice], []));
         Assert.Null(row.Recommended);
         choice.ProviderMetadata.Clear();
+        row.Complete(new([choice, Song("audius:2", "")], []));
+        Assert.Null(row.Recommended);
         row.Complete(new([choice, Song("audius:2")], []));
         Assert.Null(row.Recommended);
         foreach (var track in new[] { Song("audius:1", ""), Song("audius:2", "Other"),
@@ -56,6 +58,13 @@ public class BatchRematchTests
         Assert.True(batch.Rows[1].Retryable);
         await batch.SearchAsync(true);
         Assert.NotNull(batch.Rows[1].Recommended);
+        Assert.NotNull(batch.Rows[0].Selected);
+        batch.Rows[0].Choose(null, skip: true);
+        batch.SelectRecommended();
+        Assert.Null(batch.Rows[0].Selected);
+        Assert.NotNull(batch.Rows[1].Selected);
+        batch.Rows[0].Choose(null);
+        batch.SelectRecommended();
         Assert.NotNull(batch.Rows[0].Selected);
         broker.Raise(b => b.ProviderConfigurationChanged += null, EventArgs.Empty);
         Assert.True(batch.Closed);

@@ -31,10 +31,14 @@ public partial class PlaylistDrawer : UserControl
     private int _libraryDragOldIndex = -1;
 
     private BatchRematchPanel? _batchPanel;
+    private TopLevel? _batchWindow;
 
     private void OnBatchRematch(object? sender, RoutedEventArgs e)
     {
-        if (DataContext is not MainWindowViewModel vm || vm.PlaylistVM.CreateBatchRematch() is not { } batch) return;
+        if (_batchPanel != null || DataContext is not MainWindowViewModel vm ||
+            vm.PlaylistVM.CreateBatchRematch() is not { } batch) return;
+        _batchWindow = TopLevel.GetTopLevel(this);
+        if (_batchWindow != null) _batchWindow.Closed += OnBatchWindowClosed;
         _batchPanel = new BatchRematchPanel(batch);
         BatchScroll.Content = _batchPanel;
         LibraryBody.IsVisible = false;
@@ -44,9 +48,13 @@ public partial class PlaylistDrawer : UserControl
 
     private void OnCloseBatch(object? sender, RoutedEventArgs e) => CloseBatch();
 
+    private void OnBatchWindowClosed(object? sender, EventArgs e) => CloseBatch();
+
     private void CloseBatch()
     {
         if (_batchPanel == null) return;
+        if (_batchWindow != null) _batchWindow.Closed -= OnBatchWindowClosed;
+        _batchWindow = null;
         _batchPanel.Dispose();
         _batchPanel = null;
         BatchScroll.Content = null;

@@ -15,10 +15,18 @@ internal sealed class RematchRow(Track original, LegacyTrackMatch match)
     public IReadOnlyList<OnlineTrack> Candidates { get; private set; } = [];
     public OnlineTrack? Recommended { get; private set; }
     public OnlineTrack? Selected { get; set; }
+    public bool Skipped { get; private set; }
+
+    public void Choose(OnlineTrack? candidate, bool skip = false)
+    {
+        Selected = candidate;
+        Skipped = candidate == null && skip;
+    }
+
     public bool Searched { get; private set; }
     public bool Saved { get; set; }
     public string? Error { get; set; }
-    public bool Retryable => Searched && !Saved && Selected == null && (Candidates.Count == 0 || Error != null);
+    public bool Retryable => Searched && !Saved && !Skipped && Selected == null && (Candidates.Count == 0 || Error != null);
 
     public void Complete(SearchOutcome result)
     {
@@ -27,10 +35,11 @@ internal sealed class RematchRow(Track original, LegacyTrackMatch match)
         Candidates = Match.Rank(result.Tracks).DistinctBy(t => t.Id, StringComparer.Ordinal).ToList();
         Recommended = null;
         if (Error != null || MusicIdentity.NormalizeMusicText(Match.Artist).Length == 0 || Match.DurationMs <= 0) return;
-        var matches = Candidates.Where(t => MusicIdentity.NormalizeMusicText(t.Artist).Length > 0 &&
-            MusicIdentity.IsSameMusicIdentity(Match.Title, Match.Artist, t.Title, t.Artist) &&
+        // An otherwise plausible candidate with missing artist or duration also needs manual review.
+        var matches = Candidates.Where(t => MusicIdentity.IsSameMusicIdentity(Match.Title, Match.Artist, t.Title, t.Artist) &&
             (t.DurationMs <= 0 || Math.Abs(t.DurationMs - Match.DurationMs) <= 5000)).Take(2).ToList();
-        if (matches.Count != 1 || matches[0].DurationMs <= 0) return;
+        if (matches.Count != 1 || matches[0].DurationMs <= 0 ||
+            MusicIdentity.NormalizeMusicText(matches[0].Artist).Length == 0) return;
         var best = matches[0];
         if (!string.IsNullOrWhiteSpace(Original.Album) && !string.IsNullOrWhiteSpace(best.Album) &&
             MusicIdentity.NormalizeMusicText(Original.Album) != MusicIdentity.NormalizeMusicText(best.Album)) return;
@@ -71,6 +80,13 @@ internal sealed class BatchRematch : IDisposable
         Rows = originals.Select(t => LegacyTrackMatch.FromTrack(t) is { } match
             ? new RematchRow(t, match) : null).OfType<RematchRow>().ToList();
         broker.ProviderConfigurationChanged += SourcesChanged;
+        if (broker is MusicSourceBroker music) music.SessionInvalidated += SessionInvalidated;
+    }
+
+    private void SessionInvalidated(string providerId)
+    {
+        if (string.IsNullOrEmpty(_provider) || string.Equals(_provider, providerId, StringComparison.OrdinalIgnoreCase))
+            Dispose();
     }
 
     private void SourcesChanged(object? sender, EventArgs e) => Dispose();
@@ -78,7 +94,7 @@ internal sealed class BatchRematch : IDisposable
     public void SelectRecommended()
     {
         if (Busy || Closed) return;
-        foreach (var row in Rows.Where(r => !r.Saved && r.Error == null)) row.Selected ??= row.Recommended;
+        foreach (var row in Rows.Where(r => !r.Saved && !r.Skipped && r.Error == null)) row.Selected ??= row.Recommended;
         Changed?.Invoke();
     }
 
@@ -116,6 +132,7 @@ internal sealed class BatchRematch : IDisposable
                 Status = (saving ? AppLanguage.T("核对版本", "Checking") : AppLanguage.T("匹配中", "Searching")) +
                     $" {i + 1}/{work.Count} · {row.Match.Title}";
                 Changed?.Invoke();
+                token.ThrowIfCancellationRequested();
                 if (i > 0) await Task.Delay(_spacing, token);
                 try
                 {
@@ -193,6 +210,7 @@ internal sealed class BatchRematch : IDisposable
     {
         if (Interlocked.Exchange(ref _closed, 1) != 0) return;
         _broker.ProviderConfigurationChanged -= SourcesChanged;
+        if (_broker is MusicSourceBroker music) music.SessionInvalidated -= SessionInvalidated;
         CancelActive();
         Changed?.Invoke();
     }

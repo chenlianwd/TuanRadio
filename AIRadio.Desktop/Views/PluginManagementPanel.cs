@@ -35,6 +35,7 @@ internal sealed class PluginManagementPanel : StackPanel
     private readonly List<Card> _rows = new();
     private TopLevel? _window;
     private PluginSnapshot? _last;
+    private string? _renderedLanguage;
 
     internal PluginManagementPanel(PluginManager manager, Func<string, bool>? openAppInfo = null)
     {
@@ -66,7 +67,9 @@ internal sealed class PluginManagementPanel : StackPanel
             _window.Closed += Closed;
             _manager.Changed += Changed;
             AppLanguage.Changed += LanguageChanged;
-            RenderSnapshot();
+            // Android reattaches the same panel when a peer changes the source list.
+            // Reuse only cards whose installation and approval still match the current snapshot.
+            RenderSnapshot(refresh: _body.IsVisible && _renderedLanguage == AppLanguage.Current);
         };
         DetachedFromVisualTree += (_, _) => Detach();
     }
@@ -184,6 +187,7 @@ internal sealed class PluginManagementPanel : StackPanel
 
     private void RenderSnapshot(bool refresh = false)
     {
+        _renderedLanguage = AppLanguage.Current;
         _last = _manager.Snapshot;
         _heading.Content = (_body.IsVisible ? "▾  " : "▸  ") + T("管理音乐插件", "Manage music plugins");
         if (!refresh)

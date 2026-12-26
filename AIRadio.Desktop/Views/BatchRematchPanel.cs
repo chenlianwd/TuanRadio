@@ -96,7 +96,7 @@ internal sealed class BatchRematchPanel : StackPanel, IDisposable
         _commands.Children.Clear();
         var saved = rows.Count(r => r.Saved);
         var selected = rows.Count(r => r.Selected != null);
-        var confident = rows.Count(r => r.Recommended != null && !r.Saved && r.Error == null);
+        var confident = rows.Count(r => r.Recommended != null && !r.Saved && !r.Skipped && r.Error == null);
         _counts.Text = T($"高可信 {confident} · 已选 {selected} · 已保存 {saved}",
             $"Strong {confident} · Selected {selected} · Saved {saved}");
         if (_batch.Busy)
@@ -111,13 +111,16 @@ internal sealed class BatchRematchPanel : StackPanel, IDisposable
             _commands.Children.Add(ActionButton(T("重试未匹配项", "Retry unmatched"), () => _ = _batch.SearchAsync(true)));
         if (confident > 0)
             _commands.Children.Add(ActionButton(T("选中高可信项", "Select strong matches"), _batch.SelectRecommended));
-        if (selected > 0)
+        if (selected > 0 || rows.Any(r => r.Skipped))
         {
             _commands.Children.Add(ActionButton(T("清空选择", "Deselect all"), () =>
             {
-                foreach (var row in rows) row.Selected = null;
+                foreach (var row in rows) row.Choose(null);
                 Refresh();
             }));
+        }
+        if (selected > 0)
+        {
             _commands.Children.Add(ActionButton(T($"确认保存 {selected} 首", selected == 1 ? "Save 1 selection" : $"Save {selected} selections"), () => _ = _batch.SaveAsync()));
         }
     }
@@ -136,7 +139,7 @@ internal sealed class BatchRematchPanel : StackPanel, IDisposable
         if (!row.Saved && row.Candidates.Count > 0)
         {
             var picker = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch, FontSize = 12 };
-            picker.Items.Add(T("跳过此曲", "Skip this track"));
+            picker.Items.Add(T("未选择", "Not selected"));
             foreach (var t in row.Candidates)
             {
                 t.ProviderMetadata.TryGetValue("version", out var edition);
@@ -146,11 +149,14 @@ internal sealed class BatchRematchPanel : StackPanel, IDisposable
                 label.MaxWidth = 230;
                 picker.Items.Add(label);
             }
-            picker.SelectedIndex = row.Selected == null ? 0 : row.Candidates.ToList().IndexOf(row.Selected) + 1;
+            var skipIndex = picker.Items.Count;
+            picker.Items.Add(T("跳过此曲", "Skip this track"));
+            picker.SelectedIndex = row.Skipped ? skipIndex : row.Selected == null ? 0 : row.Candidates.ToList().IndexOf(row.Selected) + 1;
             picker.SelectionChanged += (_, _) =>
             {
                 if (picker.SelectedIndex < 0 || _batch.Busy || _batch.Closed) return;
-                row.Selected = picker.SelectedIndex == 0 ? null : row.Candidates[picker.SelectedIndex - 1];
+                var index = picker.SelectedIndex;
+                row.Choose(index == 0 || index == skipIndex ? null : row.Candidates[index - 1], skip: index == skipIndex);
                 RefreshActions();
             };
             card.Children.Add(picker);
