@@ -195,6 +195,15 @@ public partial class ChatArea : UserControl
         InputSnowLine.TriggerTypingSplash(caretX);
     }
 
+    private async void OnImportFolder(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainWindowViewModel vm)
+        {
+            vm.OpenPlaylistCommand.Execute(System.Reactive.Unit.Default).Subscribe();
+            await PlaylistDrawer.ImportFolderAsync(this);
+        }
+    }
+
     private void OnSendButtonClicked(object? sender, RoutedEventArgs e)
     {
         if (InputSnowLine is not { IsVisible: true, IsMotionEnabled: true })

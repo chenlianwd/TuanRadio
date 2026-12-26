@@ -106,6 +106,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     [Reactive] public partial bool IsSettingsOpen { get; set; }
     [Reactive] public partial bool IsLibraryOpen { get; set; }
     [Reactive] public partial bool IsSearchOpen { get; set; }
+    [Reactive] public partial bool ShowListeningOptions { get; private set; }
     [Reactive] public partial bool IsCharacterPickerOpen { get; set; }
     [Reactive] public partial bool IsCloseConfirmOpen { get; set; }
     [Reactive] public partial bool CloseDialogIsTray { get; set; } = true;
@@ -740,6 +741,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
                 IsCurrentFavorite = track != null &&
                     (PlaylistVM.FindMatchingTrack(track) ?? track).IsFavorite;
                 HasCurrentTrack = track != null;
+                if (track != null) ShowListeningOptions = false;
                 UpdateCanStopAfterCurrentTrack(track);
                 var nextPodcastKey = track is { IsPodcastEpisode: true } &&
                                      track.ProviderMetadata.TryGetValue("episode_key", out var epKey)
@@ -1799,69 +1801,93 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         IsCloseConfirmOpen = false;
     }
 
-    private async System.Threading.Tasks.Task AnnounceEmptyLibraryAsync(CancellationToken cancellationToken)
+    internal void ShowIdleListeningOptions()
     {
-        if (IsDisposed || cancellationToken.IsCancellationRequested)
-            return;
-
-        var text = AppLanguage.T(
-            "歌单还是空的。告诉我今天的心情，或者搜一首歌，我来帮你开台。",
-            "No tracks yet. Tell me a mood or search a song, and I'll build today's station.");
-
-        ChatVM.AddAssistantMessage(text);
-
-        await SpeakDjTextAsync(text, cancellationToken);
-        if (!IsDisposed && !cancellationToken.IsCancellationRequested &&
-            PlaylistVM.Tracks.Count > 0 && !_audioService.IsPlaying)
-            _audioService.Play();
+        if (!IsDisposed && !_audioService.IsPlaying && _audioService.CurrentTrack == null &&
+            _audioService is not AudioService { HasRestoredPlayback: true })
+            ShowListeningOptions = true;
     }
 
-    /// <summary>开台欢迎语 LLM 生成预算：与首曲推荐预取并行执行，超时立即回退分角色兜底文案。</summary>
     private static readonly TimeSpan StartupWelcomeBudget = TimeSpan.FromSeconds(4);
+    private static readonly TimeSpan StartupRecommendationBudget = TimeSpan.FromSeconds(15);
 
-    private async System.Threading.Tasks.Task AnnounceWelcomeAsync(CancellationToken cancellationToken)
+    private async Task AnnounceWelcomeAsync(CancellationToken cancellationToken)
     {
-        if (IsDisposed || cancellationToken.IsCancellationRequested)
-            return;
-
-        // 本地音源代理启动期间窗口已可交互：若用户已自行开播或已与 DJ 产生对话/反馈气泡，
-        // 说明会话早已进入使用态，让位跳过开台欢迎语，避免在用户交互后马后炮重念欢迎词
-        if (_audioService.IsPlaying || ChatVM.Messages.Count > 0)
-            return;
-
-        // 开台即播 DJ 推荐新歌：推荐搜索与欢迎语生成/TTS 并行，说完衔接介绍词开播。
-        // LoadTracks(selectFirst: false) 后 CurrentTrack 为 null（未播放待机态），以它为开台基线：
-        // staleness 守卫按"基线未被用户换掉"判定；预取挂独立 linked CTS 且延迟节目单播报副作用，
-        // 避免预取先于欢迎语完成时向 ChatVM 写入开场白而误触发下方的用户交互让位检查
-        var isEmptyPlaylist = PlaylistVM.Tracks.Count == 0;
-        var initialCharacterId = SelectedCharacter.Id;
-        var baseline = isEmptyPlaylist ? null : _audioService.CurrentTrack;
-        using var prefetchCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var prefetched = GetRecommendedTrackAsync(baseline, prefetchCts.Token, deferProgramAnnouncement: true);
-
-        var text = await ResolveStationWelcomeTextAsync(cancellationToken);
-
-        // 等待 LLM 欢迎语期间用户可能已手动点歌、发起聊天或切换主播，再次让位并取消预取
+        var audio = _audioService as AudioService;
         if (IsDisposed || cancellationToken.IsCancellationRequested || _audioService.IsPlaying ||
-            ChatVM.Messages.Count > 0 || !string.Equals(SelectedCharacter.Id, initialCharacterId, StringComparison.OrdinalIgnoreCase))
+            audio?.HasRestoredPlayback == true || ChatVM.Messages.Count > 0)
+            return;
+
+        var baseline = _audioService.CurrentTrack;
+        var character = SelectedCharacter.Id;
+        var selection = audio?.BeginTrackSelection() ?? 0;
+        bool CanStart() => !IsDisposed && !cancellationToken.IsCancellationRequested && !_audioService.IsPlaying &&
+            ReferenceEquals(_audioService.CurrentTrack, baseline) && SelectedCharacter.Id == character &&
+            (audio == null || audio.IsCurrentTrackSelection(selection));
+
+        using var prefetch = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetimeCts.Token);
+        prefetch.CancelAfter(StartupRecommendationBudget);
+        var pending = GetRecommendedTrackAsync(baseline, prefetch.Token, deferProgramAnnouncement: true);
+        var welcome = await ResolveStationWelcomeTextAsync(cancellationToken);
+        if (!CanStart() || ChatVM.Messages.Count > 0)
         {
-            prefetchCts.Cancel();
+            prefetch.Cancel();
             return;
         }
 
-        ChatVM.AddAssistantMessage(text);
+        ChatVM.AddAssistantMessage(welcome);
         DjVisualCue?.Invoke("smile", "wave");
-
-        await SpeakDjTextAsync(text, cancellationToken);
-        if (IsDisposed || cancellationToken.IsCancellationRequested)
+        var messageCount = ChatVM.Messages.Count;
+        Track? recommended = null;
+        try
         {
-            prefetchCts.Cancel();
-            return;
+            recommended = await pending.WaitAsync(prefetch.Token);
+        }
+        catch (OperationCanceledException) when (prefetch.IsCancellationRequested) { }
+        catch (Exception ex) { Log.Warning(ex, "Startup recommendation failed"); }
+        if (!CanStart() || ChatVM.Messages.Count != messageCount) return;
+
+        var target = recommended == null ? null : ResolveRecommendedPlayable(recommended);
+        if (target != null)
+        {
+            if (_recommendationService.CurrentProgram?.Tracks.Any(t => t.IsPlayable) == true)
+                PublishCurrentProgramIfChanged();
+            if (!CanStart()) return;
+            var name = AppLanguage.T("电台", "Radio");
+            if (audio != null)
+            {
+                if (!audio.TryPlayOneShot(target, selection, name)) return;
+            }
+            else _audioService.PlayOneShot(target, name);
+            TriggerRadioProgramPrefetchIfLow(target);
+        }
+        else
+        {
+            var pool = PlaylistVM.Tracks.Where(t => !LegacyMusicData.IsUnavailable(t.SourceId)).ToList();
+            target = RecommendationService.PickDiversifiedTrack(pool.Where(t => t != baseline).ToList(), baseline)
+                ?? pool.FirstOrDefault();
+            if (target == null)
+            {
+                ShowIdleListeningOptions();
+                var hint = PlaylistVM.Tracks.Count == 0
+                    ? AppLanguage.T("歌单还是空的。可以选个网络电台、搜歌，或导入本地音乐。",
+                        "No tracks yet. Pick a radio station, search for a song, or import music.")
+                    : AppLanguage.T("歌单里暂时没有可播放的歌曲。可以选个网络电台、搜歌，或导入本地音乐。",
+                        "No playable tracks right now. Pick a radio station, search for a song, or import music.");
+                ChatVM.AddAssistantMessage(hint);
+                OpeningAnnouncement = AnnounceOpeningAsync(hint, null, character, cancellationToken);
+                return;
+            }
+            if (audio != null)
+            {
+                if (audio.TryPlayTrackSelection(target, selection) == null) return;
+            }
+            else _audioService.PlayTrack(target);
         }
 
-        var played = await StartStationPlaybackAsync(baseline, prefetched, prefetchCts, cancellationToken);
-        if (isEmptyPlaylist && !played && !IsDisposed && !cancellationToken.IsCancellationRequested)
-            await AnnounceEmptyLibraryAsync(cancellationToken);
+        // 先提交播放，开场语与取流并行。欢迎语与介绍仍共用语音锁，切歌时丢弃迟到的播报。
+        ShowListeningOptions = false;
+        OpeningAnnouncement = AnnounceOpeningAsync(welcome, target, character, cancellationToken);
     }
 
     private async System.Threading.Tasks.Task<string> ResolveStationWelcomeTextAsync(CancellationToken cancellationToken)
@@ -1941,74 +1967,47 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         };
     }
 
-    /// <summary>开台推荐预取预算：欢迎语 TTS 已并行消化大半，超时不再等待，交给歌单轮换先出声。</summary>
-    private static readonly TimeSpan StartupRecommendationBudget = TimeSpan.FromSeconds(15);
+    internal Task OpeningAnnouncement { get; private set; } = Task.CompletedTask;
 
-    /// <summary>开台播放：消费欢迎语期间预取的推荐并播放 DJ 挑的新歌；
-    /// 推荐超预算或失败时沿 歌单轮换→歌单第 1 首 阶梯回退，保证开台总能出声。
-    /// 返回是否真的开播（空歌单链路据此决定是否回落引导文案）。</summary>
-    private async System.Threading.Tasks.Task<bool> StartStationPlaybackAsync(
-        Track? baselineTrack,
-        System.Threading.Tasks.Task<Track?> prefetchedRecommendation,
-        CancellationTokenSource prefetchCts,
-        CancellationToken cancellationToken)
+    private async Task AnnounceOpeningAsync(string welcome, Track? target, string character, CancellationToken cancellationToken)
     {
-        // 用户已在播（如欢迎语前自己点了歌）：开台链让位不抢播，预取一并作废
-        if (_audioService.IsPlaying)
-        {
-            prefetchCts.Cancel();
-            return false;
-        }
-
-        var played = false;
         try
         {
-            Track? recommended = null;
-            try
+            using var speech = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token, cancellationToken);
+            var speaking = 0;
+            void CancelSpeech()
             {
-                recommended = await prefetchedRecommendation.WaitAsync(StartupRecommendationBudget);
+                try { speech.Cancel(); }
+                catch (ObjectDisposedException) { }
             }
-            catch (TimeoutException)
-            {
-                prefetchCts.Cancel();
-                Log.Information(
-                    "Startup recommendation exceeded {Budget:F0}s budget, falling back to playlist rotation",
-                    StartupRecommendationBudget.TotalSeconds);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                // 预取自身 fault（真实服务几乎不可能）：留痕后照常走轮换阶梯
-                Log.Warning(ex, "Startup recommendation prefetch failed");
-            }
+            using var changed = _audioService.TrackChanged.Where(t => target == null ? t != null : !IsSameTrack(t, target))
+                .Subscribe(_ => CancelSpeech());
+            using var switched = this.WhenAnyValue(vm => vm.SelectedCharacter)
+                .Where(c => c.Id != character).Subscribe(_ => CancelSpeech());
+            using var stopped = _audioService.StateChanged.Where(state =>
+                state is PlaybackState.Stopped or PlaybackState.Ended ||
+                (state == PlaybackState.Paused && Volatile.Read(ref speaking) == 0))
+                .Subscribe(_ => CancelSpeech());
+            Task SpeakAsync(string text) => RadioOrchestrator.SpeakDjTextAsync(
+                _audioService, _djService, _ttsLock, text, () => IsDisposed, speech.Token,
+                () => Volatile.Write(ref speaking, 1));
+            await SpeakAsync(welcome);
+            Volatile.Write(ref speaking, 0);
+            if (target == null || speech.IsCancellationRequested || IsDisposed || character != SelectedCharacter.Id) return;
 
-            if (recommended != null && !IsDisposed && !cancellationToken.IsCancellationRequested &&
-                !_audioService.IsPlaying && IsSameTrack(_audioService.CurrentTrack, baselineTrack) &&
-                _recommendationService.CurrentProgram?.Tracks.Any(t => t.IsPlayable) == true)
-            {
-                PublishCurrentProgramIfChanged();
-            }
-
-            // 开台必开口：stationOpening 标记走"第一首歌"开场并豁免静默节奏
-            played = recommended != null && await PlayWithFreshRecommendation(baselineTrack, recommended, stationOpening: true);
-            if (!played && !IsDisposed && !cancellationToken.IsCancellationRequested)
-                played = await PlayWithPlaylistRotation(baselineTrack, stationOpening: true);
+            if (!ShouldSpeakTransition(true, _transitionsSinceLastSpeech, _lastSpokenTimeBand,
+                DJService.GetTimeBand(DateTime.Now.Hour), IsSleepRadioMode, _sleepTimerService.RemainingTime,
+                _sleepTimerService.TargetDuration, CurrentSceneMode, SettingsVM.DjTransitionInterval)) return;
+            var script = await GenerateTrackIntroductionAsync(null, target, speech.Token);
+            if (speech.IsCancellationRequested || IsDisposed || character != SelectedCharacter.Id ||
+                string.IsNullOrWhiteSpace(script?.Text)) return;
+            ChatVM.AddAssistantMessage(script.Text);
+            DjVisualCue?.Invoke(script.Expression, script.Motion);
+            MarkTransitionSpoken();
+            await SpeakAsync(script.Text);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested || IsDisposed)
-        {
-            // 应用关闭时取消开台播放。
-        }
-        catch (Exception ex)
-        {
-            Log.Warning(ex, "Startup station playback failed");
-        }
-
-        if (!played && !IsDisposed && !cancellationToken.IsCancellationRequested &&
-            !_audioService.IsPlaying && PlaylistVM.Tracks.Count > 0)
-        {
-            _audioService.Play();
-        }
-
-        return played;
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { Log.Warning(ex, "Station opening announcement failed"); }
     }
 
     private async System.Threading.Tasks.Task AnnounceCharacterGreetingAsync(CancellationToken cancellationToken)
@@ -2133,14 +2132,12 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     }
 
     private async System.Threading.Tasks.Task<bool> PlayWithFreshRecommendation(
-        Track? current,
-        Track? preloadedRecommendation = null,
-        bool stationOpening = false)
+        Track? current)
     {
         if (IsDisposed)
             return false;
 
-        var recommended = preloadedRecommendation ?? await GetRecommendedTrackAsync(current, _lifetimeCts.Token);
+        var recommended = await GetRecommendedTrackAsync(current, _lifetimeCts.Token);
         if (IsDisposed || recommended == null)
         {
             Log.Information("Fresh recommendation returned null, falling back to playlist rotation");
@@ -2164,11 +2161,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         if (announceTarget == null)
             return false;
 
-        // 串场节奏：决策权在应用层（stationOpening/静默计数/跨时间带），LLM 只负责"说什么"。
-        // 开台时给串场的"上一首"传 null——开台链的 current 是未播过的基线曲，只作 staleness 参照，
-        // 直接传给串场会伪造"刚刚放完《基线曲》"（83ec2f4 的第一首歌分支自此在生产接线）
         var speak = ShouldSpeakTransition(
-            stationOpening, _transitionsSinceLastSpeech, _lastSpokenTimeBand,
+            false, _transitionsSinceLastSpeech, _lastSpokenTimeBand,
             DJService.GetTimeBand(DateTime.Now.Hour),
             IsSleepRadioMode,
             _sleepTimerService.RemainingTime,
@@ -2176,11 +2170,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             sceneMode: CurrentSceneMode,
             transitionInterval: SettingsVM.DjTransitionInterval);
         DJScript? script = speak
-            ? await GenerateTrackIntroductionAsync(stationOpening ? null : current, announceTarget, _lifetimeCts.Token)
+            ? await GenerateTrackIntroductionAsync(current, announceTarget, _lifetimeCts.Token)
             : null;
-        // IsPlaying 复查：介绍词生成/TTS 的长窗口内用户可能手动开播（全局播放键播的正是基线曲，
-        // CurrentTrack 引用不变、staleness 拦不住），此时让位不抢播；电台链 EndReached 后恒 false 零影响。
-        // 返回"是否真的开播"：stale/未播一律 false，开台链据此走兜底阶梯（电台链轮换同样被拦，行为等价）
         if (IsDisposed || _audioService.IsPlaying || !IsSameTrack(_audioService.CurrentTrack, current)) return false;
 
         if (script != null)
@@ -2213,7 +2204,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
            ?? recommended;
 
     /// <summary>返回是否真的调用了 PlayTrack 开播（staleness 守卫拦下或列表失效时为 false，由上层兜底）。</summary>
-    private async System.Threading.Tasks.Task<bool> PlayWithPlaylistRotation(Track? current, bool stationOpening = false)
+    private async System.Threading.Tasks.Task<bool> PlayWithPlaylistRotation(Track? current)
     {
         if (IsDisposed)
             return false;
@@ -2234,10 +2225,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
 
         if (PlaylistVM.Tracks.IndexOf(next) < 0) return false;
 
-        // 同推荐档：开台按"第一首歌"开场 + 应用层节奏决策（计数在推荐/轮换阶梯上游统一递增，
-        // 两档看到同一状态，接力时不会重复计数）
         var speak = ShouldSpeakTransition(
-            stationOpening, _transitionsSinceLastSpeech, _lastSpokenTimeBand,
+            false, _transitionsSinceLastSpeech, _lastSpokenTimeBand,
             DJService.GetTimeBand(DateTime.Now.Hour),
             IsSleepRadioMode,
             _sleepTimerService.RemainingTime,
@@ -2245,9 +2234,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             sceneMode: CurrentSceneMode,
             transitionInterval: SettingsVM.DjTransitionInterval);
         DJScript? script = speak
-            ? await GenerateTrackIntroductionAsync(stationOpening ? null : current, next, _lifetimeCts.Token)
+            ? await GenerateTrackIntroductionAsync(current, next, _lifetimeCts.Token)
             : null;
-        // 同推荐档：IsPlaying 复查防介绍词窗口内被抢播（开台链基线曲引用不变的竞态）
         if (IsDisposed || _audioService.IsPlaying || !IsSameTrack(_audioService.CurrentTrack, current)) return false;
 
         if (script != null)
@@ -2306,7 +2294,9 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
 
         try
         {
-            var recommended = await RequestRecommendedTrackAsync(request, cancellationToken);
+            var recommended = deferProgramAnnouncement && _recommendationService is RecommendationService service
+                ? await service.GetOpeningTrackAsync(request, cancellationToken)
+                : await RequestRecommendedTrackAsync(request, cancellationToken);
             if (IsDisposed)
                 return null;
 
@@ -2334,10 +2324,10 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
 
         try
         {
-            var fallback = await DjTtsInterop.RequestDjRecommendationAsync(_djService, current, _lifetimeCts.Token);
+            var fallback = await DjTtsInterop.RequestDjRecommendationAsync(_djService, current, cancellationToken);
             return IsDisposed ? null : fallback;
         }
-        catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested || IsDisposed)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested || _lifetimeCts.IsCancellationRequested || IsDisposed)
         {
             return null;
         }

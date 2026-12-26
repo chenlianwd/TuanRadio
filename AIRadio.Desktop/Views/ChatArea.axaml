@@ -91,7 +91,7 @@
             <Setter Property="Background" Value="{DynamicResource AccentGreen}"/>
         </Style>
     </UserControl.Styles>
-    <Grid RowDefinitions="*,Auto">
+    <Grid RowDefinitions="*,Auto,Auto">
         <!-- Radio room -->
         <Grid Grid.Row="0" Background="{DynamicResource C_E9161623}" RowDefinitions="Auto,*">
             <TextBlock x:Name="RoomDots" Grid.RowSpan="2"
@@ -388,7 +388,16 @@
         </Grid>
 
         <!-- Input（顶边双线微浮雕接缝） -->
-        <Border Grid.Row="1" Background="{DynamicResource C_E91B1B2A}"
+        <WrapPanel Grid.Row="1" IsVisible="{Binding ShowListeningOptions}" HorizontalAlignment="Center"
+                   Margin="8,4,8,6">
+            <Button Classes="setting-chip-btn primary" Margin="3" Command="{Binding OpenRadioStationsCommand}"
+                    Content="{DynamicResource S_RadioStationsTab}"/>
+            <Button Classes="setting-chip-btn" Margin="3" Command="{Binding OpenSearchCommand}"
+                    Content="{DynamicResource S_SearchTab}"/>
+            <Button Classes="setting-chip-btn" Margin="3" Click="OnImportFolder"
+                    Content="{DynamicResource S_ImportFolder}"/>
+        </WrapPanel>
+        <Border Grid.Row="2" Background="{DynamicResource C_E91B1B2A}"
                 BorderBrush="{DynamicResource C_223D3D4F}" BorderThickness="0,1,0,0" Padding="22,10">
             <!-- 麦克风+SEND 同簇按键组（簇内 4px、与输入框 9px）：等宽 Grid 列下两按钮
                  中心距被列距+按钮内边距放大，观感间隔过开（用户反馈）；收窄为贴内容宽度的紧凑簇 -->

@@ -1583,8 +1583,8 @@ public partial class AudioService : IAudioService, IDisposable
         StartPlaybackContext(new[] { track }, startIndex: 0, shuffle: false, contextName);
     }
 
-    internal bool TryPlayOneShot(Track track, long selectionVersion)
-        => StartPlaybackContextCore([track], startIndex: 0, shuffle: false, contextName: null,
+    internal bool TryPlayOneShot(Track track, long selectionVersion, string? contextName = null)
+        => StartPlaybackContextCore([track], startIndex: 0, shuffle: false, contextName,
             expectedSelectionVersion: selectionVersion);
 
     public void PlayNextInQueue(Track track)

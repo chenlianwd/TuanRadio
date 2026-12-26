@@ -885,7 +885,7 @@ public class MainWindowViewModelTests
     }
 
     [Fact]
-    public async Task StartSessionAsync_PlaysFirstTrackWhenStartupChainFails()
+    public async Task StartSessionAsync_KeepsRotationPlayingWhenIntroductionFails()
     {
         var originalScheduler = RxApp.MainThreadScheduler;
         RxApp.MainThreadScheduler = CurrentThreadScheduler.Instance;
@@ -897,7 +897,7 @@ public class MainWindowViewModelTests
         SetupStartupSessionMocks(dj, recommendations);
         recommendations.Setup(x => x.GetNextTrackAsync(It.IsAny<RecommendationRequest>()))
             .ReturnsAsync((Track?)null);
-        // 轮换链的介绍词生成炸掉：开台播放不能静默无声，须兜底播歌单第 1 首
+        // 介绍词生成失败时不应打断已经开始的歌单轮换。
         dj.Setup(x => x.GenerateTrackIntroductionAsync(It.IsAny<Track>(), It.IsAny<Track>()))
             .ThrowsAsync(new InvalidOperationException("boom"));
 
@@ -910,8 +910,8 @@ public class MainWindowViewModelTests
 
             await vm.StartSessionAsync();
 
-            audio.Verify(x => x.Play(), Times.Once);
-            audio.Verify(x => x.PlayTrack(It.IsAny<Track>()), Times.Never);
+            audio.Verify(x => x.Play(), Times.Never);
+            audio.Verify(x => x.PlayTrack(It.Is<Track>(t => t == playlist[1])), Times.Once);
             audio.Verify(x => x.PlayOneShot(It.IsAny<Track>(), It.IsAny<string?>()), Times.Never);
         }
         finally
@@ -990,10 +990,9 @@ public class MainWindowViewModelTests
     }
 
     [Fact]
-    public async Task StartSessionAsync_YieldsWhenUserStartsPlaybackDuringIntroSpeech()
+    public async Task StartSessionAsync_DoesNotRestartAfterUserTakesOverDuringIntroSpeech()
     {
-        // 中危回归锚点：介绍词 TTS 的长窗口内用户手动开播（全局播放键播的正是基线曲，
-        // CurrentTrack 引用不变、staleness 拦不住）——推荐/轮换/兜底全部让位不抢播
+        // 首曲已开播，介绍期间用户接管不能再次触发开台播放。
         var originalScheduler = RxApp.MainThreadScheduler;
         RxApp.MainThreadScheduler = CurrentThreadScheduler.Instance;
 
@@ -1034,7 +1033,8 @@ public class MainWindowViewModelTests
             await vm.StartSessionAsync();
 
             audio.Verify(x => x.PlayTrack(It.IsAny<Track>()), Times.Never);
-            audio.Verify(x => x.PlayOneShot(It.IsAny<Track>(), It.IsAny<string?>()), Times.Never);
+            Assert.True(userStarted);
+            audio.Verify(x => x.PlayOneShot(recommended, It.IsAny<string?>()), Times.Once);
             audio.Verify(x => x.Play(), Times.Never);
         }
         finally
@@ -1160,6 +1160,7 @@ public class MainWindowViewModelTests
             await vm.StartSessionAsync();
 
             // 冷启动拿不到推荐：回落引导文案（欢迎语后同步落地，不再走 1.4s 延迟），不开播
+            Assert.True(vm.ShowListeningOptions);
             var found = false;
             for (var i = 0; i < 40 && !found; i++)
             {
@@ -1176,6 +1177,43 @@ public class MainWindowViewModelTests
         {
             vm?.Dispose();
             RxApp.MainThreadScheduler = originalScheduler;
+        }
+    }
+
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task StartSessionAsync_ManualChangeCancelsPendingOpeningSpeech(bool hasTrack)
+    {
+        var previous = RxApp.MainThreadScheduler;
+        RxApp.MainThreadScheduler = CurrentThreadScheduler.Instance;
+        var pending = new TaskCompletionSource<byte[]?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            var audio = CreateAudioMock([], () => null);
+            var dj = new Mock<IDJService>();
+            var rec = new Mock<IRecommendationService>();
+            SetupStartupSessionMocks(dj, rec);
+            var track = hasTrack ? CreateStartupPlaylistTrack("first") : null;
+            rec.Setup(r => r.GetNextTrackAsync(It.IsAny<RecommendationRequest>())).ReturnsAsync(track);
+            dj.Setup(d => d.GenerateSpeechAsync(It.IsAny<string>())).Returns(pending.Task);
+            using var vm = CreateStartupSessionViewModel(audio, dj, rec);
+            await vm.StartSessionAsync().WaitAsync(TimeSpan.FromSeconds(3));
+            audio.Verify(a => a.PlayOneShot(It.IsAny<Track>(), It.IsAny<string?>()), Times.Exactly(hasTrack ? 1 : 0));
+            Assert.Equal(!hasTrack, vm.ShowListeningOptions);
+            Assert.False(vm.OpeningAnnouncement.IsCompleted);
+            ((Subject<Track?>)audio.Object.TrackChanged).OnNext(CreateStartupPlaylistTrack("manual"));
+            pending.SetResult([1]);
+            await vm.OpeningAnnouncement.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.False(vm.ShowListeningOptions);
+            audio.Verify(a => a.PlayTtsAudio(It.IsAny<byte[]>()), Times.Never);
+            dj.Verify(d => d.GenerateTrackIntroductionAsync(It.IsAny<Track?>(), It.IsAny<Track>()), Times.Never);
+        }
+        finally
+        {
+            pending.TrySetResult([]);
+            RxApp.MainThreadScheduler = previous;
         }
     }
 

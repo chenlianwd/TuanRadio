@@ -195,6 +195,8 @@ public partial class App : Application
             {
                 var broker = _serviceProvider?.GetService<Services.Music.MusicSourceBroker>();
                 var hasSources = broker?.HasReadySource == true;
+                if (!stayIdleAfterUpdate && !hasSources)
+                    _mainVm.ShowIdleListeningOptions();
                 await _mainVm.StartSessionAsync(cancellationToken, startStation: !stayIdleAfterUpdate && hasSources);
             }
 

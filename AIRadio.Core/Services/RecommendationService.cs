@@ -304,9 +304,16 @@ public class RecommendationService : IRecommendationService
     public Task<Track?> GetNextTrackAsync(RecommendationRequest request)
         => GetNextTrackAsync(request, CancellationToken.None);
 
-    public async Task<Track?> GetNextTrackAsync(
+    public Task<Track?> GetNextTrackAsync(
         RecommendationRequest request,
         CancellationToken cancellationToken)
+        => GetNextTrackAsync(request, cancellationToken, ProgramSize);
+
+    internal Task<Track?> GetOpeningTrackAsync(RecommendationRequest request, CancellationToken cancellationToken)
+        => GetNextTrackAsync(request, cancellationToken, 1);
+
+    private async Task<Track?> GetNextTrackAsync(
+        RecommendationRequest request, CancellationToken cancellationToken, int targetSize)
     {
         await _programGate.WaitAsync(cancellationToken);
         try
@@ -356,7 +363,7 @@ public class RecommendationService : IRecommendationService
                 }
             }
 
-            var program = await CreateProgramCoreAsync(request, cancellationToken);
+            var program = await CreateProgramCoreAsync(request, cancellationToken, targetSize);
             lock (_stateGate)
             {
                 var next = program.Tracks.FirstOrDefault(x => x.IsPlayable && !IsAlreadyReturnedUnsafe(x.Track));

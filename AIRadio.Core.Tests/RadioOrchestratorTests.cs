@@ -88,6 +88,16 @@ public class RadioOrchestratorTests
         Assert.Equal(1, calls);
         var normal = await service.CreateProgramAsync(request);
         Assert.Equal(5, normal.Tracks.Count(t => t.IsPlayable));
+
+        // 桌面直接请求首曲，随后再走正常的下一首路径。
+        var desktop = new RecommendationService(Mock.Of<ILLMService>(), search.Object);
+        calls = 0;
+        var song = await desktop.GetOpeningTrackAsync(request, CancellationToken.None);
+        Assert.NotNull(song);
+        Assert.Equal(1, calls);
+        Assert.Same(song, Assert.Single(desktop.CurrentProgram!.Tracks, t => t.IsPlayable).Track);
+        Assert.NotSame(song, await desktop.GetNextTrackAsync(request));
+        Assert.Equal(5, desktop.CurrentProgram.Tracks.Count(t => t.IsPlayable));
     }
 
     private sealed class StubPlaybackEngine : IPlaybackEngine

@@ -386,11 +386,14 @@ public partial class PlaylistDrawer : UserControl
     }
 
     private async void OnImportFolder(object? sender, RoutedEventArgs e)
+        => await ImportFolderAsync(this);
+
+    internal static async System.Threading.Tasks.Task ImportFolderAsync(Control owner)
     {
         try
         {
-            if (DataContext is not MainWindowViewModel vm) return;
-            var topLevel = TopLevel.GetTopLevel(this);
+            if (owner.DataContext is not MainWindowViewModel vm) return;
+            var topLevel = TopLevel.GetTopLevel(owner);
             if (topLevel == null) return;
             var folder = await FilePickerHelper.PickAudioFolderAsync(topLevel);
             if (!string.IsNullOrWhiteSpace(folder))
@@ -399,7 +402,7 @@ public partial class PlaylistDrawer : UserControl
         catch (Exception ex)
         {
             Serilog.Log.Warning(ex, "Import local music folder failed");
-            if (DataContext is MainWindowViewModel vm)
+            if (owner.DataContext is MainWindowViewModel vm)
                 vm.PlaylistVM.LocalLibraryStatus = Services.AppLanguage.T("本地曲库导入失败", "Local library import failed");
         }
     }
