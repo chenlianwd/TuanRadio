@@ -462,6 +462,36 @@ public sealed class AndroidRadioHostTests : IDisposable
     // 在线收藏：再点一次取消，最近收藏的排最前；换一个宿主实例仍读得回来，
     // 解析播放地址要用的音源参数也在，展示用的本地化字段不落盘
     [Fact]
+    public async Task Rematch_ExplicitPluginSearchPreservesBothFavoritesAcrossRestart()
+    {
+        var channel = new Mock<IMusicChannel>();
+        channel.Setup(c => c.ExchangeAsync(It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
+            .Returns<byte[], CancellationToken>((frame, _) => Task.FromResult(ExampleSource.Handle(frame)));
+        var plugin = await PluginMusicProvider.ConnectAsync(
+            new(ExampleSource.Id, "Demo", "dev", "test", "media.example.invalid", Capability.Search),
+            "dev", "test", channel.Object, default);
+        var original = new OnlineTrack { Id = "netease:old", Title = "tone", Artist = "Unknown artist" };
+        original.ProviderMetadata["album_id"] = "private-old-album";
+        using (var host = new AndroidRadioHost(Paths, _storage, _client, plugins: [plugin]))
+        {
+            await host.Ready;
+            await host.ToggleOnlineFavoriteAsync(original);
+            var entry = Assert.Single(host.GetOnlineFavorites());
+            var match = Assert.IsType<LegacyTrackMatch>(LegacyTrackMatch.Create(entry.Id, entry.Title, entry.Artist, entry.DurationMs));
+            Assert.Equal("tone", match.Query);
+            var result = await host.SearchOpenCatalogAsync(match.Query, ExampleSource.Id);
+            var candidate = Assert.Single(match.Rank(result.Tracks));
+            Assert.Single(host.GetOnlineFavorites());
+            Assert.Equal("plugin.example:tone", candidate.Id);
+            Assert.DoesNotContain("album_id", candidate.ProviderMetadata.Keys);
+            Assert.True(await host.ToggleOnlineFavoriteAsync(candidate));
+        }
+        using var restored = Create();
+        await restored.OnlineFavoritesReady;
+        Assert.Equal(new[] { "plugin.example:tone", "netease:old" }, restored.GetOnlineFavorites().Select(t => t.Id));
+    }
+
+    [Fact]
     public async Task OnlineFavorites_TogglePersistsNewestFirstAndReloads()
     {
         var first = new OnlineTrack

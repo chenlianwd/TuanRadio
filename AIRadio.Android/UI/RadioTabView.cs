@@ -146,6 +146,7 @@ public sealed class RadioTabView : UserControl
 
     public event Action? OpenFreeAiSetupRequested;
     internal event Action? StationUnavailable;
+    internal event Action<LegacyTrackMatch>? RematchRequested;
     public event Action? OpenChatRequested;
     internal event Action? BackStateChanged;
     internal bool CanHandleBack => _lyricsSheet.IsOpen;
@@ -1349,6 +1350,25 @@ public sealed class RadioTabView : UserControl
             Children = { textStack }
         };
         Grid.SetColumn(textStack, 0);
+
+        if (LegacyTrackMatch.FromTrack(track) is { } match)
+        {
+            var find = new Button
+            {
+                Content = AppLanguage.T("重新匹配", "Find versions"),
+                Padding = new Thickness(9, 5),
+                FontSize = 12,
+                CornerRadius = new CornerRadius(999)
+            };
+            StyleSecondaryButton(find, _palette);
+            find.Click += (_, e) =>
+            {
+                e.Handled = true;
+                _overlay?.CloseSheet();
+                RematchRequested?.Invoke(match);
+            };
+            textStack.Children.Add(find);
+        }
 
         if (!isCurrent && list is not null && index >= 0)
         {

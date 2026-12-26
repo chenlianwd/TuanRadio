@@ -23,6 +23,86 @@ namespace AIRadio.Desktop.Tests;
 public class PlaylistViewModelTests
 {
     [Fact]
+    public async Task Rematch_PreservesOriginalAndSavesOnlyChosenEditionOnce()
+    {
+        var path = CreateTempPlaylistFile();
+        var (vm, audio, search) = CreateVm(path);
+        using (vm)
+        {
+            var original = new OnlineTrack { Id = "kugou:old", Title = "Song", Artist = "Singer", DurationMs = 180000 }.ToTrack("");
+            original.ProviderMetadata["album_id"] = "old-album";
+            vm.Tracks.Add(original);
+            await vm.ToggleFavoriteCommand.Execute(original);
+            vm.SyncedPlaylists.Add(new() { Id = "one", Name = "List", ProviderId = "kugou", RemoteId = "remote", TrackSourceIds = [original.Id] });
+            vm.SelectedSyncedPlaylist = vm.SyncedPlaylists[0];
+            var choice = new OnlineTrack { Id = "plugin.example:one", Title = "Song", Artist = "Singer", DurationMs = 182000 };
+            search.Setup(x => x.SearchAsync("Song Singer", 20, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new List<OnlineTrack> {
+                    new() { Id = "kugou:old", Title = "Song" },
+                    new() { Id = "audius:other", Title = "Song", Artist = "Other", DurationMs = 180000 },
+                    new() { Id = "plugin.example:live", Title = "Song", Artist = "Singer", DurationMs = 240000 },
+                    choice
+                });
+            search.Setup(x => x.GetPlayUrlAsync(choice.Id)).ReturnsAsync("https://example.invalid/temporary");
+            await vm.RematchAsync(original);
+            Assert.True(vm.IsRematching);
+            Assert.Equal(3, vm.SearchResults.Count);
+            Assert.Same(choice, vm.SearchResults[0]);
+            Assert.Contains("3", vm.SearchStatusMessage);
+            Assert.Single(vm.Tracks);
+            search.Verify(x => x.GetPlayUrlAsync(It.IsAny<string>()), Times.Never);
+            await vm.SaveEditionCommand.Execute(choice);
+            await vm.SaveEditionCommand.Execute(choice);
+            Assert.Equal(2, vm.Favorites.Count);
+            Assert.Equal(2, vm.VisibleLibraryTracks.Count);
+            Assert.Same(original, vm.Tracks[0]);
+            Assert.Equal("old-album", original.ProviderMetadata["album_id"]);
+            audio.Verify(x => x.AddTracks(It.IsAny<IEnumerable<Track>>()), Times.Once);
+            vm.EndRematch();
+            Assert.Empty(vm.SearchResults);
+        }
+        var (loaded, _, _) = CreateVm(path);
+        using (loaded)
+        {
+            await loaded.LoadAsync();
+            Assert.Equal(2, loaded.Favorites.Count);
+            Assert.Equal(new[] { "kugou:old", "plugin.example:one" }, Assert.Single(loaded.SyncedPlaylists).TrackSourceIds);
+            Assert.DoesNotContain("temporary", await File.ReadAllTextAsync(path));
+        }
+    }
+
+    [Theory]
+    [InlineData("local:one", "Song")]
+    [InlineData("plugin.example:one", "Song")]
+    [InlineData("netease:old", "https://stale.invalid/?key=private")]
+    [InlineData("kugou:old", "netease:secret")]
+    [InlineData("migu:old", "  ")]
+    public void Rematch_OnlyOffersRetiredSongsWithUsableTitles(string sourceId, string title)
+        => Assert.False(new Track { SourceId = sourceId, Title = title }.CanRematch);
+
+    [Fact]
+    public async Task Rematch_ClosingDuringResolutionCannotSaveLateResult()
+    {
+        var (vm, _, search) = CreateVm();
+        using (vm)
+        {
+            var original = new OnlineTrack { Id = "netease:1", Title = "Song" }.ToTrack("");
+            vm.Tracks.Add(original);
+            var choice = new OnlineTrack { Id = "audius:song", Title = "Song" };
+            search.Setup(x => x.SearchAsync("Song", 20, It.IsAny<CancellationToken>())).ReturnsAsync(new List<OnlineTrack> { choice });
+            var delayed = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            search.Setup(x => x.GetPlayUrlAsync(choice.Id)).Returns(delayed.Task);
+            await vm.RematchAsync(original);
+            var save = vm.SaveEditionCommand.Execute(choice).ToTask();
+            vm.EndRematch();
+            delayed.SetResult("https://example.invalid/late");
+            await save;
+            Assert.Same(original, Assert.Single(vm.Tracks));
+            Assert.Empty(vm.Favorites);
+        }
+    }
+
+    [Fact]
     public async Task DeferredSlowSearch_CannotOverwriteNewerSearch()
     {
         var audio = new Mock<IAudioService>();

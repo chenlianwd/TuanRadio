@@ -363,7 +363,10 @@
                         <DataTemplate DataType="models:Track">
                             <Border Classes="library-row" Classes.playing="{Binding IsNowPlaying}">
                                 <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto" ColumnSpacing="8">
-                                    <Button Width="30" Height="28" Padding="0" Content="▶"
+                                    <Button Content="{DynamicResource S_Rematch}" IsVisible="{Binding CanRematch}"
+                                            Command="{Binding $parent[ListBox].((vm:MainWindowViewModel)DataContext).RematchCommand}"
+                                            CommandParameter="{Binding}"/>
+                                    <Button Width="30" Height="28" Padding="0" Content="▶" IsVisible="{Binding !CanRematch}"
                                             ToolTip.Tip="{DynamicResource S_PlayFromHere}" AutomationProperties.Name="{DynamicResource S_PlayFromHere}"
                                             Command="{Binding $parent[ListBox].((vm:MainWindowViewModel)DataContext).PlaylistVM.PlayFromLibraryCommand}"
                                             CommandParameter="{Binding}"/>
@@ -482,7 +485,10 @@
                                                           Data="M20.8,4.6 C18.9,2.9 16,3.1 14.3,5 L12,7.3 L9.7,5 C8,3.1 5.1,2.9 3.2,4.6 C1.1,6.5 1,9.8 3,11.8 L12,21 L21,11.8 C23,9.8 22.9,6.5 20.8,4.6 Z"/>
                                                 </Panel>
                                             </Button>
-                                            <Button Grid.Column="3" Content="{DynamicResource S_Play}"
+                                            <Button Grid.Column="3" Content="{DynamicResource S_Rematch}" IsVisible="{Binding CanRematch}"
+                                                    Command="{Binding $parent[ListBox].((vm:MainWindowViewModel)DataContext).RematchCommand}"
+                                                    CommandParameter="{Binding}"/>
+                                            <Button Grid.Column="3" Content="{DynamicResource S_Play}" IsVisible="{Binding !CanRematch}"
                                                     Command="{Binding $parent[ListBox].((vm:MainWindowViewModel)DataContext).PlaylistVM.PlayFavoriteCommand}"
                                                     CommandParameter="{Binding}"/>
                                         </Grid>

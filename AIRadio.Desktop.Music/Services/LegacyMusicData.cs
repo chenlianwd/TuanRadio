@@ -3,8 +3,44 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
+using AIRadio.Desktop.Models;
 
 namespace AIRadio.Desktop.Services;
+
+// Only created by an explicit user action. Never resolve an old ID or forward its URL or metadata.
+internal sealed record LegacyTrackMatch(string Title, string Artist, long DurationMs)
+{
+    public string Query => string.IsNullOrEmpty(Artist) ? Title : $"{Title} {Artist}";
+
+    public static LegacyTrackMatch? Create(string? id, string? title, string? artist, long durationMs)
+    {
+        if (!LegacyMusicData.IsUnavailable(id) || string.IsNullOrWhiteSpace(title) || Unsafe(title)) return null;
+        var singer = artist?.Trim() ?? "";
+        if (singer is "未知艺术家" or "未知" or "Unknown artist" or "Unknown" || Unsafe(singer)) singer = "";
+        return new(title.Trim(), singer, durationMs);
+
+        static bool Unsafe(string text) => text.Contains("://", StringComparison.Ordinal) ||
+            text.Contains('\\') || text.Any(char.IsControl) || LegacyMusicData.IsUnavailable(text.Trim());
+    }
+
+    public static LegacyTrackMatch? FromTrack(Track track)
+        => Create(track.SourceId, track.Title, track.Artist, (long)track.Duration.TotalMilliseconds);
+
+    // Stable ordering keeps provider preference for ties. No result is ever auto-selected.
+    public IEnumerable<OnlineTrack> Rank(IEnumerable<OnlineTrack> candidates)
+        => candidates.Where(t => !string.IsNullOrWhiteSpace(t.Id) && !LegacyMusicData.IsUnavailable(t.Id))
+            .OrderByDescending(Score);
+
+    private int Score(OnlineTrack candidate)
+    {
+        if (MusicIdentity.NormalizeMusicText(Title) != MusicIdentity.NormalizeMusicText(candidate.Title)) return 0;
+        var artist = Artist.Length == 0 || string.IsNullOrWhiteSpace(candidate.Artist) ? 1 :
+            MusicIdentity.NormalizeMusicText(Artist) == MusicIdentity.NormalizeMusicText(candidate.Artist) ? 2 : 0;
+        var duration = DurationMs <= 0 || candidate.DurationMs <= 0 ? 1 :
+            Math.Abs(DurationMs - candidate.DurationMs) <= 5000 ? 2 : 0;
+        return 1 + artist * 3 + duration;
+    }
+}
 
 // Retain stable identities for local records only. Never fall back by title for a retired source.
 internal static class LegacyMusicData

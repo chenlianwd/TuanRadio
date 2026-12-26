@@ -1,3 +1,4 @@
+using System.Reactive.Linq;
 using AIRadio.Android.Platform;
 using AIRadio.Desktop.Models;
 using AIRadio.Desktop.Services;
@@ -92,6 +93,30 @@ public sealed class UpgradeTests : IDisposable
             await vm.SaveAsync();
         }
         Assert.DoesNotContain("stale.invalid", await File.ReadAllTextAsync(path));
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task RematchDoesNotSaveAFallbackOrPreview(bool fallback, bool preview)
+    {
+        using var audio = new AudioService(Mock.Of<IPlaybackEngine>(), new NullTtsOutput());
+        var broker = new Mock<IMusicSourceBroker>();
+        var candidate = new OnlineTrack { Id = "audius:123", Title = "song" };
+        broker.Setup(b => b.SearchAcrossProvidersWithReportAsync("song", 20, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SearchOutcome([candidate], []));
+        broker.Setup(b => b.ResolveTrackAsync(candidate, false, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ResolveTrackResult("https://media.invalid/clip", new ProviderTrackRef("audius", "123"),
+                "Audius", new Dictionary<string, string>(), FellBack: fallback, IsPreview: preview));
+        using var vm = new PlaylistViewModel(audio, broker.Object, _paths.GetAppDataPath("playlist.json"));
+        var original = new OnlineTrack { Id = "netease:old", Title = "song" }.ToTrack("");
+        vm.Tracks.Add(original);
+        await vm.RematchAsync(original);
+        Assert.Same(candidate, Assert.Single(vm.SearchResults));
+        await vm.SaveEditionCommand.Execute(candidate);
+        broker.Verify(b => b.ResolveTrackAsync(candidate, false, It.IsAny<CancellationToken>()), Times.Once);
+        Assert.Same(original, Assert.Single(vm.Tracks));
+        Assert.False(audio.IsPlaying);
     }
 
     [Fact]

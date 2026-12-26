@@ -174,6 +174,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     public ReactiveCommand<Unit, Unit> OpenPlaylistCommand { get; }
     public ReactiveCommand<Unit, Unit> OpenFavoritesCommand { get; }
     public ReactiveCommand<Unit, Unit> OpenSearchCommand { get; }
+    public ReactiveCommand<Track, Unit> RematchCommand { get; }
     public ReactiveCommand<Unit, Unit> ToggleSearchCommand { get; }
     public ReactiveCommand<Unit, Unit> OpenProgramCommand { get; }
     public ReactiveCommand<Unit, Unit> OpenKugouPlaylistsCommand { get; }
@@ -415,10 +416,19 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         OpenPlaylistCommand = ReactiveCommand.Create(() => OpenLibraryTab(0));
         OpenFavoritesCommand = ReactiveCommand.Create(() => OpenLibraryTab(1));
         OpenSearchCommand = ReactiveCommand.Create(OpenSearchOverlay);
+        RematchCommand = ReactiveCommand.CreateFromTask<Track>(async track =>
+        {
+            if (!track.CanRematch) return;
+            OpenSearchOverlay();
+            await PlaylistVM.RematchAsync(track);
+        });
         ToggleSearchCommand = ReactiveCommand.Create(() =>
         {
             if (IsSearchOpen)
+            {
+                PlaylistVM.EndRematch();
                 IsSearchOpen = false;
+            }
             else
                 OpenSearchOverlay();
         });
@@ -1791,6 +1801,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     {
         IsSettingsOpen = false;
         IsLibraryOpen = false;
+        PlaylistVM.EndRematch();
         IsSearchOpen = false;
         IsCharacterPickerOpen = false;
     }

@@ -35,6 +35,8 @@
                             IsEnabled="{Binding PlaylistVM.IsSearching, Converter={StaticResource InverseBoolConverter}}"
                             Command="{Binding PlaylistVM.SearchCommand}"/>
                 </Grid>
+                <TextBlock Text="{Binding PlaylistVM.RematchHint}" IsVisible="{Binding PlaylistVM.IsRematching}"
+                           TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource C_FF56F5C4}"/>
                 <ItemsControl x:Name="SearchSourceFilterChips"
                               ItemsSource="{Binding PlaylistVM.SearchSourceFilters}"
                               IsVisible="{Binding PlaylistVM.HasMultipleSearchSources}">
@@ -81,6 +83,8 @@
                                     <TextBlock Text="{Binding DisplayArtist}" FontSize="11"
                                                FontFamily="Consolas, Microsoft YaHei UI"
                                                Foreground="{DynamicResource C_FF9B9BA8}" TextTrimming="CharacterEllipsis"/>
+                                    <TextBlock Text="{Binding DisplayDuration}" FontSize="11" Foreground="{DynamicResource C_FF9B9BA8}"
+                                               IsVisible="{Binding $parent[ListBox].((vm:MainWindowViewModel)DataContext).PlaylistVM.IsRematching}"/>
                                     <TextBlock Text="{Binding DisplaySource}" FontSize="10"
                                                Foreground="{DynamicResource C_FF9B9BA8}" TextTrimming="CharacterEllipsis"/>
                                     <StackPanel Orientation="Horizontal" Spacing="6"
@@ -106,7 +110,12 @@
                                 <Button Grid.Column="1" Content="{DynamicResource S_Play}"
                                         Command="{Binding $parent[ListBox].((vm:MainWindowViewModel)DataContext).PlaylistVM.PlayOnlineCommand}"
                                         CommandParameter="{Binding}"/>
+                                <Button Grid.Column="2" Content="{DynamicResource S_SaveEdition}"
+                                        IsVisible="{Binding $parent[ListBox].((vm:MainWindowViewModel)DataContext).PlaylistVM.IsRematching}"
+                                        Command="{Binding $parent[ListBox].((vm:MainWindowViewModel)DataContext).PlaylistVM.SaveEditionCommand}"
+                                        CommandParameter="{Binding}"/>
                                 <Button Grid.Column="2" Content="{DynamicResource S_Add}"
+                                        IsVisible="{Binding $parent[ListBox].((vm:MainWindowViewModel)DataContext).PlaylistVM.IsRematching, Converter={StaticResource InverseBoolConverter}}"
                                         Command="{Binding $parent[ListBox].((vm:MainWindowViewModel)DataContext).PlaylistVM.AddOnlineCommand}"
                                         CommandParameter="{Binding}"/>
                             </Grid>

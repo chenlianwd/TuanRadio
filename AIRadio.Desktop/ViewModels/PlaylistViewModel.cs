@@ -130,6 +130,11 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
     [Reactive] public partial bool HasKugouNotSignedInSearchHint { get; private set; }
     [Reactive] public partial string SearchButtonText { get; set; } = AppLanguage.T("搜索", "Search");
     private bool _canRetrySearch;
+    private LegacyTrackMatch? _match;
+    private Track? _matchOriginal;
+    private SyncedPlaylistInfo? _matchPlaylist;
+    [Reactive] public partial bool IsRematching { get; private set; }
+    [Reactive] public partial string RematchHint { get; private set; } = string.Empty;
     private string SearchActionText => _canRetrySearch ? AppLanguage.T("重试", "Retry") : AppLanguage.T("搜索", "Search");
     [Reactive] public partial string LocalLibraryStatus { get; set; } = string.Empty;
     [Reactive] public partial bool IsLocalLibraryScanning { get; set; }
@@ -236,6 +241,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
     public ReactiveCommand<Unit, Unit> ShowFavoritesCommand { get; }
     public ReactiveCommand<OnlineTrack, Unit> PlayOnlineCommand { get; }
     public ReactiveCommand<OnlineTrack, Unit> AddOnlineCommand { get; }
+    public ReactiveCommand<OnlineTrack, Unit> SaveEditionCommand { get; }
     public ReactiveCommand<OnlineTrack, Unit> PlaySearchNextCommand { get; }
     public ReactiveCommand<OnlineTrack, Unit> AddSearchToQueueCommand { get; }
     public ReactiveCommand<Track, Unit> ToggleFavoriteCommand { get; }
@@ -386,6 +392,12 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
             {
                 if (Volatile.Read(ref _disposed) != 0) return;
                 RefreshSearchSourceFilters();
+                if (IsRematching)
+                {
+                    EndRematch();
+                    SetSearchStatus(() => AppLanguage.T("音源已更改，请重新匹配。", "Sources changed. Find versions again."));
+                    return;
+                }
                 if (!_isSearching && !_canRetrySearch && Volatile.Read(ref _slowSearchCts) == null) return;
                 CancelActiveSearch();
                 SetSearchStatus(() => AppLanguage.T("音源已更改，请重新搜索。", "Sources changed. Search again."));
@@ -445,6 +457,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
             SetSearchStatus(() => AppLanguage.T($"已将《{track.Title}》加入队列末尾。", $"Added \"{track.Title}\" to the end of the queue."));
         });
 
+        SaveEditionCommand = ReactiveCommand.CreateFromTask<OnlineTrack>(SaveEditionAsync);
         AddOnlineCommand = ReactiveCommand.CreateFromTask<OnlineTrack>(async track =>
         {
             CancelActiveSearch();
@@ -712,6 +725,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
             // OnlineTrack 无 INPC：搜索结果按新语言重绑（酷狗曲目列表由下方 ApplyKugouFilterAndSort 重建）
             RebindOnlineTracks(SearchResults);
             // 搜索进行中保留"搜索中..."文案，结束后由 finally 按新语言复位
+            if (IsRematching) UpdateRematchHint();
             if (!IsSearching)
                 SearchButtonText = SearchActionText;
             if (_searchStatusFactory != null)
@@ -740,6 +754,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
         _searchTextSub = this.WhenAnyValue(x => x.SearchText).Skip(1)
             .Subscribe(_ =>
             {
+                if (IsRematching) EndRematch();
                 if (!_isSearching && !_canRetrySearch && Volatile.Read(ref _slowSearchCts) == null) return;
                 CancelActiveSearch();
                 SetSearchStatus(() => AppLanguage.T(
@@ -1236,12 +1251,13 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
     /// 解析并构造可播放 Track：broker 路径拿完整 ResolveTrackResult（首播即携带播放头/声明值，
     /// 非 broker 兜底只有 URL）。
     /// </summary>
-    private async Task<Track?> ResolvePlayableTrackAsync(OnlineTrack track)
+    private async Task<Track?> ResolvePlayableTrackAsync(OnlineTrack track, bool exactOnly = false)
     {
         if (_musicSearchService is Services.Music.IMusicSourceBroker multi)
         {
             var resolution = await multi.ResolveTrackAsync(track, forceRefresh: false, _lifetimeCts.Token);
-            return resolution == null ? null : track.ToTrack(resolution);
+            return resolution == null || (exactOnly && (resolution.FellBack || resolution.IsPreview))
+                ? null : track.ToTrack(resolution);
         }
 
         var url = await _musicSearchService.GetPlayUrlAsync(track.Id);
@@ -1839,6 +1855,98 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
         }
     }
 
+    internal async Task RematchAsync(Track original)
+    {
+        if (LegacyTrackMatch.FromTrack(original) is not { } match ||
+            (!Tracks.Contains(original) && !Favorites.Contains(original))) return;
+        EndRematch();
+        SearchText = match.Query;
+        SearchResults.Clear();
+        _match = match;
+        _matchOriginal = original;
+        _matchPlaylist = TabIndex == 0 && SelectedSyncedPlaylist is { } playlist &&
+            playlist.TrackSourceIds.Contains(original.SourceId!, StringComparer.OrdinalIgnoreCase) ? playlist : null;
+        IsRematching = true;
+        UpdateRematchHint();
+        await SearchAsync();
+    }
+
+    private void UpdateRematchHint()
+    {
+        RematchHint = _matchOriginal?.IsFavorite == true
+            ? AppLanguage.T("请核对歌手和版本。另存后也会收藏新版，原记录保留。",
+                "Check the artist and version. Saving also favorites the new version and keeps the original.")
+            : AppLanguage.T("请核对歌手和版本。另存新版会保留原记录。",
+                "Check the artist and version. Saving keeps the original entry.");
+    }
+
+    internal void EndRematch()
+    {
+        if (!IsRematching) return;
+        CancelActiveSearch();
+        _match = null;
+        _matchOriginal = null;
+        _matchPlaylist = null;
+        IsRematching = false;
+        RematchHint = string.Empty;
+        SearchResults.Clear();
+        SetSearchStatus(() => string.Empty);
+    }
+
+    private async Task SaveEditionAsync(OnlineTrack candidate)
+    {
+        if (_matchOriginal is not { } original || !SearchResults.Contains(candidate) ||
+            LegacyMusicData.IsUnavailable(candidate.Id)) return;
+        var generation = Interlocked.Read(ref _searchGeneration);
+        bool Current() => generation == Interlocked.Read(ref _searchGeneration) &&
+            ReferenceEquals(original, _matchOriginal) && Volatile.Read(ref _disposed) == 0;
+        try
+        {
+            if (await CheckOfflineOrUnapprovedAsync(candidate) || !Current()) return;
+            var resolved = await ResolvePlayableTrackAsync(candidate, exactOnly: true);
+            if (!Current()) return;
+            if (resolved == null)
+            {
+                SetSearchStatus(() => AppLanguage.T("该版本暂时无法播放，请选择其他版本。",
+                    "This version is unavailable. Choose another version."));
+                return;
+            }
+            if (!Tracks.Contains(original) && !Favorites.Contains(original)) return;
+            var saved = Tracks.FirstOrDefault(t => MusicIdentity.IsSameSource(t.SourceId, candidate.Id));
+            if (saved == null)
+            {
+                saved = resolved;
+                Tracks.Add(saved);
+                _audioService.AddTracks([saved]);
+                UpdateNowPlayingMarker(_audioService.CurrentTrack);
+            }
+            if (original.IsFavorite && _favoriteIds.Add(saved.Id))
+            {
+                saved.IsFavorite = true;
+                if (!Favorites.Contains(saved)) Favorites.Add(saved);
+                ApplyFavoriteFilterAndSort();
+            }
+            if (_matchPlaylist is { } list && SyncedPlaylists.Contains(list) &&
+                list.TrackSourceIds.Contains(original.SourceId!, StringComparer.OrdinalIgnoreCase) &&
+                !list.TrackSourceIds.Contains(candidate.Id, StringComparer.OrdinalIgnoreCase))
+            {
+                list.TrackSourceIds.Add(candidate.Id);
+                list.RefreshTrackCount();
+                ApplyLibraryPlaylistFilter();
+            }
+            var persisted = await TrySaveAsync();
+            if (Current()) SetSearchStatus(() => persisted
+                ? AppLanguage.T($"已另存《{candidate.Title}》，原记录保留。", $"Saved “{candidate.Title}”. Original kept.")
+                : AppLanguage.T("仅本次会话有效，写入失败，请重试。", "Saved for this session only. Retry saving."));
+        }
+        catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            Log.Warning("Saving another edition failed ({Kind})", ex.GetType().Name);
+            if (Current()) SetSearchStatus(() => AppLanguage.T("另存失败，请重试。", "Could not save. Try again."));
+        }
+    }
+
     private async Task SearchAsync()
     {
         if (string.IsNullOrWhiteSpace(SearchText)) return;
@@ -1846,6 +1954,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
         CancelActiveSearch(resetUiState: false);
         var generation = Interlocked.Read(ref _searchGeneration);
         var query = SearchText.Trim();
+        if (IsRematching) SearchResults.Clear();
         var searchCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token);
         var searchToken = searchCts.Token;
         var replacedCts = Interlocked.Exchange(ref _activeSearchCts, searchCts);
@@ -1865,10 +1974,9 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
             if (generation != Interlocked.Read(ref _searchGeneration) || Volatile.Read(ref _disposed) != 0)
                 return;
             SearchResults.Clear();
+            if (_match != null) results = _match.Rank(results).ToList();
             foreach (var track in results)
-            {
                 SearchResults.Add(track);
-            }
             HasKugouNotSignedInSearchHint = report.Any(status =>
                 status.FailureKind == MusicSourceFailureKind.NotSignedIn && IsKugouSourceName(status.Name));
             if (results.Count == 0 && SelectedSearchProviderId is null && _musicSearchService is Services.Music.IMusicSourceBroker broker)
@@ -1919,6 +2027,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
                 !string.Equals(SearchText.Trim(), query, StringComparison.Ordinal))
                 return;
             SearchResults.Clear();
+            if (_match != null) outcome = outcome with { Tracks = _match.Rank(outcome.Tracks).ToList() };
             foreach (var track in outcome.Tracks)
                 SearchResults.Add(track);
             var combinedReport = fastReport.Concat(outcome.Report).ToArray();

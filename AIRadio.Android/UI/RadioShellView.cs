@@ -128,6 +128,11 @@ public sealed class RadioShellView : UserControl
         };
         _radioTab.OpenChatRequested += () => SwitchTab(1);
         _radioTab.StationUnavailable += ShowListeningOptions;
+        _radioTab.RematchRequested += match =>
+        {
+            SwitchTab(2);
+            _discoverTab.Rematch(match);
+        };
         _radioTab.BackStateChanged += NotifyCanHandleBack;
         _discoverTab.BackStateChanged += NotifyCanHandleBack;
         _settingsTab.BackStateChanged += NotifyCanHandleBack;

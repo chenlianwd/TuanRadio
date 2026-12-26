@@ -69,6 +69,7 @@ public sealed partial class DiscoverTabView : UserControl
     private string? _libraryError;
     private int _searchVersion;
     private bool _canRetrySearch;
+    private LegacyTrackMatch? _match;
     private string SearchActionText => _canRetrySearch ? AppLanguage.T("重试", "Retry") : AppLanguage.T("搜索", "Search");
 
     private void SetSearchRetry(bool enabled)
@@ -162,6 +163,7 @@ public sealed partial class DiscoverTabView : UserControl
             if (_musicViewMode != MusicViewMode.Search || _lastSearchQuery == null ||
                 _lastSearchQuery == $"{_selectedSearchProviderId ?? "*"}|{_searchBox.Text?.Trim()}") return;
             _lastSearchQuery = null;
+            _match = null;
             ShowSearchPrompt();
         };
         var searchRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8, Children = { _searchBox, searchBtn } };
@@ -408,6 +410,7 @@ public sealed partial class DiscoverTabView : UserControl
             _searchAlertBanner.IsVisible = false;
             _musicViewMode = MusicViewMode.Search;
             SetSearchRetry(false);
+            _match = null;
             _lastSearchQuery = null;
             _searchStatus.Text = AppLanguage.T("输入歌名或歌手开始搜索", "Search by song or artist");
             BackStateChanged?.Invoke();
@@ -422,6 +425,15 @@ public sealed partial class DiscoverTabView : UserControl
     }
 
     internal void BrowseStations() => SwitchSubTab(1);
+
+    internal void Rematch(LegacyTrackMatch match)
+    {
+        SwitchSubTab(0);
+        _lastSearchQuery = null;
+        _searchBox.Text = match.Query;
+        _match = match;
+        _ = DoSearchAsync(force: true);
+    }
 
     internal void BrowseMusic(bool local)
     {
@@ -492,6 +504,7 @@ public sealed partial class DiscoverTabView : UserControl
     private void SetMusicViewMode(MusicViewMode mode)
     {
         _musicViewMode = mode;
+        if (mode != MusicViewMode.Search) _match = null;
         SetSearchRetry(false);
         UpdateShortcutStyles();
         BackStateChanged?.Invoke();
@@ -578,8 +591,9 @@ public sealed partial class DiscoverTabView : UserControl
         _searchStatus.Text = AppLanguage.T($"正在搜索「{query}」…", $"Searching “{query}”…");
         _searchList.Children.Clear();
 
+        var match = _match?.Query == query ? _match : null;
         var outcome = await host.SearchOpenCatalogAsync(query, providerId: _selectedSearchProviderId);
-        var results = outcome.Tracks;
+        var results = match?.Rank(outcome.Tracks).ToList() ?? outcome.Tracks;
         Dispatcher.UIThread.Post(() =>
         {
             if (version != _searchVersion || !ReferenceEquals(_host, host))
@@ -599,6 +613,9 @@ public sealed partial class DiscoverTabView : UserControl
                 : results.Count > MaxOnlineSearchRenderCount
                     ? AppLanguage.T($"展示前 {MaxOnlineSearchRenderCount} / 共 {results.Count} 首曲目 · {scopeLabel}", $"Showing {MaxOnlineSearchRenderCount} of {results.Count} results · {scopeLabel}")
                     : AppLanguage.T($"找到 {results.Count} 首曲目 · {scopeLabel}", $"{results.Count} results · {scopeLabel}");
+            if (match != null && results.Count > 0)
+                _searchStatus.Text += AppLanguage.T(" · 核对版本后点 ♡ 收藏，或点 ⋯ 加入队列。原记录保留。",
+                    " · Check the version, then tap ♡ to save or ⋯ to queue. Original kept.");
             RenderOnlineTrackList(host, results, playAsListContext: false, contextName: null);
         });
     }
@@ -824,6 +841,8 @@ public sealed partial class DiscoverTabView : UserControl
                 ? AppLanguage.T("未知艺术家", "Unknown artist")
                 : captured.Artist;
             var metaParts = new List<string>(3) { artistText };
+            if (_match != null && captured.DurationMs > 0)
+                metaParts.Add(captured.DisplayDuration);
             if (!string.IsNullOrEmpty(sourceLabel))
                 metaParts.Add(sourceLabel);
             if (!string.IsNullOrEmpty(captured.LicenseLabel))
@@ -973,8 +992,15 @@ public sealed partial class DiscoverTabView : UserControl
                 Orientation = Orientation.Horizontal,
                 Spacing = 2,
                 VerticalAlignment = VerticalAlignment.Center,
-                Children = { favoriteBtn, moreBtn }
+                Children = { favoriteBtn }
             };
+            if (LegacyTrackMatch.Create(captured.Id, captured.Title, captured.Artist, captured.DurationMs) is { } legacy)
+            {
+                var find = MakeCompactButton(AppLanguage.T("重新匹配", "Find versions"), () => Rematch(legacy));
+                StyleAsSecondary(find);
+                actions.Children.Add(find);
+            }
+            else actions.Children.Add(moreBtn);
 
             var grid = new Grid
             {
