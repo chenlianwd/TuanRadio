@@ -105,7 +105,12 @@ public sealed class UpgradeTests : IDisposable
         var candidate = new OnlineTrack { Id = "audius:123", Title = "song" };
         broker.Setup(b => b.SearchAcrossProvidersWithReportAsync("song", 20, null, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new SearchOutcome([candidate], []));
-        broker.Setup(b => b.ResolveTrackAsync(candidate, false, It.IsAny<CancellationToken>()))
+        broker.Setup(b => b.ResolveTrackAsync(It.IsAny<OnlineTrack>(), false, It.IsAny<CancellationToken>()))
+            .Callback<OnlineTrack, bool, CancellationToken>((request, _, _) =>
+            {
+                request.Id = "audius:other";
+                request.ProviderMetadata["test"] = "other";
+            })
             .ReturnsAsync(new ResolveTrackResult("https://media.invalid/clip", new ProviderTrackRef("audius", "123"),
                 "Audius", new Dictionary<string, string>(), FellBack: fallback, IsPreview: preview));
         using var vm = new PlaylistViewModel(audio, broker.Object, _paths.GetAppDataPath("playlist.json"));
@@ -114,7 +119,9 @@ public sealed class UpgradeTests : IDisposable
         await vm.RematchAsync(original);
         Assert.Same(candidate, Assert.Single(vm.SearchResults));
         await vm.SaveEditionCommand.Execute(candidate);
-        broker.Verify(b => b.ResolveTrackAsync(candidate, false, It.IsAny<CancellationToken>()), Times.Once);
+        broker.Verify(b => b.ResolveTrackAsync(It.IsAny<OnlineTrack>(), false, It.IsAny<CancellationToken>()), Times.Once);
+        Assert.Equal("audius:123", candidate.Id);
+        Assert.Empty(candidate.ProviderMetadata);
         Assert.Same(original, Assert.Single(vm.Tracks));
         Assert.False(audio.IsPlaying);
     }

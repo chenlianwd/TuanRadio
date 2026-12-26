@@ -22,6 +22,7 @@ public sealed partial class AndroidRadioHost
         if (string.IsNullOrWhiteSpace(query))
             return new([], []);
 
+        cancellationToken.ThrowIfCancellationRequested();
         Interlocked.Increment(ref _searchCount);
         HasFailure = false;
         NotifyUpdated();
@@ -36,6 +37,10 @@ public sealed partial class AndroidRadioHost
                 .ConfigureAwait(false);
             AppendLog($"Search hits: {results.Tracks.Count}");
             return results;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {

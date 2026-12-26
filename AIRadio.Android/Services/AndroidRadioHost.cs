@@ -922,7 +922,7 @@ public sealed partial class AndroidRadioHost : IDisposable
 
     private async Task<(Track? Track, PlaybackFailureKind Failure)> ResolveOnlineTrackToTrackAsync(OnlineTrack onlineTrack, CancellationToken cancellationToken)
     {
-        var outcome = await MusicBroker.ResolveTrackDetailedAsync(onlineTrack, forceRefresh: false, cancellationToken).ConfigureAwait(false);
+        var outcome = await MusicBroker.ResolveTrackDetailedAsync(onlineTrack.CopyForResolution(), forceRefresh: false, cancellationToken).ConfigureAwait(false);
         var resolved = outcome.Track;
         if (resolved == null || string.IsNullOrWhiteSpace(resolved.Url))
             return (null, outcome.Failure);

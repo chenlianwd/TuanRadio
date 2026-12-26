@@ -1255,9 +1255,14 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
     {
         if (_musicSearchService is Services.Music.IMusicSourceBroker multi)
         {
-            var resolution = await multi.ResolveTrackAsync(track, forceRefresh: false, _lifetimeCts.Token);
-            return resolution == null || (exactOnly && (resolution.FellBack || resolution.IsPreview))
-                ? null : track.ToTrack(resolution);
+            var request = exactOnly ? track.CopyForResolution() : track;
+            var resolution = exactOnly && multi is MusicSourceBroker broker
+                ? await broker.ResolveExactEditionAsync(request, _lifetimeCts.Token)
+                : await multi.ResolveTrackAsync(request, forceRefresh: false, _lifetimeCts.Token);
+            if (resolution == null || string.IsNullOrWhiteSpace(resolution.Url)) return null;
+            if (exactOnly && (resolution.FellBack || resolution.IsPreview ||
+                !string.Equals(track.Id, resolution.Track.ToSourceId(), StringComparison.Ordinal))) return null;
+            return request.ToTrack(resolution);
         }
 
         var url = await _musicSearchService.GetPlayUrlAsync(track.Id);

@@ -74,6 +74,14 @@ public class OnlineTrack
     public string AttributionSummary => Music.TrackAttribution.BuildSummary(ProviderMetadata, DisplaySource);
     public bool HasAttribution => !string.IsNullOrEmpty(AttributionSummary);
 
+    // 解析可能回写实际音源和署名，不能让它改变用户正在浏览的搜索结果或收藏。
+    internal OnlineTrack CopyForResolution()
+    {
+        var copy = (OnlineTrack)MemberwiseClone();
+        copy.ProviderMetadata = new(ProviderMetadata, StringComparer.OrdinalIgnoreCase);
+        return copy;
+    }
+
     public Track ToTrack(string playUrl) => new()
     {
         Id = Id,

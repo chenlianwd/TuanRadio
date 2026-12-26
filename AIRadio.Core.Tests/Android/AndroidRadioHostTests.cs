@@ -30,8 +30,10 @@ public sealed class AndroidRadioHostTests : IDisposable
     private AndroidRadioHost Create(IUiDispatcher? dispatcher = null, bool preload = true)
         => new(Paths, _storage, _client, dispatcher, preload);
 
-    [Fact]
-    public async Task OverlappingSearchesKeepSeparatePluginReportsAndBusyState()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OverlappingSearchesKeepSeparatePluginReportsAndBusyState(bool cancelFirst)
     {
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -52,7 +54,8 @@ public sealed class AndroidRadioHostTests : IDisposable
             "dev", "test", channel.Object, default);
         using var host = new AndroidRadioHost(Paths, _storage, _client, plugins: [plugin]);
         await host.Ready;
-        var first = host.SearchOpenCatalogAsync("private-query", ExampleSource.Id);
+        using var cancellation = new CancellationTokenSource();
+        var first = host.SearchOpenCatalogAsync("private-query", ExampleSource.Id, cancellation.Token);
         await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
         try
         {
@@ -60,9 +63,16 @@ public sealed class AndroidRadioHostTests : IDisposable
             Assert.Single(second.Tracks);
             Assert.Equal("ok", Assert.Single(second.Report).Status);
             Assert.True(host.IsSearching);
+            if (cancelFirst)
+            {
+                cancellation.Cancel();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
+                Assert.False(host.HasFailure);
+            }
         }
         finally { resume.TrySetResult(); }
-        Assert.Equal(MusicSourceFailureKind.PluginSignIn, Assert.Single((await first).Report).FailureKind);
+        if (!cancelFirst)
+            Assert.Equal(MusicSourceFailureKind.PluginSignIn, Assert.Single((await first).Report).FailureKind);
         Assert.False(host.IsSearching);
         Assert.DoesNotContain(host.Logs, line => line.Contains("private-query"));
     }

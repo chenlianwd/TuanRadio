@@ -1831,10 +1831,11 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
 
         var baseline = _audioService.CurrentTrack;
         var character = SelectedCharacter.Id;
-        var selection = audio?.BeginTrackSelection() ?? 0;
+        var opening = audio?.CaptureOpening();
+        if (audio != null && opening == null) return;
         bool CanStart() => !IsDisposed && !cancellationToken.IsCancellationRequested && !_audioService.IsPlaying &&
             ReferenceEquals(_audioService.CurrentTrack, baseline) && SelectedCharacter.Id == character &&
-            (audio == null || audio.IsCurrentTrackSelection(selection));
+            (audio == null || audio.CaptureOpening() == opening);
 
         using var prefetch = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetimeCts.Token);
         prefetch.CancelAfter(StartupRecommendationBudget);
@@ -1867,7 +1868,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             var name = AppLanguage.T("电台", "Radio");
             if (audio != null)
             {
-                if (!audio.TryPlayOneShot(target, selection, name)) return;
+                if (!audio.TryPlayOpening(target, opening!.Value, name)) return;
             }
             else _audioService.PlayOneShot(target, name);
             TriggerRadioProgramPrefetchIfLow(target);
@@ -1891,7 +1892,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             }
             if (audio != null)
             {
-                if (audio.TryPlayTrackSelection(target, selection) == null) return;
+                if (!audio.TryPlayOpening(target, opening!.Value, null)) return;
             }
             else _audioService.PlayTrack(target);
         }

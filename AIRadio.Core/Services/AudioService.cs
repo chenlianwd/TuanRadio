@@ -91,6 +91,7 @@ public partial class AudioService : IAudioService, IDisposable
     private Func<Track?, bool>? _beforeAutoAdvanceCallback;
     private string _speechMixMode = "duck";
     private volatile bool _resumeAfterTts;
+    private int _ttsPausedRequest;
     private bool _ttsWasPlayingWhenMusicPaused;
     private readonly object _ttsStateGate = new();
     private int _ttsSessionId;
@@ -401,6 +402,7 @@ public partial class AudioService : IAudioService, IDisposable
                 if (_speechMixMode == "pause" && (_currentState == PlaybackState.Playing || _resumeAfterTts))
                 {
                     var shouldPauseMusic = _currentState == PlaybackState.Playing;
+                    if (shouldPauseMusic) _ttsPausedRequest = Volatile.Read(ref _playRequestId);
                     _resumeAfterTts = true;
                     if (shouldPauseMusic)
                         TryPlayerOperation(() => _engine.Pause());
@@ -415,8 +417,15 @@ public partial class AudioService : IAudioService, IDisposable
             {
                 if (_speechMixMode == "pause" && _resumeAfterTts)
                 {
+                    var pausedRequest = _ttsPausedRequest;
                     _resumeAfterTts = false;
-                    TryPlayerOperation(() => _engine.Play());
+                    TryPlayerOperation(() =>
+                    {
+                        // 切歌或停止后，迟到的播报结束通知不能启动新一轮播放。
+                        if (pausedRequest == Volatile.Read(ref _playRequestId) &&
+                            _currentState is PlaybackState.Playing or PlaybackState.Paused)
+                            _engine.Play();
+                    });
                 }
 
                 if (!_isFading)
@@ -1065,6 +1074,7 @@ public partial class AudioService : IAudioService, IDisposable
         if (!IsDisposed)
         {
             InvalidateTrackSelection();
+            _resumeAfterTts = false;
             if (HasRestoredPlayback)
                 CancelPendingPlayback();
             TryPlayerOperation(() => _engine.Pause());
@@ -1448,6 +1458,24 @@ public partial class AudioService : IAudioService, IDisposable
     public void PlayTrack(Track track)
         => PlayTrackForRadioOrUser(track, expectedGeneration: null);
 
+    // 自动开台只观察当前意图，不占用手动选歌。排队和插播只更新播放意图版本。
+    internal readonly record struct OpeningGuard(long Selection, long Intent);
+
+    internal OpeningGuard? CaptureOpening()
+    {
+        lock (_playbackIntentGate)
+        {
+            if (IsDisposed || CurrentTrack != null || HasRestoredPlayback) return null;
+            lock (_contextGate)
+                return _playbackQueue.Count == 0 ? new OpeningGuard(_trackSelectionVersion, _playbackIntentVersion) : null;
+        }
+    }
+
+    internal bool TryPlayOpening(Track track, OpeningGuard guard, string? contextName)
+        => contextName == null
+            ? PlayTrackForRadioOrUser(track, null, guard.Selection, guard.Intent).HasValue
+            : StartPlaybackContextCore([track], 0, false, contextName, guard.Selection, guard.Intent);
+
     internal long BeginTrackSelection()
         => BeginTrackSelection(expectedVersion: null)!.Value;
 
@@ -1494,13 +1522,15 @@ public partial class AudioService : IAudioService, IDisposable
 
     internal readonly record struct QueueAppendGuard(long IntentVersion, Track? CurrentTrack);
 
-    private QueueAppendGuard? PlayTrackForRadioOrUser(Track? track, int? expectedGeneration, long? expectedSelectionVersion = null)
+    private QueueAppendGuard? PlayTrackForRadioOrUser(Track? track, int? expectedGeneration,
+        long? expectedSelectionVersion = null, long? expectedIntent = null)
     {
         CancellationTokenSource? supersededNextCts;
         QueueAppendGuard guard;
         lock (_playbackIntentGate)
         {
-            if (IsDisposed || expectedSelectionVersion is { } version && version != _trackSelectionVersion)
+            if (IsDisposed || expectedSelectionVersion is { } version && version != _trackSelectionVersion ||
+                expectedIntent is { } intent && intent != _playbackIntentVersion)
                 return null;
             if (expectedGeneration is { } generation)
             {
@@ -1535,7 +1565,7 @@ public partial class AudioService : IAudioService, IDisposable
         => StartPlaybackContextCore(tracks, startIndex, shuffle, contextName, expectedSelectionVersion: null);
 
     private bool StartPlaybackContextCore(IEnumerable<Track> tracks, int startIndex, bool shuffle, string? contextName,
-        long? expectedSelectionVersion)
+        long? expectedSelectionVersion, long? expectedIntent = null)
     {
         if (IsDisposed) return false;
         var items = tracks.Where(track => track != null).ToList();
@@ -1551,7 +1581,8 @@ public partial class AudioService : IAudioService, IDisposable
         CancellationTokenSource? supersededNextCts;
         lock (_playbackIntentGate)
         {
-            if (IsDisposed || expectedSelectionVersion is { } version && version != _trackSelectionVersion)
+            if (IsDisposed || expectedSelectionVersion is { } version && version != _trackSelectionVersion ||
+                expectedIntent is { } intent && intent != _playbackIntentVersion)
                 return false;
 
             ResetAutomaticSkipGuard();

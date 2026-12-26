@@ -68,6 +68,14 @@ public sealed partial class DiscoverTabView : UserControl
     private bool _libraryBusy;
     private string? _libraryError;
     private int _searchVersion;
+    private CancellationTokenSource? _catalogRequest;
+
+    private void CancelCatalogRequest()
+    {
+        var previous = _catalogRequest;
+        _catalogRequest = null;
+        previous?.Cancel();
+    }
     private bool _canRetrySearch;
     private LegacyTrackMatch? _match;
     private string SearchActionText => _canRetrySearch ? AppLanguage.T("重试", "Retry") : AppLanguage.T("搜索", "Search");
@@ -348,6 +356,10 @@ public sealed partial class DiscoverTabView : UserControl
     public void Detach()
     {
         _host = null;
+        _searchVersion++;
+        _musicSourcesVersion = -1;
+        _lastSearchQuery = null;
+        CancelCatalogRequest();
         CancelRadioRequest();
         _radioLoadedCategory = null;
         _radioShowingSearch = false;
@@ -405,6 +417,7 @@ public sealed partial class DiscoverTabView : UserControl
             _musicSourcesVersion = _host.MusicSourcesVersion;
             _sourceFilterSignature = null;
             _searchVersion++;
+            CancelCatalogRequest();
             _searchList.Children.Clear();
             _listHeaderActions.Children.Clear();
             _searchAlertBanner.IsVisible = false;
@@ -503,6 +516,7 @@ public sealed partial class DiscoverTabView : UserControl
 
     private void SetMusicViewMode(MusicViewMode mode)
     {
+        CancelCatalogRequest();
         _musicViewMode = mode;
         if (mode != MusicViewMode.Search) _match = null;
         SetSearchRetry(false);
@@ -592,7 +606,18 @@ public sealed partial class DiscoverTabView : UserControl
         _searchList.Children.Clear();
 
         var match = _match?.Query == query ? _match : null;
-        var outcome = await host.SearchOpenCatalogAsync(query, providerId: _selectedSearchProviderId);
+        using var request = _catalogRequest = new CancellationTokenSource();
+        SearchOutcome outcome;
+        try
+        {
+            outcome = await host.SearchOpenCatalogAsync(query, _selectedSearchProviderId, request.Token);
+        }
+        catch (OperationCanceledException) when (request.IsCancellationRequested) { return; }
+        finally
+        {
+            if (ReferenceEquals(request, _catalogRequest)) _catalogRequest = null;
+        }
+        if (request.IsCancellationRequested || version != _searchVersion) return;
         var results = match?.Rank(outcome.Tracks).ToList() ?? outcome.Tracks;
         Dispatcher.UIThread.Post(() =>
         {

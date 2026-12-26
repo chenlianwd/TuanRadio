@@ -693,6 +693,9 @@ public partial class MusicSourceBroker : IMusicSourceBroker
         return await GetPlayUrlCoreAsync(track, forceRefresh, cancellationToken).ConfigureAwait(false);
     }
 
+    internal Task<ResolveTrackResult?> ResolveExactEditionAsync(OnlineTrack track, CancellationToken cancellationToken)
+        => GetPlayUrlCoreAsync(track, forceRefresh: true, cancellationToken, allowFallback: false);
+
     public async Task<PlaybackResolutionOutcome> ResolveTrackDetailedAsync(
         OnlineTrack track, bool forceRefresh, CancellationToken cancellationToken)
     {
@@ -715,7 +718,8 @@ public partial class MusicSourceBroker : IMusicSourceBroker
     private async Task<ResolveTrackResult?> GetPlayUrlCoreAsync(
         OnlineTrack track,
         bool forceRefresh,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool allowFallback = true)
     {
         var inputKey = ProviderTrackRef.FromSourceId(track.Id);
         var preferred = FindProvider(track.Id);
@@ -765,7 +769,7 @@ public partial class MusicSourceBroker : IMusicSourceBroker
         var url = preferred != null && resolved != null ? ToPlayableUrl(preferred, resolved) : null;
         if (string.IsNullOrWhiteSpace(url))
         {
-            if (sourceBound)
+            if (sourceBound || !allowFallback)
                 return null;
             var fallback = await ResolveFallbackAsync(track, preferred, deadline, cancellationToken).ConfigureAwait(false);
             if (fallback == null)

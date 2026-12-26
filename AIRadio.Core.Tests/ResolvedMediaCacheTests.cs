@@ -219,17 +219,20 @@ public class MusicSourceBrokerCacheTests
         var broker = new MusicSourceBroker(sourceA, sourceB);
 
         var first = new OnlineTrack { Id = "SrcA:1", Title = "Song", Artist = "X", DurationMs = 200_000 };
+        Assert.Null(await broker.ResolveExactEditionAsync(first, CancellationToken.None));
+        Assert.Equal("SrcA:1", first.Id);
+        Assert.Equal(0, sourceB.Resolves);
         var r1 = await broker.ResolveTrackAsync(first, forceRefresh: false, CancellationToken.None);
         Assert.Equal("https://203.0.113.9/fb.mp3", r1!.Url);
         Assert.True(r1.FellBack);
         Assert.Equal("SrcB:9", first.Id);
-        Assert.Equal(1, sourceA.Resolves);
+        Assert.Equal(2, sourceA.Resolves);
         Assert.Equal(1, sourceB.Resolves);
 
         var second = new OnlineTrack { Id = "SrcA:1", Title = "Song", Artist = "X", DurationMs = 200_000 };
         var r2 = await broker.ResolveTrackAsync(second, forceRefresh: false, CancellationToken.None);
         // 未入缓存：同输入身份必须重新解析（两个源的计数都 +1），且身份回写对每个实例各自生效
-        Assert.Equal(2, sourceA.Resolves);
+        Assert.Equal(3, sourceA.Resolves);
         Assert.Equal(2, sourceB.Resolves);
         Assert.Equal("https://203.0.113.9/fb.mp3", r2!.Url);
         Assert.Equal("SrcB:9", second.Id);

@@ -668,6 +668,46 @@ public class AudioServiceEngineContractTests
         Assert.Equal(new[] { "after" }, runs);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OpeningCannotDiscardManualQueueEdits(bool playNext)
+    {
+        var engine = new FakePlaybackEngine();
+        using var audio = new AudioService(engine, new FakeTtsOutput());
+        var guard = audio.CaptureOpening()!.Value;
+        var manual = MakeLocalTrack("Manual");
+        if (playNext) audio.PlayNextInQueue(manual);
+        else audio.AddToQueue(manual);
+        Assert.Null(audio.CaptureOpening());
+        Assert.False(audio.TryPlayOpening(MakeLocalTrack("Auto"), guard, "Radio"));
+        Assert.False(audio.TryPlayOpening(MakeLocalTrack("Fallback"), guard, null));
+        Assert.Same(manual, Assert.Single(audio.PlaybackQueue));
+        Assert.Empty(engine.OpenedRequests);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EndingAnnouncementCannotRestartMusicAfterManualStopOrPause(bool pause)
+    {
+        var engine = new FakePlaybackEngine();
+        var tts = new FakeTtsOutput();
+        using var audio = new AudioService(engine, tts);
+        audio.SetSpeechMixMode("pause");
+        Assert.True(audio.TryPlayOpening(MakeLocalTrack("Auto"), audio.CaptureOpening()!.Value, "Radio"));
+        var generation = engine.OpenedRequests.Last().Generation;
+        engine.EmitPlaying(generation);
+        audio.PlayTtsAudio([0x49, 0x44, 0x33, 3, 0, 0, 0, 0, 0, 0, 0, 0]);
+        engine.EmitPaused(generation);
+        Assert.True(tts.IsPlaying);
+        var before = engine.PlayCalls;
+        if (pause) audio.Pause();
+        else audio.Stop();
+        tts.EmitStopped(tts.LastSessionId);
+        Assert.Equal(before, engine.PlayCalls);
+    }
+
     [Fact]
     public void PendingSelection_CannotReplaceNewerSelectionOrRestartAfterStop()
     {
