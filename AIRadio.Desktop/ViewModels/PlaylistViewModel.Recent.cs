@@ -25,6 +25,24 @@ public partial class PlaylistViewModel
     public ReactiveCommand<Unit, Unit> ClearRecentCommand { get; }
     public ReactiveCommand<Unit, Unit> CancelRecentClearCommand { get; }
 
+    private void PlayRecent(Track row)
+    {
+        if (string.IsNullOrEmpty(row.SourceId))
+        {
+            if (Tracks.Contains(row)) _audioService.PlayOneShot(row, RecentTitle);
+            else _ = RefreshRecentAsync();
+            return;
+        }
+
+        // 解析会改写曲目地址、授权和回退音源。每次交给播放器独立副本，保留历史行的原始身份。
+        _audioService.PlayOneShot(new Track
+        {
+            Id = row.Id, SourceId = row.SourceId, Title = row.Title, Artist = row.Artist,
+            Album = row.Album, Duration = row.Duration,
+            ProviderMetadata = new(row.ProviderMetadata, StringComparer.OrdinalIgnoreCase)
+        }, RecentTitle);
+    }
+
     internal async Task RefreshRecentAsync(bool clear = false)
     {
         var version = ++_recentVersion;

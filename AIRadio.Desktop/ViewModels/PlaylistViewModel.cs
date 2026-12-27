@@ -673,7 +673,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
         DigestPodcastEpisodeCommand = ReactiveCommand.Create<PodcastEpisode>(ep => PodcastDigestRequested?.Invoke(ep));
 
         SetFavoriteSubTabCommand = ReactiveCommand.Create<int>(idx => FavoriteSubTabIndex = idx);
-        PlayRecentCommand = ReactiveCommand.Create<Track>(track => _audioService.PlayOneShot(track, RecentTitle));
+        PlayRecentCommand = ReactiveCommand.Create<Track>(PlayRecent);
         ClearRecentCommand = ReactiveCommand.CreateFromTask(async () =>
         {
             if (!ConfirmRecentClear) { ConfirmRecentClear = true; return; }

@@ -35,6 +35,9 @@ internal sealed class LibraryWorkspace(IAppPaths paths, IAudioService audio, Rec
     {
         var songs = audio.PlaybackQueue.Select(t => LibrarySong.From(t)).OfType<LibrarySong>().Where(t => t.Valid(false)).ToArray();
         if (songs.Length == 0 || string.IsNullOrWhiteSpace(name)) throw new InvalidDataException();
+        // 主曲库和独立歌单按名称合并导出，不能让新队列遮住已有的同名歌单。
+        if ((await snapshot()).Lists.Any(l => l.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidDataException();
         await Library.UpdateAsync(lists => lists.Any(l => l.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
             ? throw new InvalidDataException() : [new(name, songs), .. lists]);
     }

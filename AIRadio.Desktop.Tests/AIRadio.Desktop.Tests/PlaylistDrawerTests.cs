@@ -246,6 +246,12 @@ public class PlaylistDrawerTests
             Assert.False(favoriteStationsList.IsEffectivelyVisible);
             Assert.False(favoritesList.IsEffectivelyVisible);
             Assert.NotEmpty(vm.PlaylistVM.RecentStatus);
+            vm.PlaylistVM.ConfirmRecentClear = true;
+            ((System.Windows.Input.ICommand)vm.ToggleLibraryCommand).Execute(null);
+            ((System.Windows.Input.ICommand)vm.ToggleLibraryCommand).Execute(null);
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(vm.IsLibraryOpen);
+            Assert.False(vm.PlaylistVM.ConfirmRecentClear);
 
             var daily = drawer.GetVisualDescendants().OfType<Button>().Single(button =>
                 Equals(button.Content, vm.PlaylistVM.DailyLabel));

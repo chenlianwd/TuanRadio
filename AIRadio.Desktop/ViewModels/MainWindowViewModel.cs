@@ -336,10 +336,15 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         // 搜索已独立成浮层：曲库打开时若 TabIndex 仍停在旧搜索页签 2（例如刚执行过 SearchAsync），自动复位到播放列表
         _libraryOpenSub = this.WhenAnyValue(x => x.IsLibraryOpen)
             .Where(open => open)
-            .Subscribe(_ =>
+            .Subscribe(open =>
             {
                 if (PlaylistVM.TabIndex == 2)
                     PlaylistVM.TabIndex = 0;
+                if (PlaylistVM.TabIndex == 1 && PlaylistVM.FavoriteSubTabIndex == 2)
+                {
+                    PlaylistVM.ConfirmRecentClear = false;
+                    _ = PlaylistVM.RefreshRecentAsync();
+                }
             });
 
         // 天气快照推给 DJ 串场的环境感知（时间/天气上下文，见 DJService.BuildTransitionPrompt）
@@ -1129,11 +1134,6 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     private void OpenLibraryTab(int tabIndex)
     {
         CloseTransientOverlays();
-        if (tabIndex == 1 && PlaylistVM.TabIndex == 1 && PlaylistVM.FavoriteSubTabIndex == 2)
-        {
-            PlaylistVM.ConfirmRecentClear = false;
-            _ = PlaylistVM.RefreshRecentAsync();
-        }
         PlaylistVM.TabIndex = tabIndex;
         IsLibraryOpen = true;
     }

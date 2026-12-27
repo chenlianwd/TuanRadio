@@ -74,7 +74,7 @@ internal sealed record LibraryHost(string Name, string Bio, string Prompt, strin
     }
 }
 
-internal sealed record LibraryPreferences(bool Speech, bool RadioFx);
+internal sealed record LibraryPreferences([property: JsonRequired] bool Speech, [property: JsonRequired] bool RadioFx);
 internal sealed record LibraryBundle(int Version, LibrarySong[] Favorites, LibraryList[] Lists, LibraryHost[] Hosts,
     LibraryPreferences? Preferences)
 {

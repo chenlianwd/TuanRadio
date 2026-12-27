@@ -31,6 +31,27 @@ public sealed class ListeningUpgradeTests : IDisposable
     }
 
     [Fact]
+    public void MissingPreferenceCannotSilentlyDisableSpeech()
+    {
+        var json = """{"Version":1,"Favorites":[],"Lists":[],"Hosts":[],"Preferences":{"RadioFx":true}}""";
+        Assert.Throws<System.Text.Json.JsonException>(() => LibraryBundle.Decode(System.Text.Encoding.UTF8.GetBytes(json)));
+    }
+
+    [Fact]
+    public async Task SavingQueueCannotShadowAnExistingPlaylistInBackup()
+    {
+        var audio = new Mock<IAudioService>();
+        audio.SetupGet(a => a.PlaybackQueue).Returns([Example.Online().ToTrack("")]);
+        var original = new LibraryList("Mix", [Example with { Id = "audius:original" }]);
+        var workspace = new LibraryWorkspace(Paths, audio.Object,
+            new RecommendationService(Mock.Of<ILLMService>(), Mock.Of<IMusicSearchService>()),
+            () => Task.FromResult(LibraryBundle.Empty with { Lists = [original] }),
+            (_, _) => Task.CompletedTask, _ => Task.CompletedTask);
+        await Assert.ThrowsAsync<InvalidDataException>(() => workspace.SaveQueueAsync("mix"));
+        Assert.Equal(original.Songs, Assert.Single((await workspace.ExportSnapshotAsync()).Lists).Songs);
+    }
+
+    [Fact]
     public async Task FailedImportRollsBackAlreadyAppliedCategories()
     {
         var applied = new List<string>();

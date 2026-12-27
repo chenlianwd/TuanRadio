@@ -23,6 +23,29 @@ namespace AIRadio.Desktop.Tests;
 public class PlaylistViewModelTests
 {
     [Fact]
+    public async Task RecentMusic_ReplayingSameRowDoesNotReuseResolvedAddress()
+    {
+        var (vm, audio, _) = CreateVm();
+        using var lifetime = vm;
+        var requests = new List<Track>();
+        audio.Setup(a => a.PlayOneShot(It.IsAny<Track>(), It.IsAny<string>()))
+            .Callback<Track, string>((track, _) =>
+            {
+                requests.Add(track);
+                if (requests.Count == 1) track.FilePath = "https://example.invalid/old";
+            });
+        var row = new Track { SourceId = "audius:1", Title = "Example" };
+        await vm.PlayRecentCommand.Execute(row);
+        await vm.PlayRecentCommand.Execute(row);
+        Assert.Equal(2, requests.Count);
+        Assert.Empty(requests[1].FilePath);
+        Assert.Equal("audius:1", requests[1].SourceId);
+        var removed = new Track { FilePath = "removed.mp3" };
+        await vm.PlayRecentCommand.Execute(removed);
+        Assert.Equal(2, requests.Count);
+    }
+
+    [Fact]
     public async Task RecentMusic_UsesImportedFileAndClearsOnlyAfterConfirmation()
     {
         var folder = Directory.CreateTempSubdirectory("recent-desktop-");
