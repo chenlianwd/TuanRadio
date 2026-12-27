@@ -26,6 +26,38 @@ namespace AIRadio.Desktop.Tests;
 public class PlaylistDrawerTests
 {
     [AvaloniaFact]
+    public async Task Transfer_SeparatesDeadlineFromCancellation_AndTranslatesRetryHint()
+    {
+        using var vm = ChatAreaMicButtonTests.CreateViewModel(out _);
+        using var panel = new ListeningPanel(vm.CreateWorkspace()!);
+        var status = panel.Children.OfType<TextBlock>().Single();
+        var language = AppLanguage.Current;
+        try
+        {
+            AppLanguage.Apply("en");
+            var cancelled = new CancellationToken(true);
+            var expired = Task.FromCanceled<LibraryBundle?>(cancelled);
+            await panel.CompleteTransferAsync(expired, CancellationToken.None);
+            Assert.Contains("new code", status.Text);
+            AppLanguage.Apply("zh");
+            panel.ApplyLanguage();
+            Assert.Contains("同一局域网", status.Text);
+            var timeout = new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.TimedOut);
+            await panel.CompleteTransferAsync(Task.FromException<LibraryBundle?>(timeout), CancellationToken.None);
+            Assert.Contains("同步超时", status.Text);
+            await panel.CompleteTransferAsync(expired, cancelled);
+            Assert.Equal("已取消。", status.Text);
+            var song = new LibrarySong("audius:demo", "Demo", "Artist", "", 1234, null, null, null);
+            var incoming = LibraryBundle.Empty with { Favorites = [song], Lists = [new("Evening", [song])] };
+            await panel.CompleteTransferAsync(Task.FromResult<LibraryBundle?>(incoming), CancellationToken.None);
+            AppLanguage.Apply("en");
+            panel.ApplyLanguage();
+            Assert.Equal("Add 1 favorite, 1 playlist, 0 DJs. Skip 0 duplicates.", status.Text);
+        }
+        finally { AppLanguage.Apply(language); }
+    }
+
+    [AvaloniaFact]
     public void LibraryRow_PlayButtonAndMultiSelect_Wired()
     {
         var originalScheduler = RxApp.MainThreadScheduler;

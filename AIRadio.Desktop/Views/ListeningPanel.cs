@@ -314,9 +314,25 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
         if (!OperatingSystem.IsWindows() && !ValidCode(_invite.Text)) return;
         var outgoing = send ? await ExportAsync() : null;
         Status = T("等待另一台设备…取消即撤销本次配对。", "Waiting for peer. Cancel to revoke.");
-        var incoming = OperatingSystem.IsWindows()
-            ? await LibraryTransfer.ListenAsync(IPAddress.Parse(_address ?? throw new IOException()), outgoing, code => _invite.Text = code, ct)
-            : await LibraryTransfer.JoinAsync(_invite.Text ?? "", outgoing, ct);
+        var pending = OperatingSystem.IsWindows()
+            ? LibraryTransfer.ListenAsync(IPAddress.Parse(_address ?? throw new IOException()), outgoing, code => _invite.Text = code, ct)
+            : LibraryTransfer.JoinAsync(_invite.Text ?? "", outgoing, ct);
+        await CompleteTransferAsync(pending, ct);
+    }
+
+    internal async Task CompleteTransferAsync(Task<LibraryBundle?> pending, CancellationToken ct)
+    {
+        LibraryBundle? incoming;
+        try { incoming = await pending; }
+        catch (Exception ex) when (ex is OperationCanceledException or System.Net.Sockets.SocketException
+            { SocketErrorCode: System.Net.Sockets.SocketError.TimedOut })
+        {
+            Status = ct.IsCancellationRequested
+                ? T("已取消。", "Cancelled.")
+                : T("同步超时。请确认两台设备在同一局域网，检查防火墙后用新配对码重试。",
+                    "Sync timed out. Check that both devices are on the same network, check the firewall and retry with a new code.");
+            return;
+        }
         _invite.Text = "";
         if (incoming != null) await Preview(incoming);
         else Status = T("已送达，请在另一台设备预览并确认。", "Delivered. Review on the other device.");
@@ -358,8 +374,10 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
         var skipped = data.Favorites.Length + data.Lists.Length + data.Hosts.Length -
             delta.Favorites.Length - delta.Lists.Length - delta.Hosts.Length;
         _preview.Children.Clear();
+        static string Count(int n, string item) => n == 1 ? $"1 {item}" : $"{n} {item}s";
         Status = T($"新增收藏 {delta.Favorites.Length}、歌单 {delta.Lists.Length}、主播 {delta.Hosts.Length}。跳过重复或同名 {skipped} 项。",
-            $"Add {delta.Favorites.Length} favorites, {delta.Lists.Length} lists, {delta.Hosts.Length} DJs. Skip {skipped} duplicates.");
+            $"Add {Count(delta.Favorites.Length, "favorite")}, {Count(delta.Lists.Length, "playlist")}, " +
+            $"{Count(delta.Hosts.Length, "DJ")}. Skip {Count(skipped, "duplicate")}.");
         if (delta.Preferences is { } prefs)
             _preview.Children.Add(Label(T($"替换设置：播报 {(prefs.Speech ? "开" : "关")}，调频音效 {(prefs.RadioFx ? "开" : "关")}",
                 $"Replace speech ({prefs.Speech}) and radio effects ({prefs.RadioFx})")));
