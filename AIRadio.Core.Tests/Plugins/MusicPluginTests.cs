@@ -28,6 +28,49 @@ public class MusicPluginTests
         }
     }
 
+    private sealed class DelayedSearchChannel : IMusicChannel
+    {
+        private readonly ExampleSource _source = new();
+        public readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task<byte[]>? Pending { get; private set; }
+
+        public Task<byte[]> ExchangeAsync(byte[] data, CancellationToken cancellationToken)
+        {
+            if (MusicProtocol.ReadRequest(data).Operation != Operation.Search || Pending != null)
+                return Task.FromResult(_source.Exchange(data));
+            // 模拟不响应取消、仍会在新请求完成后回包的慢插件。
+            return Pending = LateReplyAsync(data);
+        }
+
+        private async Task<byte[]> LateReplyAsync(byte[] data)
+        {
+            await Release.Task;
+            return _source.Exchange(data);
+        }
+    }
+
+    [Fact]
+    public async Task SlowPluginDoesNotBlockNextSearchAfterCancellation()
+    {
+        var channel = new DelayedSearchChannel();
+        var plugin = await PluginMusicProvider.ConnectAsync(Binding, "publisher", "package", channel, default);
+        using var cancellation = new CancellationTokenSource();
+        var first = plugin.SearchAsync("old", 1, cancellation.Token);
+        try
+        {
+            Assert.NotNull(channel.Pending);
+            cancellation.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first.WaitAsync(TimeSpan.FromSeconds(2)));
+            Assert.Single(await plugin.SearchAsync("tone", 1, default).WaitAsync(TimeSpan.FromSeconds(2)));
+        }
+        finally
+        {
+            channel.Release.TrySetResult();
+        }
+        await channel.Pending;
+        Assert.True(first.IsCanceled);
+    }
+
     private sealed class MockMedia(Action? onRead = null) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -677,6 +720,24 @@ public class MusicPluginTests
         var preview = await provider.ResolveAsync(new ProviderTrackRef(ExampleSource.Id, "tone"), null, default);
         Assert.Null(preview.Media);
         Assert.Equal(PlaybackFailureKind.PreviewOnly, preview.Failure);
+    }
+
+    [Fact]
+    public async Task LyricsFromExpiredSessionAreDroppedAndNextRequestCanSucceed()
+    {
+        var binding = Binding with { Allowed = Binding.Allowed | Capability.Lyrics };
+        var channel = new Channel { Change = reply => reply with { Capabilities = binding.Allowed } };
+        var plugin = await PluginMusicProvider.ConnectAsync(binding, "publisher", "package", channel, default);
+        var lyrics = new PluginLyricService(new MusicSourceBroker(plugin));
+        var track = new Track { SourceId = "plugin.example:tone" };
+        channel.Change = reply =>
+        {
+            if (reply.Operation == Operation.Lyrics) plugin.InvalidateSession();
+            return reply;
+        };
+        Assert.Null(await lyrics.GetLyricsAsync(track, default));
+        channel.Change = reply => reply;
+        Assert.NotNull(await lyrics.GetLyricsAsync(track, default));
     }
 
     [Fact]

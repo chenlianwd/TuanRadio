@@ -93,13 +93,18 @@ public sealed class PluginArtworkServiceTests
         Assert.Equal(1, channel.ArtworkRequests);
         Assert.Equal(1, handler.Requests);
 
+        // 插件曲目 ID 区分大小写，不能把 tone 的封面误给另一首 TONE。
+        Assert.Null(await sut.GetArtworkAsync(PluginTrack("TONE"), default));
+        Assert.Equal(2, channel.ArtworkRequests);
+        Assert.Equal(1, handler.Requests);
+
         // 会话变化（如退出登录/撤权）自动清理本源封面缓存
         var prompt = await plugin.AccountAsync(Operation.BeginLogin, default);
         await plugin.AccountAsync(Operation.PollLogin, default, prompt.Challenge);
 
         var third = await sut.GetArtworkAsync(PluginTrack(), default);
         Assert.Equal(first, third);
-        Assert.Equal(2, channel.ArtworkRequests);
+        Assert.Equal(3, channel.ArtworkRequests);
         Assert.Equal(2, handler.Requests);
     }
 
@@ -167,6 +172,26 @@ public sealed class PluginArtworkServiceTests
         {
             Assert.Null(await sut.GetArtworkAsync(PluginTrack(), default));
         }
+    }
+
+    [Fact]
+    public async Task SessionChangeDuringValidationPreventsOldArtworkRequest()
+    {
+        var plugin = await PluginMusicProvider.ConnectAsync(Binding, "publisher", "package", new StubChannel(), default);
+        var broker = new MusicSourceBroker(plugin)
+        {
+            MediaUriValidator = async (_, _, token) =>
+            {
+                var login = await plugin.AccountAsync(Operation.BeginLogin, token);
+                await plugin.AccountAsync(Operation.PollLogin, token, login.Challenge);
+                return true;
+            }
+        };
+        var handler = new StubHttpHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)));
+        using var http = new HttpClient(handler);
+        using var sut = new PluginArtworkService(broker, http);
+        Assert.Null(await sut.GetArtworkAsync(PluginTrack(), default));
+        Assert.Equal(0, handler.Requests);
     }
 
     [Fact]

@@ -1,5 +1,5 @@
 using System;
-using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
@@ -25,7 +25,7 @@ public sealed class PluginArtworkService : IDisposable
     private readonly MusicSourceBroker _broker;
     private readonly HttpClient _httpClient;
     private readonly bool _ownsHttpClient;
-    private readonly ConcurrentDictionary<string, byte[]> _cache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (PluginMusicProvider Owner, long Generation, byte[] Bytes)> _cache = new(StringComparer.Ordinal);
     private int _disposed;
 
     public PluginArtworkService(MusicSourceBroker broker, HttpClient? httpClient = null)
@@ -63,11 +63,20 @@ public sealed class PluginArtworkService : IDisposable
         if (plugin is null || plugin.IsSuspended || !plugin.Granted.HasFlag(Capability.Artwork))
             return null;
 
+        cancellationToken.ThrowIfCancellationRequested();
         var cacheKey = track.SourceId!;
-        if (_cache.TryGetValue(cacheKey, out var cached))
-            return cached;
-
         var generation = plugin.Generation;
+        bool IsCurrent() => Volatile.Read(ref _disposed) == 0 &&
+            !plugin.IsSuspended && plugin.Generation == generation &&
+            _broker.IsProviderEnabled(trackRef.ProviderId) && _broker.Plugins.Contains(plugin);
+
+        lock (_cache)
+        {
+            if (_cache.TryGetValue(cacheKey, out var cached) && ReferenceEquals(cached.Owner, plugin) &&
+                cached.Generation == generation && IsCurrent())
+                return cached.Bytes;
+        }
+
         var coverUri = await plugin.ArtworkAsync(trackRef.TrackId, cancellationToken).ConfigureAwait(false);
         if (coverUri is null ||
             !coverUri.IsAbsoluteUri ||
@@ -78,21 +87,22 @@ public sealed class PluginArtworkService : IDisposable
                 .ConfigureAwait(false))
             return null;
 
+        if (!IsCurrent())
+            return null;
         var bytes = await DownloadImageBytesAsync(coverUri, cancellationToken).ConfigureAwait(false);
         if (bytes is not { Length: > 0 })
             return null;
 
         // 下载途中若插件被停用、撤权或换号，不得落缓存也不得回传旧会话素材。
-        if (Volatile.Read(ref _disposed) != 0 ||
-            plugin.IsSuspended ||
-            plugin.Generation != generation ||
-            !_broker.IsProviderEnabled(trackRef.ProviderId))
-            return null;
-
-        if (_cache.Count >= CacheCapacity)
-            _cache.Clear();
-        _cache[cacheKey] = bytes;
-        return bytes;
+        lock (_cache)
+        {
+            if (!IsCurrent())
+                return null;
+            if (_cache.Count >= CacheCapacity)
+                _cache.Clear();
+            _cache[cacheKey] = (plugin, generation, bytes);
+            return bytes;
+        }
     }
 
     public void ClearProvider(string providerId)
@@ -100,10 +110,13 @@ public sealed class PluginArtworkService : IDisposable
         if (string.IsNullOrWhiteSpace(providerId))
             return;
         var prefix = providerId + ":";
-        foreach (var key in _cache.Keys)
+        lock (_cache)
         {
-            if (key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-                _cache.TryRemove(key, out _);
+            foreach (var key in _cache.Keys)
+            {
+                if (key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                    _cache.Remove(key);
+            }
         }
     }
 
@@ -158,7 +171,8 @@ public sealed class PluginArtworkService : IDisposable
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
         _broker.SessionInvalidated -= ClearProvider;
-        _cache.Clear();
+        lock (_cache)
+            _cache.Clear();
         if (_ownsHttpClient)
             _httpClient.Dispose();
     }
