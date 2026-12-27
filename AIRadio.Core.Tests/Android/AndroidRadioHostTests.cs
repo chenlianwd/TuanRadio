@@ -21,6 +21,22 @@ public sealed class AndroidRadioHostTests : IDisposable
 
     public AndroidRadioHostTests() => _client = new HttpClient(_handler);
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TasteAdjustmentIsLocalAndDoesNotStartPlayback(bool configured)
+    {
+        using var host = Create();
+        await host.Ready;
+        host.IsAiConfigured = configured;
+        await host.SendChatAsync("多来点老歌");
+        Assert.Contains(StationTaste.Classics.Query(), host.GetChatMessagesSnapshot().Last().Content);
+        await host.SendChatAsync("恢复默认推荐");
+        Assert.Equal(StationTaste.Default.Reply(RadioSceneMode.Default), host.LastDjLine);
+        Assert.False(host.CommandSent.Task.IsCompleted);
+        Mock.Get(host.Dj).Verify(d => d.GenerateChatResponseAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
     [Fact]
     public async Task RecentMusic_AndroidHostRestoresHistoryWithoutTouchingFavorites()
     {

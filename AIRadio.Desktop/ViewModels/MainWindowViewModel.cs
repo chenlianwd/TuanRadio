@@ -293,6 +293,11 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         SpectrumVM = new SpectrumViewModel(_audioService);
         // 聊天区首次撞上「未配置」时自动打开向导（会话内一次）
         ChatVM.AiSetupRequested = OpenAiSetupFromChat;
+        ChatVM.StationTasteChanged = () =>
+        {
+            UpdateCurrentProgram(null);
+            ProgramStatusText = AppLanguage.T("推荐偏好已更新，打开节目单可重新编排。", "Preferences updated. Open the program to refresh it.");
+        };
         WeatherVM = new WeatherViewModel(
             weatherService ?? new WeatherService(httpClient ?? new System.Net.Http.HttpClient()));
         LyricsVM = new LyricsViewModel(

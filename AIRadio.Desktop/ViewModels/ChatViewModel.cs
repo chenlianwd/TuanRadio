@@ -52,6 +52,7 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
     internal Func<IWaveIn>? RecordingDeviceFactory { get; set; }
     // 「未配置」首次撞上闲聊时请求主窗口打开向导（主窗口赋值；会话内只触发一次）
     internal Action? AiSetupRequested { get; set; }
+    internal Action? StationTasteChanged { get; set; }
     // AI DJ 对话式设置控制器（由 MainWindowViewModel 注入；null 时仅解析不执行）
     internal IDjSettingController? SettingController { get; set; }
     private int EffectiveDefaultCuratedSetSize => Math.Clamp(
@@ -792,8 +793,12 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
         // 服务端统一消毒截断。点歌短路/LLM 失败路径同样喂——与 _lastListenerTopic 只记成功
         // 路径不同：那怕兜底回声污染 DJ 输出，这是聚合统计；语音路径经纠错后写回输入框，
         // 天然记录纠错版。归纳触发由服务内部水位/退避把关（微秒级检查，每次调用无害）。
-        _listeningProfile?.RecordListenerChat(text);
-        _ = _listeningProfile?.RefreshImpressionAsync(_lifetimeCts.Token);
+        var taste = _recommendationService is RecommendationService ? StationTasteRules.Parse(text) : null;
+        if (taste == null)
+        {
+            _listeningProfile?.RecordListenerChat(text);
+            _ = _listeningProfile?.RefreshImpressionAsync(_lifetimeCts.Token);
+        }
         IsProcessing = true;
         RefreshStatus();
         // 上一轮 DJ 已承诺的播放动作不能随新消息静默丢弃：说"播放晴天"后在播报期间
@@ -820,6 +825,14 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
         try
         {
             await DjTtsInterop.StopTtsWithoutBlockingUiAsync(_audioService, _lifetimeCts.Token);
+
+            if (taste is { } preference && _recommendationService is RecommendationService station)
+            {
+                var reply = station.AdjustStation(preference);
+                StationTasteChanged?.Invoke();
+                await RespondWithCommandAsync(reply, null, "happy");
+                return;
+            }
 
             // 整句正好是一句播控说法（「暂停」「下一首」「继续播放」）的，配不配模型都直接执行，不等模型发指令：
             // 没网络或模型不稳时照样能控制播放。光说「继续」不算，照旧交给模型

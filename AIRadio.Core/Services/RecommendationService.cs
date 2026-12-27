@@ -22,6 +22,7 @@ public class RecommendationService : IRecommendationService
     private readonly SemaphoreSlim _programGate = new(1, 1);
     private readonly object _stateGate = new();
     private string? _moodBias;
+    private StationTaste _stationTaste;
     private RadioSceneMode _sceneMode = RadioSceneMode.Default;
 
     // 节目单容量与单搜索词入单上限：单个搜索词（往往锚当前在播歌手）最多占 2 席，
@@ -133,15 +134,21 @@ public class RecommendationService : IRecommendationService
 
         try
         {
-            var program = await BuildProgramSnapshotAsync(request, additionalExcluded: null, cancellationToken, targetSize);
-            lock (_stateGate)
+            while (true)
             {
-                // 新节目单生成即清空已播记忆：记忆只防"同一节目单内反复返回同一首"，
-                // 跨节目单的重复由调用方的 ExcludedTracks 负责
-                _returnedTrackIds.Clear();
-                CurrentProgram = program;
+                cancellationToken.ThrowIfCancellationRequested();
+                long generation;
+                lock (_stateGate) generation = _programGeneration;
+                var program = await BuildProgramSnapshotAsync(request, additionalExcluded: null, cancellationToken, targetSize);
+                lock (_stateGate)
+                {
+                    // 前台编排也可能在等待网络时被新的口味或场景作废。
+                    if (generation != _programGeneration) continue;
+                    _returnedTrackIds.Clear();
+                    CurrentProgram = program;
+                    return program;
+                }
             }
-            return program;
         }
         finally
         {
@@ -161,12 +168,19 @@ public class RecommendationService : IRecommendationService
         CancellationToken cancellationToken, int targetSize = ProgramSize, DateTime? scheduled = null)
     {
         string? moodBias;
+        var automatic = request.UserIntentKey == RecommendationIntentKeys.ContinueStation ||
+            (string.IsNullOrWhiteSpace(request.UserIntentKey) && string.IsNullOrWhiteSpace(request.UserIntent));
+        StationTaste taste;
         RadioSceneMode sceneMode;
         lock (_stateGate)
         {
             moodBias = _moodBias;
             sceneMode = _sceneMode;
+            taste = automatic && sceneMode is not (RadioSceneMode.Focus or RadioSceneMode.Sleep)
+                ? _stationTaste : StationTaste.Default;
         }
+        if (taste != StationTaste.Default)
+            moodBias = taste == StationTaste.Gentler ? "calm" : taste.Hint();
 
         // 口味摘要后台刷新：内部自带水位/退避/全异常内吞，当次节目单仍用旧摘要
         if (_profile != null)
@@ -181,7 +195,7 @@ public class RecommendationService : IRecommendationService
                              string.Equals(context.Mood, "calm", StringComparison.OrdinalIgnoreCase) ||
                              string.Equals(context.Mood, "focus", StringComparison.OrdinalIgnoreCase);
         var profileSnapshot = GetUsableProfileSnapshot();
-        var queries = await GenerateQueriesAsync(request, context, moodBias, sceneMode, profileSnapshot, currentTimeBand, cancellationToken);
+        var queries = await GenerateQueriesAsync(request, context, moodBias, sceneMode, profileSnapshot, currentTimeBand, taste, cancellationToken);
         var excluded = BuildExcludedTracks(request);
         if (additionalExcluded is { Count: > 0 })
             excluded.AddRange(additionalExcluded);
@@ -190,8 +204,7 @@ public class RecommendationService : IRecommendationService
         var playableCount = 0;
         var deferred = new List<(OnlineTrack Result, string Query)>();
         Track[] recent = [];
-        if (LocalHistory != null && (string.IsNullOrWhiteSpace(request.UserIntent) ||
-            request.UserIntentKey == RecommendationIntentKeys.ContinueStation))
+        if (LocalHistory != null && automatic)
         {
             try { recent = (await LocalHistory.ReadAsync().WaitAsync(cancellationToken)).Take(20).ToArray(); }
             catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
@@ -200,6 +213,13 @@ public class RecommendationService : IRecommendationService
             }
         }
         var repeats = new List<(OnlineTrack Result, string Query)>();
+        var anchor = request.CurrentTrack ?? request.RecentlyPlayed.LastOrDefault() ?? recent.FirstOrDefault();
+        if (automatic && request.CurrentTrack is { } current)
+            recent = [current, .. recent];
+        var heard = recent.Select(t => RecordingKey(t.Title, t.Artist)).OfType<string>().ToHashSet();
+        bool IsRecent(string title, string artist) => heard.Count > 0 &&
+            RecordingKey(title, artist) is { } key && heard.Contains(key);
+        var previousArtist = automatic ? ArtistKey(anchor?.Artist) : "";
         foreach (var query in queries)
         {
             if (playableCount >= targetSize) break;
@@ -208,13 +228,24 @@ public class RecommendationService : IRecommendationService
             var results = await SearchMusicAsync(query, 8, allowPureInstrumental, cancellationToken);
             var addedForQuery = 0;
             // 首曲只在当前批次内重排，避免小曲库为排重多等一轮网络。
-            foreach (var result in results.OrderBy(item => recent.Length > 0 && IsExcluded(item, recent)))
+            var seenArtists = new HashSet<string>();
+            var ranked = results.Select(item =>
+            {
+                var artist = automatic ? ArtistKey(item.Artist) : "";
+                var repeat = recent.Length > 0 && (IsExcluded(item, recent) || IsRecent(item.Title, item.Artist));
+                var duplicateArtist = artist.Length > 0 && !repeat && !seenArtists.Add(artist);
+                return (Item: item, Repeat: repeat, Artist: artist, DuplicateArtist: duplicateArtist);
+            }).OrderBy(x => x.Repeat)
+              .ThenBy(x => previousArtist.Length > 0 && x.Artist == previousArtist)
+              .ThenBy(x => x.DuplicateArtist);
+            foreach (var (result, repeat, artist, _) in ranked)
             {
                 if (playableCount >= targetSize) break;
+                if (taste == StationTaste.Brighter && StationTasteRules.AvoidSadTitle(result.Title)) continue;
                 if (!IsEligibleCandidate(result, query, tracks, excluded, allowPureInstrumental, filterAgitated))
                     continue;
 
-                if (targetSize > 1 && IsExcluded(result, recent))
+                if (targetSize > 1 && repeat)
                 {
                     repeats.Add((result, query));
                     continue;
@@ -229,6 +260,7 @@ public class RecommendationService : IRecommendationService
                 {
                     playableCount++;
                     addedForQuery++;
+                    previousArtist = artist;
                 }
             }
         }
@@ -256,6 +288,8 @@ public class RecommendationService : IRecommendationService
             .ThenByDescending(x => x.Score)
             .Take(ProgramSize)
             .ToList();
+        if (automatic) SpaceArtists(tracks, ArtistKey(anchor?.Artist),
+            track => IsExcluded(track, recent) || IsRecent(track.Title, track.Artist));
 
         var program = new RadioProgram
         {
@@ -267,6 +301,44 @@ public class RecommendationService : IRecommendationService
         ApplyLocalization(program);
         return program;
     }
+
+    private static string ArtistKey(string? artist) =>
+        string.IsNullOrWhiteSpace(artist) ? "" : MusicIdentity.NormalizeMusicText(artist);
+
+    // 只对自动推荐做软降权。不同音源附带的发行标记不影响匹配，现场、翻唱和混音仍保留。
+    private static string? RecordingKey(string title, string artist)
+    {
+        var singer = ArtistKey(artist);
+        if (singer.Length == 0 || string.IsNullOrWhiteSpace(title)) return null;
+        var name = MusicIdentity.NormalizeMusicText(Regex.Replace(title,
+            @"[（(【\[]\s*(?:official (?:audio|video|music video)|mv|hq|hd|官方MV)\s*[）)】\]]\s*$",
+            "", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant));
+        return name.Length == 0 ? null : singer + "\n" + name;
+    }
+
+    // 在已取流的曲目中穿插歌手。近期听过的回填曲仍排在新歌之后，不额外请求音源。
+    private static void SpaceArtists(List<RecommendedTrack> tracks, string previous, Func<Track, bool> isRecent)
+    {
+        for (int i = 0; i < tracks.Count && tracks[i].IsPlayable; i++)
+        {
+            if (previous.Length > 0 && ArtistKey(tracks[i].Track.Artist) == previous)
+            {
+                var repeat = isRecent(tracks[i].Track);
+                var next = tracks.FindIndex(i + 1, t => t.IsPlayable && ArtistKey(t.Track.Artist) != previous &&
+                    (repeat || !isRecent(t.Track)));
+                if (next >= 0)
+                {
+                    var pick = tracks[next];
+                    tracks.RemoveAt(next);
+                    tracks.Insert(i, pick);
+                }
+            }
+            tracks[i].Score = ProgramScore(i);
+            previous = ArtistKey(tracks[i].Track.Artist);
+        }
+    }
+
+    private static double ProgramScore(int index) => 1.0 - (index + 1) * 0.05;
 
     private static bool IsEligibleCandidate(
         OnlineTrack result,
@@ -318,7 +390,7 @@ public class RecommendationService : IRecommendationService
             Source = GetSourceDisplayName(result),
             PlayUrl = track.FilePath,
             IsPlayable = true,
-            Score = 1.0 - (playableCount + 1) * 0.05,
+            Score = ProgramScore(playableCount),
             Tags = BuildTags(context, result),
             Reason = BuildReason(context)
         });
@@ -387,13 +459,17 @@ public class RecommendationService : IRecommendationService
                 }
             }
 
-            var program = await CreateProgramCoreAsync(request, cancellationToken, targetSize);
-            lock (_stateGate)
+            while (true)
             {
-                var next = program.Tracks.FirstOrDefault(x => x.IsPlayable && !IsAlreadyReturnedUnsafe(x.Track));
-                if (next != null)
-                    _returnedTrackIds.Add(next.Track.SourceId ?? next.Track.Id);
-                return next?.Track;
+                var program = await CreateProgramCoreAsync(request, cancellationToken, targetSize);
+                lock (_stateGate)
+                {
+                    if (!ReferenceEquals(CurrentProgram, program)) continue;
+                    var next = program.Tracks.FirstOrDefault(x => x.IsPlayable && !IsAlreadyReturnedUnsafe(x.Track));
+                    if (next != null)
+                        _returnedTrackIds.Add(next.Track.SourceId ?? next.Track.Id);
+                    return next?.Track;
+                }
             }
         }
         finally
@@ -693,6 +769,21 @@ public class RecommendationService : IRecommendationService
         }
     }
 
+    internal string AdjustStation(StationTaste taste)
+    {
+        CancellationTokenSource? stale;
+        RadioSceneMode scene;
+        lock (_stateGate)
+        {
+            _stationTaste = taste;
+            scene = _sceneMode;
+            CurrentProgram = null;
+            stale = InvalidatePrefetchUnsafe();
+        }
+        CancelQuietly(stale);
+        return taste.Reply(scene);
+    }
+
     /// <summary>会话级氛围偏好：覆盖意图正则检测出的 mood，并注入搜索词生成提示。传 null/空白清除。
     /// 返回归一化结果（结构化 calm/energetic/sad 或 ≤12 字自由词；超长/空白为 null），
     /// 供消费方按"Detail 存归一化氛围值"契约记录画像事件。</summary>
@@ -796,10 +887,13 @@ public class RecommendationService : IRecommendationService
         RadioSceneMode sceneMode,
         ListenerProfileSnapshot? profileSnapshot,
         string currentTimeBand,
+        StationTaste taste,
         CancellationToken cancellationToken)
     {
         var recentHistory = BuildRecentHistory(request);
         var fallback = BuildFallbackQueries(request, context, sceneMode, recentHistory, profileSnapshot, currentTimeBand);
+        if (taste != StationTaste.Default)
+            fallback = fallback.Prepend(taste.Query()).Distinct(StringComparer.OrdinalIgnoreCase).Take(3).ToList();
         // 上游 LLM 已故障降级或未配置时直接走本地兜底关键词，避免二次超时或把提示文案当搜索词发给音源
         if (request.SkipLlm || (_llm is LLMService llmService && !llmService.IsConfigured()))
             return fallback;

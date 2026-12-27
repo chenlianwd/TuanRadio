@@ -1,0 +1,55 @@
+using System;
+using AIRadio.Desktop.Models;
+using static AIRadio.Desktop.Services.AppLanguage;
+
+namespace AIRadio.Desktop.Services;
+
+// 只认整句，避免把歌名、否定句或带点歌的复合指令当成偏好。
+internal enum StationTaste { Default, Classics, Brighter, Gentler, Upbeat }
+
+internal static class StationTasteRules
+{
+    internal static StationTaste? Parse(string text) =>
+        text.Trim().TrimEnd('。', '！', '!', '.').TrimEnd().ToLowerInvariant() switch
+        {
+            "多来点老歌" or "多放点老歌" or "今天多放点老歌" or "多来点经典老歌" or "more oldies" or "play more oldies" => StationTaste.Classics,
+            "今天别放这么伤感的" or "别放这么伤感的" or "今天别放伤感的歌" or "少放点伤感的歌" or "来点开心的" or "less sad music" => StationTaste.Brighter,
+            "接下来轻柔一点" or "多放点轻音乐" or "来点舒缓的" or "more relaxing music" => StationTaste.Gentler,
+            "接下来活泼一点" or "多放点欢快的歌" or "来点有活力的" or "more upbeat music" => StationTaste.Upbeat,
+            "恢复默认推荐" or "恢复正常推荐" or "取消临时偏好" or "reset recommendations" => StationTaste.Default,
+            _ => null
+        };
+
+    internal static string Query(this StationTaste taste) => taste switch
+    {
+        StationTaste.Classics => T("经典老歌", "classic oldies"),
+        StationTaste.Brighter => T("轻快 愉悦", "cheerful pop"),
+        StationTaste.Gentler => T("舒缓 轻音乐", "relaxing music"),
+        StationTaste.Upbeat => T("欢快 活力", "upbeat pop"),
+        _ => string.Empty
+    };
+
+    internal static string Hint(this StationTaste taste) => taste switch
+    {
+        StationTaste.Brighter => T("轻快的歌，尽量避开伤感的曲子", "cheerful songs and avoid sad ones"),
+        StationTaste.Gentler => T("舒缓的轻音乐", "relaxing music"),
+        StationTaste.Upbeat => T("节奏欢快的歌", "upbeat songs"),
+        _ => taste.Query()
+    };
+
+    internal static string Reply(this StationTaste taste, RadioSceneMode scene)
+    {
+        if (taste == StationTaste.Default)
+            return T("已取消临时偏好，下次自动推荐按原来的方式选歌。", "Temporary preference cleared. The next recommendation will use your usual mix.");
+        var when = scene is RadioSceneMode.Sleep or RadioSceneMode.Focus
+            ? T("退出当前场景后", "After leaving this mode")
+            : T("从下次自动推荐起", "From the next automatic recommendation");
+        return T($"{when}，我会优先选{taste.Hint()}。仅本次收听有效，说「恢复默认推荐」就能取消。",
+            $"{when}, I’ll favor {taste.Hint()} for this session. Say “reset recommendations” to clear it.");
+    }
+
+    internal static bool AvoidSadTitle(string title) =>
+        title.Contains("伤感") || title.Contains("悲伤") || title.Contains("心碎") ||
+        title.Contains("melancholy", StringComparison.OrdinalIgnoreCase) ||
+        Array.Exists(title.Split([' ', '-', '_', '(', ')']), part => part.Equals("sad", StringComparison.OrdinalIgnoreCase));
+}

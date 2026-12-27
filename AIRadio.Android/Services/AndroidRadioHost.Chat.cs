@@ -65,6 +65,17 @@ public sealed partial class AndroidRadioHost
             NotifyUpdated();
 
             await _profileReady.WaitAsync(cancellationToken).ConfigureAwait(false);
+            if (StationTasteRules.Parse(trimmed) is { } taste)
+            {
+                var tasteReply = Recommendation.AdjustStation(taste);
+                AddChatMessage(new ChatMessage
+                {
+                    Role = MessageRole.Assistant, AuthorName = Dj.DjName, AuthorId = Dj.DjId,
+                    Content = tasteReply, Timestamp = DateTime.Now
+                });
+                await ReadLocalReplyAsync(tasteReply).ConfigureAwait(false);
+                return string.Empty;
+            }
             await SourceCredentials.Ready.WaitAsync(cancellationToken).ConfigureAwait(false);
             if (ListeningProfile.ChatLearningEnabled)
             {
@@ -284,6 +295,12 @@ public sealed partial class AndroidRadioHost
             PendingSettings = outcome.PendingConfirmGroup,
             SettingNotices = outcome.Notices.Count > 0 ? outcome.Notices : null
         });
+        await ReadLocalReplyAsync(line).ConfigureAwait(false);
+        return true;
+    }
+
+    private async Task ReadLocalReplyAsync(string line)
+    {
         LastDjLine = line;
         if (Dj.TtsEnabled)
         {
@@ -294,11 +311,9 @@ public sealed partial class AndroidRadioHost
             catch (Exception ex)
             {
                 // 朗读失败不影响回执
-                AppendLog($"Local setting speech failed: {ex.GetType().Name}");
+                AppendLog($"Local reply speech failed: {ex.GetType().Name}");
             }
         }
-
-        return true;
     }
 
     // 没有可用的大模型（没配置，或调用失败）时按本地规则点歌。规则在核心库、与桌面端共用：

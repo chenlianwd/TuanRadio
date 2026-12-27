@@ -17,7 +17,7 @@ namespace AIRadio.Desktop.Tests;
 public class ChatViewModelTests
 {
     private static (ChatViewModel vm, Mock<IDJService> djMock, Mock<IAudioService> audioMock, Mock<IMusicSearchService> searchMock)
-        CreateVm(Mock<IListeningProfileService>? profileMock = null)
+        CreateVm(Mock<IListeningProfileService>? profileMock = null, IRecommendationService? recommendation = null)
     {
         var playlist = new List<Track>();
         var djMock = new Mock<IDJService>();
@@ -38,8 +38,28 @@ public class ChatViewModelTests
             .ReturnsAsync("测试语音");
 
         var vm = new ChatViewModel(djMock.Object, audioMock.Object, searchMock.Object, sttMock.Object,
-            listeningProfile: profileMock?.Object);
+            recommendation, profileMock?.Object);
         return (vm, djMock, audioMock, searchMock);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TemporaryTasteUsesLocalReplyWithoutLearningOrChangingPlayback(bool configured)
+    {
+        var profile = new Mock<IListeningProfileService>();
+        var station = new RecommendationService(Mock.Of<ILLMService>(), Mock.Of<IMusicSearchService>());
+        var (vm, dj, audio, _) = CreateVm(profile, station);
+        using var lifetime = vm;
+        dj.SetupGet(d => d.IsLlmConfigured).Returns(configured);
+        var changed = false;
+        vm.StationTasteChanged = () => changed = true;
+        vm.InputText = "今天别放这么伤感的";
+        await vm.SendMessageCommand.Execute().FirstAsync();
+        Assert.True(changed);
+        Assert.Contains(StationTaste.Brighter.Hint(), vm.Messages.Last().Content);
+        profile.Verify(p => p.RecordListenerChat(It.IsAny<string>()), Times.Never);
+        audio.Verify(a => a.PlayOneShot(It.IsAny<Track>(), It.IsAny<string?>()), Times.Never);
     }
 
     private static (ChatViewModel vm, Subject<string> ttsErrors) CreateVmWithTtsErrors()

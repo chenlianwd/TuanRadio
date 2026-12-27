@@ -115,6 +115,7 @@ On the [Releases](https://github.com/chenlianwd/TuanRadio/releases) page, open t
 
 ## Key Features
 
+- **Tune your station (development build)** Send “more oldies”, “less sad music”, “more relaxing music” or “more upbeat music” as a standalone chat message on either device. No model setup is required. The preference applies to future automatic picks without interrupting playback or changing your queue. Focus and sleep modes take priority. Say “reset recommendations” or restart the app to clear it.
 - **Recent music (development build)** Replay up to 100 songs from this device under Favorites → Recent on Windows or Discover → Music → Recent on Android. Replaying a song moves it to the top. Clearing history keeps your favorites, queue and listening profile.
 - **Daily & sync (development build)** Open the Windows library or Discover → Music on Android to create morning and evening editions, revisit saved programs or save the current queue. Automatic recommendations locally deprioritize recent songs. Select categories for a plaintext backup or a one-time LAN transfer with a pairing code from Windows. Preview changes before merging.
 
