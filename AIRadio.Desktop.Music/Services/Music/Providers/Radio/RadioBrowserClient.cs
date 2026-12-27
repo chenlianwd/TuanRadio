@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net;
@@ -37,7 +36,7 @@ public sealed class RadioBrowserClient : IRadioBrowserService, IDisposable
     // 宿主先过滤不可播地址，避免把整页不可用的结果当作成功并缓存。
     public Func<RadioStation, bool>? StationFilter { get; init; }
     private int _mirrorIndex;
-    private readonly ConcurrentDictionary<string, (DateTimeOffset CachedAt, IReadOnlyList<RadioStation> Stations)> _cache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly OrderedDictionary<string, (DateTimeOffset CachedAt, IReadOnlyList<RadioStation> Stations)> _cache = new(StringComparer.OrdinalIgnoreCase);
     private int _disposed;
 
     public RadioBrowserClient(HttpClient? httpClient = null, IReadOnlyList<string>? mirrors = null)
@@ -68,18 +67,17 @@ public sealed class RadioBrowserClient : IRadioBrowserService, IDisposable
     {
         var key = string.IsNullOrWhiteSpace(category) ? "top" : category.Trim().ToLowerInvariant();
 
-        if (!forceRefresh && _cache.TryGetValue(key, out var cached) &&
-            DateTimeOffset.UtcNow - cached.CachedAt <= CacheDuration)
-        {
-            return cached.Stations;
-        }
+        cancellationToken.ThrowIfCancellationRequested();
+        var cacheKey = "category:" + key;
+        if (!forceRefresh && GetCached(cacheKey) is { } cached)
+            return cached;
 
         var path = MapCategoryPath(key);
         var stations = await FetchStationsWithMirrorFailoverAsync(path, cancellationToken, category: true).ConfigureAwait(false);
 
         if (stations != null && stations.Count > 0)
         {
-            SetCache(key, stations);
+            SetCache(cacheKey, stations);
             return stations;
         }
 
@@ -98,11 +96,9 @@ public sealed class RadioBrowserClient : IRadioBrowserService, IDisposable
         var clean = query.Trim();
         var cacheKey = "search:" + clean.ToLowerInvariant();
 
-        if (_cache.TryGetValue(cacheKey, out var cached) &&
-            DateTimeOffset.UtcNow - cached.CachedAt <= CacheDuration)
-        {
-            return cached.Stations;
-        }
+        cancellationToken.ThrowIfCancellationRequested();
+        if (GetCached(cacheKey) is { } cached)
+            return cached;
 
         var path = $"/json/stations/search?name={Uri.EscapeDataString(clean)}&limit=40&order=clickcount&reverse=true&hidebroken=true";
         var stations = await FetchStationsWithMirrorFailoverAsync(path, cancellationToken).ConfigureAwait(false);
@@ -260,18 +256,27 @@ public sealed class RadioBrowserClient : IRadioBrowserService, IDisposable
         }
     }
 
+    private IReadOnlyList<RadioStation>? GetCached(string key)
+    {
+        lock (_cache)
+        {
+            if (!_cache.TryGetValue(key, out var cached)) return null;
+            if (DateTimeOffset.UtcNow - cached.CachedAt <= CacheDuration) return cached.Stations;
+            _cache.Remove(key);
+            return null;
+        }
+    }
+
     private void SetCache(string key, IReadOnlyList<RadioStation> stations)
     {
-        if (_cache.Count >= MaxCacheEntries)
+        lock (_cache)
         {
-            var now = DateTimeOffset.UtcNow;
-            foreach (var kvp in _cache)
-            {
-                if (now - kvp.Value.CachedAt > CacheDuration)
-                    _cache.TryRemove(kvp.Key, out _);
-            }
+            // 刷新项移到末尾，按写入顺序淘汰，避免短时间内大量搜索突破容量。
+            _cache.Remove(key);
+            if (_cache.Count >= MaxCacheEntries)
+                _cache.RemoveAt(0);
+            _cache.Add(key, (DateTimeOffset.UtcNow, stations));
         }
-        _cache[key] = (DateTimeOffset.UtcNow, stations);
     }
 
     private static RadioStation? ParseStationElement(JsonElement item)

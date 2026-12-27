@@ -15,6 +15,57 @@ namespace AIRadio.Desktop.Tests;
 public sealed class RadioBrowserClientTests
 {
     [Fact]
+    public async Task CachedResultsStillHonorCancellation()
+    {
+        using var http = new HttpClient(new Handler(_ => new(HttpStatusCode.OK) { Content = new StringContent(SampleStationJson) }));
+        using var client = new RadioBrowserClient(http);
+        await client.GetStationsByCategoryAsync("top");
+        await client.SearchStationsAsync("jazz");
+        var cancelled = new CancellationToken(true);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.GetStationsByCategoryAsync("top", cancellationToken: cancelled));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.SearchStationsAsync("jazz", cancelled));
+    }
+
+    [Fact]
+    public async Task DirectoryCacheSeparatesTagsFromSearchAndEvictsOldestAtCapacity()
+    {
+        var calls = 0;
+        using var http = new HttpClient(new Handler(_ =>
+        {
+            calls++;
+            return new(HttpStatusCode.OK) { Content = new StringContent(SampleStationJson) };
+        }));
+        using var client = new RadioBrowserClient(http);
+        await client.GetStationsByCategoryAsync("search:jazz");
+        await client.SearchStationsAsync("jazz");
+        Assert.Equal(2, calls);
+        for (var i = 0; i < 99; i++)
+            await client.SearchStationsAsync($"test-{i}");
+        await client.SearchStationsAsync("test-98");
+        Assert.Equal(101, calls);
+        await client.GetStationsByCategoryAsync("search:jazz");
+        Assert.Equal(102, calls);
+    }
+
+    [Fact]
+    public async Task FailedSearchCanBeRetriedWithoutLoggingPrivateQuery()
+    {
+        var calls = 0;
+        var diagnostics = new List<string>();
+        using var http = new HttpClient(new Handler(req =>
+        {
+            if (++calls <= 2) throw new HttpRequestException(req.RequestUri!.ToString());
+            return new(HttpStatusCode.OK) { Content = new StringContent(SampleStationJson) };
+        }));
+        using var client = new RadioBrowserClient(http, ["https://a.invalid", "https://b.invalid"]) { Diagnostic = diagnostics.Add };
+        Assert.Empty(await client.SearchStationsAsync("private-query"));
+        Assert.Single(await client.SearchStationsAsync("private-query"));
+        Assert.Equal(3, calls);
+        Assert.Equal(2, diagnostics.Count);
+        Assert.DoesNotContain(diagnostics, line => line.Contains("private-query"));
+    }
+
+    [Fact]
     public async Task SlowCategoryMirror_IsCancelledWhenBackupReturnsStations()
     {
         using var handler = new SlowPrimaryHandler();
