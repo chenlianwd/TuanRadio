@@ -33,6 +33,7 @@ internal sealed class MobileOverlayHost : Grid
     private readonly ScrollViewer _sheetScroll;
     private readonly Grid _sheetLayer;
 
+    private double _playerHeight;
     private readonly Border _toastPill;
     private readonly TextBlock _toastText;
     private readonly DispatcherTimer _toastTimer = new() { Interval = TimeSpan.FromMilliseconds(2400) };
@@ -405,9 +406,18 @@ internal sealed class MobileOverlayHost : Grid
             return;
         _keyboardBottomDip = clamped;
         _sheetCard.Margin = new Thickness(0, 0, 0, clamped);
-        _toastPill.Margin = new Thickness(20, 0, 20, clamped > 0 ? clamped + 16 : 96);
+        UpdateToastMargin();
         UpdateMaxSheetHeight();
     }
+
+    public void SetMiniPlayerHeight(double height)
+    {
+        _playerHeight = height;
+        UpdateToastMargin();
+    }
+
+    private void UpdateToastMargin() =>
+        _toastPill.Margin = new Thickness(20, 0, 20, _keyboardBottomDip > 0 ? _keyboardBottomDip + 16 : 96 + _playerHeight);
 
     private void OnHeaderDragPressed(object? sender, PointerPressedEventArgs e)
     {

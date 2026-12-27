@@ -201,11 +201,15 @@ public sealed class AndroidOverlayHostTests
         var toast = f.Overlay.GetVisualDescendants().OfType<Border>()
             .Single(b => b.Margin == new Thickness(20, 0, 20, 96));
 
+        f.Overlay.SetMiniPlayerHeight(66);
+        Assert.Equal(162, toast.Margin.Bottom);
         f.Overlay.SetKeyboardInset(300);
         Assert.Equal(new Thickness(20, 0, 20, 316), toast.Margin);
         Assert.Contains(f.Overlay.GetVisualDescendants().OfType<Border>(), b => b.Margin == new Thickness(0, 0, 0, 300));
 
         f.Overlay.SetKeyboardInset(0);
+        Assert.Equal(162, toast.Margin.Bottom);
+        f.Overlay.SetMiniPlayerHeight(0);
         Assert.Equal(new Thickness(20, 0, 20, 96), toast.Margin);
         Assert.DoesNotContain(f.Overlay.GetVisualDescendants().OfType<Border>(), b => b.Margin.Bottom == 300);
     }

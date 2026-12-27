@@ -10,7 +10,6 @@ using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Shapes;
 using Avalonia.Input;
-using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
@@ -133,8 +132,13 @@ public sealed class RadioTabView : UserControl
     private MobileOverlayHost? _overlay;
     private AndroidThemePalette _palette = AndroidThemePalette.Resolve(true, "blue");
     private readonly UiLabels _labels = new();
-    private bool _isUserSeeking;
-    private IPointer? _seekPointer;
+    private readonly ProgressSeekGesture _seekGesture;
+    private readonly TranslateTransform _seekOffset = new() { Y = -6 };
+    private readonly TextBlock _seekTime = new()
+    {
+        FontSize = 13, FontWeight = FontWeight.Bold, TextAlignment = TextAlignment.Center
+    };
+    private readonly Border _seekPreview;
     private bool _drawerExpanded;
     private bool _queueSheetOpen;
     private int _queueWindowSize = 40;
@@ -362,16 +366,24 @@ public sealed class RadioTabView : UserControl
             Value = 0,
             Margin = new Thickness(0, 6, 0, 0)
         };
-        // Avalonia Slider 内部 Track/Thumb 会消耗冒泡指针事件，必须以 Tunnel 捕获接管点击与拖拽跳转（与桌面端 PlayerDeck 一致）
-        _progressSlider.AddHandler(InputElement.PointerPressedEvent, OnProgressSliderPressed, RoutingStrategies.Tunnel);
-        _progressSlider.AddHandler(InputElement.PointerMovedEvent, OnProgressSliderMoved, RoutingStrategies.Tunnel);
-        _progressSlider.AddHandler(InputElement.PointerReleasedEvent, OnProgressSliderReleased, RoutingStrategies.Tunnel);
-        _progressSlider.AddHandler(InputElement.PointerCaptureLostEvent, OnProgressSliderCaptureLost, RoutingStrategies.Bubble, handledEventsToo: true);
+        _seekGesture = new ProgressSeekGesture(_progressSlider, SeekableTrack, UpdateSliderFromPointer, FinishSeek);
 
+        _seekPreview = new Border
+        {
+            Width = 82, Height = 24,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Top,
+            CornerRadius = new CornerRadius(14),
+            BorderThickness = new Thickness(1),
+            IsVisible = false, IsHitTestVisible = false,
+            RenderTransform = _seekOffset,
+            Child = _seekTime
+        };
+        _seekTime.VerticalAlignment = VerticalAlignment.Center;
         var progressHost = new Grid
         {
             ClipToBounds = false,
-            Children = { _progressSlider, _winterSleighOverlay }
+            Children = { _progressSlider, _winterSleighOverlay, _seekPreview }
         };
 
         var timeRow = new Grid
@@ -652,6 +664,7 @@ public sealed class RadioTabView : UserControl
 
     public void Detach()
     {
+        _seekGesture.Cancel();
         _foregroundVersion++;
         _spinnerTimer.Stop();
         _host = null;
@@ -664,6 +677,7 @@ public sealed class RadioTabView : UserControl
     {
         if (_isForeground && !active)
             _foregroundVersion++;
+        if (!active) _seekGesture.Cancel();
         _isForeground = active;
         SyncStageActive();
         _djAvatar.SetForegroundActive(active);
@@ -713,6 +727,10 @@ public sealed class RadioTabView : UserControl
         StyleSecondaryButton(_attributionLinkButton, palette);
         StyleSecondaryButton(_licenseLinkButton, palette);
         _sessionError.Foreground = palette.BrushTextPrimary;
+        _seekPreview.Background = palette.BrushGlassDock;
+        _seekPreview.BorderBrush = palette.BrushGlassLensBorder;
+        _seekPreview.BoxShadow = palette.LensShadow;
+        _seekTime.Foreground = palette.BrushTextPrimary;
         _elapsedText.Foreground = palette.BrushTextMuted;
         _totalText.Foreground = palette.BrushTextMuted;
 
@@ -986,42 +1004,9 @@ public sealed class RadioTabView : UserControl
         });
     }
 
-    private void OnProgressSliderPressed(object? sender, PointerPressedEventArgs e)
-    {
-        if (_host is not { } host || !_progressSlider.IsEnabled ||
-            host.Audio.Duration <= TimeSpan.Zero || host.Audio.CurrentTrack?.IsLiveStream == true || host.CanResumePlaybackSession)
-            return;
-        _isUserSeeking = true;
-        _seekPointer = e.Pointer;
-        e.Pointer.Capture(_progressSlider);
-        _winterSleighOverlay.IsScrubberActive = true;
-        UpdateSliderFromPointer(e.GetPosition(_progressSlider).X);
-        e.Handled = true;
-    }
-
-    private void OnProgressSliderMoved(object? sender, PointerEventArgs e)
-    {
-        if (!_isUserSeeking || !ReferenceEquals(_seekPointer, e.Pointer))
-            return;
-        UpdateSliderFromPointer(e.GetPosition(_progressSlider).X);
-        e.Handled = true;
-    }
-
-    private void OnProgressSliderReleased(object? sender, PointerReleasedEventArgs e)
-    {
-        if (!_isUserSeeking || !ReferenceEquals(_seekPointer, e.Pointer))
-            return;
-        UpdateSliderFromPointer(e.GetPosition(_progressSlider).X);
-        CommitSliderSeek(e.Pointer);
-        e.Handled = true;
-    }
-
-    private void OnProgressSliderCaptureLost(object? sender, PointerCaptureLostEventArgs e)
-    {
-        if (!_isUserSeeking)
-            return;
-        CommitSliderSeek(null);
-    }
+    private Track? SeekableTrack() =>
+        _isForeground && _host is { } host && !host.CanResumePlaybackSession &&
+        host.Audio.Duration > TimeSpan.Zero && host.Audio.CurrentTrack is { IsLiveStream: false } track ? track : null;
 
     private void UpdateSliderFromPointer(double pointerX)
     {
@@ -1033,18 +1018,21 @@ public sealed class RadioTabView : UserControl
         var seconds = _progressSlider.Minimum + ratio * span;
         _progressSlider.Value = seconds;
         _elapsedText.Text = FormatTime(TimeSpan.FromSeconds(seconds));
+        _seekTime.Text = _elapsedText.Text;
+        _seekOffset.X = Math.Clamp(pointerX - _seekPreview.Width / 2, 0, Math.Max(0, width - _seekPreview.Width));
+        _winterSleighOverlay.IsScrubberActive = true;
+        _seekPreview.IsVisible = true;
         _winterSleighOverlay.Progress = ratio;
     }
 
-    private void CommitSliderSeek(IPointer? pointer)
+    private void FinishSeek(bool commit)
     {
-        _isUserSeeking = false;
-        _seekPointer = null;
-        if (pointer is not null && Equals(pointer.Captured, _progressSlider))
-            pointer.Capture(null);
+        _seekPreview.IsVisible = false;
         _winterSleighOverlay.IsScrubberActive = false;
-        if (_host is { } host && host.Audio.Duration > TimeSpan.Zero)
+        if (commit && _host is { } host)
             host.SeekPlayback(TimeSpan.FromSeconds(_progressSlider.Value));
+        else
+            RefreshPosition();
     }
 
     private void UpdateTransportModeIconStyles()
@@ -1097,8 +1085,12 @@ public sealed class RadioTabView : UserControl
 
         _stage.UpdatePosition(pos);
         _lyricsSheet.UpdatePosition(pos);
-        if (_isUserSeeking)
+        if (_seekGesture.IsActive)
+        {
+            // 取消会通过 FinishSeek 刷回新曲目的实际进度。
+            _seekGesture.CancelIfTrackChanged();
             return;
+        }
 
         _progressSlider.IsEnabled = hasDuration && !host.CanResumePlaybackSession;
         _progressSlider.Maximum = hasDuration ? Math.Max(1, dur.TotalSeconds) : 1;

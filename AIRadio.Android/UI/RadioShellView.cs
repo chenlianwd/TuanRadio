@@ -68,6 +68,10 @@ public sealed class RadioShellView : UserControl
     private readonly Border _miniPlayer;
     private readonly PathIcon _miniNotePath;
     private readonly TextBlock _miniTitle;
+    private readonly TextBlock _miniArtist = new()
+    {
+        FontSize = 11, MaxLines = 1, TextTrimming = TextTrimming.CharacterEllipsis
+    };
     private readonly Button _miniPlayPauseBtn;
     private readonly PathIcon _miniPlayPauseIcon;
     private readonly Button _miniNextBtn;
@@ -91,7 +95,9 @@ public sealed class RadioShellView : UserControl
     private int _activeTab;
     private readonly bool[] _tabDirty = [true, true, true, true];
     private int? _previewTab;
-    private bool _pointerActive;
+    private IPointer? _dockPointer;
+    private readonly TranslateTransform _glintOffset = new();
+    private long _lastLensTick;
     private bool _isDraggingDock;
     private double _pointerDownX;
     private double _lensX;
@@ -251,8 +257,8 @@ public sealed class RadioShellView : UserControl
         _miniNotePath = new PathIcon
         {
             Data = MiniNoteIcon,
-            Width = 14,
-            Height = 14,
+            Width = 17,
+            Height = 17,
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(0, 0, 8, 0)
         };
@@ -264,13 +270,19 @@ public sealed class RadioShellView : UserControl
             VerticalAlignment = VerticalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis
         };
+        var miniMetadata = new StackPanel
+        {
+            VerticalAlignment = VerticalAlignment.Center,
+            Spacing = 1,
+            Children = { _miniTitle, _miniArtist }
+        };
         var miniJumpRow = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("Auto,*"),
-            Children = { _miniNotePath, _miniTitle }
+            Children = { _miniNotePath, miniMetadata }
         };
         Grid.SetColumn(_miniNotePath, 0);
-        Grid.SetColumn(_miniTitle, 1);
+        Grid.SetColumn(miniMetadata, 1);
 
         var miniJumpBtn = new Button
         {
@@ -286,15 +298,15 @@ public sealed class RadioShellView : UserControl
         _miniPlayPauseIcon = new PathIcon
         {
             Data = MiniPlayIcon,
-            Width = 14,
-            Height = 14,
+            Width = 17,
+            Height = 17,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
         _miniPlayPauseBtn = new Button
         {
-            Width = 34,
-            Height = 34,
+            Width = 48,
+            Height = 48,
             CornerRadius = new CornerRadius(999),
             Padding = new Thickness(0),
             HorizontalContentAlignment = HorizontalAlignment.Center,
@@ -312,15 +324,15 @@ public sealed class RadioShellView : UserControl
         _miniNextIcon = new PathIcon
         {
             Data = MiniNextIcon,
-            Width = 14,
-            Height = 14,
+            Width = 17,
+            Height = 17,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
         _miniNextBtn = new Button
         {
-            Width = 34,
-            Height = 34,
+            Width = 48,
+            Height = 48,
             CornerRadius = new CornerRadius(999),
             Padding = new Thickness(0),
             HorizontalContentAlignment = HorizontalAlignment.Center,
@@ -342,12 +354,14 @@ public sealed class RadioShellView : UserControl
         _miniPlayer = new Border
         {
             IsVisible = false,
-            CornerRadius = new CornerRadius(24),
+            CornerRadius = new CornerRadius(29),
             Margin = new Thickness(14, 4, 14, 4),
-            Padding = new Thickness(12, 6),
+            Padding = new Thickness(10, 4, 4, 4),
             BorderThickness = new Thickness(1),
             Child = miniGrid
         };
+
+        _miniPlayer.SizeChanged += (_, _) => UpdateToastInset();
 
         // 可拖动液态玻璃（Liquid Glass）悬浮胶囊底栏：底层滑动玻璃透镜 + 4 枚矢量图标页签
         _navLensHighlight = new Border
@@ -367,7 +381,29 @@ public sealed class RadioShellView : UserControl
             IsHitTestVisible = false,
             RenderTransformOrigin = new RelativePoint(0.5, 0.5, RelativeUnit.Relative),
             RenderTransform = new TransformGroup { Children = { _lensScale, _lensTranslate } },
-            Child = _navLensHighlight
+            Child = new Grid
+            {
+                Children =
+                {
+                    _navLensHighlight,
+                    new Border
+                    {
+                        Width = 36, Height = 2, VerticalAlignment = VerticalAlignment.Top,
+                        RenderTransform = _glintOffset,
+                        Background = new LinearGradientBrush
+                        {
+                            StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
+                            EndPoint = new RelativePoint(1, 0, RelativeUnit.Relative),
+                            GradientStops =
+                            {
+                                new GradientStop(Color.FromArgb(0, 255, 255, 255), 0),
+                                new GradientStop(Color.FromArgb(200, 255, 255, 255), 0.5),
+                                new GradientStop(Color.FromArgb(0, 255, 255, 255), 1)
+                            }
+                        }
+                    }
+                }
+            }
         };
 
         var navItemsGrid = new Grid
@@ -413,6 +449,7 @@ public sealed class RadioShellView : UserControl
         }
 
         _lensAnimTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(16), DispatcherPriority.Render, OnLensAnimTick);
+        _lensAnimTimer.Stop();
 
         _navTrack = new Grid
         {
@@ -469,12 +506,16 @@ public sealed class RadioShellView : UserControl
 
     private void OnDockPointerPressed(object? sender, PointerPressedEventArgs e)
     {
+        if (_dockPointer is not null || SlotWidth <= 0 || !e.GetCurrentPoint(_navTrack).Properties.IsLeftButtonPressed)
+            return;
+
         var pos = e.GetPosition(_navTrack);
-        _pointerActive = true;
+        _dockPointer = e.Pointer;
         _isDraggingDock = false;
         _pointerDownX = pos.X;
         e.Pointer.Capture(_navTrack);
         _previewTab = SlotFromX(pos.X);
+        _lensTargetX = _previewTab.Value * SlotWidth;
         _lensTargetScaleX = 1.03;
         _lensTargetScaleY = 1.05;
         UpdateNavStyles();
@@ -484,11 +525,21 @@ public sealed class RadioShellView : UserControl
 
     private void OnDockPointerMoved(object? sender, PointerEventArgs e)
     {
-        if (!_pointerActive)
+        if (!ReferenceEquals(e.Pointer, _dockPointer))
             return;
 
         var pos = e.GetPosition(_navTrack);
-        if (!_isDraggingDock && Math.Abs(pos.X - _pointerDownX) >= 6)
+        if (OutsideDock(pos))
+        {
+            if (_previewTab.HasValue)
+            {
+                ResetDockPreview();
+                UpdateLensGeometry(snapImmediately: false);
+            }
+            e.Handled = true;
+            return;
+        }
+        if (!_isDraggingDock && (!_previewTab.HasValue || Math.Abs(pos.X - _pointerDownX) >= 6))
         {
             _isDraggingDock = true;
             _navGlassLens.BoxShadow = _palette.LensDragShadow;
@@ -499,8 +550,8 @@ public sealed class RadioShellView : UserControl
             var slotW = SlotWidth;
             if (slotW > 0)
                 _lensTargetX = Math.Clamp(pos.X - slotW * 0.5, 0, slotW * 3.0);
-            _lensTargetScaleX = 1.08;
-            _lensTargetScaleY = 1.12;
+            _lensTargetScaleX = 1.04;
+            _lensTargetScaleY = 1.08;
             var hovered = SlotFromX(pos.X);
             if (hovered != _previewTab)
             {
@@ -513,44 +564,49 @@ public sealed class RadioShellView : UserControl
         }
     }
 
+    private bool OutsideDock(Point pos) => pos.Y < -24 || pos.Y > _navTrack.Bounds.Height + 24;
+
     private void OnDockPointerReleased(object? sender, PointerReleasedEventArgs e)
     {
-        if (!_pointerActive)
+        if (!ReferenceEquals(e.Pointer, _dockPointer))
             return;
 
         var pos = e.GetPosition(_navTrack);
-        var slotW = SlotWidth;
-        var target = _isDraggingDock && slotW > 0
-            ? Math.Clamp((int)Math.Round(_lensTargetX / slotW), 0, 3)
-            : SlotFromX(pos.X);
-
-        _pointerActive = false;
-        _isDraggingDock = false;
-        _previewTab = null;
-        _navGlassLens.BoxShadow = _palette.LensShadow;
-        _lensTargetScaleX = 1.0;
-        _lensTargetScaleY = 1.0;
-        if (Equals(e.Pointer.Captured, _navTrack))
-            e.Pointer.Capture(null);
-
-        SwitchTab(target);
+        // 快速甩动时最后一次 Move 可能落后于抬手位置。纵向划出底栏允许取消。
+        var cancel = OutsideDock(pos);
+        var target = SlotFromX(pos.X);
+        ResetDockPointer();
+        if (cancel)
+            UpdateLensGeometry(snapImmediately: false);
+        else
+            SwitchTab(target);
         e.Handled = true;
     }
 
     private void OnDockPointerCaptureLost(object? sender, PointerCaptureLostEventArgs e)
     {
-        if (!_pointerActive && !_isDraggingDock)
+        if (!ReferenceEquals(e.Pointer, _dockPointer))
             return;
+        ResetDockPointer();
+        UpdateLensGeometry(snapImmediately: false);
+    }
 
-        _pointerActive = false;
+    private void ResetDockPointer()
+    {
+        var pointer = _dockPointer;
+        _dockPointer = null;
+        if (pointer?.Captured == _navTrack)
+            pointer.Capture(null);
+        ResetDockPreview();
+    }
+
+    private void ResetDockPreview()
+    {
         _isDraggingDock = false;
         _previewTab = null;
         _navGlassLens.BoxShadow = _palette.LensShadow;
-        _lensTargetScaleX = 1.0;
-        _lensTargetScaleY = 1.0;
-        _lensTargetX = _activeTab * SlotWidth;
+        _lensTargetScaleX = _lensTargetScaleY = 1;
         UpdateNavStyles();
-        StartLensAnimation();
     }
 
     private void UpdateLensGeometry(bool snapImmediately)
@@ -561,7 +617,7 @@ public sealed class RadioShellView : UserControl
 
         _navGlassLens.Width = slotW;
         if (!_isDraggingDock)
-            _lensTargetX = _activeTab * slotW;
+            _lensTargetX = (_previewTab ?? _activeTab) * slotW;
 
         if (snapImmediately)
         {
@@ -578,19 +634,27 @@ public sealed class RadioShellView : UserControl
 
     private void StartLensAnimation()
     {
-        if (!_lensAnimTimer.IsEnabled)
+        if (!_lensAnimTimer.IsEnabled && _isForeground && !_keyboardVisible)
+        {
+            _lastLensTick = Environment.TickCount64;
             _lensAnimTimer.Start();
+        }
     }
 
     private void OnLensAnimTick(object? sender, EventArgs e)
     {
-        var posFactor = _isDraggingDock ? 0.48 : 0.30;
-        _lensX += (_lensTargetX - _lensX) * posFactor;
-        _lensScaleX += (_lensTargetScaleX - _lensScaleX) * 0.34;
-        _lensScaleY += (_lensTargetScaleY - _lensScaleY) * 0.34;
+        // 按实际帧间隔收敛。移动时横向拉伸，靠近目标时恢复厚度。
+        var now = Environment.TickCount64;
+        var dt = Math.Clamp(now - _lastLensTick, 1, 64);
+        _lastLensTick = now;
+        var delta = _lensTargetX - _lensX;
+        var stretch = Math.Min(1, Math.Abs(delta) / Math.Max(1, SlotWidth));
+        var ease = 1 - Math.Exp(-dt / 40.0);
+        _lensX += delta * (1 - Math.Exp(-dt / (_isDraggingDock ? 20.0 : 46.0)));
+        _lensScaleX += (_lensTargetScaleX + stretch * 0.10 - _lensScaleX) * ease;
+        _lensScaleY += (_lensTargetScaleY - stretch * 0.06 - _lensScaleY) * ease;
 
-        var settled = !_pointerActive &&
-                      Math.Abs(_lensTargetX - _lensX) < 0.25 &&
+        var settled = Math.Abs(_lensTargetX - _lensX) < 0.25 &&
                       Math.Abs(_lensTargetScaleX - _lensScaleX) < 0.004 &&
                       Math.Abs(_lensTargetScaleY - _lensScaleY) < 0.004;
         if (settled)
@@ -607,6 +671,9 @@ public sealed class RadioShellView : UserControl
     private void ApplyLensTransform()
     {
         _lensTranslate.X = _lensX;
+        var travel = _lensX / Math.Max(1, SlotWidth * 3);
+        _glintOffset.X = (0.5 - travel) * SlotWidth * 0.42
+            + Math.Clamp((_lensTargetX - _lensX) * 0.25, -9, 9);
         _lensScale.ScaleX = _lensScaleX;
         _lensScale.ScaleY = _lensScaleY;
     }
@@ -622,7 +689,7 @@ public sealed class RadioShellView : UserControl
 
     private void OnDetachedFromVisualTree(object? sender, VisualTreeAttachmentEventArgs e)
     {
-        _lensAnimTimer.Stop();
+        SuspendDock();
         if (_attachedTopLevel is not null)
         {
             _attachedTopLevel.BackRequested -= OnBackRequested;
@@ -722,9 +789,18 @@ public sealed class RadioShellView : UserControl
         _settingsTab.Detach();
     }
 
+    private void SuspendDock()
+    {
+        _lensAnimTimer.Stop();
+        ResetDockPointer();
+        UpdateLensGeometry(snapImmediately: true);
+    }
+
     internal void SetForegroundActive(bool active)
     {
         _isForeground = active;
+        if (!active) SuspendDock();
+        else UpdateLensGeometry(snapImmediately: true);
         _radioTab.SetForegroundActive(_isForeground && _activeTab == 0);
         _chatTab.SetForegroundActive(_isForeground && _activeTab == 1);
         _settingsTab.SetForegroundActive(_isForeground && _activeTab == 3);
@@ -738,9 +814,12 @@ public sealed class RadioShellView : UserControl
             if (_keyboardVisible == visible && Math.Abs(_keyboardBottomDip - clamped) < 0.5)
                 return;
             _keyboardVisible = visible;
+            if (visible) SuspendDock();
             _keyboardBottomDip = clamped;
             _keyboardSpacer.Height = clamped;
             _bottomNavBorder.IsVisible = !visible;
+            if (!visible)
+                UpdateLensGeometry(snapImmediately: true);
             _overlay.SetKeyboardInset(clamped);
             UpdateMiniPlayer();
             if (visible && _activeTab == 1)
@@ -866,6 +945,7 @@ public sealed class RadioShellView : UserControl
         _miniPlayer.BoxShadow = palette.GlassShadow;
         _miniNotePath.Foreground = palette.BrushAccent;
         _miniTitle.Foreground = palette.BrushTextPrimary;
+        _miniArtist.Foreground = palette.BrushTextSecondary;
         _miniPlayPauseBtn.Background = palette.BrushAccentGlass;
         _miniPlayPauseBtn.Foreground = palette.BrushAccentFg;
         _miniPlayPauseIcon.Foreground = palette.BrushAccentFg;
@@ -902,15 +982,15 @@ public sealed class RadioShellView : UserControl
     private void UpdateNavStyles()
     {
         var highlighted = _previewTab ?? _activeTab;
-        // 选中项直接用强调色：深色档的强调色本身已经提亮到在底栏上够清楚，再提一次会发白、看不出是哪套配色
-        var activeBrush = _palette.BrushAccent;
-        var inactiveBrush = _palette.BrushTextMuted;
+        // 深色透镜提亮了底面，标签用主文字色保证可读，图标保留主题色。
+        var activeBrush = _palette.IsDark ? _palette.BrushTextPrimary : _palette.BrushAccent;
+        var inactiveBrush = _palette.BrushTextSecondary;
 
         for (var i = 0; i < _navSlots.Length; i++)
         {
             var isHighlighted = i == highlighted;
             var fg = isHighlighted ? activeBrush : inactiveBrush;
-            _navIcons[i].Foreground = fg;
+            _navIcons[i].Foreground = isHighlighted ? _palette.BrushAccent : inactiveBrush;
             _navTexts[i].Foreground = fg;
             _navTexts[i].FontWeight = isHighlighted ? FontWeight.Bold : FontWeight.Medium;
         }
@@ -944,19 +1024,27 @@ public sealed class RadioShellView : UserControl
         }
     }
 
+    private void UpdateToastInset() =>
+        _overlay.SetMiniPlayerHeight(_miniPlayer.IsVisible ? _miniPlayer.Bounds.Height + _miniPlayer.Margin.Top + _miniPlayer.Margin.Bottom : 0);
+
     private void UpdateMiniPlayer()
     {
-        if (_keyboardVisible || _host is not { } host || _activeTab == 0 || host.Audio.CurrentTrack is null)
+        if (_keyboardVisible || _host is not { } host || _activeTab == 0 || host.Audio.CurrentTrack is not { } track)
         {
             _miniPlayer.IsVisible = false;
+            UpdateToastInset();
             return;
         }
 
-        var track = host.Audio.CurrentTrack;
         _miniPlayer.IsVisible = true;
-        _miniTitle.Text = $"{track.Title} — {track.DisplayArtist}";
+        UpdateToastInset();
+        _miniTitle.Text = track.Title;
+        _miniArtist.Text = track.DisplayArtist;
+        _miniArtist.IsVisible = !string.IsNullOrWhiteSpace(_miniArtist.Text);
         // 出声了或引擎正缓冲着要出声，都按播放中显示（与点一下走暂停一致）
         var isPlaying = host.Audio.IsPlaying || host.PlaybackEngine.IsBuffering;
+        AutomationProperties.SetName(_miniNextBtn, AppLanguage.T("下一首", "Next track"));
+        AutomationProperties.SetName(_miniPlayPauseBtn, isPlaying ? AppLanguage.T("暂停", "Pause") : AppLanguage.T("播放", "Play"));
         _miniPlayPauseIcon.Data = isPlaying ? MiniPauseIcon : MiniPlayIcon;
         _miniPlayPauseIcon.Margin = isPlaying ? new Thickness(0) : new Thickness(1.5, 0, 0, 0);
     }
