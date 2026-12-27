@@ -66,6 +66,7 @@ public sealed class RadioShellView : UserControl
     private readonly Control[] _tabs;
 
     private readonly Border _miniPlayer;
+    private readonly MiniPlayerButton _miniJump;
     private readonly PathIcon _miniNotePath;
     private readonly TextBlock _miniTitle;
     private readonly TextBlock _miniArtist = new()
@@ -259,8 +260,7 @@ public sealed class RadioShellView : UserControl
             Data = MiniNoteIcon,
             Width = 17,
             Height = 17,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 8, 0)
+            VerticalAlignment = VerticalAlignment.Center
         };
         _miniTitle = new TextBlock
         {
@@ -276,24 +276,15 @@ public sealed class RadioShellView : UserControl
             Spacing = 1,
             Children = { _miniTitle, _miniArtist }
         };
-        var miniJumpRow = new Grid
+        _miniJump = new MiniPlayerButton(miniMetadata, _miniNotePath);
+        _miniJump.Click += (_, _) => SwitchTab(0);
+        _miniJump.Swiped += direction =>
         {
-            ColumnDefinitions = new ColumnDefinitions("Auto,*"),
-            Children = { _miniNotePath, miniMetadata }
+            if (!_isForeground || !_miniJump.IsEffectivelyVisible || _host is not { } host) return;
+            AndroidHaptics.Tap();
+            if (direction < 0) host.Next();
+            else host.Previous();
         };
-        Grid.SetColumn(_miniNotePath, 0);
-        Grid.SetColumn(miniMetadata, 1);
-
-        var miniJumpBtn = new Button
-        {
-            Content = miniJumpRow,
-            Background = Brushes.Transparent,
-            BorderThickness = new Thickness(0),
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            Padding = new Thickness(4, 2)
-        };
-        miniJumpBtn.Click += (_, _) => SwitchTab(0);
 
         _miniPlayPauseIcon = new PathIcon
         {
@@ -345,9 +336,9 @@ public sealed class RadioShellView : UserControl
         {
             ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"),
             ColumnSpacing = 8,
-            Children = { miniJumpBtn, _miniPlayPauseBtn, _miniNextBtn }
+            Children = { _miniJump, _miniPlayPauseBtn, _miniNextBtn }
         };
-        Grid.SetColumn(miniJumpBtn, 0);
+        Grid.SetColumn(_miniJump, 0);
         Grid.SetColumn(_miniPlayPauseBtn, 1);
         Grid.SetColumn(_miniNextBtn, 2);
 
@@ -782,6 +773,7 @@ public sealed class RadioShellView : UserControl
             _host = null;
         }
 
+        _miniJump.Reset();
         _overlay.CloseSheet();
         _radioTab.Detach();
         _chatTab.Detach();
@@ -799,7 +791,11 @@ public sealed class RadioShellView : UserControl
     internal void SetForegroundActive(bool active)
     {
         _isForeground = active;
-        if (!active) SuspendDock();
+        if (!active)
+        {
+            _miniJump.EndGesture();
+            SuspendDock();
+        }
         else UpdateLensGeometry(snapImmediately: true);
         _radioTab.SetForegroundActive(_isForeground && _activeTab == 0);
         _chatTab.SetForegroundActive(_isForeground && _activeTab == 1);
@@ -877,7 +873,18 @@ public sealed class RadioShellView : UserControl
     }
 
     private void OnHostStateUpdated() => Dispatcher.UIThread.Post(RefreshAll);
-    private void OnHostPositionUpdated() => Dispatcher.UIThread.Post(() => _radioTab.RefreshPosition());
+    private void OnHostPositionUpdated() => Dispatcher.UIThread.Post(() =>
+    {
+        _radioTab.RefreshPosition();
+        UpdateMiniPosition();
+    });
+
+    private void UpdateMiniPosition()
+    {
+        if (!_miniPlayer.IsVisible || _host is not { } host) return;
+        _miniJump.SetPosition(host.Audio.CurrentPosition,
+            host.Audio.CurrentTrack is { IsLiveStream: false } ? host.Audio.Duration : TimeSpan.Zero);
+    }
     private void OnHostLyricsUpdated() => Dispatcher.UIThread.Post(() => _radioTab.RefreshLyrics());
     private void OnHostChatUpdated() => Dispatcher.UIThread.Post(() => _chatTab.Refresh());
     private void OnHostSettingsUpdated() => Dispatcher.UIThread.Post(() =>
@@ -943,6 +950,7 @@ public sealed class RadioShellView : UserControl
         _miniPlayer.Background = palette.BrushGlassDock;
         _miniPlayer.BorderBrush = palette.BrushGlassBorder;
         _miniPlayer.BoxShadow = palette.GlassShadow;
+        _miniJump.ApplyTheme(palette);
         _miniNotePath.Foreground = palette.BrushAccent;
         _miniTitle.Foreground = palette.BrushTextPrimary;
         _miniArtist.Foreground = palette.BrushTextSecondary;
@@ -1031,6 +1039,7 @@ public sealed class RadioShellView : UserControl
     {
         if (_keyboardVisible || _host is not { } host || _activeTab == 0 || host.Audio.CurrentTrack is not { } track)
         {
+            _miniJump.Reset();
             _miniPlayer.IsVisible = false;
             UpdateToastInset();
             return;
@@ -1038,6 +1047,8 @@ public sealed class RadioShellView : UserControl
 
         _miniPlayer.IsVisible = true;
         UpdateToastInset();
+        _miniJump.ShowCover(track.CoverArt);
+        UpdateMiniPosition();
         _miniTitle.Text = track.Title;
         _miniArtist.Text = track.DisplayArtist;
         _miniArtist.IsVisible = !string.IsNullOrWhiteSpace(_miniArtist.Text);
