@@ -408,6 +408,9 @@ public sealed partial class DiscoverTabView : UserControl
             _searchStatus.Text = AppLanguage.T("输入歌名或歌手开始搜索", "Search by song or artist");
         ApplyRadioLanguage();
         if (_musicViewMode == MusicViewMode.Recent) _ = ShowRecentAsync();
+        if (_musicViewMode == MusicViewMode.Daily)
+            foreach (var panel in _searchList.Children.OfType<AIRadio.Desktop.Views.ListeningPanel>())
+                panel.ApplyLanguage();
         _podcastFeedsPanel.Children.Clear();
         Refresh();
     }

@@ -260,6 +260,26 @@ public class PlaylistDrawerTests
             var panel = drawer.FindDescendantOfType<ListeningPanel>();
             Assert.NotNull(panel);
             var tabs = panel.Children.OfType<WrapPanel>().First().Children.OfType<Button>().ToList();
+            var language = AppLanguage.Current;
+            try
+            {
+                var name = panel.GetVisualDescendants().OfType<TextBox>().Single();
+                name.Text = "Morning";
+                AppLanguage.Apply(language == "en" ? "zh" : "en");
+                panel.ApplyLanguage();
+                Assert.Equal(AppLanguage.T("每日节目", "Daily radio"), tabs[0].Content);
+                Assert.Equal(AppLanguage.T("为当前队列命名", "Name the current queue"), name.Watermark);
+                Assert.Equal("Morning", name.Text);
+                tabs[1].RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                var favorites = panel.GetVisualDescendants().OfType<CheckBox>().First();
+                Assert.Equal(AppLanguage.T("收藏", "Favorites"), favorites.Content);
+                favorites.IsChecked = false;
+                AppLanguage.Apply(language);
+                panel.ApplyLanguage();
+                Assert.Equal(AppLanguage.T("收藏", "Favorites"), favorites.Content);
+                Assert.False(favorites.IsChecked);
+            }
+            finally { AppLanguage.Apply(language); }
             foreach (var i in new[] { 1, 0, 1 })
             {
                 tabs[i].RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));

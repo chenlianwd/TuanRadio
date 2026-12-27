@@ -10,12 +10,12 @@ using Avalonia.Controls;
 using Avalonia.Input.Platform;
 using Avalonia.Input.TextInput;
 using Avalonia.Layout;
+using Avalonia.LogicalTree;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Button = Avalonia.Controls.Button;
 using CheckBox = Avalonia.Controls.CheckBox;
 using HorizontalAlignment = Avalonia.Layout.HorizontalAlignment;
-using static AIRadio.Desktop.Services.AppLanguage;
 
 namespace AIRadio.Desktop.Views;
 
@@ -52,7 +52,8 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
             TextInputOptions.SetAutoCapitalization(_invite, false);
         }
         Spacing = 10;
-        _cancel = new Button { Content = T("取消", "Cancel"), IsVisible = false };
+        _cancel = new Button { IsVisible = false };
+        SetCaption(_cancel, T("取消", "Cancel"));
         _cancel.Click += (_, _) => _active?.Cancel();
         Children.Add(Row(Action(T("每日节目", "Daily radio"), DailyPage),
             Action(T("备份与同步", "Backup & sync"), TransferPage), _cancel));
@@ -77,8 +78,47 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
         _invite.Text = "";
     }
 
-    private static CheckBox Choice(string text, bool selected) => new() { Content = text, IsChecked = selected, Margin = new Thickness(0,0,12,0) };
-    private static TextBlock Label(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap, FontSize = 13 };
+    // 保留当前表单、预览和配对会话，只更新可翻译的文案。用户输入的歌单名和曲名不参与翻译。
+    private readonly record struct Caption(string Zh, string? En)
+    {
+        public static implicit operator Caption(string text) => new(text, null);
+    }
+
+    private static Caption T(string zh, string en) => new(zh, en);
+    private Caption Status { set => SetCaption(_status, value); }
+
+    private static void SetCaption(Control control, Caption caption)
+    {
+        control.Tag = caption.En == null ? null : (object)caption;
+        var text = caption.En == null ? caption.Zh : AppLanguage.T(caption.Zh, caption.En);
+        switch (control)
+        {
+            case TextBlock label: label.Text = text; break;
+            case TextBox input: input.Watermark = text; break;
+            case ContentControl button: button.Content = text; break;
+        }
+    }
+
+    internal void ApplyLanguage()
+    {
+        foreach (var control in this.GetLogicalDescendants().OfType<Control>().ToArray())
+            if (control.Tag is Caption caption) SetCaption(control, caption);
+    }
+
+    private static CheckBox Choice(Caption text, bool selected)
+    {
+        var box = new CheckBox { IsChecked = selected, Margin = new Thickness(0,0,12,0) };
+        SetCaption(box, text);
+        return box;
+    }
+
+    private static TextBlock Label(Caption text)
+    {
+        var label = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 13 };
+        SetCaption(label, text);
+        return label;
+    }
+
     private static WrapPanel Row(params Control[] controls)
     {
         var row = new WrapPanel();
@@ -86,15 +126,16 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
         return row;
     }
 
-    private Button Action(string title, Action click)
+    private Button Action(Caption title, Action click)
     {
-        var button = new Button { Content = title, FontSize = 13, MinHeight = 34, Padding = new Thickness(10,5),
+        var button = new Button { FontSize = 13, MinHeight = 34, Padding = new Thickness(10,5),
             Margin = new Thickness(0,0,5,4) };
+        SetCaption(button, title);
         button.Click += (_, _) => { if (!_disposed && _active == null) click(); };
         return button;
     }
 
-    private Button Run(string title, Func<CancellationToken, Task> work) =>
+    private Button Run(Caption title, Func<CancellationToken, Task> work) =>
         Action(title, () => _ = ExecuteAsync(work));
 
     private async Task ExecuteAsync(Func<CancellationToken, Task> work)
@@ -103,14 +144,14 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
         _active = operation;
         _preview.IsEnabled = _result.IsEnabled = false;
         foreach (var box in new[] { _favorites, _lists, _hosts, _prefs }) box.IsEnabled = false;
-        _status.Text = T("处理中…", "Working…");
+        Status = T("处理中…", "Working…");
         _cancel.IsVisible = true;
         try { await work(operation.Token); }
-        catch (OperationCanceledException) { _status.Text = T("已取消或超时。", "Cancelled or timed out."); }
-        catch (AggregateException) { _status.Text = T("恢复失败，部分修改无法撤销，请核对本机资料。", "Restore failed. Check local data for incomplete rollback."); }
+        catch (OperationCanceledException) { Status = T("已取消或超时。", "Cancelled or timed out."); }
+        catch (AggregateException) { Status = T("恢复失败，部分修改无法撤销，请核对本机资料。", "Restore failed. Check local data for incomplete rollback."); }
         catch (Exception ex)
         {
-            _status.Text = ex switch
+            Status = ex switch
             {
                 LibraryChangedException =>
                     T("本机资料已变更，请重新打开列表或预览后再确认。", "Local data changed. Reopen the list or preview before confirming."),
@@ -137,13 +178,14 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
         _page.Children.Clear();
         _result.Children.Clear();
         _preview.Children.Clear();
-        _status.Text = "";
+        Status = "";
     }
 
     private void DailyPage()
     {
         Reset();
-        var name = new TextBox { Watermark = T("为当前队列命名", "Name the current queue"), MaxLength = 80 };
+        var name = new TextBox { MaxLength = 80 };
+        SetCaption(name, T("为当前队列命名", "Name the current queue"));
         _page.Children.Add(Label(T("首次选时段会生成节目。已有节目可离线查看，刷新后保留旧版。", "Choose a slot to create a program. Saved editions are available offline.")));
         _page.Children.Add(Row(Run(T("晨间", "Morning"), ct => Daily(false, false, ct)),
             Run(T("晚间", "Evening"), ct => Daily(true, false, ct)),
@@ -162,7 +204,7 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
         var list = await _workspace.DailyAsync(evening, refresh, token);
         if (list == null)
         {
-            _status.Text = T("未找到可播歌曲。旧节目未变，请检查音源。", "No playable songs. Previous editions are unchanged.");
+            Status = T("未找到可播歌曲。旧节目未变，请检查音源。", "No playable songs. Previous editions are unchanged.");
             return;
         }
         ShowList(list, evening);
@@ -173,7 +215,7 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
         var lists = await _workspace.Library.ReadAsync();
         _result.Children.Clear();
         _preview.Children.Clear();
-        _status.Text = T($"已保存 {lists.Length} 份", $"{lists.Length} saved");
+        Status = T($"已保存 {lists.Length} 份", $"{lists.Length} saved");
         foreach (var list in lists)
             _result.Children.Add(Row(Action($"{list.Name} · {list.Songs.Length}", () => ShowList(list)),
                 Action(T("移除", "Remove"), () =>
@@ -192,7 +234,7 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
     {
         _preview.Children.Clear();
         _result.Children.Clear();
-        _status.Text = $"{list.Name} · {list.Songs.Length}";
+        Status = $"{list.Name} · {list.Songs.Length}";
         if (evening is bool slot)
             _result.Children.Add(Run(T("重新编排", "Refresh"), ct => Daily(slot, true, ct)));
         const int size = 20;
@@ -201,7 +243,7 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
             var button = Run("", async ct =>
             {
                 await _workspace.PlayAsync(song);
-                _status.Text = T("已请求播放 · ", "Playback requested · ") + song.Title;
+                Status = T($"已请求播放 · {song.Title}", $"Playback requested · {song.Title}");
             });
             button.HorizontalAlignment = HorizontalAlignment.Stretch;
             button.Content = Label($"{song.Title}  ·  {song.Artist}");
@@ -229,6 +271,7 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
     {
         Reset();
         _page.Children.Add(_choices);
+        ApplyLanguage();
         _page.Children.Add(Label(T("仅迁移可跨设备解析的在线歌曲。主播含人设原文，不含头像、服务配置或密钥。备份为明文，请妥善保管。",
             "Only portable online songs. DJ prompts are included without avatars, endpoints or credentials. Keep plaintext backups private.")));
         _page.Children.Add(Row(Run(T("导出文件", "Export file"), ExportFile), Run(T("导入预览", "Preview file"), ImportFile)));
@@ -236,7 +279,7 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
         _page.Children.Add(Label(windows ? T("同一局域网内选择发送或接收，将三分钟一次性配对码交给手机。", "Choose a direction and share the three-minute, single-use code with your phone.") :
             T("粘贴电脑配对码，选择与电脑相反的方向。", "Paste the PC code and choose the opposite direction.")));
         _invite.IsReadOnly = windows;
-        _invite.Watermark = T("配对码", "Pairing code");
+        SetCaption(_invite, T("配对码", "Pairing code"));
         _page.Children.Add(_invite);
         var actions = Row(Run(T("发送", "Send"), ct => Transfer(true, ct)), Run(T("接收", "Receive"), ct => Transfer(false, ct)));
         if (!windows) actions.Children.Add(Run(T("粘贴配对码", "Paste code"), async ct =>
@@ -255,12 +298,12 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
         try
         {
             LibraryTransfer.ParseInvite(text ?? "");
-            _status.Text = T("配对码格式正确。请选择发送或接收。", "Code format OK. Choose Send or Receive.");
+            Status = T("配对码格式正确。请选择发送或接收。", "Code format OK. Choose Send or Receive.");
             return true;
         }
         catch (Exception ex) when (ex is InvalidDataException or FormatException)
         {
-            _status.Text = T("配对码格式有误，请从电脑复制完整配对码。", "Invalid code. Copy the full code from your PC.");
+            Status = T("配对码格式有误，请从电脑复制完整配对码。", "Invalid code. Copy the full code from your PC.");
             return false;
         }
     }
@@ -270,13 +313,13 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
         _preview.Children.Clear();
         if (!OperatingSystem.IsWindows() && !ValidCode(_invite.Text)) return;
         var outgoing = send ? await ExportAsync() : null;
-        _status.Text = T("等待另一台设备…取消即撤销本次配对。", "Waiting for peer. Cancel to revoke.");
+        Status = T("等待另一台设备…取消即撤销本次配对。", "Waiting for peer. Cancel to revoke.");
         var incoming = OperatingSystem.IsWindows()
             ? await LibraryTransfer.ListenAsync(IPAddress.Parse(_address ?? throw new IOException()), outgoing, code => _invite.Text = code, ct)
             : await LibraryTransfer.JoinAsync(_invite.Text ?? "", outgoing, ct);
         _invite.Text = "";
         if (incoming != null) await Preview(incoming);
-        else _status.Text = T("已送达，请在另一台设备预览并确认。", "Delivered. Review on the other device.");
+        else Status = T("已送达，请在另一台设备预览并确认。", "Delivered. Review on the other device.");
     }
 
     private IStorageProvider Picker => TopLevel.GetTopLevel(this)?.StorageProvider ?? throw new IOException();
@@ -286,21 +329,21 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
         var bytes = (await ExportAsync()).Encode();
         using var file = await Picker.SaveFilePickerAsync(new FilePickerSaveOptions
         {
-            Title = T("导出收听资料", "Export library"), SuggestedFileName = $"TuanRadio-{DateTime.Now:yyyyMMdd-HHmmss}.json",
+            Title = AppLanguage.T("导出收听资料", "Export library"), SuggestedFileName = $"TuanRadio-{DateTime.Now:yyyyMMdd-HHmmss}.json",
             DefaultExtension = "json", FileTypeChoices = [new FilePickerFileType("JSON") { Patterns = ["*.json"], MimeTypes = ["application/json"] }]
         }) ?? throw new OperationCanceledException();
         ct.ThrowIfCancellationRequested();
         await using var stream = await file.OpenWriteAsync();
         if (stream.CanSeek) stream.SetLength(0);
         await stream.WriteAsync(bytes, ct);
-        _status.Text = T("已导出。", "Exported.");
+        Status = T("已导出。", "Exported.");
     }
 
     private async Task ImportFile(CancellationToken ct)
     {
         _preview.Children.Clear();
         using var file = (await Picker.OpenFilePickerAsync(new FilePickerOpenOptions
-            { Title = T("选择收听资料", "Choose backup") })).FirstOrDefault() ?? throw new OperationCanceledException();
+            { Title = AppLanguage.T("选择收听资料", "Choose backup") })).FirstOrDefault() ?? throw new OperationCanceledException();
         await using var stream = await file.OpenReadAsync();
         var bytes = new byte[LibraryBundle.MaxBytes + 1];
         var count = await stream.ReadAtLeastAsync(bytes, bytes.Length, false, ct);
@@ -315,7 +358,7 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
         var skipped = data.Favorites.Length + data.Lists.Length + data.Hosts.Length -
             delta.Favorites.Length - delta.Lists.Length - delta.Hosts.Length;
         _preview.Children.Clear();
-        _status.Text = T($"新增收藏 {delta.Favorites.Length}、歌单 {delta.Lists.Length}、主播 {delta.Hosts.Length}。跳过重复或同名 {skipped} 项。",
+        Status = T($"新增收藏 {delta.Favorites.Length}、歌单 {delta.Lists.Length}、主播 {delta.Hosts.Length}。跳过重复或同名 {skipped} 项。",
             $"Add {delta.Favorites.Length} favorites, {delta.Lists.Length} lists, {delta.Hosts.Length} DJs. Skip {skipped} duplicates.");
         if (delta.Preferences is { } prefs)
             _preview.Children.Add(Label(T($"替换设置：播报 {(prefs.Speech ? "开" : "关")}，调频音效 {(prefs.RadioFx ? "开" : "关")}",
@@ -329,7 +372,7 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
             _cancel.IsVisible = false;
             _preview.Children.Clear();
             await _workspace.CommitAsync(delta, current.Preferences);
-            _status.Text = T("合并完成，原有记录保留。", "Merged. Existing items kept.");
-        }), Action(T("放弃", "Discard"), () => { _preview.Children.Clear(); _status.Text = ""; })));
+            Status = T("合并完成，原有记录保留。", "Merged. Existing items kept.");
+        }), Action(T("放弃", "Discard"), () => { _preview.Children.Clear(); Status = ""; })));
     }
 }
