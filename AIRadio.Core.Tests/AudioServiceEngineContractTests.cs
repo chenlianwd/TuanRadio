@@ -654,6 +654,22 @@ public class AudioServiceEngineContractTests
     }
 
     [Fact]
+    public void PlaybackSessionGate_ReopeningDuringDrainKeepsCommandsSerialized()
+    {
+        var gate = new PlaybackSessionGate();
+        var runs = new List<string>();
+        gate.Run(() =>
+        {
+            runs.Add("start");
+            gate.Open();
+            runs.Add("finish");
+        });
+        gate.Run(() => runs.Add("next"));
+        gate.Open();
+        Assert.Equal(new[] { "start", "finish", "next" }, runs);
+    }
+
+    [Fact]
     public void PlaybackSessionGate_CommandThatThrows_DoesNotLeaveTheGateClosed()
     {
         var gate = new PlaybackSessionGate();

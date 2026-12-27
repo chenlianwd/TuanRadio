@@ -11,6 +11,7 @@ internal sealed class PlaybackSessionGate
 {
     private readonly object _gate = new();
     private Queue<Action>? _pending = new();
+    private bool _draining;
 
     /// <summary>未放行时排队；放行后在调用线程立即执行。</summary>
     public void Run(Action command)
@@ -33,6 +34,13 @@ internal sealed class PlaybackSessionGate
     /// </summary>
     public void Open()
     {
+        lock (_gate)
+        {
+            if (_pending is null || _draining)
+                return;
+            _draining = true;
+        }
+
         try
         {
             while (true)
@@ -41,17 +49,22 @@ internal sealed class PlaybackSessionGate
                 lock (_gate)
                 {
                     if (_pending is not { Count: > 0 } pending)
+                    {
+                        // 与检查空队列在同一临界区放行，避免新到的命令入队后被丢弃。
+                        _pending = null;
                         return;
+                    }
                     command = pending.Dequeue();
                 }
 
                 command();
             }
         }
-        finally
+        catch
         {
             lock (_gate)
                 _pending = null;
+            throw;
         }
     }
 }
