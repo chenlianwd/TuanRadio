@@ -643,10 +643,19 @@ public partial class AudioService : IAudioService, IDisposable
         _nativeCallbacksDrained.Dispose();
     }
 
+    internal RecentMusicHistory? RecentMusic { get; init; }
+    private int _lastRecordedGeneration = int.MinValue;
+
     private void OnEnginePlaying(int generation)
     {
         if (IsDisposed || IsStaleGeneration(generation))
             return;
+
+        var activeGeneration = Volatile.Read(ref _playRequestId);
+        if (RecentMusic is { } history && CurrentTrack is { } played &&
+            (generation == 0 || generation == activeGeneration) && !IsStaleGeneration(activeGeneration) &&
+            Interlocked.Exchange(ref _lastRecordedGeneration, activeGeneration) != activeGeneration)
+            history.Record(played);
 
         if (Volatile.Read(ref _sessionStart) is { } saved && ReferenceEquals(CurrentTrack, saved.Track))
             Interlocked.CompareExchange(ref _sessionStart, null, saved);
@@ -3425,10 +3434,12 @@ public partial class AudioService : IAudioService, IDisposable
             CancellationToken.None,
             TaskCreationOptions.LongRunning,
             TaskScheduler.Default);
+        // Playing callbacks have drained. Include their pending writes in the existing bounded shutdown.
+        var historyCleanup = RecentMusic?.DrainAsync() ?? Task.CompletedTask;
         var ttsCleanup = _shutdownTtsCleanupTask;
         Task[] cleanupTasks = ttsCleanup == null
-            ? new[] { playerCleanup, spectrumCleanup }
-            : new[] { playerCleanup, spectrumCleanup, ttsCleanup };
+            ? new[] { playerCleanup, spectrumCleanup, historyCleanup }
+            : new[] { playerCleanup, spectrumCleanup, ttsCleanup, historyCleanup };
 
         try
         {

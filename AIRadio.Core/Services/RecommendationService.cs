@@ -15,6 +15,7 @@ public class RecommendationService : IRecommendationService
     private readonly IMusicSearchService _musicSearch;
     private readonly IListeningProfileService? _profile;
     private readonly Func<DateTime> _clock;
+    internal RecentMusicHistory? LocalHistory { get; init; }
     private readonly List<UserMusicFeedback> _feedback = new();
     private readonly List<Track> _recentlyPlayed = new();
     private readonly HashSet<string> _returnedTrackIds = new(StringComparer.OrdinalIgnoreCase);
@@ -149,10 +150,15 @@ public class RecommendationService : IRecommendationService
         }
     }
 
+    // 手动编排晨晚节目不替换当前节目、预取任务或已播游标。
+    internal Task<RadioProgram> BuildDailyAsync(DateTime slot, CancellationToken token) =>
+        BuildProgramSnapshotAsync(new RecommendationRequest { UserIntentKey = RecommendationIntentKeys.ContinueStation },
+            null, token, scheduled: slot);
+
     private async Task<RadioProgram> BuildProgramSnapshotAsync(
         RecommendationRequest request,
         IReadOnlyList<Track>? additionalExcluded,
-        CancellationToken cancellationToken, int targetSize = ProgramSize)
+        CancellationToken cancellationToken, int targetSize = ProgramSize, DateTime? scheduled = null)
     {
         string? moodBias;
         RadioSceneMode sceneMode;
@@ -166,7 +172,7 @@ public class RecommendationService : IRecommendationService
         if (_profile != null)
             _ = _profile.RefreshDigestAsync(cancellationToken);
 
-        var now = _clock();
+        var now = scheduled ?? _clock();
         var context = BuildContext(moodBias, sceneMode, request, now);
         var currentTimeBand = ListeningPersona.ResolveTimeBand(now);
         var allowPureInstrumental = sceneMode == RadioSceneMode.Focus ||
@@ -183,6 +189,17 @@ public class RecommendationService : IRecommendationService
         var tracks = new List<RecommendedTrack>();
         var playableCount = 0;
         var deferred = new List<(OnlineTrack Result, string Query)>();
+        Track[] recent = [];
+        if (LocalHistory != null && (string.IsNullOrWhiteSpace(request.UserIntent) ||
+            request.UserIntentKey == RecommendationIntentKeys.ContinueStation))
+        {
+            try { recent = (await LocalHistory.ReadAsync().WaitAsync(cancellationToken)).Take(20).ToArray(); }
+            catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
+            {
+                Log.Debug("Recent music unavailable for ranking");
+            }
+        }
+        var repeats = new List<(OnlineTrack Result, string Query)>();
         foreach (var query in queries)
         {
             if (playableCount >= targetSize) break;
@@ -190,12 +207,18 @@ public class RecommendationService : IRecommendationService
             cancellationToken.ThrowIfCancellationRequested();
             var results = await SearchMusicAsync(query, 8, allowPureInstrumental, cancellationToken);
             var addedForQuery = 0;
-            foreach (var result in results)
+            // 首曲只在当前批次内重排，避免小曲库为排重多等一轮网络。
+            foreach (var result in results.OrderBy(item => recent.Length > 0 && IsExcluded(item, recent)))
             {
                 if (playableCount >= targetSize) break;
                 if (!IsEligibleCandidate(result, query, tracks, excluded, allowPureInstrumental, filterAgitated))
                     continue;
 
+                if (targetSize > 1 && IsExcluded(result, recent))
+                {
+                    repeats.Add((result, query));
+                    continue;
+                }
                 if (addedForQuery >= PerQueryLimit)
                 {
                     deferred.Add((result, query));
@@ -213,6 +236,7 @@ public class RecommendationService : IRecommendationService
         // 回填：各搜索词限量后仍不足满单，消费顺延候选（全局入单，不再受单查询限量约束）。
         // 逐条消费：后一条的查重必须看到前一条已入单——deferred 内部可能互重复，
         // 也可能与后续查询已抢先入单的同曲重复
+        deferred.AddRange(repeats);
         if (playableCount < targetSize && deferred.Count > 0)
         {
             foreach (var (result, query) in deferred)

@@ -25,7 +25,7 @@ public sealed partial class AndroidRadioHost : IDisposable
         MusicBroker = CreateMusicBroker(plugins ?? []);
         ListeningProfile = new ListeningProfileService(Mock.Of<ILLMService>(), paths);
         // 与真实宿主同样的先后：设置加载时会把音效与回退两个开关落到 Audio 上
-        Audio = new AudioService(Engine.Object, Mock.Of<ITtsOutput>());
+        Audio = new AudioService(Engine.Object, Mock.Of<ITtsOutput>()) { RecentMusic = new RecentMusicHistory(paths) };
         Audio.BindMusicSessions(MusicBroker);
         // 定时器是真的：对话改睡眠定时与撤销都落在它身上
         SleepTimer = new SleepTimerService(Audio, uiScheduler: ImmediateUiDispatcher.Instance.Scheduler);

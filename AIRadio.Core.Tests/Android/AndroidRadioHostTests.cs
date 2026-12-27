@@ -22,6 +22,31 @@ public sealed class AndroidRadioHostTests : IDisposable
     public AndroidRadioHostTests() => _client = new HttpClient(_handler);
 
     [Fact]
+    public async Task RecentMusic_AndroidHostRestoresHistoryWithoutTouchingFavorites()
+    {
+        var song = new OnlineTrack { Id = "audius:42", Title = "Forty two" };
+        using (var host = Create())
+        {
+            await host.Ready;
+            await host.ToggleOnlineFavoriteAsync(song);
+            int generation = 0;
+            host.Engine.Setup(e => e.OpenAndPlay(It.IsAny<PlaybackMediaRequest>()))
+                .Callback<PlaybackMediaRequest>(r => generation = r.Generation);
+            host.Audio.PlayTrack(song.ToTrack("https://example.invalid/track"));
+            Assert.NotEqual(0, generation);
+            host.Engine.Raise(e => e.Playing += null, generation);
+            Assert.Single(await host.Audio.RecentMusic!.ReadAsync());
+        }
+        using var restored = Create();
+        await restored.Ready;
+        await restored.OnlineFavoritesReady;
+        Assert.Equal(song.Id, Assert.Single(await restored.Audio.RecentMusic!.ReadAsync()).SourceId);
+        await restored.Audio.RecentMusic.ClearAsync();
+        Assert.True(restored.IsOnlineFavorite(song.Id));
+        restored.Engine.Verify(e => e.OpenAndPlay(It.IsAny<PlaybackMediaRequest>()), Times.Never);
+    }
+
+    [Fact]
     public async Task BatchRematch_PreservesOriginalAndAddsFavoriteOnlyOnce()
     {
         using var host = Create();
