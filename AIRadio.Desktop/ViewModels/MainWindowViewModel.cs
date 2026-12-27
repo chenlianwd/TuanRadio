@@ -1129,6 +1129,11 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     private void OpenLibraryTab(int tabIndex)
     {
         CloseTransientOverlays();
+        if (tabIndex == 1 && PlaylistVM.TabIndex == 1 && PlaylistVM.FavoriteSubTabIndex == 2)
+        {
+            PlaylistVM.ConfirmRecentClear = false;
+            _ = PlaylistVM.RefreshRecentAsync();
+        }
         PlaylistVM.TabIndex = tabIndex;
         IsLibraryOpen = true;
     }

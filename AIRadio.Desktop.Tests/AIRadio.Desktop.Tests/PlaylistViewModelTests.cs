@@ -23,6 +23,38 @@ namespace AIRadio.Desktop.Tests;
 public class PlaylistViewModelTests
 {
     [Fact]
+    public async Task RecentMusic_UsesImportedFileAndClearsOnlyAfterConfirmation()
+    {
+        var folder = Directory.CreateTempSubdirectory("recent-desktop-");
+        try
+        {
+            var history = new RecentMusicHistory(new FixedAppPaths(folder.FullName));
+            using var audio = new AudioService(Mock.Of<IPlaybackEngine>(), new NullTtsOutput()) { RecentMusic = history };
+            using var vm = new PlaylistViewModel(audio, Mock.Of<IMusicSearchService>(), Path.Combine(folder.FullName, "playlist.json"));
+            var song = new Track { Title = "Demo", FilePath = Path.Combine(folder.FullName, "demo.mp3") };
+            vm.Tracks.Add(song);
+            vm.Favorites.Add(song);
+            history.Record(song);
+            vm.TabIndex = 1;
+            await vm.SetFavoriteSubTabCommand.Execute(2);
+            await vm.RefreshRecentAsync();
+            Assert.Same(song, Assert.Single(vm.RecentTracks));
+            await vm.PlayRecentCommand.Execute(song);
+            Assert.Same(song, audio.CurrentTrack);
+            await vm.ClearRecentCommand.Execute();
+            Assert.True(vm.ConfirmRecentClear);
+            await vm.CancelRecentClearCommand.Execute();
+            Assert.Single(await history.ReadAsync());
+            await vm.ClearRecentCommand.Execute();
+            await vm.ClearRecentCommand.Execute();
+            Assert.Empty(vm.RecentTracks);
+            Assert.Single(vm.Favorites);
+            Assert.Same(song, audio.CurrentTrack);
+        }
+        finally { folder.Delete(true); }
+    }
+
+    [Fact]
     public async Task BatchRematch_SavesReviewedEditionInSelectedPlaylistAndFavorites()
     {
         var audio = new Mock<IAudioService>();

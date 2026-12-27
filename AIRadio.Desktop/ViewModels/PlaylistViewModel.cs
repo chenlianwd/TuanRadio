@@ -189,7 +189,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
     public ObservableCollection<RadioStation> ImportPreviewStations { get; } = new();
     [Reactive] public partial string FavoriteFilterText { get; set; } = string.Empty;
     [Reactive] public partial FavoriteSortOption? SelectedFavoriteSortOption { get; set; }
-    [Reactive] public partial int FavoriteSubTabIndex { get; set; } // 0=歌曲, 1=电台
+    [Reactive] public partial int FavoriteSubTabIndex { get; set; } // 0=歌曲, 1=电台, 2=最近播放
     [Reactive] public partial bool IsFavoriteSongsSubTab { get; set; } = true;
     [Reactive] public partial bool HasVisibleFavoriteTracks { get; set; }
     [Reactive] public partial bool HasFavoriteStations { get; set; }
@@ -673,6 +673,19 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
         DigestPodcastEpisodeCommand = ReactiveCommand.Create<PodcastEpisode>(ep => PodcastDigestRequested?.Invoke(ep));
 
         SetFavoriteSubTabCommand = ReactiveCommand.Create<int>(idx => FavoriteSubTabIndex = idx);
+        PlayRecentCommand = ReactiveCommand.Create<Track>(track => _audioService.PlayOneShot(track, RecentTitle));
+        ClearRecentCommand = ReactiveCommand.CreateFromTask(async () =>
+        {
+            if (!ConfirmRecentClear) { ConfirmRecentClear = true; return; }
+            ConfirmRecentClear = false;
+            await RefreshRecentAsync(clear: true);
+        });
+        CancelRecentClearCommand = ReactiveCommand.Create(() => { ConfirmRecentClear = false; });
+        this.WhenAnyValue(x => x.TabIndex, x => x.FavoriteSubTabIndex).Subscribe(tabs =>
+        {
+            ConfirmRecentClear = false;
+            if (TabIndex == 1 && FavoriteSubTabIndex == 2) _ = RefreshRecentAsync();
+        });
         this.WhenAnyValue(x => x.FavoriteSubTabIndex)
             .Subscribe(idx => IsFavoriteSongsSubTab = idx == 0);
         this.WhenAnyValue(x => x.TabIndex, x => x.IsFavoriteSongsSubTab)
@@ -720,6 +733,11 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
 
         _onLanguageChanged = () =>
         {
+            this.RaisePropertyChanged(nameof(RecentTitle));
+            this.RaisePropertyChanged(nameof(DailyLabel));
+            this.RaisePropertyChanged(nameof(RecentClearLabel));
+            this.RaisePropertyChanged(nameof(RecentConfirmLabel));
+            if (TabIndex == 1 && FavoriteSubTabIndex == 2) _ = RefreshRecentAsync();
             foreach (var track in Tracks)
                 track.RefreshLocalization();
             foreach (var track in Favorites)

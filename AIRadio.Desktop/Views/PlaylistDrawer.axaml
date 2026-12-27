@@ -92,13 +92,14 @@
             CornerRadius="12" Padding="16">
         <Panel>
         <Grid x:Name="LibraryBody" RowDefinitions="Auto,Auto,*" RowSpacing="12">
-            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+            <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8">
                 <TextBlock Text="{DynamicResource S_Library}" FontSize="18" FontWeight="700"
                            FontFamily="Consolas" Foreground="{DynamicResource C_FFFFFFFF}" VerticalAlignment="Center"/>
                 <Button Grid.Column="1" Content="{Binding PlaylistVM.BatchRematchLabel}" Click="OnBatchRematch"
                         IsVisible="{Binding PlaylistVM.BatchRematchLabel, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
                         FontSize="12" Padding="10,5"/>
-                <Button Grid.Column="2" Width="32" Height="28" Padding="0"
+                <Button Grid.Column="2" Content="{Binding PlaylistVM.DailyLabel}" Click="OnDaily" FontSize="12" Padding="8,5"/>
+                <Button Grid.Column="3" Width="32" Height="28" Padding="0"
                         Command="{Binding ToggleLibraryCommand}" ToolTip.Tip="{DynamicResource S_CloseLibrary}"
                         AutomationProperties.Name="{DynamicResource S_CloseLibrary}">
                     <Path Width="14" Height="14" Stretch="Uniform" Stroke="{DynamicResource C_FFEDEDF5}" StrokeThickness="2" Data="M18,6 L6,18 M6,6 L18,18"/>
@@ -261,6 +262,11 @@
                             <Button.CommandParameter>
                                 <x:Int32>1</x:Int32>
                             </Button.CommandParameter>
+                        </Button>
+                        <Button Classes="sub-tab"
+                                Classes.active="{Binding PlaylistVM.FavoriteSubTabIndex, Converter={StaticResource TabVisibleConverter}, ConverterParameter=2}"
+                                Content="{Binding PlaylistVM.RecentTitle}" Command="{Binding PlaylistVM.SetFavoriteSubTabCommand}">
+                            <Button.CommandParameter><x:Int32>2</x:Int32></Button.CommandParameter>
                         </Button>
                     </StackPanel>
                     <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6" Margin="0,0,10,0"
@@ -432,7 +438,7 @@
                     </ListBox.ItemTemplate>
                 </ListBox>
 
-                <!-- tab1 收藏内容区: 歌曲 / 电台双视图 -->
+                <!-- tab1 收藏内容区: 歌曲 / 电台 / 最近播放 -->
                 <Grid IsVisible="{Binding PlaylistVM.TabIndex, Converter={StaticResource TabVisibleConverter}, ConverterParameter=1}">
                     <!-- 歌曲子视图 -->
                     <Grid IsVisible="{Binding PlaylistVM.IsFavoriteSongsSubTab}">
@@ -502,8 +508,48 @@
                         </ListBox>
                     </Grid>
 
+                    <Grid RowDefinitions="Auto,*" RowSpacing="8"
+                          IsVisible="{Binding PlaylistVM.FavoriteSubTabIndex, Converter={StaticResource TabVisibleConverter}, ConverterParameter=2}">
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                            <TextBlock Text="{Binding PlaylistVM.RecentStatus}" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" IsVisible="{Binding PlaylistVM.HasRecent}">
+                                <Button Content="{Binding PlaylistVM.RecentClearLabel}" IsVisible="{Binding !PlaylistVM.ConfirmRecentClear}"
+                                        Command="{Binding PlaylistVM.ClearRecentCommand}"/>
+                                <Button Content="{DynamicResource S_Cancel}" IsVisible="{Binding PlaylistVM.ConfirmRecentClear}"
+                                        Command="{Binding PlaylistVM.CancelRecentClearCommand}"/>
+                                <Button Content="{Binding PlaylistVM.RecentConfirmLabel}" IsVisible="{Binding PlaylistVM.ConfirmRecentClear}"
+                                        Command="{Binding PlaylistVM.ClearRecentCommand}"/>
+                            </StackPanel>
+                        </Grid>
+                        <ListBox x:Name="RecentMusicList" Grid.Row="1" ItemsSource="{Binding PlaylistVM.RecentTracks}">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate DataType="models:Track">
+                                    <Border Classes="library-row">
+                                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                            <StackPanel>
+                                                <TextBlock Text="{Binding Title}" Classes="track-title" FontSize="13" FontWeight="700" TextTrimming="CharacterEllipsis"/>
+                                                <TextBlock Text="{Binding DisplayArtist}" FontSize="11" TextTrimming="CharacterEllipsis"/>
+                                                <StackPanel Orientation="Horizontal" Spacing="6" IsVisible="{Binding HasAttribution}">
+                                                    <Button IsVisible="{Binding HasAttributionUrl}" Content="{Binding AttributionSummary}" FontSize="10"
+                                                            Command="{Binding $parent[ListBox].((vm:MainWindowViewModel)DataContext).PlaylistVM.OpenExternalUrlCommand}"
+                                                            CommandParameter="{Binding AttributionUrl}"/>
+                                                    <Button IsVisible="{Binding HasLicenseUrl}" Content="{Binding LicenseLabel}" FontSize="10"
+                                                            Command="{Binding $parent[ListBox].((vm:MainWindowViewModel)DataContext).PlaylistVM.OpenExternalUrlCommand}"
+                                                            CommandParameter="{Binding LicenseUrl}"/>
+                                                </StackPanel>
+                                            </StackPanel>
+                                            <Button Grid.Column="1" Content="{DynamicResource S_Play}"
+                                                    Command="{Binding $parent[ListBox].((vm:MainWindowViewModel)DataContext).PlaylistVM.PlayRecentCommand}"
+                                                    CommandParameter="{Binding}"/>
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                    </Grid>
+
                     <!-- 电台子视图 -->
-                    <Grid IsVisible="{Binding PlaylistVM.IsFavoriteSongsSubTab, Converter={StaticResource InverseBoolConverter}}">
+                    <Grid IsVisible="{Binding PlaylistVM.FavoriteSubTabIndex, Converter={StaticResource TabVisibleConverter}, ConverterParameter=1}">
                         <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="8"
                                     IsVisible="{Binding PlaylistVM.HasFavoriteStations, Converter={StaticResource InverseBoolConverter}}">
                             <TextBlock Text="{Binding PlaylistVM.FavoriteStationStatusMessage}" MaxWidth="320" TextAlignment="Center"

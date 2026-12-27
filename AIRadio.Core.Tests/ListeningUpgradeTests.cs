@@ -1,0 +1,179 @@
+using AIRadio.Desktop.Models;
+using AIRadio.Desktop.Services;
+using Moq;
+
+namespace AIRadio.Core.Tests;
+
+public sealed class ListeningUpgradeTests : IDisposable
+{
+    private readonly DirectoryInfo _dir = Directory.CreateTempSubdirectory("listening-");
+    private FixedAppPaths Paths => new(_dir.FullName);
+    private static LibrarySong Example => new("audius:1", "Song", "Singer", "", 1000, null, null, null);
+
+    [Fact]
+    public void PortableDataOmitsLocalPathsHeadersAndCredentialsAndRejectsFutureFormats()
+    {
+        var tracks = new[]
+        {
+            new Track { SourceId = "local:123", FilePath = "private" },
+            new Track { SourceId = "opensubsonic:123" },
+            new Track { SourceId = "audius:1", Title = "Song", Artist = "Singer", Duration = TimeSpan.FromSeconds(1),
+                FilePath = "https://example.invalid/?secret", ProviderMetadata = new() { ["cookie"] = "private" } }
+        };
+        var bundle = LibraryBundle.Empty with { Favorites = LibrarySong.Export(tracks) };
+        var decoded = LibraryBundle.Decode(bundle.Encode());
+        Assert.Equal(Example, Assert.Single(decoded.Favorites));
+        Assert.True(decoded.Additions(bundle).IsEmpty);
+        Assert.Throws<InvalidDataException>(() => (bundle with { Version = 5 }).Encode());
+        Assert.Throws<InvalidDataException>(() => (bundle with { Favorites = [Example with { Id = "local:123" }] }).Encode());
+        Assert.Throws<InvalidDataException>(() => LibraryBundle.Decode(new byte[LibraryBundle.MaxBytes + 1]));
+        Assert.Throws<System.Text.Json.JsonException>(() => LibraryBundle.Decode("{\"secret\":1}"u8.ToArray()));
+    }
+
+    [Fact]
+    public async Task FailedImportRollsBackAlreadyAppliedCategories()
+    {
+        var applied = new List<string>();
+        var workspace = new LibraryWorkspace(Paths, Mock.Of<IAudioService>(),
+            new RecommendationService(Mock.Of<ILLMService>(), Mock.Of<IMusicSearchService>()),
+            () => Task.FromResult(LibraryBundle.Empty), (_, undo) =>
+            {
+                applied.Add("hosts");
+                undo.Push(() => { applied.Clear(); return Task.CompletedTask; });
+                throw new IOException();
+            }, _ => Task.CompletedTask);
+        var data = LibraryBundle.Empty with { Lists = [new("Mix", [Example])] };
+        await Assert.ThrowsAsync<IOException>(() => workspace.CommitAsync(data, null));
+        Assert.Empty(applied);
+        Assert.Empty(await workspace.Library.ReadAsync());
+    }
+
+    [Fact]
+    public async Task LocalOnlyNamesStillBlockImportAndStaleRemovalCannotDeleteReplacement()
+    {
+        var workspace = new LibraryWorkspace(Paths, Mock.Of<IAudioService>(),
+            new RecommendationService(Mock.Of<ILLMService>(), Mock.Of<IMusicSearchService>()),
+            () => Task.FromResult(LibraryBundle.Empty), (_, _) => Task.CompletedTask, _ => Task.CompletedTask);
+        var local = new LibraryList("Mix", [Example with { Id = "local:123" }]);
+        await workspace.Library.UpdateAsync(_ => [local]);
+        var incoming = LibraryBundle.Empty with { Lists = [new("mix", [Example])] };
+        Assert.True(incoming.Additions(await workspace.MergeSnapshotAsync()).IsEmpty);
+        Assert.Empty((await workspace.ExportSnapshotAsync()).Lists);
+        await workspace.Library.UpdateAsync(_ => [new("Mix", [Example])]);
+        await Assert.ThrowsAsync<LibraryChangedException>(() => workspace.Library.RemoveAsync(local));
+        var replacement = Assert.Single(await workspace.Library.ReadAsync());
+        Assert.Equal(Example, Assert.Single(replacement.Songs));
+        await workspace.Library.RemoveAsync(replacement);
+        Assert.Empty(await workspace.Library.ReadAsync());
+    }
+
+    [Fact]
+    public async Task PreferenceChangeAfterPreviewRejectsMergeBeforeApplyingAnyCategory()
+    {
+        var current = LibraryBundle.Empty with { Preferences = new(true, false) };
+        var workspace = new LibraryWorkspace(Paths, Mock.Of<IAudioService>(),
+            new RecommendationService(Mock.Of<ILLMService>(), Mock.Of<IMusicSearchService>()),
+            () => Task.FromResult(current), (_, _) => throw new IOException(), _ => Task.CompletedTask);
+        var incoming = LibraryBundle.Empty with { Preferences = new(false, false), Favorites = [Example] };
+        await Assert.ThrowsAsync<LibraryChangedException>(() => workspace.CommitAsync(incoming, new(true, true)));
+    }
+
+    [Fact]
+    public void PairingCodeRejectsAmbiguousAddressesAndNonHexCharacters()
+    {
+        var field = new string('a', 32);
+        Assert.Throws<InvalidDataException>(() => LibraryTransfer.ParseInvite($"127.1:3456/{field}/{field}"));
+        Assert.Throws<InvalidDataException>(() => LibraryTransfer.ParseInvite($"8.8.8.8:3456/{field}/{field}"));
+        Assert.Throws<FormatException>(() => LibraryTransfer.ParseInvite($"127.0.0.1:3456/{field}/拼{field[1..]}"));
+        Assert.Throws<InvalidDataException>(() => LibraryTransfer.ParseInvite(new string(' ', 257)));
+    }
+
+    [Fact]
+    public async Task RevokedInvitationClosesListener()
+    {
+        using var stop = new CancellationTokenSource();
+        string? code = null;
+        var listener = LibraryTransfer.ListenAsync(System.Net.IPAddress.Loopback, LibraryBundle.Empty,
+            value => { code = value; stop.Cancel(); }, stop.Token);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => listener);
+        Assert.NotNull(code);
+        await Assert.ThrowsAsync<System.Net.Sockets.SocketException>(() => LibraryTransfer.JoinAsync(code, null, default));
+        await Assert.ThrowsAsync<InvalidDataException>(() => LibraryTransfer.JoinAsync("https://example.invalid", null, default));
+    }
+
+    public void Dispose() => _dir.Delete(true);
+
+    [Fact]
+    public async Task DailySlotsRetainPriorListsAndNeverStoreUrls()
+    {
+        var library = new ListeningLibrary(Paths);
+        var day = new DateTime(2026, 12, 27);
+        var hours = new List<int>();
+        Task<RadioProgram> Generate(DateTime when, CancellationToken token)
+        {
+            hours.Add(when.Hour);
+            return Task.FromResult(new RadioProgram { Tracks = [new() { IsPlayable = true, Track =
+                new Track { SourceId = $"audius:{hours.Count}", Title = "Test", FilePath = "https://invalid/?secret" } }] });
+        }
+        await library.DailyAsync(day, false, false, Generate, default);
+        await new ListeningLibrary(Paths).DailyAsync(day, false, false, Generate, default);
+        await library.DailyAsync(day, false, true, Generate, default);
+        await library.DailyAsync(day, true, false, Generate, default);
+        await library.DailyAsync(day.AddDays(1), true, false, Generate, default);
+        Assert.Null(await library.DailyAsync(day, true, true, (_, _) => Task.FromResult(new RadioProgram()), default));
+        Assert.Equal(new[] { 8, 8, 20, 20 }, hours);
+        Assert.Equal(4, (await library.ReadAsync()).Length);
+        var manual = new LibraryList("2026-12-27 AM favorites", (await library.ReadAsync())[0].Songs);
+        await library.UpdateAsync(all => [manual, .. all]);
+        for (int i = 1; i <= 29; i++)
+            await library.DailyAsync(day.AddDays(i), false, false, Generate, default);
+        var retained = await library.ReadAsync();
+        Assert.Equal(28, retained.Count(l => l.Generated));
+        Assert.Equal(manual.Name, Assert.Single(retained, l => !l.Generated).Name);
+        Assert.DoesNotContain("secret", File.ReadAllText(Assert.Single(_dir.GetFiles()).FullName));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TransferIsBidirectionalAndRequiresPreview(bool send)
+    {
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var invite = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var data = LibraryBundle.Empty with { Preferences = new(true, false) };
+        var server = LibraryTransfer.ListenAsync(System.Net.IPAddress.Loopback, send ? data : null, invite.SetResult, stop.Token);
+        var code = await invite.Task.WaitAsync(stop.Token);
+        if (send) code = code.Replace(".", "。 ").Replace(':', '：').Replace("/", "、 ");
+        var client = LibraryTransfer.JoinAsync(code, send ? null : data, stop.Token);
+        await Task.WhenAll(server, client);
+        Assert.Equal(data.Preferences, (await server ?? await client)!.Preferences);
+        Assert.False(File.Exists(Paths.GetAppDataPath("listening-library.json")));
+    }
+
+    [Theory]
+    [InlineData(1, "audius:old")]
+    [InlineData(2, "audius:new")]
+    [InlineData(3, "audius:other")]
+    public async Task OpeningSoftlyRanksLocalHistoryAndDoesNotAddRequests(int scenario, string expected)
+    {
+        var old = new OnlineTrack { Id = "audius:old", Title = "Song", Artist = "Singer" };
+        var results = new List<OnlineTrack> { old };
+        if (scenario == 2) results.Add(new() { Id = "audius:new", Title = "Another", Artist = "Singer" });
+        if (scenario == 3) results.Add(new() { Id = "audius:other", Title = "Song", Artist = "Different" });
+        var history = new RecentMusicHistory(Paths);
+        history.Record(old.ToTrack(""));
+        Assert.Single(await history.ReadAsync());
+        var search = new Mock<IMusicSearchService>();
+        search.Setup(s => s.SearchAsync(It.IsAny<string>(), 8)).ReturnsAsync(results);
+        search.Setup(s => s.GetPlayUrlAsync(It.IsAny<string>())).ReturnsAsync("https://example.invalid/song");
+        var service = new RecommendationService(Mock.Of<ILLMService>(), search.Object) { LocalHistory = new(Paths) };
+        var request = new RecommendationRequest { SkipLlm = true };
+        var program = await service.CreateOpeningProgramAsync(request, default);
+        Assert.Equal(expected, Assert.Single(program.Tracks).Track.SourceId);
+        search.Verify(s => s.SearchAsync(It.IsAny<string>(), 8), Times.Once);
+        search.Verify(s => s.GetPlayUrlAsync(It.IsAny<string>()), Times.Once);
+        Assert.Empty(service.RecentlyPlayed);
+        await service.LocalHistory.ClearAsync();
+        Assert.Equal("audius:old", Assert.Single((await service.CreateOpeningProgramAsync(request, default)).Tracks).Track.SourceId);
+    }
+}

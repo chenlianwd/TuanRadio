@@ -30,8 +30,23 @@ public partial class PlaylistDrawer : UserControl
     private bool _libraryDragStarted;
     private int _libraryDragOldIndex = -1;
 
-    private BatchRematchPanel? _batchPanel;
+    private IDisposable? _batchPanel;
     private TopLevel? _batchWindow;
+
+    private void OnDaily(object? sender, RoutedEventArgs e)
+    {
+        if (_batchPanel != null || DataContext is not MainWindowViewModel vm ||
+            vm.CreateWorkspace() is not { } workspace) return;
+        _batchWindow = TopLevel.GetTopLevel(this);
+        if (_batchWindow != null) _batchWindow.Closed += OnBatchWindowClosed;
+        var addresses = Services.WebRemote.LanAddressResolver.GetPreferredLanIpv4Addresses();
+        var panel = new ListeningPanel(workspace, addresses.Count > 0 ? addresses[0] : null);
+        _batchPanel = panel;
+        BatchScroll.Content = panel;
+        LibraryBody.IsVisible = false;
+        BatchHost.IsVisible = true;
+        BatchScroll.ScrollToHome();
+    }
 
     private void OnBatchRematch(object? sender, RoutedEventArgs e)
     {

@@ -236,6 +236,30 @@ public class PlaylistDrawerTests
                 button => button.Command == vm.PlaylistVM.ToggleFavoriteCommand);
             Assert.Contains(row.GetVisualDescendants().OfType<Button>(),
                 button => button.Command == vm.PlaylistVM.PlayFavoriteCommand);
+
+            var recent = drawer.GetVisualDescendants().OfType<Button>().Single(button =>
+                button.Command == vm.PlaylistVM.SetFavoriteSubTabCommand && Equals(button.CommandParameter, 2));
+            Assert.True(recent.IsEffectivelyVisible);
+            recent.Command!.Execute(recent.CommandParameter);
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(drawer.FindControl<ListBox>("RecentMusicList")!.IsEffectivelyVisible);
+            Assert.False(favoriteStationsList.IsEffectivelyVisible);
+            Assert.False(favoritesList.IsEffectivelyVisible);
+            Assert.NotEmpty(vm.PlaylistVM.RecentStatus);
+
+            var daily = drawer.GetVisualDescendants().OfType<Button>().Single(button =>
+                Equals(button.Content, vm.PlaylistVM.DailyLabel));
+            daily.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            var panel = drawer.FindDescendantOfType<ListeningPanel>();
+            Assert.NotNull(panel);
+            var tabs = panel.Children.OfType<WrapPanel>().First().Children.OfType<Button>().ToList();
+            foreach (var i in new[] { 1, 0, 1 })
+            {
+                tabs[i].RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                Dispatcher.UIThread.RunJobs();
+                Assert.Equal(i == 1 ? 4 : 0, panel.GetVisualDescendants().OfType<CheckBox>().Count());
+            }
         }
         finally
         {

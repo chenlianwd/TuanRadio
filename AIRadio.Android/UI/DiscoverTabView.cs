@@ -30,6 +30,8 @@ public sealed partial class DiscoverTabView : UserControl
     private readonly StackPanel _sourceFilterRow;
     private readonly StackPanel _quickShortcutsRow;
     private readonly Button _favoritesShortcutBtn;
+    private readonly Button _recentShortcutBtn;
+    private readonly Button _dailyShortcutBtn;
     private readonly Button _localShortcutBtn;
     private readonly Border _searchAlertBanner;
     private readonly TextBlock _searchAlertText;
@@ -61,7 +63,7 @@ public sealed partial class DiscoverTabView : UserControl
     private readonly List<Button> _staticSecondaryButtons = [];
     private readonly Button _searchPrimaryButton;
 
-    private enum MusicViewMode { Search, LocalLibrary, Favorites }
+    private enum MusicViewMode { Search, LocalLibrary, Favorites, Recent, Daily }
 
     private int _activeSubTab;
     private MusicViewMode _musicViewMode = MusicViewMode.Search;
@@ -187,12 +189,14 @@ public sealed partial class DiscoverTabView : UserControl
         };
 
         _favoritesShortcutBtn = MakeLocalizedButton(() => AppLanguage.T("♥ 我的收藏", "♥ Favorites"), () => _ = ShowFavoritesAsync());
+        _recentShortcutBtn = MakeLocalizedButton(() => AppLanguage.T("最近播放", "Recent"), () => _ = ShowRecentAsync());
+        _dailyShortcutBtn = MakeLocalizedButton(() => AppLanguage.T("每日与同步", "Daily & sync"), ShowDaily);
         _localShortcutBtn = MakeLocalizedButton(() => AppLanguage.T("📁 本地音乐", "📁 Local music"), () => _ = OpenLocalLibraryViewAsync());
         _quickShortcutsRow = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             Spacing = 6,
-            Children = { _favoritesShortcutBtn, _localShortcutBtn }
+            Children = { _favoritesShortcutBtn, _recentShortcutBtn, _dailyShortcutBtn, _localShortcutBtn }
         };
         var shortcutsScroller = new ScrollViewer
         {
@@ -403,6 +407,7 @@ public sealed partial class DiscoverTabView : UserControl
         if (_searchList.Children.Count == 0 && _musicViewMode == MusicViewMode.Search)
             _searchStatus.Text = AppLanguage.T("输入歌名或歌手开始搜索", "Search by song or artist");
         ApplyRadioLanguage();
+        if (_musicViewMode == MusicViewMode.Recent) _ = ShowRecentAsync();
         _podcastFeedsPanel.Children.Clear();
         Refresh();
     }
@@ -503,6 +508,8 @@ public sealed partial class DiscoverTabView : UserControl
     private void UpdateShortcutStyles()
     {
         StyleShortcut(_favoritesShortcutBtn, _musicViewMode == MusicViewMode.Favorites);
+        StyleShortcut(_recentShortcutBtn, _musicViewMode == MusicViewMode.Recent);
+        StyleShortcut(_dailyShortcutBtn, _musicViewMode == MusicViewMode.Daily);
         StyleShortcut(_localShortcutBtn, _musicViewMode == MusicViewMode.LocalLibrary);
     }
 
@@ -782,6 +789,65 @@ public sealed partial class DiscoverTabView : UserControl
                 $"Local music · {host.LocalLibrary.TrackCount} total ({offset + 1}–{offset + count})");
         RenderOnlineTrackList(host, pageItems, playAsListContext: true, contextName: AppLanguage.T("本地音乐", "Local music"));
         AddPageControls(offset, results.Count > LocalPageSize, next => _ = SearchLocalLibraryAsync(next, query));
+    }
+
+    private void ShowDaily()
+    {
+        if (_host is not { } host) return;
+        ++_searchVersion;
+        SetMusicViewMode(MusicViewMode.Daily);
+        _searchAlertBanner.IsVisible = false;
+        _listHeaderActions.Children.Clear();
+        _searchList.Children.Clear();
+        _searchStatus.Text = "";
+        _searchList.Children.Add(new AIRadio.Desktop.Views.ListeningPanel(host.CreateWorkspace()));
+    }
+
+    private async Task ShowRecentAsync(bool clear = false)
+    {
+        if (_host is not { } host || host.Audio.RecentMusic is not { } history) return;
+        var version = ++_searchVersion;
+        SetMusicViewMode(MusicViewMode.Recent);
+        _searchAlertBanner.IsVisible = false;
+        _listHeaderActions.Children.Clear();
+        _searchList.Children.Clear();
+        _searchStatus.Text = AppLanguage.T("正在读取播放记录…", "Loading history…");
+        bool Current() => version == _searchVersion && ReferenceEquals(_host, host) && _musicViewMode == MusicViewMode.Recent;
+        try
+        {
+            if (clear) await history.ClearAsync();
+            var snapshot = await history.ReadAsync();
+            if (!Current()) return;
+            var rows = snapshot.Where(t => t.SourceId != null).Select(t => new OnlineTrack
+            {
+                Id = t.SourceId!, Title = t.Title, Artist = t.Artist, Album = t.Album,
+                Source = ProviderTrackRef.FromSourceId(t.SourceId)!.ProviderId,
+                DurationMs = (long)t.Duration.TotalMilliseconds, ProviderMetadata = t.ProviderMetadata
+            }).ToArray();
+            _searchStatus.Text = rows.Length == 0
+                ? AppLanguage.T("听过的歌曲会显示在这里。", "Songs you play will appear here.")
+                : AppLanguage.T($"最近播放 · {rows.Length} 首", $"Recently played · {rows.Length}");
+            if (rows.Length > 0 && _overlay is { } overlay)
+            {
+                var button = MakeCompactButton(AppLanguage.T("清空记录", "Clear history"), () =>
+                    overlay.ShowConfirm(AppLanguage.T("清空最近播放？", "Clear recent music?"),
+                        AppLanguage.T("仅清除此设备的播放记录，保留收藏和队列。", "Only history on this device will be cleared. Favorites and queue will stay."),
+                        AppLanguage.T("清空", "Clear"), () => { if (Current()) _ = ShowRecentAsync(clear: true); }));
+                StyleAsSecondary(button);
+                _listHeaderActions.Children.Add(button);
+            }
+            void Page(int offset)
+            {
+                if (!Current()) return;
+                RenderOnlineTrackList(host, rows.Skip(offset).Take(LocalPageSize).ToArray(), false, null);
+                AddPageControls(offset, rows.Length > offset + LocalPageSize, Page);
+            }
+            Page(0);
+        }
+        catch (Exception)
+        {
+            if (Current()) _searchStatus.Text = AppLanguage.T("无法更新播放记录，请重试。", "Could not update history. Try again.");
+        }
     }
 
     private async Task ShowFavoritesAsync()

@@ -200,7 +200,10 @@ public sealed partial class AndroidRadioHost : IDisposable
             Spectrum.CreateInput());
         PlaybackEngine.BufferingChanged += OnPlaybackEngineBufferingChanged;
         TtsOutput = new AndroidTtsOutput(appContext, Spectrum.CreateInput());
-        Audio = new AudioService(PlaybackEngine, TtsOutput, new AndroidRadioSoundFxService());
+        Audio = new AudioService(PlaybackEngine, TtsOutput, new AndroidRadioSoundFxService())
+        {
+            RecentMusic = new RecentMusicHistory(Paths)
+        };
         ListeningProfile = new ListeningProfileService(Llm, Paths);
         _profileReady = LoadSettingsAndProfileAsync(settingsLoaded);
         Dj = new DJService(Llm, Tts, MusicBroker, ListeningProfile);
@@ -211,7 +214,7 @@ public sealed partial class AndroidRadioHost : IDisposable
         // 自定义主播在后台读；启动时选中的是自定义主播的话，等它读完由存储初始化那一步重新上岗
         _charactersReady = LoadCustomCharactersAsync();
         ApplyCharacterProfile(SettingsStore.Current.CharacterId, SettingsStore.Current.TtsEnabled);
-        Recommendation = new RecommendationService(Llm, MusicBroker, ListeningProfile);
+        Recommendation = new RecommendationService(Llm, MusicBroker, ListeningProfile) { LocalHistory = Audio.RecentMusic };
 
         _playbackSessionStore = new PlaybackSessionStore(Paths.GetAppDataPath("playback-session.json"));
         BindPlaybackSession();

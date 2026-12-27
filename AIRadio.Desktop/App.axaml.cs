@@ -242,11 +242,11 @@ public partial class App : Application
         services.AddSingleton<IVoiceRecorder>(_ => new NaudioVoiceRecorder());
         // 由 AudioService 独占各底层音频后端生命周期，确保退出时统一经由有界后台清理排空，
         // 不被 DI 容器在 UI 线程绕过回调排空屏障直接同步释放原生句柄。
-        services.AddSingleton<IAudioService>(_ => new AudioService(
+        services.AddSingleton<IAudioService>(sp => new AudioService(
             new LibVlcPlaybackEngine(),
             new NaudioTtsOutput(),
             new RadioSoundFxService(),
-            new SpectrumAnalyzer()));
+            new SpectrumAnalyzer()) { RecentMusic = new RecentMusicHistory(sp.GetRequiredService<IAppPaths>()) });
         // LLMService 独立持有无限超时且回环直连的客户端：不能复用上方 30 秒超时的共享 HttpClient，
         // 否则本地模型 3 分钟响应上限会在第 30 秒被强杀并触发无效重试
         services.AddSingleton<ILLMService>(_ => new LLMService(LLMService.CreateHttpClient()));
@@ -293,7 +293,10 @@ public partial class App : Application
             new RecommendationService(
                 sp.GetRequiredService<ILLMService>(),
                 sp.GetRequiredService<IMusicSearchService>(),
-                sp.GetRequiredService<IListeningProfileService>()));
+                sp.GetRequiredService<IListeningProfileService>())
+            {
+                LocalHistory = (sp.GetRequiredService<IAudioService>() as AudioService)?.RecentMusic
+            });
         services.AddSingleton<IListeningProfileService>(sp =>
             new ListeningProfileService(
                 sp.GetRequiredService<ILLMService>(),
