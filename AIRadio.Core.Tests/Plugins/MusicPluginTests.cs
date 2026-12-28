@@ -111,6 +111,17 @@ public class MusicPluginTests
             LoginHost = "login.example.invalid"
         }, "publisher", "package", channel, default);
 
+    [Fact]
+    public async Task ExplicitPluginSearchAllowsTheAdvertisedRequestTimeout()
+    {
+        var channel = new Channel();
+        var plugin = await Connect(channel);
+        var broker = new MusicSourceBroker(plugin);
+        Assert.Single(await broker.SearchAcrossProvidersAsync("tone", 1, ExampleSource.Id, default));
+        var search = Assert.Single(channel.Requests, r => r.Operation == Operation.Search);
+        Assert.Equal(TimeSpan.FromMilliseconds(search.TimeoutMs), plugin.Descriptor.SearchBudget);
+    }
+
     [Theory]
     [InlineData(Status.SignIn, MusicSourceFailureKind.PluginSignIn)]
     [InlineData(Status.Region, MusicSourceFailureKind.PluginRegion)]

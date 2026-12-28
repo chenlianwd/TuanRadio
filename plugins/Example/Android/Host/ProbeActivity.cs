@@ -25,6 +25,13 @@ public sealed class ProbeActivity : Activity, IServiceConnection
         MediaSession? session = null;
         try
         {
+            if (Intent?.GetBooleanExtra("lateReply", false) == true)
+            {
+                await TestLateReplyAsync(_stop.Token);
+                label.Text = "PASS: late reply after cancellation";
+                Log.Info("TuanPluginProbe", label.Text);
+                return;
+            }
             if (Intent?.GetBooleanExtra("dual", false) == true)
             {
                 bool upgrade = Intent.GetBooleanExtra("upgrade", false);
@@ -68,6 +75,33 @@ public sealed class ProbeActivity : Activity, IServiceConnection
             Disconnect();
             if (foregroundStarted) StopService(service);
         }
+    }
+
+    private async Task TestLateReplyAsync(CancellationToken token)
+    {
+        using var platform = new AIRadio.Android.Platform.AndroidPluginPlatform(this);
+        var source = platform.Scan().Items.Single(item => item.Package == Peer.Source);
+        if (!Peer.Matches(this, Peer.Source, PackageManager!.GetApplicationInfo(Peer.Source, 0)!.Uid))
+            throw new UnauthorizedAccessException();
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
+        try
+        {
+            var channel = await platform.OpenAsync(source, lifetime.Cancel, lifetime.Token);
+            // Send and cancel on the main looper, before it can dispatch the source's reply.
+            using var cancel = new CancellationTokenSource();
+            var request = new Request(MusicProtocol.Version, Guid.NewGuid(), 1, 5000, Operation.Hello);
+            var first = channel.ExchangeAsync(MusicProtocol.Encode(request), cancel.Token);
+            cancel.Cancel();
+            try { await first; throw new InvalidDataException("Expected cancellation"); }
+            catch (System.OperationCanceledException) when (!lifetime.IsCancellationRequested) { }
+
+            // The sample service processes both messages in order. The next exchange must still work.
+            var next = request with { RequestId = Guid.NewGuid() };
+            var data = await channel.ExchangeAsync(MusicProtocol.Encode(next), lifetime.Token);
+            if (MusicProtocol.ReadReply(data, next).Status != Status.Ok)
+                throw new InvalidDataException("Handshake after cancellation");
+        }
+        finally { lifetime.Cancel(); }
     }
 
     private async Task TestDualAsync(bool upgrade, CancellationToken token)
@@ -200,7 +234,8 @@ public sealed class ProbeActivity : Activity, IServiceConnection
         {
             token.ThrowIfCancellationRequested();
             var completion = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
-            using var response = new Response(context, completion);
+            // The remote service may still hold ReplyTo after cancellation.
+            var response = new Response(context, completion);
             using var receiver = new Messenger(response);
             using var message = Peer.Wrap(request);
             message.ReplyTo = receiver;

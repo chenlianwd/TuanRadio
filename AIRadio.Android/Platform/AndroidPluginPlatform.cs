@@ -184,7 +184,10 @@ internal sealed class AndroidPluginPlatform : IPluginPlatform
         {
             if (request.Length is 0 or > MusicProtocol.MaxBytes) throw new InvalidDataException();
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, _lost.Token);
-            using var handler = new Response(uid);
+            // Android may still dispatch a reply after cancellation or a duplicate after success.
+            // Let the Java peer own the Handler lifetime and detach only the managed request.
+            var completion = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var handler = new Response(uid, completion);
             using var receiver = new Messenger(handler);
             using var msg = Message.Obtain() ?? throw new IOException();
             msg.Data!.PutByteArray("frame", request);
@@ -196,25 +199,30 @@ internal sealed class AndroidPluginPlatform : IPluginPlatform
                     linked.Token.ThrowIfCancellationRequested();
                     _source!.Send(msg);
                 }
-                return await handler.Completion.Task.WaitAsync(linked.Token).ConfigureAwait(false);
+                return await completion.Task.WaitAsync(linked.Token).ConfigureAwait(false);
             }
             catch (RemoteException) { Lost(); throw; }
+            finally { handler.Detach(); }
         }
     }
 
-    private sealed class Response(int uid) : Handler(Looper.MainLooper!)
+    private sealed class Response(int uid, TaskCompletionSource<byte[]> completion) : Handler(Looper.MainLooper!)
     {
-        internal TaskCompletionSource<byte[]> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private TaskCompletionSource<byte[]>? _pending = completion;
+        internal void Detach() => Interlocked.Exchange(ref _pending, null);
+
         public override void HandleMessage(Message msg)
         {
             if (msg.SendingUid != uid) return;
+            var pending = Interlocked.Exchange(ref _pending, null);
+            if (pending == null) return;
             try
             {
                 if (msg.Data?.GetByteArray("frame") is { Length: > 0 and <= MusicProtocol.MaxBytes } data)
-                    Completion.TrySetResult(data);
-                else Completion.TrySetException(new InvalidDataException());
+                    pending.TrySetResult(data);
+                else pending.TrySetException(new InvalidDataException());
             }
-            catch (Java.Lang.RuntimeException) { Completion.TrySetException(new InvalidDataException()); }
+            catch (Java.Lang.RuntimeException) { pending.TrySetException(new InvalidDataException()); }
         }
     }
 }

@@ -391,17 +391,17 @@ internal sealed class MusicPluginPanel : StackPanel
         }
 
         private async Task TracksAsync(Playlist list, string? cursor, CancellationToken token,
-            List<OnlineTrack>? accumulated = null, bool forceRefresh = false)
+            List<OnlineTrack>? accumulated = null, bool forceRefresh = false, string? filter = null)
         {
             var page = await _plugin.TracksAsync(list.Id, cursor, _shown, token, forceRefresh);
             token.ThrowIfCancellationRequested();
             var items = accumulated != null ? new List<OnlineTrack>(accumulated) : new List<OnlineTrack>();
             items.AddRange(page.Items);
-            RenderTracks(list, items, page.NextCursor, page.Generation, cursor);
+            RenderTracks(list, items, page.NextCursor, page.Generation, filter);
         }
 
         private void RenderTracks(Playlist list, List<OnlineTrack> items, string? nextCursor, long generation,
-            string? currentCursor)
+            string? filter)
         {
             _actions.Children.Clear();
             void UpdateSummary(int visibleCount, bool filtering)
@@ -424,17 +424,23 @@ internal sealed class MusicPluginPanel : StackPanel
 
             UpdateSummary(items.Count, false);
             Add(T("返回歌单", "Back to playlists"), ct => ListsAsync(null, ct));
-            Add(T("刷新曲目", "Refresh tracks"), ct => TracksAsync(list, null, ct, forceRefresh: true));
+            TextBox? filterBox = null;
+            Add(T("刷新曲目", "Refresh tracks"), ct => TracksAsync(list, null, ct, forceRefresh: true, filter: filterBox?.Text));
 
             var trackListPanel = new StackPanel { Spacing = 5 };
-            if (items.Count > 0)
+            if (items.Count > 0 || !string.IsNullOrEmpty(filter))
             {
-                var filterBox = new TextBox
+                filterBox = new TextBox
                 {
+                    Text = filter,
                     Watermark = T("筛选歌名、歌手或专辑", "Filter title, artist, or album"),
                     MaxLength = 120
                 };
-                filterBox.TextChanged += (_, _) => PopulateTrackRows(filterBox.Text);
+                filterBox.TextChanged += (_, _) =>
+                {
+                    // Avalonia can deliver a queued change after navigation.
+                    if (_actions.Children.Contains(filterBox)) PopulateTrackRows(filterBox.Text);
+                };
                 _actions.Children.Add(filterBox);
             }
             _actions.Children.Add(trackListPanel);
@@ -476,7 +482,11 @@ internal sealed class MusicPluginPanel : StackPanel
                             else
                             {
                                 _actions.Children.Clear();
-                                Add(T("返回曲目", "Back to tracks"), next => TracksAsync(list, currentCursor, next));
+                                Add(T("返回曲目", "Back to tracks"), _ =>
+                                {
+                                    RenderTracks(list, items, nextCursor, generation, filterBox?.Text);
+                                    return Task.CompletedTask;
+                                });
                                 Back();
                             }
                             _state.Text = PluginPlaybackFeedback.Message(outcome.Failure);
@@ -503,9 +513,9 @@ internal sealed class MusicPluginPanel : StackPanel
                 UpdateSummary(visible, terms.Length > 0);
             }
 
-            PopulateTrackRows(null);
+            PopulateTrackRows(filter);
             if (nextCursor != null)
-                Add(T("加载更多", "Load more"), ct => TracksAsync(list, nextCursor, ct, items));
+                Add(T("加载更多", "Load more"), ct => TracksAsync(list, nextCursor, ct, items, filter: filterBox?.Text));
         }
     }
 

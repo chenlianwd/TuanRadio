@@ -1,6 +1,6 @@
 # 网易云与酷狗插件能力审计
 
-## 2026-12-28 接入交接
+## 2026-12-28 接入交接（早间基线）
 
 网易云开放平台应用管理页显示「云音乐-CLI版」状态为「上线」，截图时当天剩余接口调用次数为 5,000。该数字只反映当时余量，无法据此确定每日上限或各接口配额。应用描述列出 Windows、Android、搜索、歌曲信息、个人歌单和授权播放，页面未列出逐项获批权限。
 
@@ -18,6 +18,8 @@
 联调前须确认旧凭据已轮换，交接只保留脱敏文档，不保存控制台截图、密钥或登录信息。
 
 ## 审计后的开发进展
+
+最新主仓基线为 `2202c2d`，私有插件基线为酷狗 `19062a4`、网易云 `ac132c9`。两端已支持歌单强制刷新和本地筛选。开发签名环境已有两插件搜索及酷狗个人歌单的分项记录，尚待验证真实账号全流程播放和正式宿主绑定。详见[插件设计 §10.18–10.20](2026-12-23-windows-android-music-plugins-design.md)。下文 0.4.0 的离线限制、单媒体域名及无音质选择等描述仅适用于初次审计版本。
 
 截至 2026-12-28，主仓已推进至 `fdd3743`：在公开单轨与零平台代码边界内，已完成逐插件 AI DJ 独立授权、批量匹配指定插件、受控多子域名媒体白名单、桌面受控流 `200`/`416` 容错、以及协议 v1 向后兼容的可选音质偏好透传（`auto`/`standard`/`high`/`lossless`）。全量回归（Core 2,339、Desktop 1,819、PublicHostChecks 20）及双端公开产物检查全部通过。
 
@@ -46,7 +48,7 @@
 
 优先迁移的是行为和测试。例如旧 `AIRadio.Core.Tests/KugouPlaylistCacheStoreTests.cs`、`Android/AndroidRadioHostKugouCacheTests.cs`（同测试项目）及 `NativeProviders/NativeMusicServicesIntegrationTests.cs` 中的换号、异常和字段映射场景。旧服务依赖宿主账号存储、代理或特定接口，不能原样加入独立工程。主仓继续保留通用代码。
 
-## 当前宿主规则与插件缓存
+## 初次审计时的宿主规则与插件缓存
 
 1. **手动搜索与自动推荐分开。** 宿主默认关闭每个插件的 AI DJ 授权。用户仍可按搜索权限手动搜歌。只有已启用、在线且同时获得搜索、取流和 AI DJ 授权的插件，才会被[音源调度](../../AIRadio.Desktop.Music/Services/Music/Broker/MusicSourceBroker.cs)纳入自动选曲和 DJ 聚合搜索。符合条件的插件可单独作为自动选曲来源。停用、撤权或切换会话后，旧的自动搜索结果和节目候选失效。两款 0.4.0 离线插件均不参与自动选曲，详见[授权与回退测试](../../AIRadio.Core.Tests/Plugins/MusicPluginTests.cs)。
 2. **账号和媒体接口有明确边界。** [协议 v1](../../plugins/Protocol/MusicProtocol.cs) 支持六类权限、每页最多 50 首、单次请求最多 5 秒、消息最大 128 KiB。[账号校验](../../AIRadio.Desktop.Music/Services/Music/Plugins/PluginMusicProvider.Library.cs)要求二维码为声明域名下的 HTTPS 链接，最长 271 字节。浏览器回调或设备授权流程需另行评估。不能把平台长期凭据塞进宿主会话标识。

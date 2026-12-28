@@ -73,7 +73,9 @@ internal sealed partial class PluginMusicProvider : IMusicProvider
         _binding = binding;
         _channel = channel;
         _clock = clock;
-        Descriptor = new(binding.ProviderId, binding.DisplayName, ProviderNetworkScope.PublicInternet);
+        // Explicit searches may have to initialize the plugin's network session on first use.
+        Descriptor = new(binding.ProviderId, binding.DisplayName, ProviderNetworkScope.PublicInternet,
+            SearchBudget: TimeSpan.FromMilliseconds(MusicProtocol.MaxTimeoutMs));
     }
 
     // Both observed values must come from the platform/installer, never from Hello.

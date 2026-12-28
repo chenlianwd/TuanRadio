@@ -25,6 +25,8 @@ public sealed class MusicPluginPanelTests
         public Operation Last;
         public List<Request> Requests { get; } = [];
         public bool SignedIn;
+        public bool MoreTracks;
+        public bool EmptyTracks;
         public Status LibraryStatus = Status.Ok;
         public Status PlaybackStatus = Status.Ok;
 
@@ -50,7 +52,9 @@ public sealed class MusicPluginPanelTests
                 Operation.BeginLogin => reply with { Account = new(LoginState.Waiting,
                     Challenge: "login", QrUrl: "https://login.example.invalid/qr") },
                 Operation.Playlists => reply with { Status = LibraryStatus, Lists = [new("one", "List 1")] },
-                Operation.Tracks => reply with { Songs = [new("one", "Song 1", "Artist", "", 5000),
+                Operation.Tracks when EmptyTracks => reply with { Songs = [] },
+                Operation.Tracks when r.Cursor == "more" => reply with { Songs = [new("three", "Song 3", "Artist", "", 3000)] },
+                Operation.Tracks => reply with { NextCursor = MoreTracks ? "more" : null, Songs = [new("one", "Song 1", "Artist", "", 5000),
                     new("two", "Song 2", "Artist", "", 4000)] },
                 _ => throw new InvalidOperationException()
             }));
@@ -119,7 +123,7 @@ public sealed class MusicPluginPanelTests
     [AvaloniaFact]
     public async Task OfflineCheckShowsRestrictionsAndOffersLoginWithoutStartingAudio()
     {
-        var channel = new Channel();
+        var channel = new Channel { MoreTracks = true };
         var plugin = await PluginMusicProvider.ConnectAsync(new("plugin.demo", "Demo", "publisher", "pkg",
             "offline.invalid", Capability.Playlists | Capability.Resolve | Capability.Account,
             "login.example.invalid"), "publisher", "pkg", channel, default);
@@ -139,6 +143,9 @@ public sealed class MusicPluginPanelTests
             Dispatcher.UIThread.RunJobs();
             Click(AppLanguage.T("我的歌单", "Playlists"));
             Click("List 1");
+            Click(AppLanguage.T("加载更多", "Load more"));
+            Assert.Single(panel.GetVisualDescendants().OfType<TextBox>()).Text = "Song 1";
+            Dispatcher.UIThread.RunJobs();
             foreach (var (status, kind) in new[] { (Status.Ok, PlaybackFailureKind.OfflineAuthorized),
                 (Status.Subscription, PlaybackFailureKind.SubscriptionRequired), (Status.SignIn, PlaybackFailureKind.AuthRequired) })
             {
@@ -146,7 +153,14 @@ public sealed class MusicPluginPanelTests
                 Click(AppLanguage.T("验证授权 · ", "Check authorization · ") + "Song 1 · Artist");
                 Assert.Contains(panel.GetVisualDescendants().OfType<TextBlock>(),
                     t => t.Text == PluginPlaybackFeedback.Message(kind));
-                if (status != Status.SignIn) Click(AppLanguage.T("返回曲目", "Back to tracks"));
+                if (status != Status.SignIn)
+                {
+                    Click(AppLanguage.T("返回曲目", "Back to tracks"));
+                    Assert.Equal("Song 1", Assert.Single(panel.GetVisualDescendants().OfType<TextBox>()).Text);
+                    Assert.Equal(2, channel.Requests.Count(r => r.Operation == Operation.Tracks));
+                    Assert.Contains(panel.GetVisualDescendants().OfType<TextBlock>(),
+                        t => t.Text == AppLanguage.T("List 1 · 匹配 1 / 3 首", "List 1 · 1 of 3 matched"));
+                }
             }
             Assert.Contains(panel.GetVisualDescendants().OfType<Button>(),
                 b => (b.Content as TextBlock)?.Text == AppLanguage.T("扫码登录", "Scan to sign in"));
@@ -431,7 +445,7 @@ public sealed class MusicPluginPanelTests
     public async Task RefreshButtonsForwardForceRefreshAndLocalFilterPreservesPlaybackIndex()
     {
         var previousLanguage = AppLanguage.Current;
-        var channel = new Channel();
+        var channel = new Channel { MoreTracks = true };
         var plugin = await PluginMusicProvider.ConnectAsync(new("plugin.demo", "Demo", "publisher", "pkg",
             "media.example.invalid", Capability.Playlists | Capability.Resolve | Capability.Account,
             "login.example.invalid"), "publisher", "pkg", channel, default);
@@ -481,6 +495,16 @@ public sealed class MusicPluginPanelTests
             Dispatcher.UIThread.RunJobs();
             Assert.Equal(callsBeforeFilter, channel.Calls);
 
+            channel.EmptyTracks = true;
+            Click("Refresh tracks");
+            Assert.Equal("Song 2", Assert.Single(panel.GetVisualDescendants().OfType<TextBox>()).Text);
+            channel.EmptyTracks = false;
+            Click("Refresh tracks");
+            Assert.Equal("Song 2", Assert.Single(panel.GetVisualDescendants().OfType<TextBox>()).Text);
+            Click("Load more");
+            Assert.Equal("more", channel.Requests.Last().Cursor);
+            Assert.Equal("Song 2", Assert.Single(panel.GetVisualDescendants().OfType<TextBox>()).Text);
+
             var visibleTrackButtons = panel.GetVisualDescendants().OfType<Button>()
                 .Select(b => (b.Content as TextBlock)?.Text ?? string.Empty)
                 .Where(t => t.StartsWith("▶ ", StringComparison.Ordinal))
@@ -490,7 +514,7 @@ public sealed class MusicPluginPanelTests
             // Clicking the filtered item still starts playback at its original index (1) in the full list.
             Click("▶ Song 2 · Artist");
             audio.Verify(a => a.StartPlaybackContext(
-                It.Is<IEnumerable<Track>>(tracks => tracks.Count() == 2 && tracks.ElementAt(1).SourceId == "plugin.demo:two"),
+                It.Is<IEnumerable<Track>>(tracks => tracks.Count() == 3 && tracks.ElementAt(1).SourceId == "plugin.demo:two"),
                 1,
                 false,
                 "List 1"), Times.Once);
