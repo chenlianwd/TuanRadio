@@ -76,7 +76,13 @@ public sealed class PluginManagementPanelTests
             await Wait(() => Find("Pair") != null);
             Click("Pair");
             var checks = Controls<CheckBox>().ToArray();
-            Assert.Equal(2, checks.Length);
+            Assert.Equal(3, checks.Length);
+            Assert.False(checks[2].IsEnabled);
+            checks[0].IsChecked = checks[1].IsChecked = true;
+            Assert.True(checks[2].IsEnabled);
+            checks[2].IsChecked = true;
+            checks[0].IsChecked = checks[1].IsChecked = false;
+            Assert.False(checks[2].IsEnabled);
             Assert.All(checks, c => Assert.False(c.IsChecked));
             var input = Assert.Single(Controls<TextBox>());
             input.Text = new string('0', 64);
@@ -114,6 +120,14 @@ public sealed class PluginManagementPanelTests
             await Wait(() => Controls<TextBlock>().Any(t => t.Text?.StartsWith("Copied the summary") == true));
             Assert.Equal(preview, await window.Clipboard!.TryGetTextAsync());
             Assert.Equal(1, platform.Calls);
+            Click("Permissions");
+            var edit = Controls<CheckBox>().ToArray();
+            edit[1].IsChecked = true;
+            edit[2].IsChecked = true;
+            Assert.Single(Controls<TextBox>()).Text = Pin;
+            Click("Confirm and enable");
+            await Wait(() => broker.HasReadySource && Find("Disable") != null);
+            Assert.True(Assert.Single(manager.Snapshot.Approvals).AllowDj);
             Click("Disable");
             await Wait(() => Find("Enable") != null);
             Assert.Empty(broker.Plugins);
@@ -142,6 +156,14 @@ public sealed class PluginManagementPanelTests
             Click("Confirm deletion");
             await Wait(() => Find("Pair") != null);
             Assert.Equal(original, Assert.Single(platform.Items));
+            platform.Items = [];
+            Assert.True(await manager.RefreshAsync());
+            await Wait(() => Controls<TextBlock>().Any(t => t.Text?.Contains(".trplugin") == true));
+            platform.Items = [original with { Manifest = original.Manifest with { MediaHost = "offline.invalid" } }];
+            Assert.True(await manager.RefreshAsync());
+            await Wait(() => Controls<TextBlock>().Any(t => t.Text?.Contains("No audio") == true));
+            Click("Pair");
+            Assert.Equal(2, Controls<CheckBox>().Count());
             AppLanguage.Apply("zh");
             await Wait(() => Find("配对") != null);
         }
@@ -300,6 +322,87 @@ public sealed class PluginManagementPanelTests
             window.Close();
             manager.Dispose();
             folder.Delete(true);
+            AppLanguage.Apply(lang);
+        }
+    }
+
+    private sealed class RematchChannel : IMusicChannel
+    {
+        public int SearchCalls;
+        public Task<byte[]> ExchangeAsync(byte[] data, CancellationToken token)
+        {
+            var r = MusicProtocol.ReadRequest(data);
+            var reply = new Reply(r.Version, r.RequestId, r.Generation, r.Operation, Status.Ok);
+            return Task.FromResult(MusicProtocol.Encode(r.Operation switch
+            {
+                Operation.Hello => reply with { Provider = "plugin.demo", Capabilities = Capability.Search | Capability.Resolve },
+                Operation.Search => HandleSearch(reply),
+                _ => throw new InvalidOperationException()
+            }));
+        }
+
+        private Reply HandleSearch(Reply reply)
+        {
+            SearchCalls++;
+            return reply with { Songs = [new("s1", "Morning Lights", "Singer", "Sunrise", 180000)] };
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task BatchRematchPanelChoosesPluginTargetLocksAfterSearchAndShowsOriginAndSuggestion()
+    {
+        var lang = AppLanguage.Current;
+        AppLanguage.Apply("en");
+        var channel = new RematchChannel();
+        var binding = new PluginBinding("plugin.demo", "Demo", Pin, "org.demo", "media.example.invalid",
+            Capability.Search | Capability.Resolve);
+        var plugin = await PluginMusicProvider.ConnectAsync(binding, Pin, "org.demo", channel, default);
+        var other = new Moq.Mock<IMusicProvider>(Moq.MockBehavior.Strict);
+        other.SetupGet(p => p.Descriptor).Returns(new MusicProviderDescriptor("other", "Other"));
+        var broker = new MusicSourceBroker(other.Object, plugin);
+        var original = new AIRadio.Desktop.Models.Track
+        {
+            Id = "legacy-1",
+            SourceId = "netease:123",
+            Title = "Morning Lights",
+            Artist = "Singer",
+            Album = "Sunrise",
+            Duration = TimeSpan.FromSeconds(180)
+        };
+        using var batch = new BatchRematch([original], broker, null, "All enabled", (_, _) => Task.FromResult(true), TimeSpan.Zero);
+        using var panel = new BatchRematchPanel(batch);
+        var window = new Window { Content = new ScrollViewer { Content = panel }, Width = 420, Height = 640 };
+        IEnumerable<T> Controls<T>() => panel.GetVisualDescendants().OfType<T>();
+        Button? Find(string title) => Controls<Button>().SingleOrDefault(b => b.Content as string == title);
+        try
+        {
+            window.Show();
+            Dispatcher.UIThread.RunJobs();
+            var targetPicker = Assert.Single(Controls<ComboBox>());
+            Assert.True(targetPicker.IsEnabled);
+            Assert.Equal(2, targetPicker.Items.Count);
+            Assert.Equal("Only search plugin · Demo", targetPicker.Items[1]);
+            targetPicker.SelectedIndex = 1;
+            Dispatcher.UIThread.RunJobs();
+            var start = Assert.IsType<Button>(Find("Start"));
+            start.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (!batch.Rows.Single().Searched)
+            {
+                await Task.Delay(10, timeout.Token);
+                Dispatcher.UIThread.RunJobs();
+            }
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(1, channel.SearchCalls);
+            other.Verify(x => x.SearchAsync(Moq.It.IsAny<string>(), Moq.It.IsAny<int>(), Moq.It.IsAny<CancellationToken>()), Moq.Times.Never);
+            Assert.False(targetPicker.IsEnabled);
+            var texts = Controls<TextBlock>().Select(t => t.Text ?? "").ToArray();
+            Assert.Contains(texts, t => t.Contains("Original source · NetEase Cloud Music"));
+            Assert.Contains(texts, t => t.Contains("Suggested · ") && t.Contains("Morning Lights"));
+        }
+        finally
+        {
+            window.Close();
             AppLanguage.Apply(lang);
         }
     }

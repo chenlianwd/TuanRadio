@@ -139,10 +139,72 @@ public class MusicPluginTests
     }
 
     [Fact]
+    public async Task AutomaticSearchRequiresBothGrantsAndInvalidatesEarlierResults()
+    {
+        var channel = new Channel();
+        using var client = new HttpClient(new MockMedia());
+        var plugin = await PluginMusicProvider.ConnectAsync(Binding with { AllowDj = true },
+            "publisher", "package", channel, default);
+        var broker = new MusicSourceBroker(plugin)
+        {
+            MediaUriValidator = (_, _, _) => Task.FromResult(true),
+            RedirectGuard = new PlaybackRedirectGuard(client)
+        };
+        Assert.True(broker.HasReadySource);
+        Assert.Single((await broker.SearchForDjAcrossProvidersAsync("tone", 2, default)).Tracks);
+        Assert.Single(await broker.SearchDjRequestAsync("tone", 2, default));
+        var result = Assert.Single(await broker.SearchAsync("tone", 2, MusicSearchIntent.Automatic, default));
+        // Primary plugin DJ searches must not waste one-shot resolve grants during search probing.
+        Assert.DoesNotContain(channel.Requests, r => r.Operation == Operation.Resolve);
+        var resolved = Assert.IsType<ResolveTrackResult>(await broker.ResolveTrackAsync(result, false, default));
+        Assert.Equal(1, channel.Requests.Count(r => r.Operation == Operation.Resolve));
+        Assert.NotNull(resolved.Grant);
+        channel.Change = reply => reply.Operation == Operation.Search
+            ? reply with { Songs = [new("tone", "Morning Lights", "Singer", "Album", 180000)] }
+            : reply;
+        var recommendations = new RecommendationService(Mock.Of<ILLMService>(), broker);
+        var program = await recommendations.CreateOpeningProgramAsync(new RecommendationRequest(), default);
+        var planned = Assert.Single(program.Tracks);
+        Assert.Equal(ExampleSource.Id + ":tone", planned.Track.SourceId);
+        Assert.True(planned.IsPlayable);
+        broker.ConfigureProviders([], [ExampleSource.Id]);
+        Assert.False(planned.IsPlayable);
+        Assert.False(broker.HasReadySource);
+        broker.ConfigureProviders([], []);
+        Assert.False(planned.IsPlayable);
+        var before = channel.Requests.Count;
+        Assert.Null(await broker.ResolveTrackAsync(result, true, default));
+        Assert.Equal(before, channel.Requests.Count);
+        plugin.Revoke();
+        Assert.Empty(await broker.SearchAsync("tone", 1, MusicSearchIntent.Automatic, default));
+        Assert.Equal(before, channel.Requests.Count);
+    }
+
+    [Theory]
+    [InlineData("offline.invalid", Capability.Search | Capability.Resolve)]
+    [InlineData("media.example.invalid", Capability.Search)]
+    [InlineData("media.example.invalid", Capability.Resolve)]
+    public async Task DjConsentDoesNotOverrideOfflineOrPartialGrants(string host, Capability allowed)
+    {
+        var channel = new Channel();
+        var provider = await PluginMusicProvider.ConnectAsync(
+            Binding with { MediaHost = host, Allowed = allowed, AllowDj = true }, "publisher", "package", channel, default);
+        var broker = new MusicSourceBroker(provider);
+        Assert.False(broker.HasReadySource);
+        Assert.Empty(await broker.SearchAsync("tone", 2, MusicSearchIntent.Automatic, default));
+        Assert.Empty((await broker.SearchForDjAcrossProvidersAsync("tone", 2, default)).Tracks);
+        Assert.Empty((await broker.SearchForRematchAsync("tone", 2, null, default)).Tracks);
+        Assert.NotNull((await broker.SearchForRematchAsync("tone", 2, ExampleSource.Id, default)).PrimaryIssue);
+        Assert.Equal(Operation.Hello, Assert.Single(channel.Requests).Operation);
+    }
+
+    [Fact]
     public async Task DjSearchDoesNotForwardGeneratedKeywordsToPlugins()
     {
         var channel = new Channel();
         var broker = new MusicSourceBroker(await Connect(channel));
+        Assert.Empty(await broker.SearchAsync("generated", 3, MusicSearchIntent.Automatic, default));
+        Assert.Empty(await broker.SearchDjRequestAsync("generated", 3, default));
         var outcome = await broker.SearchForDjAcrossProvidersAsync("generated", 3, default);
         Assert.Empty(outcome.Tracks);
         Assert.Empty(outcome.Report);
@@ -166,6 +228,50 @@ public class MusicPluginTests
         var report = Assert.Single(broker.LastSearchReport);
         Assert.Equal("failed", report.Status);
         Assert.DoesNotContain("private-payload", report.Error);
+    }
+
+    [Fact]
+    public async Task BatchTargetOnlySendsSongAndArtistToChosenPluginAndLocksOnFirstResult()
+    {
+        var channel = new Channel();
+        var plugin = await Connect(channel);
+        var other = new Mock<IMusicProvider>(MockBehavior.Strict);
+        other.SetupGet(p => p.Descriptor).Returns(new MusicProviderDescriptor("other", "Other"));
+        var broker = new MusicSourceBroker(other.Object, plugin);
+        var old = new OnlineTrack { Id = "netease:private", Title = "tone", Artist = "TuanRadio" }.ToTrack("");
+        using var batch = new BatchRematch([old], broker, null, "", (_, _) => Task.FromResult(true));
+        Assert.Equal(ExampleSource.Id, Assert.Single(batch.PluginTargets).Id);
+        Assert.False(batch.ChooseTarget("plugin.missing"));
+        Assert.True(batch.ChooseTarget(ExampleSource.Id.ToUpperInvariant()));
+        Assert.Single(channel.Requests);
+        await batch.SearchAsync();
+        Assert.Equal("tone TuanRadio", Assert.Single(channel.Requests, r => r.Operation == Operation.Search).Value);
+        other.Verify(x => x.SearchAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
+        Assert.False(batch.ChooseTarget(null));
+        Assert.Equal("netease:private", old.SourceId);
+        Assert.Null(Assert.Single(batch.Rows).Selected);
+        plugin.InvalidateSession();
+        Assert.True(batch.Closed);
+    }
+
+    [Fact]
+    public async Task BatchRematchOriginFilterSeparatesLegacyPlatformsAndLocksAfterSearch()
+    {
+        var channel = new Channel();
+        var plugin = await Connect(channel);
+        var broker = new MusicSourceBroker(plugin);
+        var netease = new OnlineTrack { Id = "netease:legacy-1", Title = "tone", Artist = "TuanRadio" }.ToTrack("");
+        var kugou = new OnlineTrack { Id = "kugou:legacy-2", Title = "Song", Artist = "Singer" }.ToTrack("");
+        using var batch = new BatchRematch([netease, kugou], broker, ExampleSource.Id, "", (_, _) => Task.FromResult(true));
+        Assert.Equal(2, batch.OriginFilters.Count);
+        Assert.Equal(2, batch.TotalCount);
+        Assert.Equal(2, batch.Rows.Count);
+        Assert.False(batch.ChooseOrigin("unknown"));
+        Assert.True(batch.ChooseOrigin("NETEASE"));
+        Assert.Equal("netease:legacy-1", Assert.Single(batch.Rows).Original.SourceId);
+        await batch.SearchAsync();
+        Assert.False(batch.ChooseOrigin(null));
+        Assert.Single(channel.Requests, r => r.Operation == Operation.Search);
     }
 
     [Fact]

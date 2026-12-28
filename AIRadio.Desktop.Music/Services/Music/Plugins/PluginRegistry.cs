@@ -62,6 +62,7 @@ internal sealed class PluginRegistry : IDisposable
             {
                 if (entry?.Manifest?.IsValid() != true || entry.Selected == Capability.None ||
                     (entry.Selected & ~entry.Manifest.Requested) != 0 ||
+                    (entry.AllowDj && !CanApproveDj(entry.Manifest, entry.Selected)) ||
                     !_approvals.TryAdd(entry.Manifest.ProviderId, entry))
                     throw new InvalidDataException("Invalid plugin approval");
                 if (_manual) _policy.Add(entry.Manifest.ProviderId, Binding(entry.Manifest, entry.SignerSha256));
@@ -80,7 +81,12 @@ internal sealed class PluginRegistry : IDisposable
         get { lock (_gate) return _connections.Values.Select(c => c.Provider).OfType<PluginMusicProvider>().ToArray(); }
     }
 
-    internal void Pair(VerifiedPlugin reviewed, string fingerprint, Capability selected)
+    // Host-only consent. A manifest or a successful handshake cannot opt the user in.
+    internal static bool CanApproveDj(PluginManifest manifest, Capability selected) =>
+        selected.HasFlag(Capability.Search | Capability.Resolve) &&
+        !manifest.MediaHost.Equals("offline.invalid", StringComparison.OrdinalIgnoreCase);
+
+    internal void Pair(VerifiedPlugin reviewed, string fingerprint, Capability selected, bool allowDj = false)
     {
         var id = reviewed.Manifest.ProviderId;
         var binding = Binding(reviewed.Manifest, fingerprint);
@@ -90,7 +96,7 @@ internal sealed class PluginRegistry : IDisposable
                 (_policy.TryGetValue(id, out var previous) && previous != binding))
                 throw new UnauthorizedAccessException("Publisher mismatch");
             _policy[id] = binding;
-            try { Approve(reviewed, selected); }
+            try { Approve(reviewed, selected, allowDj); }
             catch
             {
                 if (!_approvals.ContainsKey(id)) _policy.Remove(id);
@@ -164,15 +170,16 @@ internal sealed class PluginRegistry : IDisposable
     }
 
     // Bind consent to the exact snapshot reviewed by the user, including update and domain changes.
-    internal void Approve(VerifiedPlugin reviewed, Capability selected) =>
+    internal void Approve(VerifiedPlugin reviewed, Capability selected, bool allowDj = false) =>
         Change(reviewed.Manifest.ProviderId, _ =>
         {
             var listing = Inspect(reviewed);
             if (_installed.GetValueOrDefault(reviewed.Manifest.ProviderId) != reviewed ||
                 listing.Status is PluginStatus.Downgrade or PluginStatus.Untrusted or PluginStatus.Pairing ||
-                selected == Capability.None || (selected & ~listing.Available) != 0)
+                selected == Capability.None || (selected & ~listing.Available) != 0 ||
+                (allowDj && !CanApproveDj(reviewed.Manifest, selected)))
                 throw new UnauthorizedAccessException("Invalid plugin consent");
-            return new(reviewed.Manifest, reviewed.SignerSha256, selected, true, reviewed.Revision);
+            return new(reviewed.Manifest, reviewed.SignerSha256, selected, true, reviewed.Revision, allowDj);
         });
 
     internal void SetEnabled(string id, bool enabled) => Change(id, current =>
@@ -237,7 +244,8 @@ internal sealed class PluginRegistry : IDisposable
             if (!_installed.TryGetValue(id, out plugin!) || Inspect(plugin).Status != PluginStatus.Ready ||
                 !_connections.TryAdd(id, connection))
                 throw new UnauthorizedAccessException("Plugin not ready");
-            binding = _policy[id] with { Allowed = _approvals[id].Selected };
+            var approval = _approvals[id];
+            binding = _policy[id] with { Allowed = approval.Selected, AllowDj = approval.AllowDj };
         }
         try
         {

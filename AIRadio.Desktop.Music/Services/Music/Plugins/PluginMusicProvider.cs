@@ -12,13 +12,15 @@ namespace AIRadio.Desktop.Services.Music;
 // Host policy is provisioned independently of the plugin's self-description.
 // Pilot IDs cannot claim built-in sources or their saved account data.
 internal sealed record PluginBinding(string ProviderId, string DisplayName, string Publisher,
-    string Package, string MediaHost, Capability Allowed, string? LoginHost = null);
+    string Package, string MediaHost, Capability Allowed, string? LoginHost = null, bool AllowDj = false);
 
 // In-memory only. A queued item may outlive its account, its URL or the entire plugin.
 internal sealed class PluginGrant(PluginMusicProvider owner, long generation, TimeProvider clock,
     DateTimeOffset expiresAt, string sourceId, string url)
 {
     private int _used;
+    internal bool IsCurrentForDj => owner.CanUseForDj && owner.Generation == generation;
+
     internal bool ValidFor(string? source, string path) =>
         source == sourceId && path == url && Volatile.Read(ref _used) == 0 &&
         clock.GetUtcNow() < expiresAt && owner.Generation == generation;
@@ -57,6 +59,9 @@ internal sealed partial class PluginMusicProvider : IMusicProvider
     }
     internal event EventHandler? SessionChanged;
     internal Capability Granted => _granted;
+    internal bool CanPlaySearchResults => !IsSuspended && !IsOfflineCheck &&
+        Granted.HasFlag(Capability.Search | Capability.Resolve);
+    internal bool CanUseForDj => _binding.AllowDj && CanPlaySearchResults;
     internal bool IsOfflineCheck => string.Equals(_binding.MediaHost, "offline.invalid", StringComparison.OrdinalIgnoreCase);
     internal string Publisher => _binding.Publisher;
     public MusicProviderDescriptor Descriptor { get; }

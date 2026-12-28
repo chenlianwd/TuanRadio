@@ -22,6 +22,33 @@ public sealed class PluginRegistryTests : IDisposable
     public void Dispose() => Directory.Delete(_dir, recursive: true);
 
     [Fact]
+    public async Task DjOptInSurvivesRestartButNotRevocationOrNewApproval()
+    {
+        using (var registry = new PluginRegistry(FileName, [], manualPairing: true))
+        {
+            registry.Discover([Installed]);
+            Assert.Throws<UnauthorizedAccessException>(() =>
+                registry.Pair(Installed, Policy.Publisher, Capability.Search, allowDj: true));
+            registry.Pair(Installed, Policy.Publisher, Policy.Allowed);
+            Assert.DoesNotContain("allowDj", File.ReadAllText(FileName));
+            registry.Pair(Installed, Policy.Publisher, Policy.Allowed, allowDj: true);
+        }
+        using var next = new PluginRegistry(FileName, [], manualPairing: true);
+        next.Discover([Installed]);
+        var channel = new Channel();
+        var live = await next.ConnectAsync(Id, channel.Open, default);
+        Assert.True(live.CanUseForDj);
+        next.Pair(Installed, Policy.Publisher, Policy.Allowed);
+        Assert.False(live.CanUseForDj);
+        Assert.False((await next.ConnectAsync(Id, channel.Open, default)).CanUseForDj);
+        next.Pair(Installed, Policy.Publisher, Policy.Allowed, allowDj: true);
+        var updated = Installed with { Revision = "updated" };
+        Assert.Equal(PluginStatus.NeedsConsent, Assert.Single(next.Discover([updated])).Status);
+        next.Pair(updated, Policy.Publisher, Policy.Allowed);
+        Assert.False(Assert.Single(next.Approvals).AllowDj);
+    }
+
+    [Fact]
     public void ReservedNameRemainsVisibleButCannotBePaired()
     {
         using var registry = new PluginRegistry(FileName, [], manualPairing: true);

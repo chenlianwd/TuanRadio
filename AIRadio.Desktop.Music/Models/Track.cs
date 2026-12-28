@@ -299,7 +299,8 @@ public class RecommendedTrack
     public List<string> Tags { get; set; } = new();
     public double Score { get; set; }
     public string Source { get; set; } = string.Empty;
-    public bool IsPlayable { get; set; }
+    // Automatic programs may outlive the plugin session that supplied a track.
+    public bool IsPlayable { get => field && Track.PluginGrant?.IsCurrentForDj != false; set; }
     public string? PlayUrl { get; set; }
 }
 

@@ -1425,6 +1425,97 @@ public class ChatViewModelTests
         audioMock.Verify(x => x.PlayOneShot(It.Is<Track>(t => t.Title == "Mojito" && t.Artist == "周杰伦"), It.IsAny<string?>()), Times.Once);
     }
 
+    private sealed class ChatPluginChannel : TuanRadio.Plugins.IMusicChannel
+    {
+        public int SearchCalls;
+        public Task<byte[]> ExchangeAsync(byte[] data, CancellationToken token)
+        {
+            var r = TuanRadio.Plugins.MusicProtocol.ReadRequest(data);
+            var reply = new TuanRadio.Plugins.Reply(r.Version, r.RequestId, r.Generation, r.Operation, TuanRadio.Plugins.Status.Ok);
+            return Task.FromResult(TuanRadio.Plugins.MusicProtocol.Encode(r.Operation switch
+            {
+                TuanRadio.Plugins.Operation.Hello => reply with
+                {
+                    Provider = "plugin.chatdemo",
+                    Capabilities = TuanRadio.Plugins.Capability.Search | TuanRadio.Plugins.Capability.Resolve
+                },
+                TuanRadio.Plugins.Operation.Search => OnSearch(reply),
+                TuanRadio.Plugins.Operation.Resolve => reply with
+                {
+                    MediaUrl = "https://media.example.invalid/track.mp3",
+                    ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5)
+                },
+                _ => throw new InvalidOperationException()
+            }));
+        }
+
+        private TuanRadio.Plugins.Reply OnSearch(TuanRadio.Plugins.Reply reply)
+        {
+            SearchCalls++;
+            return reply with { Songs = [new("m1", "Mojito", "周杰伦", "Album", 180000)] };
+        }
+    }
+
+    private sealed class OkMediaHandler : System.Net.Http.HttpMessageHandler
+    {
+        protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(
+            System.Net.Http.HttpRequestMessage request, CancellationToken cancellationToken)
+            => Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SendMessage_SongRequest_RespectsPluginDjConsent(bool allowDj)
+    {
+        var channel = new ChatPluginChannel();
+        using var mediaClient = new System.Net.Http.HttpClient(new OkMediaHandler());
+        var binding = new AIRadio.Desktop.Services.Music.PluginBinding(
+            "plugin.chatdemo", "ChatDemo", new string('A', 64), "org.chatdemo",
+            "media.example.invalid", TuanRadio.Plugins.Capability.Search | TuanRadio.Plugins.Capability.Resolve,
+            AllowDj: allowDj);
+        var plugin = await AIRadio.Desktop.Services.Music.PluginMusicProvider.ConnectAsync(
+            binding, binding.Publisher, binding.Package, channel, default);
+        var broker = new AIRadio.Desktop.Services.Music.MusicSourceBroker(plugin)
+        {
+            MediaUriValidator = (_, _, _) => Task.FromResult(true),
+            RedirectGuard = new AIRadio.Desktop.Services.Music.PlaybackRedirectGuard(mediaClient)
+        };
+
+        var playlist = new List<Track>();
+        var djMock = new Mock<IDJService>();
+        djMock.SetupGet(x => x.TtsEnabled).Returns(false);
+        djMock.SetupGet(x => x.CurrentEmotion).Returns("neutral");
+        djMock.SetupGet(x => x.IsLlmConfigured).Returns(false);
+
+        var audioMock = new Mock<IAudioService>();
+        audioMock.Setup(x => x.TtsStateChanged).Returns(new Subject<bool>());
+        audioMock.Setup(x => x.TtsError).Returns(new Subject<string>());
+        audioMock.Setup(x => x.StateChanged).Returns(new Subject<PlaybackState>());
+        audioMock.Setup(x => x.Playlist).Returns(() => playlist.AsReadOnly());
+        audioMock.Setup(x => x.AddTracks(It.IsAny<IEnumerable<Track>>()))
+            .Callback<IEnumerable<Track>>(tracks => playlist.AddRange(tracks));
+
+        var sttMock = new Mock<ISttService>();
+        using var vm = new ChatViewModel(djMock.Object, audioMock.Object, broker, sttMock.Object);
+
+        vm.InputText = "帮我播放 周杰伦 的 Mojito";
+        await vm.SendMessageCommand.Execute().FirstAsync();
+
+        if (!allowDj)
+        {
+            Assert.Equal(0, channel.SearchCalls);
+            audioMock.Verify(x => x.PlayOneShot(It.IsAny<Track>(), It.IsAny<string?>()), Times.Never);
+        }
+        else
+        {
+            Assert.True(channel.SearchCalls >= 1);
+            audioMock.Verify(x => x.PlayOneShot(
+                It.Is<Track>(t => t.Title == "Mojito" && t.SourceId == "plugin.chatdemo:m1"),
+                It.IsAny<string?>()), Times.Once);
+        }
+    }
+
     [Fact]
     public async Task SendMessage_SpecialCharactersOnly_DoesNotThrowOrTriggerSongSearch()
     {

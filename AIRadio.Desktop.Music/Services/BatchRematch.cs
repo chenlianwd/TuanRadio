@@ -56,11 +56,47 @@ internal sealed record RematchEdition(RematchRow Row, OnlineTrack Candidate, Tra
 internal sealed class BatchRematch : IDisposable
 {
     private readonly IMusicSourceBroker _broker;
-    private readonly string? _provider;
+    private readonly string? _initialProvider;
+    private string? _provider;
+    public IReadOnlyList<MusicProviderDescriptor> PluginTargets { get; }
+    public bool CanChangeTarget => !Busy && !Closed && !Rows.Any(r => r.Searched);
+
+    // A provider override is local to this preview. Do not mix candidates from two scopes.
+    public bool ChooseTarget(string? pluginId)
+    {
+        if (!CanChangeTarget) return false;
+        if (pluginId == null)
+        {
+            _provider = _initialProvider;
+            return true;
+        }
+        var target = PluginTargets.FirstOrDefault(p => string.Equals(p.Id, pluginId, StringComparison.OrdinalIgnoreCase));
+        if (target == null) return false;
+        _provider = target.Id;
+        return true;
+    }
+
+    public string FormatSourceName(string? sourceId)
+    {
+        var prefix = sourceId?.Split(':')[0];
+        if (string.IsNullOrEmpty(prefix)) return "";
+        if (_broker is MusicSourceBroker sources)
+        {
+            var plugin = sources.Plugins.FirstOrDefault(p =>
+                string.Equals(p.Descriptor.Id, prefix, StringComparison.OrdinalIgnoreCase));
+            if (plugin != null) return plugin.Descriptor.LocalizedName;
+        }
+        return AppLanguage.MusicSourceName(prefix);
+    }
     private readonly Func<IReadOnlyList<RematchEdition>, CancellationToken, Task<bool>> _commit;
     private readonly TimeSpan _spacing;
     private CancellationTokenSource? _active;
-    public IReadOnlyList<RematchRow> Rows { get; }
+    private readonly IReadOnlyList<RematchRow> _allRows;
+    private IReadOnlyList<RematchRow> _filteredRows;
+    public IReadOnlyList<(string Prefix, string Label, int Count)> OriginFilters { get; }
+    public string? OriginFilter { get; private set; }
+    public int TotalCount => _allRows.Count;
+    public IReadOnlyList<RematchRow> Rows => OriginFilter == null ? _allRows : _filteredRows;
     public bool Busy => _active != null;
     public bool Saving { get; private set; }
     private int _closed;
@@ -69,16 +105,49 @@ internal sealed class BatchRematch : IDisposable
     public string Status { get; private set; } = "";
     public event Action? Changed;
 
+    public bool ChooseOrigin(string? prefix)
+    {
+        if (!CanChangeTarget) return false;
+        if (string.IsNullOrWhiteSpace(prefix))
+        {
+            if (OriginFilter == null) return true;
+            OriginFilter = null;
+            _filteredRows = _allRows;
+            Changed?.Invoke();
+            return true;
+        }
+        var match = OriginFilters.FirstOrDefault(o => string.Equals(o.Prefix, prefix, StringComparison.OrdinalIgnoreCase));
+        if (string.IsNullOrEmpty(match.Prefix)) return false;
+        OriginFilter = match.Prefix;
+        _filteredRows = _allRows.Where(r =>
+            string.Equals(r.Original.SourceId?.Split(':')[0], match.Prefix, StringComparison.OrdinalIgnoreCase)).ToList();
+        Changed?.Invoke();
+        return true;
+    }
+
     public BatchRematch(IEnumerable<Track> originals, IMusicSourceBroker broker, string? provider, string scope,
         Func<IReadOnlyList<RematchEdition>, CancellationToken, Task<bool>> commit, TimeSpan? spacing = null)
     {
         _broker = broker;
-        _provider = provider;
+        _initialProvider = _provider = provider;
+        PluginTargets = broker is MusicSourceBroker sources
+            ? sources.Plugins.Where(p => p.CanPlaySearchResults && sources.IsProviderEnabled(p.Descriptor.Id)
+                && !p.Descriptor.Id.Equals(provider, StringComparison.OrdinalIgnoreCase))
+                .Select(p => p.Descriptor).ToArray()
+            : [];
         Scope = scope;
         _commit = commit;
         _spacing = spacing ?? TimeSpan.FromMilliseconds(300);
-        Rows = originals.Select(t => LegacyTrackMatch.FromTrack(t) is { } match
+        _allRows = originals.Select(t => LegacyTrackMatch.FromTrack(t) is { } match
             ? new RematchRow(t, match) : null).OfType<RematchRow>().ToList();
+        _filteredRows = _allRows;
+        var groups = _allRows
+            .Select(r => r.Original.SourceId?.Split(':')[0])
+            .Where(p => !string.IsNullOrEmpty(p))
+            .GroupBy(p => p!, StringComparer.OrdinalIgnoreCase)
+            .Select(g => (Prefix: g.Key, Label: FormatSourceName(g.Key + ":"), Count: g.Count()))
+            .ToArray();
+        OriginFilters = groups.Length > 1 ? groups : [];
         broker.ProviderConfigurationChanged += SourcesChanged;
         if (broker is MusicSourceBroker music) music.SessionInvalidated += SessionInvalidated;
     }
@@ -138,7 +207,9 @@ internal sealed class BatchRematch : IDisposable
                 {
                     if (!saving)
                     {
-                        var outcome = await _broker.SearchAcrossProvidersWithReportAsync(row.Match.Query, 10, _provider, token);
+                        var outcome = _broker is MusicSourceBroker sources
+                            ? await sources.SearchForRematchAsync(row.Match.Query, 10, _provider, token)
+                            : await _broker.SearchAcrossProvidersWithReportAsync(row.Match.Query, 10, _provider, token);
                         token.ThrowIfCancellationRequested();
                         row.Complete(outcome);
                         if (outcome.Tracks.Count == 0 && outcome.Report.Any(s => s.RetryAfter.HasValue))

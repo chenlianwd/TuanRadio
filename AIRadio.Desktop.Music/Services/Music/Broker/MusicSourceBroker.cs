@@ -111,7 +111,7 @@ public partial class MusicSourceBroker : IMusicSourceBroker
         LocalLibraryProvider library => library.TrackCount > 0,
         OpenSubsonicProvider server => server.IsConfigured,
         JamendoProvider jamendo => jamendo.IsConfigured,
-        PluginMusicProvider => false, // Pilot plugins accept explicit searches only.
+        PluginMusicProvider plugin => plugin.CanUseForDj,
         _ => true
     });
 
@@ -393,14 +393,19 @@ public partial class MusicSourceBroker : IMusicSourceBroker
         int limitPerSource,
         string? providerId,
         CancellationToken cancellationToken)
-        => SearchAcrossCoreAsync(keyword, limitPerSource, providerId, cancellationToken, includePlugins: true);
+        => SearchAcrossCoreAsync(keyword, limitPerSource, providerId, cancellationToken, PluginSearch.Manual);
 
-    // Preserve the same interleaving for DJ requests without sending generated terms to plugins.
+    private enum PluginSearch { Manual, Dj, Rematch }
+
+    internal Task<SearchOutcome> SearchForRematchAsync(string keyword, int limit, string? providerId, CancellationToken token)
+        => SearchInReportScopeAsync(() => SearchAcrossCoreAsync(keyword, limit, providerId, token, PluginSearch.Rematch));
+
+    // Generated terms require separate host-side consent, even for an approved search plugin.
     internal Task<SearchOutcome> SearchForDjAcrossProvidersAsync(string keyword, int limit, CancellationToken token)
-        => SearchInReportScopeAsync(() => SearchAcrossCoreAsync(keyword, limit, null, token, includePlugins: false));
+        => SearchInReportScopeAsync(() => SearchAcrossCoreAsync(keyword, limit, null, token, PluginSearch.Dj));
 
     private async Task<List<OnlineTrack>> SearchAcrossCoreAsync(
-        string keyword, int limitPerSource, string? providerId, CancellationToken cancellationToken, bool includePlugins)
+        string keyword, int limitPerSource, string? providerId, CancellationToken cancellationToken, PluginSearch purpose)
     {
         lock (_reportGate)
         {
@@ -423,6 +428,14 @@ public partial class MusicSourceBroker : IMusicSourceBroker
                 string.Equals(p.Descriptor.Id, providerId, StringComparison.OrdinalIgnoreCase));
             if (selected is null)
                 return new List<OnlineTrack>();
+            if (purpose == PluginSearch.Dj && selected is PluginMusicProvider { CanUseForDj: false })
+                return [];
+            if (purpose == PluginSearch.Rematch && selected is PluginMusicProvider { CanPlaySearchResults: false })
+            {
+                AddSearchReport(new SourceSearchStatus(selected.Descriptor.DisplayName, "disabled", 0,
+                    AppLanguage.T("请选择能搜索和播放的音源", "Choose a source that can search and play tracks")));
+                return [];
+            }
 
             // 原生网易云首次查询还要建立匿名会话，单源显式搜索也给足多源搜索的预算。
             var singleTimeout = selected.Descriptor.IsSlowSource ? SingleSlowSourceTimeout
@@ -432,12 +445,19 @@ public partial class MusicSourceBroker : IMusicSourceBroker
                 keyword,
                 perSource,
                 singleTimeout,
-                cancellationToken);
+                cancellationToken,
+                forDj: purpose == PluginSearch.Dj);
             return hits.Take(perSource).ToList();
         }
 
-        var fastProviders = providers.Where(p => !p.Descriptor.IsSlowSource &&
-            (includePlugins || p is not PluginMusicProvider)).ToArray();
+        bool Eligible(IMusicProvider p) => p is not PluginMusicProvider plugin || purpose switch
+        {
+            PluginSearch.Manual => true,
+            PluginSearch.Dj => plugin.CanUseForDj,
+            PluginSearch.Rematch => plugin.CanPlaySearchResults,
+            _ => false
+        };
+        var fastProviders = providers.Where(p => !p.Descriptor.IsSlowSource && Eligible(p)).ToArray();
         if (fastProviders.Length == 0)
             return new List<OnlineTrack>();
 
@@ -445,7 +465,7 @@ public partial class MusicSourceBroker : IMusicSourceBroker
         // while the aggregate search is still waiting for that other source.
         var generations = fastProviders.Select(p => (p as PluginMusicProvider)?.Generation).ToArray();
         var tasks = fastProviders
-            .Select(p => SearchWithFallback(p, keyword, perSource, SourceTimeout, cancellationToken))
+            .Select(p => SearchWithFallback(p, keyword, perSource, SourceTimeout, cancellationToken, forDj: purpose == PluginSearch.Dj))
             .ToArray();
         var buckets = await Task.WhenAll(tasks);
         cancellationToken.ThrowIfCancellationRequested();
@@ -477,13 +497,18 @@ public partial class MusicSourceBroker : IMusicSourceBroker
         return merged;
     }
 
+    // Chat requests retain the desktop slow-source fallback, but generated queries still need DJ consent.
+    internal Task<List<OnlineTrack>> SearchDjRequestAsync(string keyword, int limit, CancellationToken token)
+        => SearchCoreAsync(keyword, limit, MusicSearchIntent.Explicit, token, includeSlow: true, djRequest: true);
+
     private async Task<List<OnlineTrack>> SearchCoreAsync(
         string keyword,
         int limit,
         MusicSearchIntent intent,
         CancellationToken cancellationToken,
         bool includeSlow,
-        bool allowPureInstrumental = false)
+        bool allowPureInstrumental = false,
+        bool djRequest = false)
     {
         lock (_reportGate)
         {
@@ -496,9 +521,9 @@ public partial class MusicSourceBroker : IMusicSourceBroker
         cancellationToken.ThrowIfCancellationRequested();
         var providers = Volatile.Read(ref _activeProviders);
         // 慢源即使被用户排到最前，也只能在显式搜索的独立预算阶段执行。
-        // The pilot only accepts user searches, never implicit DJ queries or playability probes.
-        var fastProviders = providers.Where(provider => provider is not PluginMusicProvider &&
-            !provider.Descriptor.IsSlowSource).ToArray();
+        var forDj = djRequest || intent == MusicSearchIntent.Automatic;
+        var fastProviders = providers.Where(provider => !provider.Descriptor.IsSlowSource &&
+            (provider is not PluginMusicProvider plugin || (forDj && plugin.CanUseForDj))).ToArray();
         // 快速源优先使用 8s 整体 deadline；后续慢源只能使用其剩余部分
         var deadline = DateTimeOffset.UtcNow + SearchOverallDeadline;
         using var searchCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -515,26 +540,38 @@ public partial class MusicSourceBroker : IMusicSourceBroker
                     keyword,
                     limit,
                     CapBudget(PrimarySourceTimeout, RemainingBudget(deadline)),
-                    searchCts.Token);
+                    searchCts.Token, forDj);
                 if (primaryResults.Count > 0)
                 {
-                    var probe = await ProbePrimaryPlayabilityAsync(
-                        primary,
-                        primaryResults,
-                        CapBudget(SourceTimeout, RemainingBudget(deadline)),
-                        searchCts.Token);
-                    if (probe == PrimaryProbeResult.Playable)
+                    if (primary is PluginMusicProvider)
                     {
-                        Log.Information("Music search '{Keyword}' returned {Count} result(s) from primary source {Source}", keyword, primaryResults.Count, primary.Descriptor.DisplayName);
-                        return primaryResults.Take(limit * 2).ToList();
+                        var valid = primaryResults.Where(t => t.IsCurrentDjResult).Take(limit * 2).ToList();
+                        if (valid.Count > 0)
+                        {
+                            Log.Information("Music search '{Keyword}' returned {Count} result(s) from primary plugin {Source}", keyword, valid.Count, primary.Descriptor.DisplayName);
+                            return valid;
+                        }
                     }
+                    else
+                    {
+                        var probe = await ProbePrimaryPlayabilityAsync(
+                            primary,
+                            primaryResults,
+                            CapBudget(SourceTimeout, RemainingBudget(deadline)),
+                            searchCts.Token);
+                        if (probe == PrimaryProbeResult.Playable && primaryResults[0].IsCurrentDjResult)
+                        {
+                            Log.Information("Music search '{Keyword}' returned {Count} result(s) from primary source {Source}", keyword, primaryResults.Count, primary.Descriptor.DisplayName);
+                            return primaryResults.Take(limit * 2).ToList();
+                        }
 
-                    // 搜到结果但整组不可播（典型：版权受限只剩试听片段）时在报告注明，
-                    // 否则 UI 只显示"成功N条"却没有任何结果，用户无法判断原因
-                    AnnotateReport(primary.Descriptor.DisplayName, probe == PrimaryProbeResult.ProbeTimeout
-                        ? AppLanguage.T("可播性检查超时，已跳过", "playability check timed out, skipped")
-                        : AppLanguage.T("试听或失效片段，已过滤", "preview or stale clips only, filtered"));
-                    Log.Warning("Primary source {Source} returned no playable result for '{Keyword}'; trying fallback sources", primary.Descriptor.DisplayName, keyword);
+                        // 搜到结果但整组不可播（典型：版权受限只剩试听片段）时在报告注明，
+                        // 否则 UI 只显示"成功N条"却没有任何结果，用户无法判断原因
+                        AnnotateReport(primary.Descriptor.DisplayName, probe == PrimaryProbeResult.ProbeTimeout
+                            ? AppLanguage.T("可播性检查超时，已跳过", "playability check timed out, skipped")
+                            : AppLanguage.T("试听或失效片段，已过滤", "preview or stale clips only, filtered"));
+                        Log.Warning("Primary source {Source} returned no playable result for '{Keyword}'; trying fallback sources", primary.Descriptor.DisplayName, keyword);
+                    }
                 }
             }
 
@@ -547,7 +584,7 @@ public partial class MusicSourceBroker : IMusicSourceBroker
                         keyword,
                         limit,
                         fallbackBudget,
-                        searchCts.Token));
+                        searchCts.Token, forDj));
                 var results = await Task.WhenAll(tasks);
                 cancellationToken.ThrowIfCancellationRequested();
 
@@ -556,6 +593,7 @@ public partial class MusicSourceBroker : IMusicSourceBroker
                 // 排序去重后再截回 limit*2，保持原有"至多 limit*2 条"的对外语义
                 foreach (var track in results.SelectMany(r => r))
                 {
+                    if (!track.IsCurrentDjResult) continue;
                     if (merged.Count >= limit * 3)
                         break;
                     merged.Add(track);
@@ -577,7 +615,7 @@ public partial class MusicSourceBroker : IMusicSourceBroker
         // 慢源只允许显式用户操作进入。自动电台/DJ 推荐即使快速源为空也必须立即返回，
         // 否则 30s 搜索与 30s URL 解析会顶满下一首回调的 60s 上限。
         if (merged.Count == 0 && intent == MusicSearchIntent.Explicit && includeSlow)
-            merged.AddRange(await SearchSlowProvidersAsync(keyword, limit, cancellationToken));
+            merged.AddRange(await SearchSlowProvidersAsync(keyword, limit, cancellationToken, forDj));
 
         // 基于 CandidateRanker 智能重排聚合搜索结果（低分与非预期版本后置），
         // 再做智能跨源去重（每组宽松同曲身份保留评分最高的副本）并截回上限
@@ -587,11 +625,12 @@ public partial class MusicSourceBroker : IMusicSourceBroker
     }
 
     private async Task<List<OnlineTrack>> SearchSlowProvidersAsync(
-        string keyword, int limit, CancellationToken cancellationToken)
+        string keyword, int limit, CancellationToken cancellationToken, bool forDj = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var slowDeadline = DateTimeOffset.UtcNow + SlowSourceTimeout;
-        foreach (var slowProvider in Volatile.Read(ref _activeProviders).Where(p => p.Descriptor.IsSlowSource))
+        foreach (var slowProvider in Volatile.Read(ref _activeProviders).Where(p => p.Descriptor.IsSlowSource &&
+            (p is not PluginMusicProvider plugin || (forDj && plugin.CanUseForDj))))
         {
             var slowBudget = CapBudget(SlowSourceTimeout, RemainingBudget(slowDeadline));
             if (slowBudget < MinSourceBudget)
@@ -601,9 +640,10 @@ public partial class MusicSourceBroker : IMusicSourceBroker
             }
 
             var slowResults = await SearchWithFallback(
-                slowProvider, keyword, limit, slowBudget, cancellationToken);
-            if (slowResults.Count > 0)
-                return slowResults.Take(limit * 2).ToList();
+                slowProvider, keyword, limit, slowBudget, cancellationToken, forDj);
+            var valid = slowResults.Where(t => t.IsCurrentDjResult).Take(limit * 2).ToList();
+            if (valid.Count > 0)
+                return valid;
         }
         return new List<OnlineTrack>();
     }
@@ -723,6 +763,8 @@ public partial class MusicSourceBroker : IMusicSourceBroker
     {
         var inputKey = ProviderTrackRef.FromSourceId(track.Id);
         var preferred = FindProvider(track.Id);
+        if (!track.IsCurrentDjResult || (track.DjSession is { } session && preferred != session.Provider))
+            return null;
         // One-shot grants: never reuse by provider/song alone across sessions, editions or quality.
         if (LegacyMusicData.IsUnavailable(track.Id))
         {
@@ -1119,9 +1161,11 @@ public partial class MusicSourceBroker : IMusicSourceBroker
         string keyword,
         int limit,
         TimeSpan timeout,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool forDj = false)
     {
         var plugin = provider as PluginMusicProvider;
+        if (forDj && plugin is { CanUseForDj: false }) return [];
         var generation = plugin?.Generation;
         if (!Volatile.Read(ref _activeProviders).Contains(provider))
             return new List<OnlineTrack>();
@@ -1150,6 +1194,8 @@ public partial class MusicSourceBroker : IMusicSourceBroker
                 .WaitAsync(timeout, cancellationToken);
             if (generation != plugin?.Generation || !Volatile.Read(ref _activeProviders).Contains(provider))
                 return new List<OnlineTrack>();
+            if (forDj && plugin != null)
+                foreach (var item in list) item.DjSession = (plugin, generation!.Value);
             _healthRegistry.RecordSuccess(provider.Descriptor.Id, SourceOperation.Search);
             AddSearchReport(new SourceSearchStatus(provider.Descriptor.DisplayName, "ok", list.Count, null));
             return list;
@@ -1210,6 +1256,7 @@ public partial class MusicSourceBroker : IMusicSourceBroker
             foreach (var track in tracks.Take(3))
             {
                 playabilityCts.Token.ThrowIfCancellationRequested();
+                if (!track.IsCurrentDjResult) return PrimaryProbeResult.NoPlayableTrack;
                 var sourceId = StripSourcePrefix(track.Id);
                 var url = ToPlayableUrl(
                     provider,

@@ -49,6 +49,10 @@ public sealed record ResolvedPlayInfo(
 
 public class OnlineTrack
 {
+    // Only automatic search results are pinned to the consenting connection. Never persist it.
+    internal (Music.PluginMusicProvider Provider, long Generation)? DjSession { get; set; }
+    internal bool IsCurrentDjResult => DjSession is not { } session ||
+        (session.Provider.CanUseForDj && session.Provider.Generation == session.Generation);
     public string Id { get; set; } = string.Empty;
     public string Title { get; set; } = string.Empty;
     public string Artist { get; set; } = string.Empty;

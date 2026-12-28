@@ -19,6 +19,8 @@ internal sealed class BatchRematchPanel : StackPanel, IDisposable
     private readonly BatchRematch _batch;
     private readonly TextBlock _progress = Label("");
     private readonly TextBlock _counts = Label("");
+    private readonly ComboBox? _target;
+    private readonly ComboBox? _origin;
     private readonly WrapPanel _commands = new();
     private readonly StackPanel _page = new() { Spacing = 10 };
     private int _offset;
@@ -29,7 +31,40 @@ internal sealed class BatchRematchPanel : StackPanel, IDisposable
     {
         _batch = batch;
         Spacing = 10;
-        Children.Add(Label($"{batch.Scope} · {batch.Rows.Count}", true));
+        if (batch.PluginTargets.Count > 0)
+        {
+            Children.Add(Label(T($"匹配范围 · {batch.Rows.Count} 首", $"Match scope · {batch.Rows.Count} tracks"), true));
+            _target = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 38 };
+            _target.Items.Add(batch.Scope);
+            foreach (var source in batch.PluginTargets)
+                _target.Items.Add(T("仅搜索插件 · ", "Only search plugin · ") + source.LocalizedName);
+            _target.SelectedIndex = 0;
+            _target.SelectionChanged += (_, _) =>
+            {
+                int index = _target.SelectedIndex;
+                if (index >= 0) batch.ChooseTarget(index == 0 ? null : batch.PluginTargets[index - 1].Id);
+            };
+            Children.Add(_target);
+        }
+        else Children.Add(Label($"{batch.Scope} · {batch.Rows.Count}", true));
+        if (batch.OriginFilters.Count > 1)
+        {
+            _origin = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 38 };
+            _origin.Items.Add(T($"全部原音源 ({batch.TotalCount})", $"All original sources ({batch.TotalCount})"));
+            foreach (var origin in batch.OriginFilters)
+                _origin.Items.Add(T("仅筛原音源 · ", "Original source · ") + $"{origin.Label} ({origin.Count})");
+            _origin.SelectedIndex = 0;
+            _origin.SelectionChanged += (_, _) =>
+            {
+                int index = _origin.SelectedIndex;
+                if (index >= 0)
+                {
+                    _offset = 0;
+                    batch.ChooseOrigin(index == 0 ? null : batch.OriginFilters[index - 1].Prefix);
+                }
+            };
+            Children.Add(_origin);
+        }
         Children.Add(Label(T("开始后将逐首发送歌名和歌手。核对版本后再保存，原记录保留。关闭会丢弃未保存的选择。",
             "Start sends titles and artists one at a time. Review before saving. Originals stay. Closing discards unsaved choices.")));
         Children.Add(_progress);
@@ -61,6 +96,8 @@ internal sealed class BatchRematchPanel : StackPanel, IDisposable
     {
         if (!Dispatcher.UIThread.CheckAccess()) { Dispatcher.UIThread.Post(Refresh); return; }
         if (_disposed) return;
+        if (_target != null) _target.IsEnabled = _batch.CanChangeTarget;
+        if (_origin != null) _origin.IsEnabled = _batch.CanChangeTarget;
         if (_batch.Closed)
         {
             _progress.IsVisible = true;
@@ -130,6 +167,9 @@ internal sealed class BatchRematchPanel : StackPanel, IDisposable
         var card = new StackPanel { Spacing = 5 };
         var original = row.Original;
         card.Children.Add(Label($"{original.Title} · {original.DisplayArtist}", true));
+        var oldSource = _batch.FormatSourceName(original.SourceId);
+        if (!string.IsNullOrEmpty(oldSource))
+            card.Children.Add(Label(T("原音源 · ", "Original source · ") + oldSource));
         var state = row.Saved ? T("已保存", "Saved") : row.Error ??
             (!row.Searched ? T("待匹配", "Pending") : row.Candidates.Count == 0 ? T("未找到", "No matches") :
                 row.Recommended != null ? T("高可信", "Strong match") : T("需核对", "Review"));
@@ -138,6 +178,10 @@ internal sealed class BatchRematchPanel : StackPanel, IDisposable
             original.Duration.TotalSeconds > 0 ? original.Duration.ToString(original.Duration.TotalHours >= 1 ? @"h\:mm\:ss" : @"m\:ss") : "" }.Where(s => !string.IsNullOrWhiteSpace(s)))));
         if (!row.Saved && row.Candidates.Count > 0)
         {
+            if (row.Recommended is { } best)
+                card.Children.Add(Label(T("建议版本 · ", "Suggested · ") +
+                    string.Join(" · ", new[] { best.DisplaySource, best.Title, best.DisplayArtist, best.Album, best.DisplayDuration }
+                        .Where(s => !string.IsNullOrWhiteSpace(s)))));
             var picker = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch, FontSize = 12 };
             picker.Items.Add(T("未选择", "Not selected"));
             foreach (var t in row.Candidates)

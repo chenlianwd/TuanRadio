@@ -230,10 +230,18 @@ internal sealed class PluginManagementPanel : StackPanel
         if (_last.Rejected > 0)
             _summary.Children.Add(Label(T($"有 {_last.Rejected} 项未通过扫描。请检查签名和清单。",
                 $"{_last.Rejected} rejected. Check signatures and manifests.")));
-        if (total == 0 && !_last.StorageError && _last.Rejected == 0)
-            _summary.Children.Add(Label(_manager.CanImport ?
-                T("尚无插件。导入后需核对发布者并授权。", "No plugins. Verify the publisher after import.") :
-                T("尚无插件。请先安装配套应用，再重新扫描。", "Install the companion app, then rescan.")));
+        if (total == 0 && !_last.StorageError)
+        {
+            _summary.Children.Add(Label(_manager.CanImport
+                ? T("① 从可信发布者取得 .trplugin 文件，点「导入或更新」。",
+                    "1. Get a .trplugin file from a trusted publisher and choose Import or update.")
+                : T("① 从可信发布者取得配套 APK，安装并打开一次，再点「重新扫描」。",
+                    "1. Install the companion APK from a trusted publisher, open it once, then tap Rescan.")));
+            _summary.Children.Add(Label(T("② 点「配对」，通过独立渠道核对证书指纹。要搜歌并播放，请勾选搜索和取流。",
+                "2. Choose Pair and verify the fingerprint independently. Select Search and Resolve to find and play songs.")));
+            _summary.Children.Add(Label(T("③ 确认后到音乐搜索选择该音源。需要登录时，授权账号并打开「查看账号」。",
+                "3. Confirm, then select the source in music search. If sign-in is needed, allow account access and open Account.")));
+        }
         // A peer reconnecting must not discard a fingerprint being entered for another plugin.
         var remaining = _rows.ToList();
         _rows.Clear();
@@ -295,6 +303,16 @@ internal sealed class PluginManagementPanel : StackPanel
             }));
         if (entry.Attempts >= 3) box.Children.Add(Label(T("自动重试已停止，可手动重新连接。", "Automatic retries stopped. Reconnect manually.")));
         box.Children.Add(Label($"{id}  /  {m.Package}"));
+        if (m.MediaHost.Equals("offline.invalid", StringComparison.OrdinalIgnoreCase))
+            box.Children.Add(Label(T("离线演示 · 仅提供样本和模拟登录，不能播放音乐。请勿使用真实账号。",
+                "Offline demo · Samples and simulated login only. No audio. Do not use a real account.")));
+        else if (entry.Status == PluginStatus.Connected)
+        {
+            box.Children.Add(Label(entry.Granted.HasFlag(Capability.Search | Capability.Resolve)
+                ? T("在音乐搜索中选择此音源。迁移旧收藏时可在「批量匹配」中指定它。",
+                    "Select this source in music search or in Find versions for older favorites.")
+                : T("要搜歌并播放，请检查搜索和取流权限。", "Check Search and Resolve permissions to find and play music.")));
+        }
         box.Children.Add(Label(T("媒体域名 ", "Media host ") + m.MediaHost));
         if (m.LoginHost != null) box.Children.Add(Label(T("登录域名 ", "Login host ") + m.LoginHost));
         var options = new Dictionary<Capability, string>
@@ -309,7 +327,8 @@ internal sealed class PluginManagementPanel : StackPanel
         string Names(Capability flags) => string.Join(" / ", options.Where(o => flags.HasFlag(o.Key)).Select(o => o.Value));
         if (approval != null)
         {
-            box.Children.Add(Label(T("上次授权 · ", "Last approved · ") + Names(approval.Selected)));
+            box.Children.Add(Label(T("上次授权 · ", "Last approved · ") + Names(approval.Selected) +
+                (approval.AllowDj ? T(" / AI DJ 自动推荐", " / AI DJ recommendations") : "")));
             if (entry.Status == PluginStatus.Connected && (approval.Selected & ~entry.Granted) != Capability.None)
             {
                 box.Children.Add(Label(T("当前可用 · ", "Active · ") + Names(entry.Granted)));
@@ -356,6 +375,28 @@ internal sealed class PluginManagementPanel : StackPanel
                     checks.Add(flag, check);
                     detail.Children.Add(check);
                 }
+                PermissionCheck? dj = null;
+                if (PluginRegistry.CanApproveDj(m, entry.Available))
+                {
+                    dj = new PermissionCheck
+                    {
+                        Content = Label(T("允许 AI DJ 自动推荐（发送生成的搜索词和曲目标识）",
+                            "Allow AI DJ recommendations (sends generated queries and track IDs)")),
+                        MinHeight = 40,
+                        IsChecked = entry.Status != PluginStatus.NeedsConsent && approval?.AllowDj == true
+                    };
+                    void UpdateDj()
+                    {
+                        dj.IsEnabled = checks[Capability.Search].IsChecked == true && checks[Capability.Resolve].IsChecked == true;
+                        if (!dj.IsEnabled) dj.IsChecked = false;
+                    }
+                    checks[Capability.Search].IsCheckedChanged += (_, _) => UpdateDj();
+                    checks[Capability.Resolve].IsCheckedChanged += (_, _) => UpdateDj();
+                    UpdateDj();
+                    detail.Children.Add(dj);
+                    detail.Children.Add(Label(T("需同时授权搜索和取流。关闭后仍可手动搜索。",
+                        "Requires Search and Resolve. Leave off for manual searches only.")));
+                }
                 var feedback = Label("");
                 detail.Children.Add(feedback);
                 var actions = Row();
@@ -373,7 +414,7 @@ internal sealed class PluginManagementPanel : StackPanel
                         return true;
                     }
                     feedback.Text = "";
-                    bool paired = await _manager.PairAsync(plugin, fingerprint, selected);
+                    bool paired = await _manager.PairAsync(plugin, fingerprint, selected, dj?.IsChecked == true);
                     if (paired) detail.Children.Clear();
                     else feedback.Text = T("授权未完成。请重新扫描并检查配对记录。", "Could not pair. Rescan and check pairing records.");
                     return paired;
