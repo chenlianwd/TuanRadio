@@ -50,6 +50,8 @@ No build tools or API keys required to start listening right away (local library
 
 **Music plugins** — Open **Manage music plugins** in the source settings. Windows supports manual updates and restoring the preceding signed package. Plugins run with your user privileges. On Android, install or update the companion app through the system. Verify the publisher certificate fingerprint independently and review permissions after each update. Filter plugins that need attention, review permission changes, and copy a redacted summary from **Details**. See the [plugin guide and test fixtures](plugins/README.md).
 
+**Development build** — In **Manage music plugins → Pair / Permissions**, select Search and Resolve to enable the optional AI DJ setting. It defaults to off for each plugin. In **Find versions**, choose a target plugin before starting and review matches before saving. The NetEase and Kugou 0.4.0 demos support neither real accounts nor audio playback.
+
 ### Option 2: Run from Source in 3 Minutes (For Developers)
 
 **Prerequisites:** Windows 10/11 (x64) and [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0).
