@@ -84,6 +84,22 @@ public sealed class PluginRegistryTests : IDisposable
     [InlineData("plugin.example", "plugin..example")]
     [InlineData("media.example.invalid", "https://example.invalid")]
     [InlineData("media.example.invalid", "127.0.0.1")]
+    [InlineData("media.example.invalid", "*.invalid")]
+    [InlineData("media.example.invalid", "*.com")]
+    [InlineData("media.example.invalid", "*.com.cn")]
+    [InlineData("media.example.invalid", "*.co.uk")]
+    [InlineData("media.example.invalid", "*.*.example.invalid")]
+    [InlineData("media.example.invalid", "a.*.example.invalid")]
+    [InlineData("media.example.invalid", "media.example.invalid,")]
+    [InlineData("media.example.invalid", "media.example.invalid,MEDIA.example.invalid")]
+    [InlineData("media.example.invalid", "media.example.invalid, img.example.invalid")]
+    [InlineData("media.example.invalid", "offline.invalid,media.example.invalid")]
+    [InlineData("media.example.invalid", "*.offline.invalid")]
+    [InlineData("media.example.invalid", "app.localhost")]
+    [InlineData("media.example.invalid", "*.local")]
+    [InlineData("media.example.invalid", "svc.internal")]
+    [InlineData("media.example.invalid", "host.home.arpa")]
+    [InlineData("media.example.invalid", "a.ex.invalid,b.ex.invalid,c.ex.invalid,d.ex.invalid,e.ex.invalid,f.ex.invalid,g.ex.invalid,h.ex.invalid,i.ex.invalid")]
     [InlineData("Probe", " Probe ")]
     [InlineData("\"requested\":3", "\"requested\":64")]
     [InlineData("\"requested\":3", "\"requested\":4")]
@@ -92,6 +108,38 @@ public sealed class PluginRegistryTests : IDisposable
     {
         var bytes = Encoding.UTF8.GetBytes(ManifestJson.Replace(original, replacement));
         Assert.Throws<InvalidDataException>(() => PluginManifest.Parse(bytes));
+    }
+
+    [Fact]
+    public void ControlledMediaHostAllowlistValidatesAndRejectsWildcardLoginHost()
+    {
+        var validJson = ManifestJson.Replace(
+            "\"mediaHost\":\"media.example.invalid\"",
+            "\"mediaHost\":\"*.cdn.example.invalid,*.img.example.invalid,static.example.invalid\"");
+        var parsed = PluginManifest.Parse(Encoding.UTF8.GetBytes(validJson));
+        Assert.Equal("*.cdn.example.invalid,*.img.example.invalid,static.example.invalid", parsed.MediaHost);
+        Assert.Equal("*.cdn.example.invalid, *.img.example.invalid, static.example.invalid",
+            PluginMediaHostPolicy.FormatForDisplay(parsed.MediaHost));
+
+        var wildcardLoginJson = ManifestJson
+            .Replace("\"requested\":3", "\"requested\":7")
+            .Replace("\"mediaHost\":\"media.example.invalid\"",
+                "\"mediaHost\":\"*.cdn.example.invalid\",\"loginHost\":\"*.login.example.invalid\"");
+        Assert.Throws<InvalidDataException>(() => PluginManifest.Parse(Encoding.UTF8.GetBytes(wildcardLoginJson)));
+
+        var multiLoginJson = ManifestJson
+            .Replace("\"requested\":3", "\"requested\":7")
+            .Replace("\"mediaHost\":\"media.example.invalid\"",
+                "\"mediaHost\":\"*.cdn.example.invalid\",\"loginHost\":\"a.example.invalid,b.example.invalid\"");
+        Assert.Throws<InvalidDataException>(() => PluginManifest.Parse(Encoding.UTF8.GetBytes(multiLoginJson)));
+
+        // Adding a host to an existing policy requires re-pairing rather than reusing prior approval.
+        using var registry = new PluginRegistry(FileName, [Policy]);
+        var expanded = Installed with
+        {
+            Manifest = Installed.Manifest with { MediaHost = "media.example.invalid,*.cdn.example.invalid" }
+        };
+        Assert.Equal(PluginStatus.Untrusted, Assert.Single(registry.Discover([expanded])).Status);
     }
 
     [Fact]

@@ -970,4 +970,67 @@ public class MusicPluginTests
         broker.ConfigureProviders([], [ExampleSource.Id]);
         Assert.Null(await lyricService.GetLyricsAsync(new Track { SourceId = "plugin.example:tone" }, default));
     }
+
+    [Fact]
+    public async Task ControlledMediaHostAllowlistMatchesSubdomainsAndBlocksBoundaryBypass()
+    {
+        var channel = new Channel
+        {
+            Change = reply => reply.Operation == Operation.Hello
+                ? reply with { Capabilities = Capability.Search | Capability.Resolve | Capability.Artwork }
+                : reply
+        };
+        var allowlist = "*.cdn.example.invalid,img.example.invalid";
+        var plugin = await PluginMusicProvider.ConnectAsync(
+            Binding with { MediaHost = allowlist, Allowed = Binding.Allowed | Capability.Artwork },
+            "publisher", "package", channel, default);
+
+        // Allowed multi-level subdomain audio URL + same-allowlist redirect hop.
+        channel.Change = reply => reply.Operation == Operation.Resolve
+            ? reply with { MediaUrl = "https://m703.cdn.example.invalid/track.mp3", ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5) }
+            : reply;
+        var resolved = await plugin.ResolveAsync(new ProviderTrackRef(ExampleSource.Id, "tone"), null, default);
+        Assert.NotNull(resolved.Media);
+        var grant = Assert.IsType<PluginGrant>(resolved.Media!.Grant);
+        Assert.True(grant.TryConsume(resolved.Media.Track.ToSourceId(), resolved.Media.RawUrl));
+        Assert.True(grant.AllowsRequest(new Uri("https://m703.cdn.example.invalid/track.mp3")));
+        Assert.True(grant.AllowsRequest(new Uri("https://edge.a.cdn.example.invalid/track.mp3")));
+        Assert.True(grant.AllowsRequest(new Uri("https://img.example.invalid/alt.mp3")));
+
+        // Boundary bypass attempts must all fail.
+        foreach (var blocked in new[]
+        {
+            "https://cdn.example.invalid/track.mp3",
+            "https://evilcdn.example.invalid/track.mp3",
+            "https://cdn.example.invalid.evil.invalid/track.mp3",
+            "https://other.example.invalid/track.mp3",
+            "http://m703.cdn.example.invalid/track.mp3",
+            "https://m703.cdn.example.invalid:8443/track.mp3",
+            "https://127.0.0.1/track.mp3"
+        })
+        {
+            Assert.False(grant.AllowsRequest(new Uri(blocked)), blocked);
+            channel.Change = reply => reply.Operation == Operation.Resolve
+                ? reply with { MediaUrl = blocked, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5) }
+                : reply;
+            var bad = await plugin.ResolveAsync(new ProviderTrackRef(ExampleSource.Id, "tone"), null, default);
+            Assert.Equal(PlaybackFailureKind.TransportRejected, bad.Failure);
+        }
+
+        // Artwork respects the same controlled allowlist.
+        channel.Change = reply => reply.Operation == Operation.Artwork
+            ? reply with { CoverUrl = "https://img.example.invalid/cover.jpg" }
+            : reply;
+        Assert.Equal(new Uri("https://img.example.invalid/cover.jpg"), await plugin.ArtworkAsync("tone", default));
+
+        channel.Change = reply => reply.Operation == Operation.Artwork
+            ? reply with { CoverUrl = "https://p1.cdn.example.invalid/cover.jpg" }
+            : reply;
+        Assert.Equal(new Uri("https://p1.cdn.example.invalid/cover.jpg"), await plugin.ArtworkAsync("tone", default));
+
+        channel.Change = reply => reply.Operation == Operation.Artwork
+            ? reply with { CoverUrl = "https://cdn.example.invalid/cover.jpg" }
+            : reply;
+        Assert.Null(await plugin.ArtworkAsync("tone", default));
+    }
 }

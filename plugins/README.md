@@ -87,7 +87,7 @@ dotnet publish plugins/Example/WindowsSource -c Release -o release/plugin-source
 
 [清单](../AIRadio.Desktop.Music/Services/Music/Plugins/PluginManifest.cs)、[注册表](../AIRadio.Desktop.Music/Services/Music/Plugins/PluginRegistry.cs)和[连接管理](../AIRadio.Desktop.Music/Services/Music/Plugins/PluginManager.cs)供双端宿主共用。
 
-下面是一份可供测试的 UTF-8 清单。上限为 8 KiB，协议版本为 1，安装版本为递增正整数。能力按位组合，搜索为 1，取流为 2，账号为 4，歌单为 8，歌词为 16，封面为 32。请求账号时还要提供登录域名。清单不接受重复键、未知字段、启动命令或自报信任状态。
+下面是一份可供测试的 UTF-8 清单。上限为 8 KiB，协议版本为 1，安装版本为递增正整数。能力按位组合，搜索为 1，取流为 2，账号为 4，歌单为 8，歌词为 16，封面为 32。`mediaHost` 支持单个精确公网域名、二级以上通配子域名（如 `*.cdn.example.invalid`），或以逗号分隔的受控列表（最多 8 项；禁用顶级/二级公共后缀、IP 及本机内网后缀，`offline.invalid` 不可混用）；请求账号时还要提供单一精确 `loginHost`。变更域名后须重新核对并授权。清单不接受重复键、未知字段、启动命令或自报信任状态。
 
 ```json
 {

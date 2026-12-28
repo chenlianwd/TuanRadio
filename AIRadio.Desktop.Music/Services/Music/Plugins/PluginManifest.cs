@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -6,6 +7,104 @@ using System.Text.Json.Serialization;
 using TuanRadio.Plugins;
 
 namespace AIRadio.Desktop.Services.Music;
+
+internal static class PluginMediaHostPolicy
+{
+    internal const int MaxEntries = 8;
+    internal const int MaxLength = 512;
+    internal const string OfflineHost = "offline.invalid";
+
+    private static readonly string[] BlockedLocalSuffixes =
+    [
+        ".localhost", ".local", ".internal", ".lan", ".home.arpa", ".localdomain"
+    ];
+
+    private static readonly HashSet<string> SecondLevelPublicPrefixes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "com", "net", "org", "gov", "edu", "ac", "co", "mil", "int", "ne", "or", "go", "gr", "lg"
+    };
+
+    internal static bool IsOffline(string? value) =>
+        string.Equals(value, OfflineHost, StringComparison.OrdinalIgnoreCase);
+
+    internal static bool IsExactHost(string? value)
+    {
+        if (value is not { Length: > 0 and <= 253 } || !value.Contains('.') ||
+            value.StartsWith('.') || value.EndsWith('.') ||
+            !value.All(char.IsAscii) || value.Any(c => char.IsControl(c) || char.IsWhiteSpace(c)) ||
+            Uri.CheckHostName(value) != UriHostNameType.Dns)
+            return false;
+        foreach (var blocked in BlockedLocalSuffixes)
+            if (value.EndsWith(blocked, StringComparison.OrdinalIgnoreCase))
+                return false;
+        return true;
+    }
+
+    internal static bool IsValidMediaHostSpec(string? value)
+    {
+        if (value is not { Length: > 0 and <= MaxLength } ||
+            !value.All(char.IsAscii) || value.Any(c => char.IsControl(c) || char.IsWhiteSpace(c)))
+            return false;
+        var entries = value.Split(',');
+        if (entries.Length is < 1 or > MaxEntries)
+            return false;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in entries)
+        {
+            if (entry.Length == 0 || !seen.Add(entry))
+                return false;
+            if (entry.Equals(OfflineHost, StringComparison.OrdinalIgnoreCase))
+            {
+                if (entries.Length != 1)
+                    return false;
+                continue;
+            }
+            if (entry.EndsWith("." + OfflineHost, StringComparison.OrdinalIgnoreCase))
+                return false;
+            if (entry.StartsWith("*.", StringComparison.Ordinal))
+            {
+                var baseHost = entry[2..];
+                if (baseHost.Contains('*') || !IsExactHost(baseHost) || IsBroadPublicSuffix(baseHost))
+                    return false;
+            }
+            else if (entry.Contains('*') || !IsExactHost(entry))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    internal static bool Matches(string? host, string? mediaHostSpec)
+    {
+        if (!IsExactHost(host) || !IsValidMediaHostSpec(mediaHostSpec))
+            return false;
+        foreach (var entry in mediaHostSpec!.Split(','))
+        {
+            if (entry.StartsWith("*.", StringComparison.Ordinal))
+            {
+                var suffix = entry[1..]; // includes leading '.'
+                if (host!.Length > suffix.Length && host.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            else if (string.Equals(host, entry, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    internal static string FormatForDisplay(string? mediaHostSpec) =>
+        string.IsNullOrEmpty(mediaHostSpec) ? "" : string.Join(", ", mediaHostSpec.Split(','));
+
+    private static bool IsBroadPublicSuffix(string baseHost)
+    {
+        var parts = baseHost.Split('.');
+        // Reject two-label public suffixes such as *.com.cn or *.co.uk while allowing *.example.com or *.cdn.example.cn.
+        return parts.Length == 2 && parts[1].Length == 2 && SecondLevelPublicPrefixes.Contains(parts[0]);
+    }
+}
 
 // No executable paths, trust decisions or publisher identity in the plugin's declaration.
 internal sealed record PluginManifest(int Protocol, string ProviderId, string DisplayName,
@@ -26,18 +125,15 @@ internal sealed record PluginManifest(int Protocol, string ProviderId, string Di
         value.Split('.').All(part => part.Length > 0 && char.IsAsciiLetterOrDigit(part[0]) &&
             part.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'));
 
-    private static bool Host(string? value) => value is { Length: > 0 and <= 253 } &&
-        value.Contains('.') && !value.EndsWith('.') && value.All(char.IsAscii) &&
-        Uri.CheckHostName(value) == UriHostNameType.Dns;
-
     internal bool IsValid() => Protocol == MusicProtocol.Version && Version > 0 &&
         Identifier(ProviderId) && ProviderId.StartsWith("plugin.", StringComparison.Ordinal) &&
         ProviderId == ProviderId.ToLowerInvariant() && Identifier(Package) &&
         DisplayName is { Length: > 0 and <= 80 } && DisplayName == DisplayName.Trim() &&
         !DisplayName.Any(c => char.IsControl(c) ||
             char.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.Format) &&
-        Requested != Capability.None && (Requested & ~Supported) == 0 && Host(MediaHost) &&
-        (LoginHost == null ? !Requested.HasFlag(Capability.Account) : Host(LoginHost));
+        Requested != Capability.None && (Requested & ~Supported) == 0 &&
+        PluginMediaHostPolicy.IsValidMediaHostSpec(MediaHost) &&
+        (LoginHost == null ? !Requested.HasFlag(Capability.Account) : PluginMediaHostPolicy.IsExactHost(LoginHost));
 }
 
 // Only platform code may supply the verified package, signer fingerprint and installed version.

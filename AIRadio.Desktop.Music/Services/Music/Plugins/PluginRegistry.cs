@@ -84,7 +84,7 @@ internal sealed class PluginRegistry : IDisposable
     // Host-only consent. A manifest or a successful handshake cannot opt the user in.
     internal static bool CanApproveDj(PluginManifest manifest, Capability selected) =>
         selected.HasFlag(Capability.Search | Capability.Resolve) &&
-        !manifest.MediaHost.Equals("offline.invalid", StringComparison.OrdinalIgnoreCase);
+        !PluginMediaHostPolicy.IsOffline(manifest.MediaHost);
 
     internal void Pair(VerifiedPlugin reviewed, string fingerprint, Capability selected, bool allowDj = false)
     {

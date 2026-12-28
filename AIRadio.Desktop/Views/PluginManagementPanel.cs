@@ -303,7 +303,7 @@ internal sealed class PluginManagementPanel : StackPanel
             }));
         if (entry.Attempts >= 3) box.Children.Add(Label(T("自动重试已停止，可手动重新连接。", "Automatic retries stopped. Reconnect manually.")));
         box.Children.Add(Label($"{id}  /  {m.Package}"));
-        if (m.MediaHost.Equals("offline.invalid", StringComparison.OrdinalIgnoreCase))
+        if (PluginMediaHostPolicy.IsOffline(m.MediaHost))
             box.Children.Add(Label(T("离线演示 · 仅提供样本和模拟登录，不能播放音乐。请勿使用真实账号。",
                 "Offline demo · Samples and simulated login only. No audio. Do not use a real account.")));
         else if (entry.Status == PluginStatus.Connected)
@@ -313,7 +313,7 @@ internal sealed class PluginManagementPanel : StackPanel
                     "Select this source in music search or in Find versions for older favorites.")
                 : T("要搜歌并播放，请检查搜索和取流权限。", "Check Search and Resolve permissions to find and play music.")));
         }
-        box.Children.Add(Label(T("媒体域名 ", "Media host ") + m.MediaHost));
+        box.Children.Add(Label(T("媒体域名 ", "Media host ") + PluginMediaHostPolicy.FormatForDisplay(m.MediaHost)));
         if (m.LoginHost != null) box.Children.Add(Label(T("登录域名 ", "Login host ") + m.LoginHost));
         var options = new Dictionary<Capability, string>
         {
@@ -343,7 +343,17 @@ internal sealed class PluginManagementPanel : StackPanel
                     box.Children.Add(Label(T("新增申请 · ", "New requests · ") + Names(added)));
                 if (removed != Capability.None)
                     box.Children.Add(Label(T("不再申请 · ", "No longer requested · ") + Names(removed)));
-                if (added == Capability.None && removed == Capability.None)
+                var mediaChanged = !string.Equals(m.MediaHost, approval.Manifest.MediaHost, StringComparison.Ordinal);
+                var loginChanged = !string.Equals(m.LoginHost, approval.Manifest.LoginHost, StringComparison.Ordinal);
+                if (mediaChanged)
+                    box.Children.Add(Label(T("媒体域名已变更 · ", "Media host changed · ") +
+                        PluginMediaHostPolicy.FormatForDisplay(approval.Manifest.MediaHost) + " → " +
+                        PluginMediaHostPolicy.FormatForDisplay(m.MediaHost)));
+                if (loginChanged)
+                    box.Children.Add(Label(T("登录域名已变更 · ", "Login host changed · ") +
+                        (approval.Manifest.LoginHost ?? T("无", "None")) + " → " +
+                        (m.LoginHost ?? T("无", "None"))));
+                if (added == Capability.None && removed == Capability.None && !mediaChanged && !loginChanged)
                     box.Children.Add(Label(T("申请权限未变，仍需核对指纹并确认。",
                         "Requested permissions are unchanged. Verify the fingerprint and confirm.")));
             }
@@ -435,7 +445,7 @@ internal sealed class PluginManagementPanel : StackPanel
                 detail.Children.Clear();
                 detail.Children.Add(Label(T($"将 v{m.Version} 替换为本机保留的 v{previous.Version} 并解除信任。恢复后请重新配对。",
                     $"Replace v{m.Version} with the local v{previous.Version} backup and forget this pairing. Pair again after recovery.")));
-                detail.Children.Add(Label($"{previous.Manifest.DisplayName} · {previous.Manifest.MediaHost}"));
+                detail.Children.Add(Label($"{previous.Manifest.DisplayName} · {PluginMediaHostPolicy.FormatForDisplay(previous.Manifest.MediaHost)}"));
                 var actions = Row();
                 detail.Children.Add(actions);
                 ActionButton(actions, T("确认恢复", "Confirm restore"), () => _manager.RestoreAsync(plugin, previous));

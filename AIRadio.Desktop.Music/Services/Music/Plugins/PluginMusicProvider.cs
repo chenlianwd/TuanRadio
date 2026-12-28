@@ -62,7 +62,7 @@ internal sealed partial class PluginMusicProvider : IMusicProvider
     internal bool CanPlaySearchResults => !IsSuspended && !IsOfflineCheck &&
         Granted.HasFlag(Capability.Search | Capability.Resolve);
     internal bool CanUseForDj => _binding.AllowDj && CanPlaySearchResults;
-    internal bool IsOfflineCheck => string.Equals(_binding.MediaHost, "offline.invalid", StringComparison.OrdinalIgnoreCase);
+    internal bool IsOfflineCheck => PluginMediaHostPolicy.IsOffline(_binding.MediaHost);
     internal string Publisher => _binding.Publisher;
     public MusicProviderDescriptor Descriptor { get; }
 
@@ -83,7 +83,8 @@ internal sealed partial class PluginMusicProvider : IMusicProvider
             !binding.ProviderId.StartsWith("plugin.", StringComparison.Ordinal) ||
             !ValidId(binding.ProviderId) || binding.ProviderId.Length <= "plugin.".Length ||
             string.IsNullOrWhiteSpace(binding.DisplayName) ||
-            Uri.CheckHostName(binding.MediaHost) != UriHostNameType.Dns)
+            !PluginMediaHostPolicy.IsValidMediaHostSpec(binding.MediaHost) ||
+            (binding.LoginHost != null && !PluginMediaHostPolicy.IsExactHost(binding.LoginHost)))
             throw new UnauthorizedAccessException("Plugin binding mismatch");
         var provider = new PluginMusicProvider(binding, channel, clock ?? TimeProvider.System);
         var hello = await provider.SendAsync(Operation.Hello, "", 0, token).ConfigureAwait(false);
@@ -177,7 +178,7 @@ internal sealed partial class PluginMusicProvider : IMusicProvider
 
     internal bool Allows(Uri uri) => uri.Scheme == Uri.UriSchemeHttps && uri.IsDefaultPort &&
         uri.UserInfo.Length == 0 && uri.Fragment.Length == 0 &&
-        string.Equals(uri.IdnHost, _binding.MediaHost, StringComparison.OrdinalIgnoreCase);
+        PluginMediaHostPolicy.Matches(uri.IdnHost, _binding.MediaHost);
 
     public async Task<MediaResolutionResult> ResolveAsync(ProviderTrackRef track,
         IReadOnlyDictionary<string, string>? providerMetadata, CancellationToken cancellationToken)

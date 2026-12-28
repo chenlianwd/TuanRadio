@@ -179,7 +179,12 @@ public sealed class PluginManagementPanelTests
     [Fact]
     public void DiagnosticSummaryExcludesPublisherTextAndLocalPairingData()
     {
-        var plugin = new Platform().Items.Single() with { Revision = "private-revision" };
+        var basePlugin = new Platform().Items.Single();
+        var plugin = basePlugin with
+        {
+            Manifest = basePlugin.Manifest with { MediaHost = "*.cdn.example.invalid,img.example.invalid" },
+            Revision = "private-revision"
+        };
         var report = PluginManagementPanel.DiagnosticSummary(
             new(plugin, PluginStatus.Ready, Capability.Search, Failure: PluginFailure.Transport, Attempts: 3),
             new(plugin.Manifest, Pin, Capability.Search, true, plugin.Revision));
@@ -188,7 +193,7 @@ public sealed class PluginManagementPanelTests
         Assert.Contains("Approved=Search", report);
         Assert.Contains("Active=None", report);
         foreach (var secret in new[] { plugin.Manifest.ProviderId, plugin.Manifest.DisplayName, plugin.Manifest.MediaHost,
-            plugin.Package, plugin.Revision, Pin })
+            "*.cdn.example.invalid", "img.example.invalid", plugin.Package, plugin.Revision, Pin })
             Assert.DoesNotContain(secret, report);
     }
 
