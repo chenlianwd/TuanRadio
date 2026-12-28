@@ -20,11 +20,8 @@ public partial class MainWindowViewModel
             {
                 _audioService.PlayOneShot(song.Online().ToTrack(""), AppLanguage.T("每日节目", "Daily radio"));
                 return Task.CompletedTask;
-            }, note =>
-            {
-                if (_djService is DJService djService)
-                    djService.UpdateProgramTheme(note);
-            }) : null;
+            }, (target, theme) => OpeningAnnouncement = AnnounceOpeningAsync(
+                string.Empty, target, SelectedCharacter.Id, _lifetimeCts.Token, theme)) : null;
 }
 
 public partial class SettingsViewModel

@@ -21,7 +21,6 @@ public class DJService : IDJService
     private volatile WeatherInfo? _weatherSnapshot;
     private volatile RadioSceneMode _sceneMode = RadioSceneMode.Default;
     private volatile StationTaste _stationTaste = StationTaste.Default;
-    private volatile string? _programThemeNote;
     private volatile Func<string?>? _settingsSummaryProvider;
     private volatile Func<int>? _curatedSetSizeProvider;
     private volatile Func<string?>? _settingCatalogProvider;
@@ -76,19 +75,6 @@ public class DJService : IDJService
     public RadioSceneMode CurrentSceneMode => _sceneMode;
     public void UpdateSceneMode(RadioSceneMode mode) => _sceneMode = mode;
     internal void UpdateStationTaste(StationTaste taste) => _stationTaste = taste;
-
-    internal void UpdateProgramTheme(string? note)
-    {
-        if (string.IsNullOrWhiteSpace(note))
-        {
-            _programThemeNote = null;
-            return;
-        }
-        var cleaned = PromptHygiene.StripControlMarkers(note).Trim();
-        if (cleaned.Length > 160)
-            cleaned = cleaned[..160];
-        _programThemeNote = cleaned.Length == 0 ? null : cleaned;
-    }
 
     public void SetTtsEnabled(bool enabled) => _profile.TtsEnabled = enabled;
 
@@ -266,12 +252,13 @@ Response rules:
     public async Task<DJScript> GenerateTrackIntroductionAsync(
         Track? current,
         Track next,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? programTheme = null)
     {
         // 未配置时 ChatRawAsync 会抛 LlmApiException：前置检查拦截，直接回退模板串场，
         // 不把"请先配置 AI 服务"当台词播报（同 GenerateSongStoryAsync 的口径）
         if (_llm is LLMService llmService && !llmService.IsConfigured())
-            return BuildFallbackIntroduction(current, next);
+            return BuildFallbackIntroduction(current, next, programTheme);
 
         try
         {
@@ -287,7 +274,7 @@ Response rules:
 
             var prompt = BuildTransitionPrompt(
                 _profile, current, next, _clock(), _weatherSnapshot, BuildProfileContextBlock(includeImpression: false),
-                recentOnAirLines, listenerTopic, _sceneMode, _stationTaste, _programThemeNote);
+                recentOnAirLines, listenerTopic, _sceneMode, _stationTaste, programTheme);
             var text = _llm is LLMService llm
                 ? await llm.ChatRawAsync(prompt, cancellationToken)
                 : await _llm.ChatAsync(prompt, new List<ChatMessage>())
@@ -300,7 +287,7 @@ Response rules:
                 !cleaned.Contains(next.Title, StringComparison.OrdinalIgnoreCase))
             {
                 Log.Information("Discarded track introduction with incomplete title: {Title}", next.Title);
-                return BuildFallbackIntroduction(current, next);
+                return BuildFallbackIntroduction(current, next, programTheme);
             }
 
             // 只记 LLM 成功生成的串场：模板兜底不是 DJ 的真实语气，进了记忆会让"避免重复"的基准失真。
@@ -335,8 +322,15 @@ Response rules:
         catch (Exception ex)
         {
             Log.Error(ex, "Failed to generate track introduction");
-            return BuildFallbackIntroduction(current, next);
+            return BuildFallbackIntroduction(current, next, programTheme);
         }
+    }
+
+    private static string? CleanProgramTheme(string? note)
+    {
+        if (string.IsNullOrWhiteSpace(note)) return null;
+        var theme = PromptHygiene.StripControlMarkers(note).Trim();
+        return theme.Length == 0 ? null : theme.Length <= 160 ? theme : theme[..160];
     }
 
     /// <summary>
@@ -380,8 +374,16 @@ Response rules:
         // 只给时段不给时刻数字：模型对提示词里现成的数字有强复述倾向，"14:32"会被原样
         // 念成台词里的"两点半"，连续串场即复读报时（用户实测反馈）；时段/天气定位为
         // 酝酿语气的背景，不是必须说给听众的素材
-        var weatherSentence = DescribeWeather(weather, isEn);
-        if (isEn)
+        // A saved program can be played at any hour, including on another day.
+        var theme = sceneMode == RadioSceneMode.Default ? CleanProgramTheme(programTheme) : null;
+        var weatherSentence = theme == null ? DescribeWeather(weather, isEn) : null;
+        if (theme != null)
+        {
+            sb.AppendLine(isEn
+                ? $"Current daily program theme: ‘{theme}’. Use it as the program's mood. Avoid clock times, live weather and time-specific greetings."
+                : $"当前每日节目主题：「{theme}」。用主题营造节目氛围，不报时、不播实时天气，也不用时段问候语。");
+        }
+        else if (isEn)
         {
             sb.Append($"It is {DescribeTimeOfDay(now.Hour, isEn)}.");
             if (weatherSentence != null) sb.Append(' ').Append(weatherSentence);
@@ -405,16 +407,6 @@ Response rules:
             sb.AppendLine(isEn
                 ? $"Current session taste preference: favor {tasteDesc}. Reflect this vibe naturally when relevant, without reciting the rule."
                 : $"本次收听临时偏好：优先{tasteDesc}。契合时可自然带出这种氛围，不要念出规则本身。");
-        }
-        if (!string.IsNullOrWhiteSpace(programTheme) && sceneMode == RadioSceneMode.Default)
-        {
-            var cleanTheme = PromptHygiene.StripControlMarkers(programTheme).Trim();
-            if (cleanTheme.Length > 0)
-            {
-                sb.AppendLine(isEn
-                    ? $"Current daily program theme: \"{cleanTheme}\". Weave this theme naturally into your opening or transition when relevant."
-                    : $"当前每日节目主题：「{cleanTheme}」。开场或串场时可自然呼应这个主题。");
-            }
         }
         sb.AppendLine();
 
@@ -497,7 +489,9 @@ You must strictly follow these focus radio rules:
         // 任务段（第一条要求随开台/串场分支变化：开台时不存在"上一首余韵"可呼应）
         if (isEn)
         {
-            sb.AppendLine(current == null
+            if (theme != null && current == null)
+                sb.AppendLine($"Introduce '{nextTitle}' by {nextArtist} as the opening track of this program.");
+            else sb.AppendLine(current == null
                 ? $"The station has just started, and '{nextTitle}' by {nextArtist} is the first track today. Give the listeners a proper opening introduction."
                 : $"You've just played '{prevTitle}' by {prevArtist}; next up is '{nextTitle}' by {nextArtist}'. Bridge the two tracks like a real radio DJ would.");
             var openingMove = current == null
@@ -536,7 +530,9 @@ Requirements:
         }
         else
         {
-            sb.AppendLine(current == null
+            if (theme != null && current == null)
+                sb.AppendLine($"请用《{nextTitle}》（{nextArtist}）为这期节目开场。");
+            else sb.AppendLine(current == null
                 ? $"电台刚刚开播，《{nextTitle}》（{nextArtist}）是今天的第一首歌。请向听众做一段开场介绍。"
                 : $"刚刚放完《{prevTitle}》（{prevArtist}），接下来要播放《{nextTitle}》（{nextArtist}）。请像真实电台 DJ 在两首歌之间串场那样自然衔接。");
             var openingMove = current == null
@@ -639,10 +635,10 @@ Requirements:
         _ => string.Empty
     };
 
-    private DJScript BuildFallbackIntroduction(Track? current, Track next)
+    private DJScript BuildFallbackIntroduction(Track? current, Track next, string? programTheme)
     {
         var variant = Interlocked.Increment(ref _fallbackVariantCounter);
-        return BuildFallbackIntroduction(_profile, current, next, _clock(), _weatherSnapshot, variant, _sceneMode, _stationTaste, _programThemeNote);
+        return BuildFallbackIntroduction(_profile, current, next, _clock(), _weatherSnapshot, variant, _sceneMode, _stationTaste, programTheme);
     }
 
     internal static DJScript BuildFallbackIntroduction(
@@ -796,21 +792,30 @@ Requirements:
         string djName, string nextPhrase, string timeBand, DateTime now, WeatherInfo? weather, bool isEn, int variant,
         string? programTheme = null)
     {
+        var mod = (variant & int.MaxValue) % 3;
+        if (CleanProgramTheme(programTheme) is { } theme)
+        {
+            return (isEn, mod) switch
+            {
+                (true, 0) => $"Welcome to TuanRadio. I'm {djName}. Our theme is {theme}. First up is {nextPhrase}.",
+                (true, 1) => $"You're listening to {theme} with {djName}. Let's open with {nextPhrase}.",
+                (true, _) => $"This is {djName} on TuanRadio. We begin {theme} with {nextPhrase}.",
+                (false, 0) => $"欢迎收听 TuanRadio，我是{djName}。这期的主题是「{theme}」，第一首为你送上{nextPhrase}。",
+                (false, 1) => $"这里是 TuanRadio，我是{djName}。让我们用{nextPhrase}开启这期「{theme}」。",
+                _ => $"欢迎来到「{theme}」，我是主播{djName}。先来听听{nextPhrase}。"
+            };
+        }
+
         var timeStr = now.ToString("HH:mm");
         var weatherClause = FormatOpeningWeatherClause(weather, isEn);
-        var cleanTheme = string.IsNullOrWhiteSpace(programTheme) ? null : PromptHygiene.StripControlMarkers(programTheme).Trim();
-        var themeClause = string.IsNullOrWhiteSpace(cleanTheme)
-            ? string.Empty
-            : isEn ? $" Today's theme: {cleanTheme}." : $"今天这期主题是「{cleanTheme}」。";
-        var mod = (variant & int.MaxValue) % 3;
 
         if (isEn)
         {
             return mod switch
             {
-                0 => $"It's {timeStr}. {weatherClause}Welcome to TuanRadio, this is {djName}.{themeClause} Starting off this {timeBand} with {nextPhrase}.",
-                1 => $"Good {timeBand}, the time is {timeStr}. {weatherClause}You're listening to TuanRadio with {djName}.{themeClause} Let's kick things off with {nextPhrase}.",
-                _ => $"Tuning in to TuanRadio at {timeStr}. {weatherClause}This is {djName}, and the station is live.{themeClause} First up is {nextPhrase}."
+                0 => $"It's {timeStr}. {weatherClause}Welcome to TuanRadio, this is {djName}. Starting off this {timeBand} with {nextPhrase}.",
+                1 => $"Good {timeBand}, the time is {timeStr}. {weatherClause}You're listening to TuanRadio with {djName}. Let's kick things off with {nextPhrase}.",
+                _ => $"Tuning in to TuanRadio at {timeStr}. {weatherClause}This is {djName}, and the station is live. First up is {nextPhrase}."
             };
         }
 
@@ -826,9 +831,9 @@ Requirements:
 
         return mod switch
         {
-            0 => $"现在是 {timeStr}，{weatherClause}欢迎收听 TuanRadio，我是{djName}。{themeClause}{timeBand}的第一首歌，为你带来{nextPhrase}。",
-            1 => $"{timeBandGreeting}，现在是北京时间 {timeStr}。{weatherClause}这里是 TuanRadio，我是{djName}，{themeClause}先用{nextPhrase}陪你开启这段时光。",
-            _ => $"锁定 TuanRadio，此刻是 {timeStr}。{weatherClause}我是主播{djName}，电台已经上线，{themeClause}第一首为你送上{nextPhrase}。"
+            0 => $"现在是 {timeStr}，{weatherClause}欢迎收听 TuanRadio，我是{djName}。{timeBand}的第一首歌，为你带来{nextPhrase}。",
+            1 => $"{timeBandGreeting}，现在是北京时间 {timeStr}。{weatherClause}这里是 TuanRadio，我是{djName}，先用{nextPhrase}陪你开启这段时光。",
+            _ => $"锁定 TuanRadio，此刻是 {timeStr}。{weatherClause}我是主播{djName}，电台已经上线，第一首为你送上{nextPhrase}。"
         };
     }
 

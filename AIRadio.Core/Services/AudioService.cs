@@ -645,6 +645,10 @@ public partial class AudioService : IAudioService, IDisposable
 
     internal RecentMusicHistory? RecentMusic { get; init; }
     private int _lastRecordedGeneration = int.MinValue;
+    private int _startedGeneration = int.MinValue;
+    internal bool CurrentRequestStarted => IsPlaying &&
+        Volatile.Read(ref _startedGeneration) == Volatile.Read(ref _playRequestId);
+    internal long PlaybackIntent => Volatile.Read(ref _playbackIntentVersion);
 
     private void OnEnginePlaying(int generation)
     {
@@ -659,6 +663,7 @@ public partial class AudioService : IAudioService, IDisposable
 
         if (Volatile.Read(ref _sessionStart) is { } saved && ReferenceEquals(CurrentTrack, saved.Track))
             Interlocked.CompareExchange(ref _sessionStart, null, saved);
+        Volatile.Write(ref _startedGeneration, activeGeneration);
         SetState(PlaybackState.Playing);
         MarkRecoveryPlaybackStarted();
         var requestId = Volatile.Read(ref _playRequestId);

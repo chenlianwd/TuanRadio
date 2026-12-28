@@ -157,6 +157,18 @@ public class DJServiceTests
     }
 
     [Fact]
+    public async Task DailyThemeOnlyAppliesToTheRequestedOpening()
+    {
+        using var client = new HttpClient();
+        var service = new DJService(new LLMService(client));
+        var next = new Track { Title = "Morning Lights", Artist = "Singer" };
+        var daily = await service.GenerateTrackIntroductionAsync(null, next, default, "Weekend picks");
+        var ordinary = await service.GenerateTrackIntroductionAsync(null, next);
+        Assert.Contains("Weekend picks", daily.Text);
+        Assert.DoesNotContain("Weekend picks", ordinary.Text);
+    }
+
+    [Fact]
     public async Task GenerateTrackIntroductionAsync_NotConfiguredLlm_ReturnsFallback()
     {
         // 真实 LLMService 未 Configure：不发起请求直接回退模板串场（不走 mock 的 ChatAsync）
@@ -1939,6 +1951,33 @@ public class DJServiceTests
             var focusUnknown = DJService.BuildFallbackIntroduction(profileZh, current, unknownNext, now, null, variant: v, sceneMode: RadioSceneMode.Focus);
             Assert.DoesNotContain("一首这首", focusUnknown.Text);
             Assert.DoesNotContain("这首这首", focusUnknown.Text);
+        }
+    }
+
+    [Theory]
+    [InlineData("zh", 7, "工作日傍晚", "清晨")]
+    [InlineData("zh", 20, "周末晨间", "夜晚")]
+    [InlineData("en", 7, "Weekday evening", "morning")]
+    [InlineData("en", 20, "Weekend morning", "evening")]
+    public void SavedProgramOpeningUsesOnlyItsOwnTimeContext(string language, int hour, string theme, string liveBand)
+    {
+        var profile = new DJProfile { Name = "Lumen", Language = language };
+        var next = new Track { Title = "Starlight", Artist = "Singer" };
+        var now = new DateTime(2026, 12, 28, hour, 12, 0);
+        var weather = new WeatherInfo(WeatherKind.Rain, 18, "Hangzhou");
+        var prompt = DJService.BuildTransitionPrompt(profile, null, next, now, weather, null, programTheme: theme);
+        Assert.Contains(theme, prompt);
+        Assert.DoesNotContain(liveBand, prompt, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Hangzhou", prompt);
+        for (var variant = 0; variant < 3; variant++)
+        {
+            var line = DJService.BuildFallbackIntroduction(profile, null, next, now, weather,
+                variant: variant, programTheme: theme).Text;
+            Assert.Contains(theme, line);
+            Assert.Contains(next.Title, line);
+            Assert.DoesNotContain(liveBand, line, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(now.ToString("HH:mm"), line);
+            Assert.DoesNotContain("Hangzhou", line);
         }
     }
 

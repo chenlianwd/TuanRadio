@@ -11,6 +11,34 @@ public sealed class ListeningUpgradeTests : IDisposable
     private static LibrarySong Example => new("audius:1", "Song", "Singer", "", 1000, null, null, null);
 
     [Fact]
+    public async Task DailyOpeningWaitsForPlaybackAndDropsSupersededThemes()
+    {
+        var audio = new Mock<IAudioService>();
+        using var changes = new System.Reactive.Subjects.Subject<Track?>();
+        using var states = new System.Reactive.Subjects.Subject<PlaybackState>();
+        var playing = false;
+        var target = Example.Online().ToTrack("");
+        audio.SetupGet(a => a.TrackChanged).Returns(changes);
+        audio.SetupGet(a => a.StateChanged).Returns(states);
+        audio.SetupGet(a => a.CurrentTrack).Returns(() => target);
+        audio.SetupGet(a => a.IsPlaying).Returns(() => playing);
+        var opened = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var workspace = new LibraryWorkspace(Paths, audio.Object,
+            new RecommendationService(Mock.Of<ILLMService>(), Mock.Of<IMusicSearchService>()),
+            () => Task.FromResult(LibraryBundle.Empty), (_, _) => Task.CompletedTask, _ => Task.CompletedTask,
+            (track, theme) => { opened.TrySetResult(theme); return Task.CompletedTask; });
+        await workspace.PlayAsync(Example, "morning");
+        target = Example.Online().ToTrack("");
+        changes.OnNext(target);
+        await workspace.PlayAsync(Example, "evening");
+        states.OnNext(PlaybackState.Stopped);
+        Assert.False(opened.Task.IsCompleted);
+        playing = true;
+        states.OnNext(PlaybackState.Playing);
+        Assert.Equal("evening", await opened.Task.WaitAsync(TimeSpan.FromSeconds(3)));
+    }
+
+    [Fact]
     public void PortableDataOmitsLocalPathsHeadersAndCredentialsAndRejectsFutureFormats()
     {
         var tracks = new[]

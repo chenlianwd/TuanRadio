@@ -356,7 +356,10 @@ public sealed class RadioOrchestrator : IDisposable
     }
 
     // 取流与开场语并行。单独持有生命周期令牌，避免开台返回后失去取消通知。
-    private async Task AnnounceOpeningAsync(Track next, CancellationToken cancellationToken)
+    internal Task AnnounceDailyAsync(Track track, string theme) =>
+        ShouldSpeakFor(stationOpening: true) ? AnnounceOpeningAsync(track, default, theme) : Task.CompletedTask;
+
+    private async Task AnnounceOpeningAsync(Track next, CancellationToken cancellationToken, string? theme = null)
     {
         try
         {
@@ -374,7 +377,7 @@ public sealed class RadioOrchestrator : IDisposable
             using var stopped = _audioService.StateChanged.Where(state => state != PlaybackState.Playing
                     && Volatile.Read(ref speaking) == 0)
                 .Subscribe(_ => CancelOpening());
-            var script = await GenerateTrackIntroductionAsync(null, next, token).ConfigureAwait(false);
+            var script = await GenerateTrackIntroductionAsync(null, next, token, theme).ConfigureAwait(false);
             if (!string.IsNullOrWhiteSpace(script.Text) && !IsDisposed && !token.IsCancellationRequested
                 && ReferenceEquals(next, _audioService.CurrentTrack))
             {
@@ -625,9 +628,9 @@ public sealed class RadioOrchestrator : IDisposable
             ? svc.GetNextTrackAsync(request, cancellationToken)
             : _recommendationService.GetNextTrackAsync(request).WaitAsync(cancellationToken);
 
-    private Task<DJScript> GenerateTrackIntroductionAsync(Track? current, Track next, CancellationToken cancellationToken)
+    private Task<DJScript> GenerateTrackIntroductionAsync(Track? current, Track next, CancellationToken cancellationToken, string? theme = null)
         => _djService is DJService dj
-            ? dj.GenerateTrackIntroductionAsync(current, next, cancellationToken)
+            ? dj.GenerateTrackIntroductionAsync(current, next, cancellationToken, theme)
             : _djService.GenerateTrackIntroductionAsync(current, next).WaitAsync(cancellationToken);
 
     private async Task RunPrefetchAsync(RecommendationRequest request)

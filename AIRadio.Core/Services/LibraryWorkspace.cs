@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reactive.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using AIRadio.Desktop.Models;
@@ -10,13 +11,44 @@ namespace AIRadio.Desktop.Services;
 
 internal sealed class LibraryWorkspace(IAppPaths paths, IAudioService audio, RecommendationService recommendation,
     Func<Task<LibraryBundle>> snapshot, Func<LibraryBundle, Stack<Func<Task>>, Task> apply,
-    Func<LibrarySong, Task> play, Action<string?>? onProgramTheme = null)
+    Func<LibrarySong, Task> play, Func<Track, string, Task>? announceOpening = null)
 {
     internal ListeningLibrary Library { get; } = new(paths);
-    internal Task PlayAsync(LibrarySong song, string? programNote = null)
+    internal async Task PlayAsync(LibrarySong song, string? programNote = null)
     {
-        onProgramTheme?.Invoke(programNote);
-        return play(song);
+        await play(song);
+        if (announceOpening != null && !string.IsNullOrWhiteSpace(programNote) &&
+            audio.CurrentTrack is { } target && target.SourceId == song.Id)
+            _ = AnnounceWhenPlayingAsync(target, programNote);
+    }
+
+    private async Task AnnounceWhenPlayingAsync(Track target, string theme)
+    {
+        var player = audio as AudioService;
+        var intent = player?.PlaybackIntent;
+        bool Current() => ReferenceEquals(target, audio.CurrentTrack) && player?.PlaybackIntent == intent;
+        bool Started() => player?.CurrentRequestStarted ?? audio.IsPlaying;
+        try
+        {
+            var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var changed = audio.TrackChanged.Subscribe(t =>
+            {
+                if (!ReferenceEquals(t, target)) ready.TrySetCanceled();
+            });
+            using var state = audio.StateChanged.Subscribe(s =>
+            {
+                if (s == PlaybackState.Playing) ready.TrySetResult();
+                else if (s is PlaybackState.Ended or PlaybackState.Paused) ready.TrySetCanceled();
+            });
+            // URL refresh can report Stopped before the actual start. A previous
+            // song's Playing state also cannot confirm this playback request.
+            if (!Current()) return;
+            if (!Started()) await ready.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            if (Current() && Started()) await announceOpening!(target, theme);
+        }
+        catch (OperationCanceledException) { }
+        catch (TimeoutException) { }
+        catch (Exception ex) { Serilog.Log.Warning(ex, "Daily opening failed"); }
     }
     internal Task<LibraryList?> DailyAsync(bool evening, bool refresh, CancellationToken token) =>
         Library.DailyAsync(DateTime.Now, evening, refresh, recommendation.BuildDailyAsync, token);

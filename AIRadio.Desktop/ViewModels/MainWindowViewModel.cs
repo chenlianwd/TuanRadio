@@ -1991,7 +1991,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
 
     internal Task OpeningAnnouncement { get; private set; } = Task.CompletedTask;
 
-    private async Task AnnounceOpeningAsync(string welcome, Track? target, string character, CancellationToken cancellationToken)
+    private async Task AnnounceOpeningAsync(string welcome, Track? target, string character, CancellationToken cancellationToken, string? theme = null)
     {
         try
         {
@@ -2020,7 +2020,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             if (!ShouldSpeakTransition(true, _transitionsSinceLastSpeech, _lastSpokenTimeBand,
                 DJService.GetTimeBand(DateTime.Now.Hour), IsSleepRadioMode, _sleepTimerService.RemainingTime,
                 _sleepTimerService.TargetDuration, CurrentSceneMode, SettingsVM.DjTransitionInterval)) return;
-            var script = await GenerateTrackIntroductionAsync(null, target, speech.Token);
+            var script = await GenerateTrackIntroductionAsync(null, target, speech.Token, theme);
             if (speech.IsCancellationRequested || IsDisposed || character != SelectedCharacter.Id ||
                 string.IsNullOrWhiteSpace(script?.Text)) return;
             ChatVM.AddAssistantMessage(script.Text);
@@ -2484,9 +2484,9 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     private Task<DJScript> GenerateTrackIntroductionAsync(
         Track? current,
         Track next,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, string? theme = null)
         => _djService is DJService djService
-            ? djService.GenerateTrackIntroductionAsync(current, next, cancellationToken)
+            ? djService.GenerateTrackIntroductionAsync(current, next, cancellationToken, theme)
             : _djService.GenerateTrackIntroductionAsync(current, next).WaitAsync(cancellationToken);
 
     private void OnWeatherSnapshotChanged(WeatherInfo? weather)
