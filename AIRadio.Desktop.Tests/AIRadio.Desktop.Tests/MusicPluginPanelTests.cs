@@ -99,7 +99,7 @@ public sealed class MusicPluginPanelTests
             Dispatcher.UIThread.RunJobs();
             Assert.Contains("Sign out", Labels());
             Click("Sign out");
-            Assert.Equal(new[] { "Confirm", "Back" }, Labels());
+            Assert.Equal(new[] { "Confirm", "Cancel" }, Labels());
 
             Click("Confirm");
             await Task.Delay(20);
@@ -155,7 +155,7 @@ public sealed class MusicPluginPanelTests
                     t => t.Text == PluginPlaybackFeedback.Message(kind));
                 if (status != Status.SignIn)
                 {
-                    Click(AppLanguage.T("返回曲目", "Back to tracks"));
+                    Click(AppLanguage.T("← 返回曲目", "← Back to tracks"));
                     Assert.Equal("Song 1", Assert.Single(panel.GetVisualDescendants().OfType<TextBox>()).Text);
                     Assert.Equal(2, channel.Requests.Count(r => r.Operation == Operation.Tracks));
                     Assert.Contains(panel.GetVisualDescendants().OfType<TextBlock>(),
@@ -328,6 +328,52 @@ public sealed class MusicPluginPanelTests
         Assert.DoesNotContain(requests, r => r.Cursor == "p3");
     }
 
+    [Theory]
+    [InlineData("context")]
+    [InlineData("session")]
+    [InlineData("duplicates")]
+    public async Task Continuation_ReleasesSubscriptionAndDoesNotAppendStaleSongs(string scenario)
+    {
+        var channel = new Mock<IMusicChannel>();
+        channel.Setup(c => c.ExchangeAsync(It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
+            .Returns<byte[], CancellationToken>((raw, _) =>
+            {
+                var req = MusicProtocol.ReadRequest(raw);
+                var reply = new Reply(MusicProtocol.Version, req.RequestId, req.Generation, req.Operation, Status.Ok);
+                if (req.Operation == Operation.Hello)
+                    reply = reply with { Provider = "plugin.demo", Capabilities = Capability.Playlists | Capability.Resolve };
+                else if (scenario == "duplicates" && req.Cursor == "p2")
+                    reply = reply with { Songs = [new Song("s1", "One", "Artist", "", 1000)], NextCursor = "p3" };
+                else
+                    reply = reply with { Songs = [new Song("s2", "Two", "Artist", "", 1000),
+                        new Song("s3", "Three", "Artist", "", 1000)], NextCursor = scenario == "context" ? "p3" : null };
+                return Task.FromResult(MusicProtocol.Encode(reply));
+            });
+        var plugin = await PluginMusicProvider.ConnectAsync(new PluginBinding("plugin.demo", "Demo", "publisher", "pkg",
+            "media.example.invalid", Capability.Playlists | Capability.Resolve), "publisher", "pkg", channel.Object, default);
+        using var changes = new System.Reactive.Subjects.Subject<Track?>();
+        var queue = new List<Track> { new() { SourceId = "plugin.demo:s1" } };
+        var audio = new Mock<IAudioService>();
+        audio.SetupGet(a => a.PlaybackContextName).Returns("List");
+        audio.SetupGet(a => a.PlaybackQueue).Returns(queue);
+        audio.SetupGet(a => a.PlaybackQueueIndex).Returns(0);
+        audio.SetupGet(a => a.TrackChanged).Returns(changes);
+        audio.Setup(a => a.AddToQueue(It.IsAny<Track>())).Callback<Track>(track =>
+        {
+            queue.Add(track);
+            if (scenario == "session") plugin.InvalidateSession();
+        });
+        using var continuation = new MusicPluginPanel.PluginPlaylistContinuation(
+            plugin, audio.Object, new Playlist("pl", "List"), "p2", plugin.Generation);
+        if (scenario == "context")
+        {
+            audio.SetupGet(a => a.PlaybackContextName).Returns("Other");
+            changes.OnNext(queue[0]);
+        }
+        Assert.Equal(scenario == "session" ? 2 : 3, queue.Count);
+        Assert.False(changes.HasObservers);
+    }
+
     [AvaloniaFact]
     public async Task PluginPlaylistContinuation_SurvivesPanelDetachAndStopsOnWindowClose()
     {
@@ -473,7 +519,7 @@ public sealed class MusicPluginPanelTests
             Dispatcher.UIThread.RunJobs();
             Assert.Null(channel.Requests.Last(r => r.Operation == Operation.Playlists).Refresh);
 
-            Click("Refresh playlists");
+            Click("Refresh");
             await Task.Delay(20);
             Dispatcher.UIThread.RunJobs();
             Assert.True(channel.Requests.Last(r => r.Operation == Operation.Playlists).Refresh);
@@ -483,7 +529,7 @@ public sealed class MusicPluginPanelTests
             Dispatcher.UIThread.RunJobs();
             Assert.Null(channel.Requests.Last(r => r.Operation == Operation.Tracks).Refresh);
 
-            Click("Refresh tracks");
+            Click("Refresh");
             await Task.Delay(20);
             Dispatcher.UIThread.RunJobs();
             Assert.True(channel.Requests.Last(r => r.Operation == Operation.Tracks).Refresh);
@@ -496,10 +542,10 @@ public sealed class MusicPluginPanelTests
             Assert.Equal(callsBeforeFilter, channel.Calls);
 
             channel.EmptyTracks = true;
-            Click("Refresh tracks");
+            Click("Refresh");
             Assert.Equal("Song 2", Assert.Single(panel.GetVisualDescendants().OfType<TextBox>()).Text);
             channel.EmptyTracks = false;
-            Click("Refresh tracks");
+            Click("Refresh");
             Assert.Equal("Song 2", Assert.Single(panel.GetVisualDescendants().OfType<TextBox>()).Text);
             Click("Load more");
             Assert.Equal("more", channel.Requests.Last().Cursor);

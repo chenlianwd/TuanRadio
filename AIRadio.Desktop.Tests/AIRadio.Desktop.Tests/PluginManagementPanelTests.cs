@@ -75,6 +75,8 @@ public sealed class PluginManagementPanelTests
             Click("▸  Manage music plugins");
             await Wait(() => Find("Pair") != null);
             Click("Pair");
+            Assert.Contains(Controls<TextBlock>(), t => t.IsEffectivelyVisible && t.Text?.Contains("org.demo") == true);
+            Assert.Contains(Controls<TextBlock>(), t => t.IsEffectivelyVisible && t.Text?.Contains("media.example.invalid") == true);
             var checks = Controls<CheckBox>().ToArray();
             Assert.Equal(3, checks.Length);
             Assert.False(checks[2].IsEnabled);
@@ -108,6 +110,8 @@ public sealed class PluginManagementPanelTests
             Click("Confirm and enable");
             await Wait(() => Find("Disable") != null && broker.Plugins.Count == 1);
             Assert.Equal(Capability.Search, broker.Plugins.Single().Granted);
+            await Wait(() => Find("More ▾") != null);
+            Click("More ▾");
             await Wait(() => Find("Permissions") != null);
             Click("Permissions");
             Assert.True(Controls<CheckBox>().First().IsChecked);
@@ -128,6 +132,10 @@ public sealed class PluginManagementPanelTests
             Click("Confirm and enable");
             await Wait(() => broker.HasReadySource && Find("Disable") != null);
             Assert.True(Assert.Single(manager.Snapshot.Approvals).AllowDj);
+            var qualityBox = Assert.Single(Controls<ComboBox>());
+            qualityBox.SelectedIndex = 2;
+            Dispatcher.UIThread.RunJobs();
+            await Wait(() => manager.Snapshot.Approvals.Single().PreferredQuality == "high");
             Click("Disable");
             await Wait(() => Find("Enable") != null);
             Assert.Empty(broker.Plugins);
@@ -135,6 +143,7 @@ public sealed class PluginManagementPanelTests
             await Wait(() => broker.Plugins.Count == 1 && Find("Disable") != null &&
                 manager.Snapshot.Listings.Single().Status == PluginStatus.Connected);
             Dispatcher.UIThread.RunJobs();
+            Click("More ▾");
             Click("Forget");
             Assert.Single(broker.Plugins);
             Click("Confirm removal");

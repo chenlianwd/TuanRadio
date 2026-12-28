@@ -7,8 +7,10 @@ using System.Threading.Tasks;
 using AIRadio.Android.UI;
 using AIRadio.Desktop.Services;
 using AIRadio.Desktop.Services.Music;
+using Avalonia;
 using Avalonia.Controls;
 using Button = Avalonia.Controls.Button;
+using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
 using TuanRadio.Plugins;
@@ -28,7 +30,7 @@ internal sealed class MusicPluginPanel : StackPanel
     {
         _broker = broker;
         _audio = audio;
-        Spacing = 8;
+        Spacing = 10;
         AttachedToVisualTree += (_, _) =>
         {
             AttachLifetimeSubscriptions();
@@ -102,7 +104,7 @@ internal sealed class MusicPluginPanel : StackPanel
         private readonly PluginMusicProvider _plugin;
         private readonly MusicSourceBroker _broker;
         private readonly IAudioService _audio;
-        private readonly TextBlock _state = new() { TextWrapping = TextWrapping.Wrap };
+        private readonly TextBlock _state = new() { TextWrapping = TextWrapping.Wrap, FontSize = 12, Opacity = 0.78 };
         private static readonly ConditionalWeakTable<IAudioService, ContinuationSlot> ActiveContinuations = new();
 
         private sealed class ContinuationSlot
@@ -136,7 +138,7 @@ internal sealed class MusicPluginPanel : StackPanel
             }
         }
 
-        private readonly StackPanel _actions = new() { Spacing = 5 };
+        private readonly StackPanel _actions = new() { Spacing = 6 };
         private CancellationTokenSource? _active;
         private PluginPlaylistContinuation? _continuation;
         private long _shown;
@@ -150,10 +152,20 @@ internal sealed class MusicPluginPanel : StackPanel
             _broker = broker;
             _plugin = plugin;
             _audio = audio;
-            Spacing = 6;
-            var publisher = plugin.Publisher.Length == 64 ? plugin.Publisher[..8] + "…" + plugin.Publisher[^8..] : plugin.Publisher;
-            Children.Add(new TextBlock { Text = plugin.Descriptor.DisplayName + " · " + publisher,
-                TextWrapping = TextWrapping.Wrap });
+            Spacing = 5;
+            var name = new TextBlock
+            {
+                Text = plugin.Descriptor.DisplayName,
+                FontWeight = FontWeight.SemiBold,
+                TextWrapping = TextWrapping.Wrap
+            };
+            _state.IsVisible = false;
+            _state.PropertyChanged += (_, e) =>
+            {
+                if (e.Property == TextBlock.TextProperty)
+                    _state.IsVisible = !string.IsNullOrEmpty(_state.Text);
+            };
+            Children.Add(name);
             Children.Add(_state);
             Children.Add(_actions);
             AttachedToVisualTree += (_, _) =>
@@ -240,6 +252,43 @@ internal sealed class MusicPluginPanel : StackPanel
             Home(null);
         }
 
+        private static WrapPanel Toolbar() => new()
+        {
+            Orientation = Avalonia.Layout.Orientation.Horizontal,
+            ItemSpacing = 6,
+            LineSpacing = 6
+        };
+
+        private static Button CreateButton(string title, Action click, bool listRow = false)
+        {
+            var button = new Button
+            {
+                Content = new TextBlock { Text = title, TextWrapping = TextWrapping.Wrap },
+                MinHeight = listRow ? 36 : 34
+            };
+            if (listRow)
+            {
+                button.HorizontalAlignment = HorizontalAlignment.Stretch;
+                button.HorizontalContentAlignment = HorizontalAlignment.Left;
+                button.Background = Brushes.Transparent;
+                button.BorderBrush = new SolidColorBrush(Color.FromArgb(48, 128, 148, 162));
+                button.BorderThickness = new Thickness(0, 0, 0, 1);
+                button.CornerRadius = new CornerRadius(4);
+                button.Padding = new Thickness(8, 6);
+            }
+            button.Click += (_, _) => click();
+            return button;
+        }
+
+        private void AddTo(Panel container, string title, Action click, bool listRow = false)
+            => container.Children.Add(CreateButton(title, click, listRow));
+
+        private void AddAsyncTo(Panel container, string title, Func<CancellationToken, Task> action, bool listRow = false)
+        {
+            var generation = _shown;
+            AddTo(container, title, () => _ = RunAsync(generation, action), listRow);
+        }
+
         private void Home(AccountInfo? account)
         {
             _pendingSignOut = false;
@@ -252,27 +301,31 @@ internal sealed class MusicPluginPanel : StackPanel
                 LoginState.SignedOut => T("未登录", "Signed out"),
                 _ => ""
             };
+            var bar = Toolbar();
             if (_plugin.Granted.HasFlag(Capability.Account))
             {
                 if (account == null)
-                    Add(T("查看账号", "Account"), ct => AccountAsync(Operation.Account, ct));
+                    AddAsyncTo(bar, T("查看账号", "Account"), ct => AccountAsync(Operation.Account, ct));
                 else if (account.State == LoginState.SignedIn)
                 {
                     var generation = _shown;
-                    AddButton(T("退出登录", "Sign out"), () =>
+                    AddTo(bar, T("退出登录", "Sign out"), () =>
                     {
                         if (generation != _plugin.Generation) { Reset(); return; }
                         _pendingSignOut = true;
                         _actions.Children.Clear();
                         _state.Text = T("确认退出此账号？", "Sign out of this account?");
-                        Add(T("确认退出", "Confirm"), ct => AccountAsync(Operation.SignOut, ct));
-                        Back();
+                        var confirmBar = Toolbar();
+                        AddAsyncTo(confirmBar, T("确认退出", "Confirm"), ct => AccountAsync(Operation.SignOut, ct));
+                        AddTo(confirmBar, T("取消", "Cancel"), Reset);
+                        _actions.Children.Add(confirmBar);
                     });
                 }
-                else Add(T("扫码登录", "Scan to sign in"), LoginAsync);
+                else AddAsyncTo(bar, T("扫码登录", "Scan to sign in"), LoginAsync);
             }
             if (_plugin.Granted.HasFlag(Capability.Playlists))
-                Add(T("我的歌单", "Playlists"), ct => ListsAsync(null, ct));
+                AddAsyncTo(bar, T("我的歌单", "Playlists"), ct => ListsAsync(null, ct));
+            _actions.Children.Add(bar);
         }
 
         private async Task AccountAsync(Operation operation, CancellationToken token)
@@ -282,21 +335,6 @@ internal sealed class MusicPluginPanel : StackPanel
             Home(account);
         }
 
-        private void Back() => AddButton(T("返回", "Back"), Reset);
-
-        private void AddButton(string title, Action click)
-        {
-            var button = new Button { Content = new TextBlock { Text = title, TextWrapping = TextWrapping.Wrap } };
-            button.Click += (_, _) => click();
-            _actions.Children.Add(button);
-        }
-
-        private void Add(string title, Func<CancellationToken, Task> action)
-        {
-            var generation = _shown;
-            AddButton(title, () => _ = RunAsync(generation, action));
-        }
-
         private async Task RunAsync(long generation, Func<CancellationToken, Task> action)
         {
             if (generation != _plugin.Generation) { Reset(); return; }
@@ -304,7 +342,9 @@ internal sealed class MusicPluginPanel : StackPanel
             _active = request;
             _state.Text = T("正在连接…", "Connecting…");
             _actions.Children.Clear();
-            AddButton(T("取消", "Cancel"), Reset);
+            var cancelBar = Toolbar();
+            AddTo(cancelBar, T("取消", "Cancel"), Reset);
+            _actions.Children.Add(cancelBar);
             try { await action(request.Token); }
             catch (PluginLibraryException ex) when (_active == request)
             {
@@ -382,12 +422,22 @@ internal sealed class MusicPluginPanel : StackPanel
             token.ThrowIfCancellationRequested();
             _actions.Children.Clear();
             _state.Text = page.Items.Count == 0 ? T("暂无歌单", "No playlists") : T("我的歌单", "Playlists");
-            Back();
-            Add(T("刷新歌单", "Refresh playlists"), ct => ListsAsync(null, ct, forceRefresh: true));
+            var bar = Toolbar();
+            AddTo(bar, T("← 返回", "← Back"), Reset);
+            AddAsyncTo(bar, T("刷新", "Refresh"), ct => ListsAsync(null, ct, forceRefresh: true));
+            _actions.Children.Add(bar);
+
+            var listPanel = new StackPanel { Spacing = 2 };
             foreach (var item in page.Items)
-                Add(item.Title, ct => TracksAsync(item, null, ct));
+                AddAsyncTo(listPanel, item.Title, ct => TracksAsync(item, null, ct), listRow: true);
+            _actions.Children.Add(listPanel);
+
             if (page.NextCursor != null)
-                Add(T("下一页", "Next page"), ct => ListsAsync(page.NextCursor, ct));
+            {
+                var footer = Toolbar();
+                AddAsyncTo(footer, T("下一页", "Next page"), ct => ListsAsync(page.NextCursor, ct));
+                _actions.Children.Add(footer);
+            }
         }
 
         private async Task TracksAsync(Playlist list, string? cursor, CancellationToken token,
@@ -418,16 +468,18 @@ internal sealed class MusicPluginPanel : StackPanel
                     return;
                 }
                 _state.Text = nextCursor != null
-                    ? T($"{list.Title} · 已加载 {items.Count} 首（还有更多）", $"{list.Title} · {items.Count} loaded (more available)")
+                    ? T($"{list.Title} · 已加载 {items.Count} 首+", $"{list.Title} · {items.Count}+ loaded")
                     : T($"{list.Title} · 共 {items.Count} 首", $"{list.Title} · {items.Count} tracks");
             }
 
             UpdateSummary(items.Count, false);
-            Add(T("返回歌单", "Back to playlists"), ct => ListsAsync(null, ct));
+            var bar = Toolbar();
             TextBox? filterBox = null;
-            Add(T("刷新曲目", "Refresh tracks"), ct => TracksAsync(list, null, ct, forceRefresh: true, filter: filterBox?.Text));
+            AddAsyncTo(bar, T("← 歌单", "← Playlists"), ct => ListsAsync(null, ct));
+            AddAsyncTo(bar, T("刷新", "Refresh"), ct => TracksAsync(list, null, ct, forceRefresh: true, filter: filterBox?.Text));
+            _actions.Children.Add(bar);
 
-            var trackListPanel = new StackPanel { Spacing = 5 };
+            var trackListPanel = new StackPanel { Spacing = 2 };
             if (items.Count > 0 || !string.IsNullOrEmpty(filter))
             {
                 filterBox = new TextBox
@@ -469,11 +521,10 @@ internal sealed class MusicPluginPanel : StackPanel
                     var versionSuffix = version != null ? $" ({version})" : string.Empty;
                     var title = song.Title + versionSuffix + " · " + song.Artist;
                     if (!_plugin.Granted.HasFlag(Capability.Resolve))
-                        trackListPanel.Children.Add(new TextBlock { Text = title, TextWrapping = TextWrapping.Wrap });
+                        trackListPanel.Children.Add(new TextBlock { Text = title, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(8, 4) });
                     else if (_plugin.IsOfflineCheck)
                     {
-                        var button = new Button { Content = new TextBlock { Text = T("验证授权 · ", "Check authorization · ") + title, TextWrapping = TextWrapping.Wrap } };
-                        button.Click += (_, _) => _ = RunAsync(generation, async ct =>
+                        var button = CreateButton(T("验证授权 · ", "Check authorization · ") + title, () => _ = RunAsync(generation, async ct =>
                         {
                             var outcome = await _broker.ResolveTrackDetailedAsync(song, true, ct);
                             ct.ThrowIfCancellationRequested();
@@ -482,21 +533,22 @@ internal sealed class MusicPluginPanel : StackPanel
                             else
                             {
                                 _actions.Children.Clear();
-                                Add(T("返回曲目", "Back to tracks"), _ =>
+                                var backBar = Toolbar();
+                                AddAsyncTo(backBar, T("← 返回曲目", "← Back to tracks"), _ =>
                                 {
                                     RenderTracks(list, items, nextCursor, generation, filterBox?.Text);
                                     return Task.CompletedTask;
                                 });
-                                Back();
+                                AddTo(backBar, T("返回", "Back"), Reset);
+                                _actions.Children.Add(backBar);
                             }
                             _state.Text = PluginPlaybackFeedback.Message(outcome.Failure);
-                        });
+                        }), listRow: true);
                         trackListPanel.Children.Add(button);
                     }
                     else
                     {
-                        var button = new Button { Content = new TextBlock { Text = "▶ " + title, TextWrapping = TextWrapping.Wrap } };
-                        button.Click += (_, _) =>
+                        var button = CreateButton("▶ " + title, () =>
                         {
                             if (generation != _plugin.Generation) { Reset(); return; }
                             SetContinuation(null);
@@ -504,18 +556,29 @@ internal sealed class MusicPluginPanel : StackPanel
                             _audio.StartPlaybackContext(snapshot, index, contextName: list.Title);
                             if (nextCursor != null)
                                 SetContinuation(new PluginPlaylistContinuation(_plugin, _audio, list, nextCursor, generation));
-                        };
+                        }, listRow: true);
                         trackListPanel.Children.Add(button);
                     }
                 }
                 if (visible == 0 && terms.Length > 0)
-                    trackListPanel.Children.Add(new TextBlock { Text = T("当前已加载曲目中无匹配项", "No matches in loaded tracks"), TextWrapping = TextWrapping.Wrap });
+                    trackListPanel.Children.Add(new TextBlock
+                    {
+                        Text = T("当前已加载曲目中无匹配项", "No matches in loaded tracks"),
+                        TextWrapping = TextWrapping.Wrap,
+                        Opacity = 0.78,
+                        FontSize = 12,
+                        Margin = new Thickness(8, 4)
+                    });
                 UpdateSummary(visible, terms.Length > 0);
             }
 
             PopulateTrackRows(filter);
             if (nextCursor != null)
-                Add(T("加载更多", "Load more"), ct => TracksAsync(list, nextCursor, ct, items, filter: filterBox?.Text));
+            {
+                var footer = Toolbar();
+                AddAsyncTo(footer, T("加载更多", "Load more"), ct => TracksAsync(list, nextCursor, ct, items, filter: filterBox?.Text));
+                _actions.Children.Add(footer);
+            }
         }
     }
 
@@ -533,7 +596,7 @@ internal sealed class MusicPluginPanel : StackPanel
         private readonly Playlist _list;
         private readonly long _generation;
         private readonly CancellationTokenSource _cts = new();
-        private readonly IDisposable? _trackSub;
+        private readonly System.Reactive.Disposables.SingleAssignmentDisposable _trackSub = new();
         private string? _nextCursor;
         private int _loadedExtraPages;
         private int _loading;
@@ -548,33 +611,31 @@ internal sealed class MusicPluginPanel : StackPanel
             _nextCursor = nextCursor;
             _generation = generation;
             _plugin.SessionChanged += OnSessionChanged;
-            _trackSub = _audio.TrackChanged?.Subscribe(_ => TryLoadNextPageIfNearEnd());
+            // A synchronous first notification can finish the continuation before Subscribe returns.
+            _trackSub.Disposable = _audio.TrackChanged?.Subscribe(_ => TryLoadNextPageIfNearEnd());
             TryLoadNextPageIfNearEnd();
         }
 
         private void OnSessionChanged(object? sender, EventArgs e) => Dispose();
 
+        private bool IsCurrent()
+        {
+            if (Volatile.Read(ref _disposed) != 0) return false;
+            if (_plugin.Generation == _generation && !_plugin.IsSuspended &&
+                string.Equals(_audio.PlaybackContextName, _list.Title, StringComparison.Ordinal))
+                return true;
+            Dispose();
+            return false;
+        }
+
         internal void TryLoadNextPageIfNearEnd()
         {
-            if (Volatile.Read(ref _disposed) != 0 || _nextCursor is null || _loadedExtraPages >= MaxExtraPages)
-                return;
-            if (_plugin.Generation != _generation || _plugin.IsSuspended)
-            {
-                Dispose();
-                return;
-            }
-            if (!string.Equals(_audio.PlaybackContextName, _list.Title, StringComparison.Ordinal))
-            {
-                Dispose();
-                return;
-            }
+            if (!IsCurrent()) return;
             var queue = _audio.PlaybackQueue;
-            var currentIndex = _audio.PlaybackQueueIndex;
-            if (queue.Count == 0)
+            var index = _audio.PlaybackQueueIndex;
+            if (queue.Count == 0 || index < 0 || queue.Count - 1 - index > PrefetchTailThreshold)
                 return;
-            if (currentIndex >= 0 && queue.Count - 1 - currentIndex > PrefetchTailThreshold)
-                return;
-            if (Interlocked.Exchange(ref _loading, 1) != 0)
+            if (Interlocked.CompareExchange(ref _loading, 1, 0) != 0)
                 return;
             _ = LoadNextPageAsync();
         }
@@ -583,34 +644,33 @@ internal sealed class MusicPluginPanel : StackPanel
         {
             try
             {
-                var cursor = _nextCursor;
-                if (cursor is null || Volatile.Read(ref _disposed) != 0)
-                    return;
-                var page = await _plugin.TracksAsync(_list.Id, cursor, _generation, _cts.Token).ConfigureAwait(false);
-                if (Volatile.Read(ref _disposed) != 0 ||
-                    page.Generation != _generation ||
-                    _plugin.Generation != _generation ||
-                    _plugin.IsSuspended ||
-                    !string.Equals(_audio.PlaybackContextName, _list.Title, StringComparison.Ordinal))
+                while (_nextCursor is { } cursor && _loadedExtraPages < MaxExtraPages && IsCurrent())
                 {
-                    Dispose();
-                    return;
+                    var page = await _plugin.TracksAsync(_list.Id, cursor, _generation, _cts.Token);
+                    if (!IsCurrent() || page.Generation != _generation) break;
+                    var existing = new HashSet<string>(
+                        _audio.PlaybackQueue.Select(t => t.SourceId).OfType<string>(), StringComparer.Ordinal);
+                    bool appended = false;
+                    foreach (var song in page.Items)
+                    {
+                        if (!IsCurrent()) return;
+                        var track = song.ToTrack("");
+                        if (!string.IsNullOrEmpty(track.SourceId) && !existing.Add(track.SourceId))
+                            continue;
+                        _audio.AddToQueue(track);
+                        appended = true;
+                    }
+                    _loadedExtraPages++;
+                    _nextCursor = page.NextCursor;
+                    if (_nextCursor == null || _nextCursor == cursor || _loadedExtraPages >= MaxExtraPages) break;
+                    // No new track means there may be no future TrackChanged to trigger another fetch.
+                    if (appended) return;
                 }
-
-                _loadedExtraPages++;
-                _nextCursor = page.NextCursor;
-                foreach (var song in page.Items)
-                {
-                    if (Volatile.Read(ref _disposed) != 0)
-                        return;
-                    _audio.AddToQueue(song.ToTrack(""));
-                }
-
-                if (_nextCursor is null || _loadedExtraPages >= MaxExtraPages)
-                    Dispose();
+                Dispose();
             }
             catch (Exception)
             {
+                // Transient fetch failures or cancellation simply stop prefetching without disturbing playback.
                 Dispose();
             }
             finally
@@ -624,9 +684,9 @@ internal sealed class MusicPluginPanel : StackPanel
             if (Interlocked.Exchange(ref _disposed, 1) != 0)
                 return;
             _plugin.SessionChanged -= OnSessionChanged;
-            _trackSub?.Dispose();
-            try { _cts.Cancel(); } catch { }
+            try { _cts.Cancel(); } catch { /* ignore */ }
             _cts.Dispose();
+            _trackSub.Dispose();
         }
     }
 }
