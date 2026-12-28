@@ -67,16 +67,44 @@ internal sealed class PluginMediaInput : MediaInput
                 continue;
             }
             var headers = _response.Content.Headers;
+            if (_response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable && headers.ContentRange?.Length == offset)
+            {
+                _length = offset;
+                _position = offset;
+                Close();
+                return;
+            }
             if (_response.StatusCode == HttpStatusCode.PartialContent && headers.ContentRange?.From == offset)
+            {
                 _length = headers.ContentRange.Length ?? _length;
-            else if (offset == 0 && _response.StatusCode == HttpStatusCode.OK)
-                _length = headers.ContentLength;
-            else throw new InvalidDataException();
-            _position = offset;
-            _stream = _response.Content.ReadAsStreamAsync(timeout.Token).GetAwaiter().GetResult();
-            return;
+                _position = offset;
+                _stream = _response.Content.ReadAsStreamAsync(timeout.Token).GetAwaiter().GetResult();
+                return;
+            }
+            if (_response.StatusCode == HttpStatusCode.OK && (offset == 0 || offset <= 8L * 1024 * 1024))
+            {
+                _length = headers.ContentLength ?? _length;
+                _stream = _response.Content.ReadAsStreamAsync(timeout.Token).GetAwaiter().GetResult();
+                if (offset > 0)
+                    SkipBytes(offset, timeout.Token);
+                _position = offset;
+                return;
+            }
+            throw new InvalidDataException();
         }
         throw new InvalidDataException();
+    }
+
+    private void SkipBytes(long remaining, CancellationToken token)
+    {
+        while (remaining > 0)
+        {
+            var read = _stream!.ReadAsync(_buffer.AsMemory(0, (int)Math.Min(remaining, _buffer.Length)), token)
+                .AsTask().GetAwaiter().GetResult();
+            if (read == 0)
+                throw new EndOfStreamException();
+            remaining -= read;
+        }
     }
 
     public override int Read(IntPtr buf, uint len)
