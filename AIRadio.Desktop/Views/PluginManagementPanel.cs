@@ -329,6 +329,34 @@ internal sealed class PluginManagementPanel : StackPanel
         {
             box.Children.Add(Label(T("上次授权 · ", "Last approved · ") + Names(approval.Selected) +
                 (approval.AllowDj ? T(" / AI DJ 自动推荐", " / AI DJ recommendations") : "")));
+            if (!PluginMediaHostPolicy.IsOffline(m.MediaHost) && approval.Selected.HasFlag(Capability.Resolve))
+            {
+                var qualityLabel = approval.PreferredQuality switch
+                {
+                    "standard" => T("标准 (128k)", "Standard (128k)"),
+                    "high" => T("高品 (320k)", "High (320k)"),
+                    "lossless" => T("无损 (FLAC)", "Lossless (FLAC)"),
+                    _ => T("自动", "Auto")
+                };
+                box.Children.Add(Label(T("音质偏好 · ", "Quality preference · ") + qualityLabel));
+                if (entry.Status is PluginStatus.Connected or PluginStatus.Ready or PluginStatus.Disabled)
+                {
+                    var qualityRow = Row();
+                    foreach (var (code, caption) in new (string? Code, string Caption)[]
+                    {
+                        (null, T("自动", "Auto")),
+                        ("standard", T("标准", "Standard")),
+                        ("high", T("高品", "High")),
+                        ("lossless", T("无损", "Lossless"))
+                    })
+                    {
+                        var selectedCode = code;
+                        var text = approval.PreferredQuality == selectedCode ? $"✓ {caption}" : caption;
+                        ActionButton(qualityRow, text, () => _manager.SetQualityAsync(id, selectedCode));
+                    }
+                    box.Children.Add(qualityRow);
+                }
+            }
             if (entry.Status == PluginStatus.Connected && (approval.Selected & ~entry.Granted) != Capability.None)
             {
                 box.Children.Add(Label(T("当前可用 · ", "Active · ") + Names(entry.Granted)));
@@ -424,7 +452,7 @@ internal sealed class PluginManagementPanel : StackPanel
                         return true;
                     }
                     feedback.Text = "";
-                    bool paired = await _manager.PairAsync(plugin, fingerprint, selected, dj?.IsChecked == true);
+                    bool paired = await _manager.PairAsync(plugin, fingerprint, selected, dj?.IsChecked == true, approval?.PreferredQuality);
                     if (paired) detail.Children.Clear();
                     else feedback.Text = T("授权未完成。请重新扫描并检查配对记录。", "Could not pair. Rescan and check pairing records.");
                     return paired;

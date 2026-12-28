@@ -75,10 +75,10 @@ public sealed class WindowsPluginTests : IDisposable
     }
 
     private static void WritePackage(MemoryStream output, X509Certificate2 cert, RSA rsa, int version,
-        bool tamper = false, bool extra = false, int protocol = 1)
+        bool tamper = false, bool extra = false, int protocol = 1, string mediaHost = "test.example.invalid")
     {
         byte[] json = System.Text.Encoding.UTF8.GetBytes($$"""
-            {"protocol":{{protocol}},"providerId":"plugin.fixture","displayName":"Fixture","package":"test.fixture","version":{{version}},"requested":1,"mediaHost":"test.example.invalid"}
+            {"protocol":{{protocol}},"providerId":"plugin.fixture","displayName":"Fixture","package":"test.fixture","version":{{version}},"requested":3,"mediaHost":"{{mediaHost}}"}
             """);
         byte[] image = [1, 2, 3];
         byte[] signed = [.. "TuanRadio.Plugin.v1"u8, .. SHA256.HashData(json), .. SHA256.HashData(image)];
@@ -207,5 +207,102 @@ public sealed class WindowsPluginTests : IDisposable
         registry.Forget(binding.ProviderId);
         Assert.True(provider.IsSuspended);
         await pipe!.Exit.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task MultiSubdomainManifestImportAndDomainChangeRequireRePairing()
+    {
+        using var rsa = RSA.Create(2048);
+        var req = new CertificateRequest("CN=Allowlist", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        using var cert = req.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddDays(1));
+        MemoryStream Make(int version, string mediaHost)
+        {
+            var stream = new MemoryStream();
+            WritePackage(stream, cert, rsa, version, mediaHost: mediaHost);
+            return stream;
+        }
+
+        using var platform = new WindowsPluginPlatform(_root);
+        using var v1 = Make(1, "*.cdn.example.invalid,img.example.invalid");
+        await platform.ImportAsync(v1, default);
+        var installed = Assert.Single(platform.Scan().Items);
+        Assert.Equal("*.cdn.example.invalid,img.example.invalid", installed.Manifest.MediaHost);
+
+        using var manager = new PluginManager(new MusicSourceBroker(), Path.Combine(_root, "state.json"), platform);
+        Assert.True(await manager.RefreshAsync());
+        Assert.True(await manager.PairAsync(installed, installed.SignerSha256, Capability.Search | Capability.Resolve, preferredQuality: "high"));
+        Assert.Equal("high", Assert.Single(manager.Snapshot.Approvals).PreferredQuality);
+
+        // Expanding the declared media host list in v2 must mark the package Untrusted until forgotten and re-paired.
+        using var v2 = Make(2, "*.cdn.example.invalid,img.example.invalid,*.extra.example.invalid");
+        Assert.True(await manager.ImportAsync(v2));
+        Assert.Equal(PluginStatus.Untrusted, Assert.Single(manager.Snapshot.Listings).Status);
+    }
+
+    public sealed class LiveDualFactAttribute : FactAttribute
+    {
+        public LiveDualFactAttribute()
+        {
+            if (Environment.GetEnvironmentVariable("TUANRADIO_LIVE_DUAL_A") == null)
+                Skip = "Requires two signed 0.5.0 live plugin packages and their signer pins";
+        }
+    }
+
+    [LiveDualFact]
+    public async Task DualLivePackagesVerifyMultiSubdomainPairingAndQualitySwitch()
+    {
+        using var platform = new WindowsPluginPlatform(_root);
+        async Task<VerifiedPlugin> Load(string key)
+        {
+            string path = Environment.GetEnvironmentVariable("TUANRADIO_LIVE_DUAL_" + key)!;
+            var item = WindowsPluginPlatform.Verify(path);
+            await using var input = File.OpenRead(path);
+            await platform.ImportAsync(input, default);
+            return item;
+        }
+
+        var a = await Load("A");
+        var b = await Load("B");
+        var pinA = Environment.GetEnvironmentVariable("TUANRADIO_LIVE_DUAL_PIN_A")!;
+        var pinB = Environment.GetEnvironmentVariable("TUANRADIO_LIVE_DUAL_PIN_B")!;
+
+        var broker = new MusicSourceBroker();
+        using var manager = new PluginManager(broker, Path.Combine(_root, "state.json"), platform);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        Assert.True(await manager.RefreshAsync());
+
+        Assert.True(await manager.PairAsync(a, pinA, a.Manifest.Requested, preferredQuality: "high"));
+        Assert.True(await manager.PairAsync(b, pinB, b.Manifest.Requested, preferredQuality: "standard"));
+
+        async Task<PluginMusicProvider> WaitConnected(string id, PluginMusicProvider? previous = null)
+        {
+            while (true)
+            {
+                cts.Token.ThrowIfCancellationRequested();
+                var found = broker.Plugins.SingleOrDefault(p => p.Descriptor.Id == id);
+                if (found != null && found != previous) return found;
+                await Task.Delay(50, cts.Token);
+            }
+        }
+
+        var left = await WaitConnected(a.Manifest.ProviderId);
+        var right = await WaitConnected(b.Manifest.ProviderId);
+        Assert.Equal(a.Manifest.Requested, left.Granted);
+        Assert.Equal(b.Manifest.Requested, right.Granted);
+        Assert.Equal("high", left.PreferredQuality);
+        Assert.Equal("standard", right.PreferredQuality);
+
+        // Switching quality preference on A reconnects A with new quality while keeping B untouched.
+        Assert.True(await manager.SetQualityAsync(a.Manifest.ProviderId, "lossless"));
+        var leftLossless = await WaitConnected(a.Manifest.ProviderId, left);
+        Assert.Equal("lossless", leftLossless.PreferredQuality);
+        Assert.Same(right, broker.Plugins.Single(p => p.Descriptor.Id == b.Manifest.ProviderId));
+
+        // Disabling and forgetting A leaves B active; then forget B cleanly.
+        Assert.True(await manager.EnableAsync(a.Manifest.ProviderId, false));
+        Assert.Single(broker.Plugins);
+        Assert.True(await manager.ForgetAsync(a.Manifest.ProviderId));
+        Assert.True(await manager.ForgetAsync(b.Manifest.ProviderId));
+        Assert.Empty(broker.Plugins);
     }
 }

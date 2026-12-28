@@ -63,6 +63,7 @@ internal sealed class PluginRegistry : IDisposable
                 if (entry?.Manifest?.IsValid() != true || entry.Selected == Capability.None ||
                     (entry.Selected & ~entry.Manifest.Requested) != 0 ||
                     (entry.AllowDj && !CanApproveDj(entry.Manifest, entry.Selected)) ||
+                    !MusicProtocol.IsValidQuality(entry.PreferredQuality) ||
                     !_approvals.TryAdd(entry.Manifest.ProviderId, entry))
                     throw new InvalidDataException("Invalid plugin approval");
                 if (_manual) _policy.Add(entry.Manifest.ProviderId, Binding(entry.Manifest, entry.SignerSha256));
@@ -86,7 +87,18 @@ internal sealed class PluginRegistry : IDisposable
         selected.HasFlag(Capability.Search | Capability.Resolve) &&
         !PluginMediaHostPolicy.IsOffline(manifest.MediaHost);
 
-    internal void Pair(VerifiedPlugin reviewed, string fingerprint, Capability selected, bool allowDj = false)
+    internal static string? NormalizeQuality(string? quality)
+    {
+        if (string.IsNullOrWhiteSpace(quality)) return null;
+        var clean = quality.Trim().ToLowerInvariant();
+        if (clean == "auto") return null;
+        if (clean is not ("standard" or "high" or "lossless"))
+            throw new ArgumentOutOfRangeException(nameof(quality));
+        return clean;
+    }
+
+    internal void Pair(VerifiedPlugin reviewed, string fingerprint, Capability selected, bool allowDj = false,
+        string? preferredQuality = null)
     {
         var id = reviewed.Manifest.ProviderId;
         var binding = Binding(reviewed.Manifest, fingerprint);
@@ -96,7 +108,7 @@ internal sealed class PluginRegistry : IDisposable
                 (_policy.TryGetValue(id, out var previous) && previous != binding))
                 throw new UnauthorizedAccessException("Publisher mismatch");
             _policy[id] = binding;
-            try { Approve(reviewed, selected, allowDj); }
+            try { Approve(reviewed, selected, allowDj, preferredQuality); }
             catch
             {
                 if (!_approvals.ContainsKey(id)) _policy.Remove(id);
@@ -170,17 +182,27 @@ internal sealed class PluginRegistry : IDisposable
     }
 
     // Bind consent to the exact snapshot reviewed by the user, including update and domain changes.
-    internal void Approve(VerifiedPlugin reviewed, Capability selected, bool allowDj = false) =>
+    internal void Approve(VerifiedPlugin reviewed, Capability selected, bool allowDj = false,
+        string? preferredQuality = null) =>
         Change(reviewed.Manifest.ProviderId, _ =>
         {
             var listing = Inspect(reviewed);
+            var normalizedQuality = NormalizeQuality(preferredQuality);
             if (_installed.GetValueOrDefault(reviewed.Manifest.ProviderId) != reviewed ||
                 listing.Status is PluginStatus.Downgrade or PluginStatus.Untrusted or PluginStatus.Pairing ||
                 selected == Capability.None || (selected & ~listing.Available) != 0 ||
                 (allowDj && !CanApproveDj(reviewed.Manifest, selected)))
                 throw new UnauthorizedAccessException("Invalid plugin consent");
-            return new(reviewed.Manifest, reviewed.SignerSha256, selected, true, reviewed.Revision, allowDj);
+            return new(reviewed.Manifest, reviewed.SignerSha256, selected, true, reviewed.Revision, allowDj, normalizedQuality);
         });
+
+    internal void SetQuality(string id, string? preferredQuality) => Change(id, current =>
+    {
+        if (current == null || PluginMediaHostPolicy.IsOffline(current.Manifest.MediaHost) ||
+            !current.Selected.HasFlag(Capability.Resolve))
+            throw new UnauthorizedAccessException("Plugin does not support quality preference");
+        return current with { PreferredQuality = NormalizeQuality(preferredQuality) };
+    });
 
     internal void SetEnabled(string id, bool enabled) => Change(id, current =>
     {
@@ -245,7 +267,7 @@ internal sealed class PluginRegistry : IDisposable
                 !_connections.TryAdd(id, connection))
                 throw new UnauthorizedAccessException("Plugin not ready");
             var approval = _approvals[id];
-            binding = _policy[id] with { Allowed = approval.Selected, AllowDj = approval.AllowDj };
+            binding = _policy[id] with { Allowed = approval.Selected, AllowDj = approval.AllowDj, PreferredQuality = approval.PreferredQuality };
         }
         try
         {

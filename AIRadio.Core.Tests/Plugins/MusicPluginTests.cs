@@ -1033,4 +1033,26 @@ public class MusicPluginTests
             : reply;
         Assert.Null(await plugin.ArtworkAsync("tone", default));
     }
+
+    [Fact]
+    public async Task PreferredQualityIsForwardedOnResolveAndRejectsInvalidValues()
+    {
+        // Default quality omits the optional field for full backward compatibility.
+        var defaultBytes = MusicProtocol.Encode(new Request(1, Guid.NewGuid(), 1, 1000, Operation.Resolve, "tone"));
+        Assert.DoesNotContain("\"quality\"", System.Text.Encoding.UTF8.GetString(defaultBytes), StringComparison.Ordinal);
+
+        // Invalid quality values are rejected by protocol validation and ConnectAsync.
+        Assert.Throws<InvalidDataException>(() =>
+            MusicProtocol.ReadRequest(MusicProtocol.Encode(new Request(1, Guid.NewGuid(), 1, 1000, Operation.Resolve, "tone", Quality: "ultra"))));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            PluginMusicProvider.ConnectAsync(Binding with { PreferredQuality = "ultra" }, "publisher", "package", new Channel(), default));
+
+        var channel = new Channel();
+        var lossless = await PluginMusicProvider.ConnectAsync(
+            Binding with { PreferredQuality = "lossless" }, "publisher", "package", channel, default);
+        var resolved = await lossless.ResolveAsync(new ProviderTrackRef(ExampleSource.Id, "tone"), null, default);
+        Assert.NotNull(resolved.Media);
+        var resolveReq = Assert.Single(channel.Requests, r => r.Operation == Operation.Resolve);
+        Assert.Equal("lossless", resolveReq.Quality);
+    }
 }

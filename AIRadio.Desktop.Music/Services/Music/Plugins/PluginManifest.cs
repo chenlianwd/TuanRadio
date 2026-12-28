@@ -153,7 +153,8 @@ internal sealed record VerifiedPlugin(PluginManifest Manifest, string Package, s
 }
 
 internal sealed record PluginApproval(PluginManifest Manifest, string SignerSha256, Capability Selected, bool Enabled,
-    string Revision = "", [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool AllowDj = false);
+    string Revision = "", [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool AllowDj = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PreferredQuality = null);
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(PluginManifest))]

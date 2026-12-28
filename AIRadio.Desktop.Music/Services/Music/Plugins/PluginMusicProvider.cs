@@ -12,7 +12,8 @@ namespace AIRadio.Desktop.Services.Music;
 // Host policy is provisioned independently of the plugin's self-description.
 // Pilot IDs cannot claim built-in sources or their saved account data.
 internal sealed record PluginBinding(string ProviderId, string DisplayName, string Publisher,
-    string Package, string MediaHost, Capability Allowed, string? LoginHost = null, bool AllowDj = false);
+    string Package, string MediaHost, Capability Allowed, string? LoginHost = null, bool AllowDj = false,
+    string? PreferredQuality = null);
 
 // In-memory only. A queued item may outlive its account, its URL or the entire plugin.
 internal sealed class PluginGrant(PluginMusicProvider owner, long generation, TimeProvider clock,
@@ -64,6 +65,7 @@ internal sealed partial class PluginMusicProvider : IMusicProvider
     internal bool CanUseForDj => _binding.AllowDj && CanPlaySearchResults;
     internal bool IsOfflineCheck => PluginMediaHostPolicy.IsOffline(_binding.MediaHost);
     internal string Publisher => _binding.Publisher;
+    internal string? PreferredQuality => _binding.PreferredQuality;
     public MusicProviderDescriptor Descriptor { get; }
 
     private PluginMusicProvider(PluginBinding binding, IMusicChannel channel, TimeProvider clock)
@@ -84,7 +86,8 @@ internal sealed partial class PluginMusicProvider : IMusicProvider
             !ValidId(binding.ProviderId) || binding.ProviderId.Length <= "plugin.".Length ||
             string.IsNullOrWhiteSpace(binding.DisplayName) ||
             !PluginMediaHostPolicy.IsValidMediaHostSpec(binding.MediaHost) ||
-            (binding.LoginHost != null && !PluginMediaHostPolicy.IsExactHost(binding.LoginHost)))
+            (binding.LoginHost != null && !PluginMediaHostPolicy.IsExactHost(binding.LoginHost)) ||
+            !MusicProtocol.IsValidQuality(binding.PreferredQuality))
             throw new UnauthorizedAccessException("Plugin binding mismatch");
         var provider = new PluginMusicProvider(binding, channel, clock ?? TimeProvider.System);
         var hello = await provider.SendAsync(Operation.Hello, "", 0, token).ConfigureAwait(false);
@@ -98,7 +101,7 @@ internal sealed partial class PluginMusicProvider : IMusicProvider
         value.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.');
 
     private async Task<Reply> SendAsync(Operation operation, string value, int limit, CancellationToken token,
-        string? cursor = null)
+        string? cursor = null, string? quality = null)
     {
         token.ThrowIfCancellationRequested();
         var state = Volatile.Read(ref _sessionState);
@@ -106,7 +109,7 @@ internal sealed partial class PluginMusicProvider : IMusicProvider
             throw new OperationCanceledException("Plugin signing out");
         if (IsDisabled) throw new OperationCanceledException("Plugin disabled");
         var request = new Request(MusicProtocol.Version, Guid.NewGuid(), state.Generation,
-            MusicProtocol.MaxTimeoutMs, operation, value, limit, cursor);
+            MusicProtocol.MaxTimeoutMs, operation, value, limit, cursor, quality);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token, state.Cts.Token);
         timeout.Token.ThrowIfCancellationRequested();
         timeout.CancelAfter(request.TimeoutMs);
@@ -187,7 +190,9 @@ internal sealed partial class PluginMusicProvider : IMusicProvider
             return MediaResolutionResult.Failed(Descriptor.Id, PlaybackFailureKind.PluginPermissionRequired);
         if (track.ProviderId != Descriptor.Id || !ValidId(track.TrackId))
             return MediaResolutionResult.Failed(Descriptor.Id, PlaybackFailureKind.TransportRejected);
-        var reply = await SendAsync(Operation.Resolve, track.TrackId, 0, cancellationToken).ConfigureAwait(false);
+        var quality = _binding.PreferredQuality is "standard" or "high" or "lossless"
+            ? _binding.PreferredQuality : null;
+        var reply = await SendAsync(Operation.Resolve, track.TrackId, 0, cancellationToken, quality: quality).ConfigureAwait(false);
         if (reply.Status == Status.SignIn)
             await ExpireSessionAsync(reply.Generation, cancellationToken).ConfigureAwait(false);
         if (reply.Status != Status.Ok)

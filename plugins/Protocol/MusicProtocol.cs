@@ -14,7 +14,7 @@ public enum Capability { None = 0, Search = 1, Resolve = 2, Account = 4, Playlis
 public enum Status { Unknown, Ok, Missing, SignIn, Subscription, Purchase, Region, Preview, Verification, Unavailable }
 
 public sealed record Request(int Version, Guid RequestId, long Generation, int TimeoutMs,
-    Operation Operation, string Value = "", int Limit = 0, string? Cursor = null);
+    Operation Operation, string Value = "", int Limit = 0, string? Cursor = null, string? Quality = null);
 
 public sealed record Song(string Id, string Title, string Artist, string Album, long DurationMs,
     string? Version = null, string? Codec = null, int? BitrateKbps = null);
@@ -50,12 +50,15 @@ public static class MusicProtocol
     public static byte[] Encode(Request value) => Check(JsonSerializer.SerializeToUtf8Bytes(value, ProtocolJson.Default.Request));
     public static byte[] Encode(Reply value) => Check(JsonSerializer.SerializeToUtf8Bytes(value, ProtocolJson.Default.Reply));
 
+    public static bool IsValidQuality(string? quality) =>
+        quality is null or "auto" or "standard" or "high" or "lossless";
+
     public static Request ReadRequest(byte[] data)
     {
         var request = JsonSerializer.Deserialize(Check(data), ProtocolJson.Default.Request);
         if (request is not { Version: Version, TimeoutMs: > 0 and <= MaxTimeoutMs, Generation: > 0,
                 Value.Length: <= 1024 } || request.RequestId == Guid.Empty || !Enum.IsDefined(request.Operation) ||
-            request.Cursor is { Length: > 256 } ||
+            request.Cursor is { Length: > 256 } || !IsValidQuality(request.Quality) ||
             (request.Operation is Operation.Search or Operation.Playlists or Operation.Tracks &&
                 request.Limit is < 1 or > MaxSongs))
             throw new InvalidDataException("Invalid music request");

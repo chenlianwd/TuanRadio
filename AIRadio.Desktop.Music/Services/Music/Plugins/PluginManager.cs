@@ -57,8 +57,11 @@ internal sealed class PluginManager : IDisposable
         await ((IPluginImporter)_platform).ImportAsync(input, _stop.Token).ConfigureAwait(false);
     }, true);
 
-    internal Task<bool> PairAsync(VerifiedPlugin item, string fingerprint, Capability selected, bool allowDj = false) =>
-        ModifyAsync(item.Manifest.ProviderId, r => r.Pair(item, fingerprint, selected, allowDj));
+    internal Task<bool> PairAsync(VerifiedPlugin item, string fingerprint, Capability selected, bool allowDj = false,
+        string? preferredQuality = null) =>
+        ModifyAsync(item.Manifest.ProviderId, r => r.Pair(item, fingerprint, selected, allowDj, preferredQuality));
+    internal Task<bool> SetQualityAsync(string id, string? preferredQuality) =>
+        ModifyAsync(id, r => r.SetQuality(id, preferredQuality));
     internal Task<bool> ForgetAsync(string id) => ModifyAsync(id, r => r.Forget(id));
     internal Task<bool> RestoreAsync(VerifiedPlugin item, VerifiedPlugin previous) => RunAsync(() =>
     {

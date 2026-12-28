@@ -351,4 +351,27 @@ public sealed class PluginRegistryTests : IDisposable
         Assert.True(provider.IsSuspended);
         Assert.True(channel.Lifetime.IsCancellationRequested);
     }
+
+    [Fact]
+    public void PreferredQualityPersistsAcrossRestartAndRejectsOfflineOrInvalidValues()
+    {
+        using (var registry = new PluginRegistry(FileName, [Policy]))
+        {
+            registry.Discover([Installed]);
+            registry.Approve(Installed, Capability.Search | Capability.Resolve);
+            registry.SetQuality(Id, "lossless");
+            Assert.Equal("lossless", Assert.Single(registry.Approvals).PreferredQuality);
+            Assert.Throws<ArgumentOutOfRangeException>(() => registry.SetQuality(Id, "ultra"));
+        }
+
+        using (var reloaded = new PluginRegistry(FileName, [Policy]))
+        {
+            Assert.Equal("lossless", Assert.Single(reloaded.Approvals).PreferredQuality);
+            reloaded.SetQuality(Id, "auto");
+            Assert.Null(Assert.Single(reloaded.Approvals).PreferredQuality);
+            reloaded.Discover([Installed]);
+            reloaded.Approve(Installed, Capability.Search);
+            Assert.Throws<UnauthorizedAccessException>(() => reloaded.SetQuality(Id, "high"));
+        }
+    }
 }
