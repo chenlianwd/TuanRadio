@@ -20,11 +20,31 @@ public sealed class StationTasteTests
 
     [Theory]
     [InlineData("播放《多来点老歌》")]
+    [InlineData("播放《换点轻松的》")]
     [InlineData("不要多放点老歌")]
+    [InlineData("不要换点轻松的")]
     [InlineData("多来点老歌，再把音量调低")]
+    [InlineData("来点轻松的，顺便下一首")]
     [InlineData("为什么今天别放这么伤感的？")]
     [InlineData("听一首老歌")]
+    [InlineData("来一首提神的歌")]
     public void SpecificRequestsAreNotIntercepted(string text) => Assert.Null(StationTasteRules.Parse(text));
+
+    [Theory]
+    [InlineData("来点老歌", StationTaste.Classics)]
+    [InlineData("classic oldies!", StationTaste.Classics)]
+    [InlineData("少放点悲伤的", StationTaste.Brighter)]
+    [InlineData("play something cheerful.", StationTaste.Brighter)]
+    [InlineData("换点轻松的。", StationTaste.Gentler)]
+    [InlineData("something relaxing", StationTaste.Gentler)]
+    [InlineData("提神一点！", StationTaste.Upbeat)]
+    [InlineData("来点节奏感强的", StationTaste.Upbeat)]
+    [InlineData("play something upbeat", StationTaste.Upbeat)]
+    [InlineData("恢复默认", StationTaste.Default)]
+    [InlineData("back to normal", StationTaste.Default)]
+    [InlineData("clear preference", StationTaste.Default)]
+    internal void NaturalPhrasesMapToExpectedStationTaste(string text, StationTaste expected) =>
+        Assert.Equal(expected, StationTasteRules.Parse(text));
 
     [Fact]
     public async Task ArtistsAreSpacedWithoutExtraRequestsOrLosingSmallCatalogs()

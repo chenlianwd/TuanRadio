@@ -1859,4 +1859,111 @@ public class DJServiceTests
         Assert.NotEmpty(intro2.Text);
         Assert.NotEqual(intro1.Text, intro2.Text);
     }
+
+    [Fact]
+    public void BuildTransitionPrompt_IncludesStationTasteInDefaultModeAndOmitsInSleepOrFocus()
+    {
+        var profileZh = new DJProfile { Name = "小音", Language = "zh" };
+        var profileEn = new DJProfile { Name = "Lumen", Language = "en" };
+        var current = new Track { Title = "晴天", Artist = "周杰伦" };
+        var next = new Track { Title = "七里香", Artist = "周杰伦" };
+        var now = new DateTime(2026, 12, 27, 15, 0, 0);
+
+        var promptZh = DJService.BuildTransitionPrompt(
+            profileZh, current, next, now, null, null, null, null, RadioSceneMode.Default, StationTaste.Classics);
+        Assert.Contains("经典老歌", promptZh);
+
+        var promptEn = DJService.BuildTransitionPrompt(
+            profileEn, current, next, now, null, null, null, null, RadioSceneMode.Default, StationTaste.Upbeat);
+        Assert.Contains("upbeat, energetic songs", promptEn);
+
+        var sleepPrompt = DJService.BuildTransitionPrompt(
+            profileZh, current, next, now, null, null, null, null, RadioSceneMode.Sleep, StationTaste.Upbeat);
+        Assert.DoesNotContain("临时偏好", sleepPrompt);
+
+        var focusPrompt = DJService.BuildTransitionPrompt(
+            profileEn, current, next, now, null, null, null, null, RadioSceneMode.Focus, StationTaste.Classics);
+        Assert.DoesNotContain("session taste preference", focusPrompt);
+    }
+
+    [Fact]
+    public void BuildFallbackIntroduction_RotatesSixDefaultAndThreeSleepFocusVariantsAndReflectsTaste()
+    {
+        var profileZh = new DJProfile { Name = "小音", Language = "zh" };
+        var profileEn = new DJProfile { Name = "Lumen", Language = "en" };
+        var current = new Track { Title = "告白气球", Artist = "周杰伦" };
+        var next = new Track { Title = "七里香", Artist = "周杰伦" };
+        var now = new DateTime(2026, 12, 27, 21, 0, 0);
+
+        var defaultTexts = Enumerable.Range(0, 6)
+            .Select(v => DJService.BuildFallbackIntroduction(profileZh, current, next, now, null, variant: v).Text)
+            .ToHashSet();
+        Assert.Equal(6, defaultTexts.Count);
+
+        var sleepTexts = Enumerable.Range(0, 3)
+            .Select(v => DJService.BuildFallbackIntroduction(profileZh, current, next, now, null, variant: v, sceneMode: RadioSceneMode.Sleep).Text)
+            .ToHashSet();
+        Assert.Equal(3, sleepTexts.Count);
+
+        var focusTexts = Enumerable.Range(0, 3)
+            .Select(v => DJService.BuildFallbackIntroduction(profileEn, current, next, now, null, variant: v, sceneMode: RadioSceneMode.Focus).Text)
+            .ToHashSet();
+        Assert.Equal(3, focusTexts.Count);
+
+        var tastedZh0 = DJService.BuildFallbackIntroduction(
+            profileZh, current, next, now, null, variant: 0, stationTaste: StationTaste.Gentler);
+        Assert.Contains("舒缓轻柔的节奏", tastedZh0.Text);
+        Assert.DoesNotContain("。 ", tastedZh0.Text);
+
+        var tastedZh3 = DJService.BuildFallbackIntroduction(
+            profileZh, current, next, now, null, variant: 3, stationTaste: StationTaste.Gentler);
+        Assert.Contains("舒缓轻柔的节奏", tastedZh3.Text);
+        Assert.NotEqual(tastedZh0.Text, tastedZh3.Text);
+
+        // Non-periodic variants omit taste clause to avoid repeating it on every track
+        var tastedZh1 = DJService.BuildFallbackIntroduction(
+            profileZh, current, next, now, null, variant: 1, stationTaste: StationTaste.Gentler);
+        Assert.DoesNotContain("舒缓轻柔的节奏", tastedZh1.Text);
+
+        var tastedEn = DJService.BuildFallbackIntroduction(
+            profileEn, current, next, now, null, variant: 0, stationTaste: StationTaste.Classics);
+        Assert.Contains("classic oldies", tastedEn.Text);
+
+        // Unknown artist in Sleep/Focus variants must not produce double classifiers like "一首这首" / "这首这首"
+        var unknownNext = new Track { Title = "神秘旋律", Artist = "未知艺术家" };
+        for (var v = 0; v < 3; v++)
+        {
+            var sleepUnknown = DJService.BuildFallbackIntroduction(profileZh, current, unknownNext, now, null, variant: v, sceneMode: RadioSceneMode.Sleep);
+            Assert.DoesNotContain("一首这首", sleepUnknown.Text);
+            Assert.DoesNotContain("这首这首", sleepUnknown.Text);
+            var focusUnknown = DJService.BuildFallbackIntroduction(profileZh, current, unknownNext, now, null, variant: v, sceneMode: RadioSceneMode.Focus);
+            Assert.DoesNotContain("一首这首", focusUnknown.Text);
+            Assert.DoesNotContain("这首这首", focusUnknown.Text);
+        }
+    }
+
+    [Fact]
+    public void DailyProgramThemeFlowsIntoPromptAndOpeningFallbackAndRespectsSceneMode()
+    {
+        var profileZh = new DJProfile { Name = "小音", Language = "zh" };
+        var profileEn = new DJProfile { Name = "Lumen", Language = "en" };
+        var next = new Track { Title = "晴天", Artist = "周杰伦" };
+        var now = new DateTime(2026, 12, 28, 8, 30, 0);
+
+        var promptZh = DJService.BuildTransitionPrompt(
+            profileZh, null, next, now, null, null, null, null, RadioSceneMode.Default, StationTaste.Default, "工作日晨间 · 清爽开场");
+        Assert.Contains("工作日晨间 · 清爽开场", promptZh);
+
+        var sleepPrompt = DJService.BuildTransitionPrompt(
+            profileZh, null, next, now, null, null, null, null, RadioSceneMode.Sleep, StationTaste.Default, "工作日晨间 · 清爽开场");
+        Assert.DoesNotContain("每日节目主题", sleepPrompt);
+
+        var openingZh = DJService.BuildFallbackIntroduction(
+            profileZh, null, next, now, null, variant: 0, programTheme: "工作日晨间 · 清爽开场");
+        Assert.Contains("工作日晨间 · 清爽开场", openingZh.Text);
+
+        var openingEn = DJService.BuildFallbackIntroduction(
+            profileEn, null, next, now, null, variant: 1, programTheme: "Weekday morning · Fresh start");
+        Assert.Contains("Weekday morning · Fresh start", openingEn.Text);
+    }
 }

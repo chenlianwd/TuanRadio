@@ -829,6 +829,8 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
             if (taste is { } preference && _recommendationService is RecommendationService station)
             {
                 var reply = station.AdjustStation(preference);
+                if (_djService is DJService djService)
+                    djService.UpdateStationTaste(preference);
                 StationTasteChanged?.Invoke();
                 await RespondWithCommandAsync(reply, null, "happy");
                 return;
@@ -1992,7 +1994,7 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
             {
                 if (queueTracks.Count >= targetCount)
                     break;
-                if (failedIds.Contains(candidate.Id))
+                if (!candidate.IsCurrentDjResult || failedIds.Contains(candidate.Id))
                     continue;
                 if (IsDuplicateSetCandidate(candidate, includedOnline))
                     continue;
@@ -2136,6 +2138,9 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
         int limit,
         CancellationToken cancellationToken)
     {
+        if (_musicSearchService is MusicSourceBroker broker)
+            return broker.SearchDjRequestAsync(query, limit, cancellationToken);
+
         if (_musicSearchService is IMusicSourceBroker multi)
             return multi.SearchAsync(query, limit, cancellationToken);
 

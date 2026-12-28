@@ -20,6 +20,8 @@ public class DJService : IDJService
     private DJProfile _profile = new();
     private volatile WeatherInfo? _weatherSnapshot;
     private volatile RadioSceneMode _sceneMode = RadioSceneMode.Default;
+    private volatile StationTaste _stationTaste = StationTaste.Default;
+    private volatile string? _programThemeNote;
     private volatile Func<string?>? _settingsSummaryProvider;
     private volatile Func<int>? _curatedSetSizeProvider;
     private volatile Func<string?>? _settingCatalogProvider;
@@ -73,6 +75,20 @@ public class DJService : IDJService
     public void UpdateWeatherSnapshot(WeatherInfo? weather) => _weatherSnapshot = weather;
     public RadioSceneMode CurrentSceneMode => _sceneMode;
     public void UpdateSceneMode(RadioSceneMode mode) => _sceneMode = mode;
+    internal void UpdateStationTaste(StationTaste taste) => _stationTaste = taste;
+
+    internal void UpdateProgramTheme(string? note)
+    {
+        if (string.IsNullOrWhiteSpace(note))
+        {
+            _programThemeNote = null;
+            return;
+        }
+        var cleaned = PromptHygiene.StripControlMarkers(note).Trim();
+        if (cleaned.Length > 160)
+            cleaned = cleaned[..160];
+        _programThemeNote = cleaned.Length == 0 ? null : cleaned;
+    }
 
     public void SetTtsEnabled(bool enabled) => _profile.TtsEnabled = enabled;
 
@@ -271,7 +287,7 @@ Response rules:
 
             var prompt = BuildTransitionPrompt(
                 _profile, current, next, _clock(), _weatherSnapshot, BuildProfileContextBlock(includeImpression: false),
-                recentOnAirLines, listenerTopic, _sceneMode);
+                recentOnAirLines, listenerTopic, _sceneMode, _stationTaste, _programThemeNote);
             var text = _llm is LLMService llm
                 ? await llm.ChatRawAsync(prompt, cancellationToken)
                 : await _llm.ChatAsync(prompt, new List<ChatMessage>())
@@ -338,7 +354,9 @@ Response rules:
         string? profileBlock,
         IReadOnlyList<string>? recentOnAirLines = null,
         string? listenerTopic = null,
-        RadioSceneMode sceneMode = RadioSceneMode.Default)
+        RadioSceneMode sceneMode = RadioSceneMode.Default,
+        StationTaste stationTaste = StationTaste.Default,
+        string? programTheme = null)
     {
         // 元数据消毒：第三方音源标题可能携带控制块标记，进提示词前剥除（纵深防御）
         var nextTitle = PromptHygiene.StripControlMarkers(next.Title);
@@ -380,6 +398,23 @@ Response rules:
         if (!string.IsNullOrWhiteSpace(profileBlock))
         {
             sb.AppendLine(profileBlock.Trim());
+        }
+        if (stationTaste != StationTaste.Default && sceneMode == RadioSceneMode.Default)
+        {
+            var tasteDesc = DescribeStationTaste(stationTaste, isEn);
+            sb.AppendLine(isEn
+                ? $"Current session taste preference: favor {tasteDesc}. Reflect this vibe naturally when relevant, without reciting the rule."
+                : $"本次收听临时偏好：优先{tasteDesc}。契合时可自然带出这种氛围，不要念出规则本身。");
+        }
+        if (!string.IsNullOrWhiteSpace(programTheme) && sceneMode == RadioSceneMode.Default)
+        {
+            var cleanTheme = PromptHygiene.StripControlMarkers(programTheme).Trim();
+            if (cleanTheme.Length > 0)
+            {
+                sb.AppendLine(isEn
+                    ? $"Current daily program theme: \"{cleanTheme}\". Weave this theme naturally into your opening or transition when relevant."
+                    : $"当前每日节目主题：「{cleanTheme}」。开场或串场时可自然呼应这个主题。");
+            }
         }
         sb.AppendLine();
 
@@ -595,10 +630,19 @@ Requirements:
             : $"{location}现在{kind}{temperature}。";
     }
 
+    private static string DescribeStationTaste(StationTaste taste, bool isEn) => taste switch
+    {
+        StationTaste.Classics => isEn ? "classic oldies" : "经典老歌",
+        StationTaste.Brighter => isEn ? "cheerful songs and avoiding sad ones" : "轻快的歌、避开伤感曲风",
+        StationTaste.Gentler => isEn ? "gentle, relaxing music" : "舒缓轻柔的音乐",
+        StationTaste.Upbeat => isEn ? "upbeat, energetic songs" : "节奏欢快有活力的歌",
+        _ => string.Empty
+    };
+
     private DJScript BuildFallbackIntroduction(Track? current, Track next)
     {
         var variant = Interlocked.Increment(ref _fallbackVariantCounter);
-        return BuildFallbackIntroduction(_profile, current, next, _clock(), _weatherSnapshot, variant, _sceneMode);
+        return BuildFallbackIntroduction(_profile, current, next, _clock(), _weatherSnapshot, variant, _sceneMode, _stationTaste, _programThemeNote);
     }
 
     internal static DJScript BuildFallbackIntroduction(
@@ -608,7 +652,9 @@ Requirements:
         DateTime now,
         WeatherInfo? weather,
         int variant = 0,
-        RadioSceneMode sceneMode = RadioSceneMode.Default)
+        RadioSceneMode sceneMode = RadioSceneMode.Default,
+        StationTaste stationTaste = StationTaste.Default,
+        string? programTheme = null)
     {
         var isEn = profile.Language == "en";
         var djName = PromptHygiene.StripControlMarkers(profile.Name).Trim();
@@ -626,9 +672,20 @@ Requirements:
 
         if (sceneMode == RadioSceneMode.Sleep)
         {
+            var sleepMod = (variant & int.MaxValue) % 3;
             var sleepText = isEn
-                ? $"Late night on TuanRadio. Tuning softly to {nextPhrase}. May gentle tunes guide you to sweet dreams. Goodnight."
-                : $"夜深了，这里是 TuanRadio。为你送上{nextPhrase}，愿好歌伴你安睡，晚安。";
+                ? sleepMod switch
+                {
+                    0 => $"Late night on TuanRadio. Tuning softly to {nextPhrase}. May gentle tunes guide you to sweet dreams. Goodnight.",
+                    1 => $"Quiet hours on TuanRadio. Next is {nextPhrase} — let your thoughts drift and rest easy.",
+                    _ => $"Softly continuing into {nextPhrase}. Take a slow breath and enjoy the night."
+                }
+                : sleepMod switch
+                {
+                    0 => $"夜深了，这里是 TuanRadio。为你送上{nextPhrase}，愿好歌伴你安睡，晚安。",
+                    1 => $"安静的夜里，接下来轻声为你播放{nextPhrase}，慢慢放松下来就好。",
+                    _ => $"晚风轻轻的，把{nextPhrase}留给此刻的你，祝好梦。"
+                };
             return new DJScript
             {
                 Text = sleepText,
@@ -640,9 +697,20 @@ Requirements:
 
         if (sceneMode == RadioSceneMode.Focus)
         {
+            var focusMod = (variant & int.MaxValue) % 3;
             var focusText = isEn
-                ? $"TuanRadio Focus Mode. Playing {nextPhrase} to keep you in the flow."
-                : $"这里是 TuanRadio 专注电台。为你送上{nextPhrase}，陪你专注此刻、进入心流。";
+                ? focusMod switch
+                {
+                    0 => $"TuanRadio Focus Mode. Playing {nextPhrase} to keep you in the flow.",
+                    1 => $"Staying in the zone — up next is {nextPhrase}.",
+                    _ => $"Next for your focus session: {nextPhrase}."
+                }
+                : focusMod switch
+                {
+                    0 => $"这里是 TuanRadio 专注电台。为你送上{nextPhrase}，陪你专注此刻、进入心流。",
+                    1 => $"保持节奏，接下来播放{nextPhrase}。",
+                    _ => $"专注时段继续，为你带来{nextPhrase}。"
+                };
             return new DJScript
             {
                 Text = focusText,
@@ -653,8 +721,8 @@ Requirements:
         }
 
         var text = current == null
-            ? BuildOpeningIntroduction(djName, nextPhrase, timeBand, now, weather, isEn, variant)
-            : BuildTransitionIntroduction(djName, nextPhrase, timeBand, current, weather, isEn, variant);
+            ? BuildOpeningIntroduction(djName, nextPhrase, timeBand, now, weather, isEn, variant, programTheme)
+            : BuildTransitionIntroduction(djName, nextPhrase, timeBand, current, weather, isEn, variant, stationTaste);
 
         return new DJScript
         {
@@ -725,19 +793,24 @@ Requirements:
     }
 
     private static string BuildOpeningIntroduction(
-        string djName, string nextPhrase, string timeBand, DateTime now, WeatherInfo? weather, bool isEn, int variant)
+        string djName, string nextPhrase, string timeBand, DateTime now, WeatherInfo? weather, bool isEn, int variant,
+        string? programTheme = null)
     {
         var timeStr = now.ToString("HH:mm");
         var weatherClause = FormatOpeningWeatherClause(weather, isEn);
+        var cleanTheme = string.IsNullOrWhiteSpace(programTheme) ? null : PromptHygiene.StripControlMarkers(programTheme).Trim();
+        var themeClause = string.IsNullOrWhiteSpace(cleanTheme)
+            ? string.Empty
+            : isEn ? $" Today's theme: {cleanTheme}." : $"今天这期主题是「{cleanTheme}」。";
         var mod = (variant & int.MaxValue) % 3;
 
         if (isEn)
         {
             return mod switch
             {
-                0 => $"It's {timeStr}. {weatherClause}Welcome to TuanRadio, this is {djName}. Starting off this {timeBand} with {nextPhrase}.",
-                1 => $"Good {timeBand}, the time is {timeStr}. {weatherClause}You're listening to TuanRadio with {djName}. Let's kick things off with {nextPhrase}.",
-                _ => $"Tuning in to TuanRadio at {timeStr}. {weatherClause}This is {djName}, and the station is live. First up is {nextPhrase}."
+                0 => $"It's {timeStr}. {weatherClause}Welcome to TuanRadio, this is {djName}.{themeClause} Starting off this {timeBand} with {nextPhrase}.",
+                1 => $"Good {timeBand}, the time is {timeStr}. {weatherClause}You're listening to TuanRadio with {djName}.{themeClause} Let's kick things off with {nextPhrase}.",
+                _ => $"Tuning in to TuanRadio at {timeStr}. {weatherClause}This is {djName}, and the station is live.{themeClause} First up is {nextPhrase}."
             };
         }
 
@@ -753,18 +826,42 @@ Requirements:
 
         return mod switch
         {
-            0 => $"现在是 {timeStr}，{weatherClause}欢迎收听 TuanRadio，我是{djName}。{timeBand}的第一首歌，为你带来{nextPhrase}。",
-            1 => $"{timeBandGreeting}，现在是北京时间 {timeStr}。{weatherClause}这里是 TuanRadio，我是{djName}，先用{nextPhrase}陪你开启这段时光。",
-            _ => $"锁定 TuanRadio，此刻是 {timeStr}。{weatherClause}我是主播{djName}，电台已经上线，第一首为你送上{nextPhrase}。"
+            0 => $"现在是 {timeStr}，{weatherClause}欢迎收听 TuanRadio，我是{djName}。{themeClause}{timeBand}的第一首歌，为你带来{nextPhrase}。",
+            1 => $"{timeBandGreeting}，现在是北京时间 {timeStr}。{weatherClause}这里是 TuanRadio，我是{djName}，{themeClause}先用{nextPhrase}陪你开启这段时光。",
+            _ => $"锁定 TuanRadio，此刻是 {timeStr}。{weatherClause}我是主播{djName}，电台已经上线，{themeClause}第一首为你送上{nextPhrase}。"
         };
     }
 
+    private static string BuildFallbackTasteClause(StationTaste taste, bool isEn, int mod)
+    {
+        if (taste == StationTaste.Default || mod is not (0 or 3))
+            return string.Empty;
+        var label = taste switch
+        {
+            StationTaste.Classics => isEn ? "classic oldies" : "经典老歌",
+            StationTaste.Brighter => isEn ? "brighter, cheerful tunes" : "轻快氛围",
+            StationTaste.Gentler => isEn ? "gentle, relaxing tunes" : "舒缓轻柔的节奏",
+            StationTaste.Upbeat => isEn ? "upbeat, energetic tunes" : "欢快有活力的节奏",
+            _ => string.Empty
+        };
+        if (label.Length == 0) return string.Empty;
+        if (isEn)
+            return mod == 0
+                ? $" Keeping with your taste for {label}."
+                : $" Tuned toward {label} for this session.";
+        return mod == 0
+            ? $"顺着你这次偏好的{label}，继续为你挑歌。"
+            : $"这一段继续按你喜欢的{label}来排歌。";
+    }
+
     private static string BuildTransitionIntroduction(
-        string djName, string nextPhrase, string timeBand, Track current, WeatherInfo? weather, bool isEn, int variant)
+        string djName, string nextPhrase, string timeBand, Track current, WeatherInfo? weather, bool isEn, int variant,
+        StationTaste stationTaste = StationTaste.Default)
     {
         var prevTitle = PromptHygiene.StripControlMarkers(current.Title).Trim();
         var hasPrevTitle = !string.IsNullOrWhiteSpace(prevTitle);
-        var mod = (variant & int.MaxValue) % 4;
+        var mod = (variant & int.MaxValue) % 6;
+        var tasteClause = BuildFallbackTasteClause(stationTaste, isEn, mod);
 
         if (isEn)
         {
@@ -773,20 +870,24 @@ Requirements:
             {
                 return mod switch
                 {
-                    0 => $"In this {timeBand} hour, up next is {nextPhrase}. Let's settle into its mood.",
-                    1 => $"Carrying through this {timeBand}, here is {nextPhrase}.",
-                    2 => $"The pace of this {timeBand} is just right. Next up is {nextPhrase}.",
-                    _ => $"This is TuanRadio with {djName}. Tuning into {nextPhrase}. Hope you enjoy it."
+                    0 => $"In this {timeBand} hour, up next is {nextPhrase}. Let's settle into its mood.{tasteClause}",
+                    1 => $"Carrying through this {timeBand}, here is {nextPhrase}.{tasteClause}",
+                    2 => $"The pace of this {timeBand} is just right. Next up is {nextPhrase}.{tasteClause}",
+                    3 => $"This is TuanRadio with {djName}. Tuning into {nextPhrase}. Hope you enjoy it.{tasteClause}",
+                    4 => $"Let's keep the {timeBand} momentum going with {nextPhrase}.{tasteClause}",
+                    _ => $"Here's another pick for your {timeBand}: {nextPhrase}.{tasteClause}"
                 };
             }
             return mod switch
             {
-                0 => $"That was \"{prevTitle}\". In this {timeBand} hour, up next is {nextPhrase}. Let's settle into its mood.",
+                0 => $"That was \"{prevTitle}\". In this {timeBand} hour, up next is {nextPhrase}. Let's settle into its mood.{tasteClause}",
                 1 => weatherWord != null
-                    ? $"With the {weatherWord} outside, we just heard \"{prevTitle}\". Up next, let {nextPhrase} keep you company."
-                    : $"The echoes of \"{prevTitle}\" are still in the air. Carrying through this {timeBand}, here is {nextPhrase}.",
-                2 => $"Moving on from \"{prevTitle}\", the pace of this {timeBand} is just right. Next up is {nextPhrase}.",
-                _ => $"This is TuanRadio with {djName}. After \"{prevTitle}\", tuning into {nextPhrase}. Hope you enjoy it."
+                    ? $"With the {weatherWord} outside, we just heard \"{prevTitle}\". Up next, let {nextPhrase} keep you company.{tasteClause}"
+                    : $"The echoes of \"{prevTitle}\" are still in the air. Carrying through this {timeBand}, here is {nextPhrase}.{tasteClause}",
+                2 => $"Moving on from \"{prevTitle}\", the pace of this {timeBand} is just right. Next up is {nextPhrase}.{tasteClause}",
+                3 => $"This is TuanRadio with {djName}. After \"{prevTitle}\", tuning into {nextPhrase}. Hope you enjoy it.{tasteClause}",
+                4 => $"From \"{prevTitle}\" we slide right into {nextPhrase} for this {timeBand}.{tasteClause}",
+                _ => $"Wrapping up \"{prevTitle}\", let's hear {nextPhrase} next on TuanRadio.{tasteClause}"
             };
         }
 
@@ -795,20 +896,24 @@ Requirements:
         {
             return mod switch
             {
-                0 => $"在这段{timeBand}时光里，接下来为你带来{nextPhrase}，一起听听这段情绪。",
-                1 => $"在这段{timeBand}的电波里，继续为你送上{nextPhrase}。",
-                2 => $"{timeBand}的节奏刚刚好。接下来这首是{nextPhrase}。",
-                _ => $"这里是 TuanRadio，我是{djName}。为你换上{nextPhrase}，希望你会喜欢。"
+                0 => $"在这段{timeBand}时光里，接下来为你带来{nextPhrase}，一起听听这段情绪。{tasteClause}",
+                1 => $"在这段{timeBand}的电波里，继续为你送上{nextPhrase}。{tasteClause}",
+                2 => $"{timeBand}的节奏刚刚好。接下来这首是{nextPhrase}。{tasteClause}",
+                3 => $"这里是 TuanRadio，我是{djName}。为你换上{nextPhrase}，希望你会喜欢。{tasteClause}",
+                4 => $"趁着这段{timeBand}的好状态，把{nextPhrase}接上来。{tasteClause}",
+                _ => $"{timeBand}的播放列表继续往前走，下一首是{nextPhrase}。{tasteClause}"
             };
         }
         return mod switch
         {
-            0 => $"刚才那首《{prevTitle}》先告一段落，在这段{timeBand}时光里，接下来为你带来{nextPhrase}，一起听听这段情绪。",
+            0 => $"刚才那首《{prevTitle}》先告一段落，在这段{timeBand}时光里，接下来为你带来{nextPhrase}，一起听听这段情绪。{tasteClause}",
             1 => zhWeatherWord != null
-                ? $"伴着窗外的{zhWeatherWord}，听完了《{prevTitle}》，接下来让{nextPhrase}继续陪你。"
-                : $"《{prevTitle}》的余韵还没散去，{timeBand}的电波里，继续为你送上{nextPhrase}。",
-            2 => $"告别了《{prevTitle}》，{timeBand}的节奏刚刚好。接下来这首是{nextPhrase}。",
-            _ => $"这里是 TuanRadio，我是{djName}。听过《{prevTitle}》之后，换上{nextPhrase}，希望你会喜欢。"
+                ? $"伴着窗外的{zhWeatherWord}，听完了《{prevTitle}》，接下来让{nextPhrase}继续陪你。{tasteClause}"
+                : $"《{prevTitle}》的余韵还没散去，{timeBand}的电波里，继续为你送上{nextPhrase}。{tasteClause}",
+            2 => $"告别了《{prevTitle}》，{timeBand}的节奏刚刚好。接下来这首是{nextPhrase}。{tasteClause}",
+            3 => $"这里是 TuanRadio，我是{djName}。听过《{prevTitle}》之后，换上{nextPhrase}，希望你会喜欢。{tasteClause}",
+            4 => $"刚听完《{prevTitle}》，趁着{timeBand}的氛围，顺手把{nextPhrase}接上来。{tasteClause}",
+            _ => $"《{prevTitle}》播完了，接下来换个颜色，听听{nextPhrase}。{tasteClause}"
         };
     }
 

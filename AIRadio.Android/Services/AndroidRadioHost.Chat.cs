@@ -68,6 +68,8 @@ public sealed partial class AndroidRadioHost
             if (StationTasteRules.Parse(trimmed) is { } taste)
             {
                 var tasteReply = Recommendation.AdjustStation(taste);
+                if (Dj is DJService djService)
+                    djService.UpdateStationTaste(taste);
                 AddChatMessage(new ChatMessage
                 {
                     Role = MessageRole.Assistant, AuthorName = Dj.DjName, AuthorId = Dj.DjId,

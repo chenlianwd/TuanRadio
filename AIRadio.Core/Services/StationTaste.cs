@@ -12,11 +12,11 @@ internal static class StationTasteRules
     internal static StationTaste? Parse(string text) =>
         text.Trim().TrimEnd('。', '！', '!', '.').TrimEnd().ToLowerInvariant() switch
         {
-            "多来点老歌" or "多放点老歌" or "今天多放点老歌" or "多来点经典老歌" or "more oldies" or "play more oldies" => StationTaste.Classics,
-            "今天别放这么伤感的" or "别放这么伤感的" or "今天别放伤感的歌" or "少放点伤感的歌" or "来点开心的" or "less sad music" => StationTaste.Brighter,
-            "接下来轻柔一点" or "多放点轻音乐" or "来点舒缓的" or "more relaxing music" => StationTaste.Gentler,
-            "接下来活泼一点" or "多放点欢快的歌" or "来点有活力的" or "more upbeat music" => StationTaste.Upbeat,
-            "恢复默认推荐" or "恢复正常推荐" or "取消临时偏好" or "reset recommendations" => StationTaste.Default,
+            "多来点老歌" or "多放点老歌" or "今天多放点老歌" or "多来点经典老歌" or "来点老歌" or "来点经典老歌" or "换点老歌" or "放点老歌" or "more oldies" or "play more oldies" or "classic oldies" => StationTaste.Classics,
+            "今天别放这么伤感的" or "别放这么伤感的" or "今天别放伤感的歌" or "少放点伤感的歌" or "少放点悲伤的" or "少放点悲伤的歌" or "别放悲伤的歌" or "来点开心的" or "换点开心的" or "来点轻快的" or "less sad music" or "play something cheerful" => StationTaste.Brighter,
+            "接下来轻柔一点" or "多放点轻音乐" or "来点舒缓的" or "换点轻松的" or "来点轻松的" or "轻柔一点" or "柔和一点" or "放点轻音乐" or "more relaxing music" or "play something relaxing" or "something relaxing" => StationTaste.Gentler,
+            "接下来活泼一点" or "多放点欢快的歌" or "来点有活力的" or "提神一点" or "来点提神的" or "来点节奏感强的" or "换点欢快的" or "活泼一点" or "more upbeat music" or "play something upbeat" or "something upbeat" => StationTaste.Upbeat,
+            "恢复默认推荐" or "恢复正常推荐" or "取消临时偏好" or "恢复默认" or "清除临时偏好" or "恢复正常" or "reset recommendations" or "back to normal" or "clear preference" => StationTaste.Default,
             _ => null
         };
 
