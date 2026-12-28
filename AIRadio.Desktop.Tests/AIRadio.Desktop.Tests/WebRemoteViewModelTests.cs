@@ -676,4 +676,111 @@ public class WebRemoteViewModelTests
             try { Directory.Delete(tempDir, recursive: true); } catch { }
         }
     }
+
+    private sealed class StubPluginChannel : TuanRadio.Plugins.IMusicChannel
+    {
+        public Task<byte[]> ExchangeAsync(byte[] bytes, CancellationToken token)
+        {
+            var req = TuanRadio.Plugins.MusicProtocol.ReadRequest(bytes);
+            var reply = new TuanRadio.Plugins.Reply(req.Version, req.RequestId, req.Generation, req.Operation, TuanRadio.Plugins.Status.Ok);
+            if (req.Operation == TuanRadio.Plugins.Operation.Hello)
+                reply = reply with
+                {
+                    Provider = "plugin.demo",
+                    Capabilities = TuanRadio.Plugins.Capability.Search | TuanRadio.Plugins.Capability.Resolve
+                };
+            return Task.FromResult(TuanRadio.Plugins.MusicProtocol.Encode(reply));
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task PluginTrackSourceDisplaysFriendlyPluginNameInPlayerAndWebRemote()
+    {
+        var originalScheduler = RxApp.MainThreadScheduler;
+        RxApp.MainThreadScheduler = CurrentThreadScheduler.Instance;
+        var originalLanguage = AppLanguage.Current;
+
+        var tempDir = Path.Combine(Path.GetTempPath(), $"tuanradio-plugin-src-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+
+        var plugin = await PluginMusicProvider.ConnectAsync(
+            new PluginBinding("plugin.demo", "Demo Cloud", "publisher", "pkg", "media.example.invalid",
+                TuanRadio.Plugins.Capability.Search | TuanRadio.Plugins.Capability.Resolve),
+            "publisher", "pkg", new StubPluginChannel(), default);
+        var broker = new MusicSourceBroker(plugin);
+
+        var activePluginTrack = new Track
+        {
+            Id = "plugin-1",
+            SourceId = "plugin.demo:track-1",
+            Title = "Plugin Song",
+            Artist = "Plugin Artist",
+            Duration = TimeSpan.FromMinutes(3),
+            ProviderMetadata = new Dictionary<string, string> { ["source_display_name"] = "Demo Cloud" }
+        };
+        var uninstalledPluginTrack = new Track
+        {
+            Id = "plugin-2",
+            SourceId = "plugin.gone:track-2",
+            Title = "Old Plugin Song",
+            Artist = "Old Artist",
+            Duration = TimeSpan.FromMinutes(3)
+        };
+
+        var currentTrackSubj = new BehaviorSubject<Track?>(activePluginTrack);
+        var audioMock = new Mock<IAudioService>();
+        audioMock.SetupGet(x => x.CurrentTrack).Returns(() => currentTrackSubj.Value);
+        audioMock.SetupGet(x => x.TrackChanged).Returns(currentTrackSubj);
+        audioMock.SetupGet(x => x.StateChanged).Returns(Observable.Never<PlaybackState>());
+        audioMock.SetupGet(x => x.PositionChanged).Returns(Observable.Never<TimeSpan>());
+        audioMock.SetupGet(x => x.TrackEnded).Returns(Observable.Never<Track?>());
+        audioMock.SetupGet(x => x.PlaybackRecoveryNotices).Returns(Observable.Never<PlaybackRecoveryNotice>());
+        audioMock.SetupGet(x => x.TrackMediaInfo).Returns(Observable.Never<TrackMediaInfo>());
+        audioMock.SetupGet(x => x.SpectrumData).Returns(Observable.Never<float[]>());
+        audioMock.SetupGet(x => x.TtsStateChanged).Returns(Observable.Never<bool>());
+        audioMock.SetupGet(x => x.TtsError).Returns(Observable.Never<string>());
+        audioMock.SetupGet(x => x.Playlist).Returns(new[] { activePluginTrack, uninstalledPluginTrack });
+        audioMock.SetupGet(x => x.RepeatMode).Returns("radio");
+        audioMock.SetupGet(x => x.Duration).Returns(TimeSpan.FromMinutes(3));
+        audioMock.SetupProperty(x => x.Volume, 0.8f);
+
+        var djMock = new Mock<IDJService>();
+        djMock.SetupGet(x => x.DjName).Returns("Haru");
+        var webRemote = new StubWebRemoteService();
+        var vm = new MainWindowViewModel(
+            audioMock.Object,
+            djMock.Object,
+            new Mock<ILLMService>().Object,
+            new Mock<ISecureStorage>().Object,
+            broker,
+            new Mock<ISttService>().Object,
+            Path.Combine(tempDir, "playlist.json"),
+            Path.Combine(tempDir, "settings.json"),
+            webRemoteService: webRemote);
+
+        try
+        {
+            AppLanguage.Apply("zh");
+            await vm.ToggleWebRemoteCommand!.Execute();
+
+            Assert.Equal("Demo Cloud", vm.PlayerVM.TrackSource);
+            currentTrackSubj.OnNext(uninstalledPluginTrack);
+            Assert.Equal("音乐插件", vm.PlayerVM.TrackSource);
+
+            vm.PlaylistVM.Tracks.Add(activePluginTrack);
+            vm.PlaylistVM.Tracks.Add(uninstalledPluginTrack);
+            var browse = await webRemote.BrowseHandler!(new WebRemoteBrowseRequest { Section = "library" }, CancellationToken.None);
+            Assert.True(browse.Ok);
+            Assert.Equal("Demo Cloud", browse.LibraryTracks.Single(t => t.Id == "plugin-1").Source);
+            Assert.Equal("音乐插件", browse.LibraryTracks.Single(t => t.Id == "plugin-2").Source);
+            Assert.DoesNotContain(browse.LibraryTracks, t => t.Source.StartsWith("plugin.", StringComparison.Ordinal));
+        }
+        finally
+        {
+            vm.Dispose();
+            AppLanguage.Apply(originalLanguage);
+            RxApp.MainThreadScheduler = originalScheduler;
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
 }

@@ -23,6 +23,7 @@ public sealed class MusicPluginPanelTests
     {
         public int Calls;
         public Operation Last;
+        public List<Request> Requests { get; } = [];
         public bool SignedIn;
         public Status LibraryStatus = Status.Ok;
         public Status PlaybackStatus = Status.Ok;
@@ -32,6 +33,7 @@ public sealed class MusicPluginPanelTests
             var r = MusicProtocol.ReadRequest(bytes);
             Calls++;
             Last = r.Operation;
+            Requests.Add(r);
             var reply = new Reply(r.Version, r.RequestId, r.Generation, r.Operation, Status.Ok);
             return Task.FromResult(MusicProtocol.Encode(r.Operation switch
             {
@@ -422,6 +424,81 @@ public sealed class MusicPluginPanelTests
         {
             plugin.InvalidateSession();
             window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task RefreshButtonsForwardForceRefreshAndLocalFilterPreservesPlaybackIndex()
+    {
+        var previousLanguage = AppLanguage.Current;
+        var channel = new Channel();
+        var plugin = await PluginMusicProvider.ConnectAsync(new("plugin.demo", "Demo", "publisher", "pkg",
+            "media.example.invalid", Capability.Playlists | Capability.Resolve | Capability.Account,
+            "login.example.invalid"), "publisher", "pkg", channel, default);
+        var broker = new MusicSourceBroker(plugin);
+        var audio = new Mock<IAudioService>();
+        var panel = new MusicPluginPanel(broker, audio.Object);
+        var window = new Window { Content = panel, Width = 420, Height = 700 };
+
+        void Click(string label)
+        {
+            var button = panel.GetVisualDescendants().OfType<Button>()
+                .Single(b => (b.Content as TextBlock)?.Text == label);
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+        }
+
+        try
+        {
+            AppLanguage.Apply("en");
+            window.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            Click("Playlists");
+            await Task.Delay(20);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Null(channel.Requests.Last(r => r.Operation == Operation.Playlists).Refresh);
+
+            Click("Refresh playlists");
+            await Task.Delay(20);
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(channel.Requests.Last(r => r.Operation == Operation.Playlists).Refresh);
+
+            Click("List 1");
+            await Task.Delay(20);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Null(channel.Requests.Last(r => r.Operation == Operation.Tracks).Refresh);
+
+            Click("Refresh tracks");
+            await Task.Delay(20);
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(channel.Requests.Last(r => r.Operation == Operation.Tracks).Refresh);
+
+            // Local filtering must not issue any plugin requests.
+            var callsBeforeFilter = channel.Calls;
+            var filterBox = Assert.Single(panel.GetVisualDescendants().OfType<TextBox>());
+            filterBox.Text = "Song 2";
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(callsBeforeFilter, channel.Calls);
+
+            var visibleTrackButtons = panel.GetVisualDescendants().OfType<Button>()
+                .Select(b => (b.Content as TextBlock)?.Text ?? string.Empty)
+                .Where(t => t.StartsWith("▶ ", StringComparison.Ordinal))
+                .ToArray();
+            Assert.Equal(new[] { "▶ Song 2 · Artist" }, visibleTrackButtons);
+
+            // Clicking the filtered item still starts playback at its original index (1) in the full list.
+            Click("▶ Song 2 · Artist");
+            audio.Verify(a => a.StartPlaybackContext(
+                It.Is<IEnumerable<Track>>(tracks => tracks.Count() == 2 && tracks.ElementAt(1).SourceId == "plugin.demo:two"),
+                1,
+                false,
+                "List 1"), Times.Once);
+        }
+        finally
+        {
+            window.Close();
+            AppLanguage.Apply(previousLanguage);
         }
     }
 }

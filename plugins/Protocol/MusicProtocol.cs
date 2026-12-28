@@ -14,7 +14,8 @@ public enum Capability { None = 0, Search = 1, Resolve = 2, Account = 4, Playlis
 public enum Status { Unknown, Ok, Missing, SignIn, Subscription, Purchase, Region, Preview, Verification, Unavailable }
 
 public sealed record Request(int Version, Guid RequestId, long Generation, int TimeoutMs,
-    Operation Operation, string Value = "", int Limit = 0, string? Cursor = null, string? Quality = null);
+    Operation Operation, string Value = "", int Limit = 0, string? Cursor = null, string? Quality = null,
+    bool? Refresh = null);
 
 public sealed record Song(string Id, string Title, string Artist, string Album, long DurationMs,
     string? Version = null, string? Codec = null, int? BitrateKbps = null);

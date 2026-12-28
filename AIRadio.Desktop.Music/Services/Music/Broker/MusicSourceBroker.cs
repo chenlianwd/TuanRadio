@@ -125,6 +125,41 @@ public partial class MusicSourceBroker : IMusicSourceBroker
     internal static bool IsPluginTrack(string? id) =>
         id?.StartsWith("plugin.", StringComparison.OrdinalIgnoreCase) == true;
 
+    internal string FormatSourceDisplayName(string? sourceId, IReadOnlyDictionary<string, string>? metadata = null)
+    {
+        if (string.IsNullOrWhiteSpace(sourceId))
+            return string.Empty;
+        var separator = sourceId.IndexOf(':');
+        var providerId = separator > 0 ? sourceId[..separator] : sourceId;
+        if (!IsPluginTrack(providerId))
+            return separator > 0 ? AppLanguage.MusicSourceName(providerId) : string.Empty;
+
+        var active = _plugins.FirstOrDefault(p =>
+            string.Equals(p.Descriptor.Id, providerId, StringComparison.OrdinalIgnoreCase));
+        if (active != null && !string.IsNullOrWhiteSpace(active.Descriptor.DisplayName))
+            return active.Descriptor.DisplayName;
+
+        var snapshot = PluginManager?.Snapshot;
+        if (snapshot != null)
+        {
+            var approved = snapshot.Approvals.FirstOrDefault(a =>
+                string.Equals(a.Manifest.ProviderId, providerId, StringComparison.OrdinalIgnoreCase));
+            if (approved != null && !string.IsNullOrWhiteSpace(approved.Manifest.DisplayName))
+                return approved.Manifest.DisplayName;
+            var listed = snapshot.Listings.FirstOrDefault(l =>
+                string.Equals(l.Plugin.Manifest.ProviderId, providerId, StringComparison.OrdinalIgnoreCase));
+            if (listed != null && !string.IsNullOrWhiteSpace(listed.Plugin.Manifest.DisplayName))
+                return listed.Plugin.Manifest.DisplayName;
+        }
+
+        if (metadata != null &&
+            metadata.TryGetValue("source_display_name", out var savedName) &&
+            !string.IsNullOrWhiteSpace(savedName))
+            return savedName;
+
+        return AppLanguage.T("音乐插件", "Music plugin");
+    }
+
     private bool IsSourceBound(string id) => LegacyMusicData.IsUnavailable(id) || IsPluginTrack(id) || IsDocumentTrack(id);
 
     public void ConfigureProviders(IReadOnlyList<string> orderedIds, IReadOnlyCollection<string> disabledIds)

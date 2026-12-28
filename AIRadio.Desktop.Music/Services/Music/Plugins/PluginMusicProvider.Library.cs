@@ -123,12 +123,13 @@ internal sealed partial class PluginMusicProvider
     }
 
     private async Task<Reply> ReadPageAsync(Operation op, string id, string? cursor, long generation,
-        CancellationToken token)
+        CancellationToken token, bool forceRefresh = false)
     {
         if (!Granted.HasFlag(Capability.Playlists) || (cursor != null && !ValidId(cursor)) ||
             (op == Operation.Tracks && !ValidId(id))) throw new InvalidOperationException("Unsupported playlist request");
         if (Generation != generation) throw new OperationCanceledException();
-        var reply = await SendAsync(op, id, MusicProtocol.MaxSongs, token, cursor).ConfigureAwait(false);
+        var reply = await SendAsync(op, id, MusicProtocol.MaxSongs, token, cursor,
+            refresh: forceRefresh ? true : null).ConfigureAwait(false);
         if (Generation != generation || reply.Generation != generation) throw new OperationCanceledException();
         if (reply.Status == Status.SignIn)
             await ExpireSessionAsync(generation, token).ConfigureAwait(false);
@@ -139,9 +140,10 @@ internal sealed partial class PluginMusicProvider
         return reply;
     }
 
-    internal async Task<PluginPage<Playlist>> PlaylistsAsync(string? cursor, long generation, CancellationToken token)
+    internal async Task<PluginPage<Playlist>> PlaylistsAsync(string? cursor, long generation, CancellationToken token,
+        bool forceRefresh = false)
     {
-        var reply = await ReadPageAsync(Operation.Playlists, "", cursor, generation, token).ConfigureAwait(false);
+        var reply = await ReadPageAsync(Operation.Playlists, "", cursor, generation, token, forceRefresh).ConfigureAwait(false);
         if (reply.Lists is not { Length: <= MusicProtocol.MaxSongs } lists ||
             lists.Any(p => p == null || !ValidId(p.Id) || string.IsNullOrWhiteSpace(p.Title) ||
                 p.Title.Length > 512 || p.Title.Any(char.IsControl)))
@@ -150,9 +152,9 @@ internal sealed partial class PluginMusicProvider
     }
 
     internal async Task<PluginPage<OnlineTrack>> TracksAsync(string playlist, string? cursor, long generation,
-        CancellationToken token)
+        CancellationToken token, bool forceRefresh = false)
     {
-        var reply = await ReadPageAsync(Operation.Tracks, playlist, cursor, generation, token).ConfigureAwait(false);
+        var reply = await ReadPageAsync(Operation.Tracks, playlist, cursor, generation, token, forceRefresh).ConfigureAwait(false);
         return new(ReadSongs(reply, MusicProtocol.MaxSongs), reply.NextCursor, generation);
     }
 

@@ -376,13 +376,14 @@ internal sealed class MusicPluginPanel : StackPanel
             }
         }
 
-        private async Task ListsAsync(string? cursor, CancellationToken token)
+        private async Task ListsAsync(string? cursor, CancellationToken token, bool forceRefresh = false)
         {
-            var page = await _plugin.PlaylistsAsync(cursor, _shown, token);
+            var page = await _plugin.PlaylistsAsync(cursor, _shown, token, forceRefresh);
             token.ThrowIfCancellationRequested();
             _actions.Children.Clear();
             _state.Text = page.Items.Count == 0 ? T("暂无歌单", "No playlists") : T("我的歌单", "Playlists");
             Back();
+            Add(T("刷新歌单", "Refresh playlists"), ct => ListsAsync(null, ct, forceRefresh: true));
             foreach (var item in page.Items)
                 Add(item.Title, ct => TracksAsync(item, null, ct));
             if (page.NextCursor != null)
@@ -390,9 +391,9 @@ internal sealed class MusicPluginPanel : StackPanel
         }
 
         private async Task TracksAsync(Playlist list, string? cursor, CancellationToken token,
-            List<OnlineTrack>? accumulated = null)
+            List<OnlineTrack>? accumulated = null, bool forceRefresh = false)
         {
-            var page = await _plugin.TracksAsync(list.Id, cursor, _shown, token);
+            var page = await _plugin.TracksAsync(list.Id, cursor, _shown, token, forceRefresh);
             token.ThrowIfCancellationRequested();
             var items = accumulated != null ? new List<OnlineTrack>(accumulated) : new List<OnlineTrack>();
             items.AddRange(page.Items);
@@ -403,48 +404,106 @@ internal sealed class MusicPluginPanel : StackPanel
             string? currentCursor)
         {
             _actions.Children.Clear();
-            _state.Text = items.Count == 0
-                ? T($"{list.Title} · 暂无歌曲", $"{list.Title} · No tracks")
-                : nextCursor != null
+            void UpdateSummary(int visibleCount, bool filtering)
+            {
+                if (items.Count == 0)
+                {
+                    _state.Text = T($"{list.Title} · 暂无歌曲", $"{list.Title} · No tracks");
+                    return;
+                }
+                if (filtering)
+                {
+                    _state.Text = T($"{list.Title} · 匹配 {visibleCount} / {items.Count} 首",
+                        $"{list.Title} · {visibleCount} of {items.Count} matched");
+                    return;
+                }
+                _state.Text = nextCursor != null
                     ? T($"{list.Title} · 已加载 {items.Count} 首（还有更多）", $"{list.Title} · {items.Count} loaded (more available)")
                     : T($"{list.Title} · 共 {items.Count} 首", $"{list.Title} · {items.Count} tracks");
-            Add(T("返回歌单", "Back to playlists"), ct => ListsAsync(null, ct));
-            for (int i = 0; i < items.Count; i++)
-            {
-                var index = i;
-                var song = items[index];
-                var versionSuffix = song.ProviderMetadata.TryGetValue("version", out var version) &&
-                    !string.IsNullOrWhiteSpace(version)
-                    ? $" ({version})"
-                    : string.Empty;
-                var title = song.Title + versionSuffix + " · " + song.Artist;
-                if (!_plugin.Granted.HasFlag(Capability.Resolve))
-                    _actions.Children.Add(new TextBlock { Text = title });
-                else if (_plugin.IsOfflineCheck)
-                    Add(T("验证授权 · ", "Check authorization · ") + title, async ct =>
-                    {
-                        var outcome = await _broker.ResolveTrackDetailedAsync(song, true, ct);
-                        ct.ThrowIfCancellationRequested();
-                        if (outcome.Failure == PlaybackFailureKind.AuthRequired)
-                            Home(new AccountInfo(LoginState.SignedOut));
-                        else
-                        {
-                            _actions.Children.Clear();
-                            Add(T("返回曲目", "Back to tracks"), next => TracksAsync(list, currentCursor, next));
-                            Back();
-                        }
-                        _state.Text = PluginPlaybackFeedback.Message(outcome.Failure);
-                    });
-                else AddButton("▶ " + title, () =>
-                {
-                    if (generation != _plugin.Generation) { Reset(); return; }
-                    SetContinuation(null);
-                    var snapshot = items.Select(t => t.ToTrack("")).ToList();
-                    _audio.StartPlaybackContext(snapshot, index, contextName: list.Title);
-                    if (nextCursor != null)
-                        SetContinuation(new PluginPlaylistContinuation(_plugin, _audio, list, nextCursor, generation));
-                });
             }
+
+            UpdateSummary(items.Count, false);
+            Add(T("返回歌单", "Back to playlists"), ct => ListsAsync(null, ct));
+            Add(T("刷新曲目", "Refresh tracks"), ct => TracksAsync(list, null, ct, forceRefresh: true));
+
+            var trackListPanel = new StackPanel { Spacing = 5 };
+            if (items.Count > 0)
+            {
+                var filterBox = new TextBox
+                {
+                    Watermark = T("筛选歌名、歌手或专辑", "Filter title, artist, or album"),
+                    MaxLength = 120
+                };
+                filterBox.TextChanged += (_, _) => PopulateTrackRows(filterBox.Text);
+                _actions.Children.Add(filterBox);
+            }
+            _actions.Children.Add(trackListPanel);
+
+            void PopulateTrackRows(string? query)
+            {
+                trackListPanel.Children.Clear();
+                var terms = string.IsNullOrWhiteSpace(query)
+                    ? Array.Empty<string>()
+                    : query.Trim().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+                int visible = 0;
+                for (int i = 0; i < items.Count; i++)
+                {
+                    var index = i;
+                    var song = items[index];
+                    var version = song.ProviderMetadata.TryGetValue("version", out var v) && !string.IsNullOrWhiteSpace(v)
+                        ? v : null;
+                    if (terms.Length > 0 && !terms.All(term =>
+                        song.Title.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                        song.Artist.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                        song.Album.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                        (version != null && version.Contains(term, StringComparison.OrdinalIgnoreCase))))
+                        continue;
+
+                    visible++;
+                    var versionSuffix = version != null ? $" ({version})" : string.Empty;
+                    var title = song.Title + versionSuffix + " · " + song.Artist;
+                    if (!_plugin.Granted.HasFlag(Capability.Resolve))
+                        trackListPanel.Children.Add(new TextBlock { Text = title, TextWrapping = TextWrapping.Wrap });
+                    else if (_plugin.IsOfflineCheck)
+                    {
+                        var button = new Button { Content = new TextBlock { Text = T("验证授权 · ", "Check authorization · ") + title, TextWrapping = TextWrapping.Wrap } };
+                        button.Click += (_, _) => _ = RunAsync(generation, async ct =>
+                        {
+                            var outcome = await _broker.ResolveTrackDetailedAsync(song, true, ct);
+                            ct.ThrowIfCancellationRequested();
+                            if (outcome.Failure == PlaybackFailureKind.AuthRequired)
+                                Home(new AccountInfo(LoginState.SignedOut));
+                            else
+                            {
+                                _actions.Children.Clear();
+                                Add(T("返回曲目", "Back to tracks"), next => TracksAsync(list, currentCursor, next));
+                                Back();
+                            }
+                            _state.Text = PluginPlaybackFeedback.Message(outcome.Failure);
+                        });
+                        trackListPanel.Children.Add(button);
+                    }
+                    else
+                    {
+                        var button = new Button { Content = new TextBlock { Text = "▶ " + title, TextWrapping = TextWrapping.Wrap } };
+                        button.Click += (_, _) =>
+                        {
+                            if (generation != _plugin.Generation) { Reset(); return; }
+                            SetContinuation(null);
+                            var snapshot = items.Select(t => t.ToTrack("")).ToList();
+                            _audio.StartPlaybackContext(snapshot, index, contextName: list.Title);
+                            if (nextCursor != null)
+                                SetContinuation(new PluginPlaylistContinuation(_plugin, _audio, list, nextCursor, generation));
+                        };
+                        trackListPanel.Children.Add(button);
+                    }
+                }
+                if (visible == 0 && terms.Length > 0)
+                    trackListPanel.Children.Add(new TextBlock { Text = T("当前已加载曲目中无匹配项", "No matches in loaded tracks"), TextWrapping = TextWrapping.Wrap });
+                UpdateSummary(visible, terms.Length > 0);
+            }
+
+            PopulateTrackRows(null);
             if (nextCursor != null)
                 Add(T("加载更多", "Load more"), ct => TracksAsync(list, nextCursor, ct, items));
         }

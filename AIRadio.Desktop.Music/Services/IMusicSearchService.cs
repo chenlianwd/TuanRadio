@@ -89,17 +89,25 @@ public class OnlineTrack
         return copy;
     }
 
-    public Track ToTrack(string playUrl) => new()
+    public Track ToTrack(string playUrl)
     {
-        Id = Id,
-        Title = Title,
-        Artist = Artist,
-        Album = Album,
-        Duration = System.TimeSpan.FromMilliseconds(DurationMs),
-        FilePath = playUrl,
-        SourceId = Id,  // store original ID for URL re-resolution
-        ProviderMetadata = new Dictionary<string, string>(ProviderMetadata, StringComparer.OrdinalIgnoreCase)
-    };
+        var metadata = new Dictionary<string, string>(ProviderMetadata, StringComparer.OrdinalIgnoreCase);
+        if (Music.MusicSourceBroker.IsPluginTrack(Id) &&
+            !string.IsNullOrWhiteSpace(Source) &&
+            !Source.StartsWith("plugin.", StringComparison.OrdinalIgnoreCase))
+            metadata["source_display_name"] = Source;
+        return new()
+        {
+            Id = Id,
+            Title = Title,
+            Artist = Artist,
+            Album = Album,
+            Duration = System.TimeSpan.FromMilliseconds(DurationMs),
+            FilePath = playUrl,
+            SourceId = Id,  // store original ID for URL re-resolution
+            ProviderMetadata = metadata
+        };
+    }
 
     /// <summary>
     /// 以完整解析结果构造 Track：除 URL/身份外携带音源声明值（编码/码率/试听）与播放头，

@@ -101,7 +101,7 @@ internal sealed partial class PluginMusicProvider : IMusicProvider
         value.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.');
 
     private async Task<Reply> SendAsync(Operation operation, string value, int limit, CancellationToken token,
-        string? cursor = null, string? quality = null)
+        string? cursor = null, string? quality = null, bool? refresh = null)
     {
         token.ThrowIfCancellationRequested();
         var state = Volatile.Read(ref _sessionState);
@@ -109,7 +109,7 @@ internal sealed partial class PluginMusicProvider : IMusicProvider
             throw new OperationCanceledException("Plugin signing out");
         if (IsDisabled) throw new OperationCanceledException("Plugin disabled");
         var request = new Request(MusicProtocol.Version, Guid.NewGuid(), state.Generation,
-            MusicProtocol.MaxTimeoutMs, operation, value, limit, cursor, quality);
+            MusicProtocol.MaxTimeoutMs, operation, value, limit, cursor, quality, refresh);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token, state.Cts.Token);
         timeout.Token.ThrowIfCancellationRequested();
         timeout.CancelAfter(request.TimeoutMs);

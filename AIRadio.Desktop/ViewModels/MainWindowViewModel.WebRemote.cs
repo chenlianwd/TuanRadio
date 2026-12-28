@@ -1072,16 +1072,25 @@ public partial class MainWindowViewModel
         return false;
     }
 
-    private static string FormatTrackSourceName(Track track)
+    private string FormatTrackSourceName(Track track)
     {
         var sourceId = track.SourceId;
         if (string.IsNullOrWhiteSpace(sourceId))
             return AppLanguage.T("本地", "Local");
+        if (_musicSearchService is Services.Music.MusicSourceBroker broker)
+            return broker.FormatSourceDisplayName(sourceId, track.ProviderMetadata);
+        if (Services.Music.MusicSourceBroker.IsPluginTrack(sourceId))
+        {
+            if (track.ProviderMetadata.TryGetValue("source_display_name", out var savedName) &&
+                !string.IsNullOrWhiteSpace(savedName))
+                return savedName;
+            return AppLanguage.T("音乐插件", "Music plugin");
+        }
         var separator = sourceId.IndexOf(':');
         return separator > 0 ? AppLanguage.MusicSourceName(sourceId[..separator]) : string.Empty;
     }
 
-    private static WebRemoteTrackItem ToWebRemoteTrackItem(Track track, int index, Track? currentTrack)
+    private WebRemoteTrackItem ToWebRemoteTrackItem(Track track, int index, Track? currentTrack)
     {
         string? stationUuid = null;
         if (track.IsLiveStream)

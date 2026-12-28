@@ -1055,4 +1055,71 @@ public class MusicPluginTests
         var resolveReq = Assert.Single(channel.Requests, r => r.Operation == Operation.Resolve);
         Assert.Equal("lossless", resolveReq.Quality);
     }
+
+    [Fact]
+    public async Task LibraryRefreshIsOptionalAndSourceDisplayNameAvoidsRawPluginIds()
+    {
+        // Default playlist/track requests omit "refresh" for v1 wire compatibility.
+        var defaultBytes = MusicProtocol.Encode(new Request(1, Guid.NewGuid(), 1, 1000, Operation.Playlists));
+        Assert.DoesNotContain("\"refresh\"", System.Text.Encoding.UTF8.GetString(defaultBytes), StringComparison.Ordinal);
+
+        var channel = new Channel
+        {
+            Change = reply => reply.Operation switch
+            {
+                Operation.Hello => reply with { Capabilities = Capability.Search | Capability.Resolve | Capability.Playlists },
+                Operation.Playlists => reply with { Status = Status.Ok, Lists = [new Playlist("demo", "Demo")] },
+                Operation.Tracks => reply with { Status = Status.Ok, Songs = [new Song("tone", "Test Tone", "Tester", "", 1000)] },
+                _ => reply
+            }
+        };
+        var plugin = await PluginMusicProvider.ConnectAsync(
+            Binding with { DisplayName = "Demo Cloud", Allowed = Binding.Allowed | Capability.Playlists },
+            "publisher", "package", channel, default);
+
+        await plugin.PlaylistsAsync(null, plugin.Generation, default, forceRefresh: false);
+        await plugin.PlaylistsAsync(null, plugin.Generation, default, forceRefresh: true);
+        await plugin.TracksAsync("demo", null, plugin.Generation, default, forceRefresh: false);
+        await plugin.TracksAsync("demo", null, plugin.Generation, default, forceRefresh: true);
+
+        var listReqs = channel.Requests.Where(r => r.Operation == Operation.Playlists).ToArray();
+        Assert.Equal(2, listReqs.Length);
+        Assert.Null(listReqs[0].Refresh);
+        Assert.True(listReqs[1].Refresh);
+
+        var trackReqs = channel.Requests.Where(r => r.Operation == Operation.Tracks).ToArray();
+        Assert.Equal(2, trackReqs.Length);
+        Assert.Null(trackReqs[0].Refresh);
+        Assert.True(trackReqs[1].Refresh);
+
+        // OnlineTrack.ToTrack stores source_display_name for plugin tracks.
+        var online = new OnlineTrack
+        {
+            Id = $"{ExampleSource.Id}:tone",
+            Title = "Test Tone",
+            Artist = "Tester",
+            Source = "Demo Cloud"
+        };
+        var converted = online.ToTrack(string.Empty);
+        Assert.Equal("Demo Cloud", converted.ProviderMetadata["source_display_name"]);
+
+        // MusicSourceBroker.FormatSourceDisplayName prefers active plugin DisplayName,
+        // then metadata, then localized generic fallback (never raw "plugin.xxx").
+        var broker = new MusicSourceBroker(plugin);
+        Assert.Equal("Demo Cloud", broker.FormatSourceDisplayName(ExampleSource.Id));
+        Assert.Equal("Saved Cloud", broker.FormatSourceDisplayName("plugin.uninstalled",
+            new Dictionary<string, string> { ["source_display_name"] = "Saved Cloud" }));
+        var prevLang = AppLanguage.Current;
+        try
+        {
+            AppLanguage.Apply("zh");
+            Assert.Equal("音乐插件", broker.FormatSourceDisplayName("plugin.uninstalled"));
+            AppLanguage.Apply("en");
+            Assert.Equal("Music plugin", broker.FormatSourceDisplayName("plugin.uninstalled"));
+        }
+        finally
+        {
+            AppLanguage.Apply(prevLang);
+        }
+    }
 }

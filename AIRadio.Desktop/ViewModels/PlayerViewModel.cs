@@ -315,6 +315,13 @@ public partial class PlayerViewModel : ViewModelBase, IDisposable
     {
         var sourceId = track.SourceId;
         if (string.IsNullOrWhiteSpace(sourceId)) return string.Empty;
+        if (Services.Music.MusicSourceBroker.IsPluginTrack(sourceId))
+        {
+            if (track.ProviderMetadata.TryGetValue("source_display_name", out var displayName) &&
+                !string.IsNullOrWhiteSpace(displayName))
+                return displayName;
+            return AppLanguage.T("音乐插件", "Music plugin");
+        }
         var separator = sourceId.IndexOf(':');
         return separator > 0 ? AppLanguage.MusicSourceName(sourceId[..separator]) : string.Empty;
     }
