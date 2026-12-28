@@ -1305,7 +1305,10 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
     {
         try
         {
-            var results = await SearchMusicAsync(query, 3, _lifetimeCts.Token);
+            // A bare title may be private conversation. Keep the confidence check off plugins.
+            var results = _musicSearchService is MusicSourceBroker broker
+                ? await broker.SearchAsync(query, 3, _lifetimeCts.Token)
+                : await SearchMusicAsync(query, 3, _lifetimeCts.Token);
             return results.Count > 0 && IsConfidentMusicMatch(query, results[0]);
         }
         catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested)
@@ -1775,30 +1778,39 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
                 return;
             }
 
-            var primaryTrack = SelectBestTrack(searchQuery, results, preferArtistMatch);
-            // 候选曲目级联解析：首选最佳匹配，其余候选按搜索顺序顺延兜底，防首选为 VIP 灰阶歌曲导致点歌中断。
-            // 上限 3 条 + 相关性粗筛：每条候选最坏一次 8s 解析请求（灰歌是业务结果不触发熔断），
-            // 全量顺延既拖慢响应（串行独占指令队列）又会播出与点歌无关的结果
-            const int MaxPlayableCandidates = 3;
-            var candidates = new List<OnlineTrack> { primaryTrack };
-            candidates.AddRange(results
-                .Where(r => !string.Equals(r.Id, primaryTrack.Id, StringComparison.Ordinal))
-                .Where(r => IsConfidentMusicMatch(searchQuery, r))
-                .Take(MaxPlayableCandidates - 1));
-
             Track? playableTrack = null;
-            foreach (var candidate in candidates)
+            await TryCandidatesAsync(results);
+            if (playableTrack == null && results[0].DjAlternatives is { } alternatives)
             {
-                Log.Debug("DJ resolving candidate track: {Track} ({Id})...", candidate.Title, candidate.Id);
-                var resolved = await ResolvePlayableTrackAsync(candidate, _lifetimeCts.Token);
-                if (resolved != null)
-                {
-                    playableTrack = resolved;
-                    break;
-                }
-                Log.Warning("Track {Track} ({Id}) was not playable, trying next candidate...", candidate.Title, candidate.Id);
+                var backups = await alternatives(_lifetimeCts.Token);
+                if (backups.Count > 0) await TryCandidatesAsync(backups);
             }
 
+            async Task TryCandidatesAsync(List<OnlineTrack> batch)
+            {
+                var primaryTrack = SelectBestTrack(searchQuery, batch, preferArtistMatch);
+                // 候选曲目级联解析：首选最佳匹配，其余候选按搜索顺序顺延兜底，防首选为 VIP 灰阶歌曲导致点歌中断。
+                // 上限 3 条 + 相关性粗筛：每条候选最坏一次 8s 解析请求（灰歌是业务结果不触发熔断），
+                // 全量顺延既拖慢响应（串行独占指令队列）又会播出与点歌无关的结果
+                const int MaxPlayableCandidates = 3;
+                var candidates = new List<OnlineTrack> { primaryTrack };
+                candidates.AddRange(batch
+                    .Where(r => !string.Equals(r.Id, primaryTrack.Id, StringComparison.Ordinal))
+                    .Where(r => IsConfidentMusicMatch(searchQuery, r))
+                    .Take(MaxPlayableCandidates - 1));
+
+                foreach (var candidate in candidates)
+                {
+                    Log.Debug("DJ resolving candidate track: {Track} ({Id})...", candidate.Title, candidate.Id);
+                    var resolved = await ResolvePlayableTrackAsync(candidate, _lifetimeCts.Token);
+                    if (resolved != null)
+                    {
+                        playableTrack = resolved;
+                        break;
+                    }
+                    Log.Warning("Track {Track} ({Id}) was not playable, trying next candidate...", candidate.Title, candidate.Id);
+                }
+            }
             if (playableTrack == null)
             {
                 AddMessage(new ChatMessage
@@ -1973,6 +1985,20 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
                 }
                 failedIds.Add(candidate.Id);
                 Log.Warning("DJ set track {Track} ({Id}) was not playable, trying next candidate...", candidate.Title, candidate.Id);
+            }
+
+            if (firstPlayable == null && candidates[0].DjAlternatives is { } alternatives)
+            {
+                var backups = await alternatives(_lifetimeCts.Token);
+                var original = candidates[0];
+                foreach (var backup in backups.Where(t => MusicIdentity.IsSameMusicIdentity(
+                    original.Title, original.Artist, t.Title, t.Artist)).Take(2))
+                {
+                    firstPlayable = await ResolvePlayableTrackAsync(backup, _lifetimeCts.Token);
+                    if (firstPlayable == null) continue;
+                    firstResolvedSource = backup;
+                    break;
+                }
             }
 
             if (firstPlayable == null)

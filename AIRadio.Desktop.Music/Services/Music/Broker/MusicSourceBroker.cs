@@ -508,7 +508,8 @@ public partial class MusicSourceBroker : IMusicSourceBroker
         CancellationToken cancellationToken,
         bool includeSlow,
         bool allowPureInstrumental = false,
-        bool djRequest = false)
+        bool djRequest = false,
+        string? failedPrimary = null)
     {
         lock (_reportGate)
         {
@@ -522,7 +523,7 @@ public partial class MusicSourceBroker : IMusicSourceBroker
         var providers = Volatile.Read(ref _activeProviders);
         // 慢源即使被用户排到最前，也只能在显式搜索的独立预算阶段执行。
         var forDj = djRequest || intent == MusicSearchIntent.Automatic;
-        var fastProviders = providers.Where(provider => !provider.Descriptor.IsSlowSource &&
+        var fastProviders = providers.Where(provider => provider.Descriptor.Id != failedPrimary && !provider.Descriptor.IsSlowSource &&
             (provider is not PluginMusicProvider plugin || (forDj && plugin.CanUseForDj))).ToArray();
         // 快速源优先使用 8s 整体 deadline；后续慢源只能使用其剩余部分
         var deadline = DateTimeOffset.UtcNow + SearchOverallDeadline;
@@ -532,7 +533,7 @@ public partial class MusicSourceBroker : IMusicSourceBroker
         var merged = new List<OnlineTrack>();
         try
         {
-            var primary = fastProviders.FirstOrDefault();
+            var primary = failedPrimary == null ? fastProviders.FirstOrDefault() : null;
             if (primary != null)
             {
                 var primaryResults = await SearchWithFallback(
@@ -549,6 +550,10 @@ public partial class MusicSourceBroker : IMusicSourceBroker
                         if (valid.Count > 0)
                         {
                             Log.Information("Music search '{Keyword}' returned {Count} result(s) from primary plugin {Source}", keyword, valid.Count, primary.Descriptor.DisplayName);
+                            Task<List<OnlineTrack>> Alternatives(CancellationToken token) =>
+                                SearchCoreAsync(keyword, limit, intent, token, includeSlow, allowPureInstrumental,
+                                    djRequest, primary.Descriptor.Id);
+                            foreach (var item in valid) item.DjAlternatives = Alternatives;
                             return valid;
                         }
                     }
@@ -578,7 +583,7 @@ public partial class MusicSourceBroker : IMusicSourceBroker
             var fallbackBudget = CapBudget(SourceTimeout, RemainingBudget(deadline));
             if (fallbackBudget >= MinSourceBudget)
             {
-                var tasks = fastProviders.Skip(1)
+                var tasks = fastProviders.Skip(primary == null ? 0 : 1)
                     .Select(p => SearchWithFallback(
                         p,
                         keyword,

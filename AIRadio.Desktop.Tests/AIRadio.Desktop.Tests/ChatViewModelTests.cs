@@ -1499,6 +1499,12 @@ public class ChatViewModelTests
         var sttMock = new Mock<ISttService>();
         using var vm = new ChatViewModel(djMock.Object, audioMock.Object, broker, sttMock.Object);
 
+        djMock.Setup(x => x.GenerateChatResponseAsync("今天心情很差", It.IsAny<CancellationToken>()))
+            .ReturnsAsync("我在听。");
+        vm.InputText = "今天心情很差";
+        await vm.SendMessageCommand.Execute().FirstAsync();
+        Assert.Equal(0, channel.SearchCalls);
+
         vm.InputText = "帮我播放 周杰伦 的 Mojito";
         await vm.SendMessageCommand.Execute().FirstAsync();
 

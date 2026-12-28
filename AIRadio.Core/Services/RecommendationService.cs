@@ -222,66 +222,87 @@ public class RecommendationService : IRecommendationService
         bool IsRecent(string title, string artist) => heard.Count > 0 &&
             RecordingKey(title, artist) is { } key && heard.Contains(key);
         var previousArtist = automatic ? ArtistKey(anchor?.Artist) : "";
+        var triedQueries = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var query in queries)
         {
             if (playableCount >= targetSize) break;
 
             cancellationToken.ThrowIfCancellationRequested();
             var results = await SearchMusicAsync(query, 8, allowPureInstrumental, cancellationToken);
-            var addedForQuery = 0;
-            // 首曲只在当前批次内重排，避免小曲库为排重多等一轮网络。
-            var seenArtists = new HashSet<string>();
-            var ranked = results.Select(item =>
-            {
-                var artist = automatic ? ArtistKey(item.Artist) : "";
-                var repeat = recent.Length > 0 && (IsExcluded(item, recent) || IsRecent(item.Title, item.Artist));
-                var duplicateArtist = artist.Length > 0 && !repeat && !seenArtists.Add(artist);
-                return (Item: item, Repeat: repeat, Artist: artist, DuplicateArtist: duplicateArtist);
-            }).OrderBy(x => x.Repeat)
-              .ThenBy(x => previousArtist.Length > 0 && x.Artist == previousArtist)
-              .ThenBy(x => x.DuplicateArtist);
-            foreach (var (result, repeat, artist, _) in ranked)
-            {
-                if (playableCount >= targetSize) break;
-                if (taste == StationTaste.Brighter && StationTasteRules.AvoidSadTitle(result.Title)) continue;
-                if (!IsEligibleCandidate(result, query, tracks, excluded, allowPureInstrumental, filterAgitated))
-                    continue;
-
-                if (targetSize > 1 && repeat)
-                {
-                    repeats.Add((result, query));
-                    continue;
-                }
-                if (addedForQuery >= PerQueryLimit)
-                {
-                    deferred.Add((result, query));
-                    continue;
-                }
-
-                if (await TryAddCandidateAsync(result, context, tracks, playableCount, cancellationToken))
-                {
-                    playableCount++;
-                    addedForQuery++;
-                    previousArtist = artist;
-                }
-            }
+            await AddQueryAsync(query, results, refill: false);
         }
 
-        // 回填：各搜索词限量后仍不足满单，消费顺延候选（全局入单，不再受单查询限量约束）。
-        // 逐条消费：后一条的查重必须看到前一条已入单——deferred 内部可能互重复，
-        // 也可能与后续查询已抢先入单的同曲重复
-        deferred.AddRange(repeats);
-        if (playableCount < targetSize && deferred.Count > 0)
+        // Keep overflow ahead of recent recordings. Only retry a primary search
+        // when its first actual resolution was deferred to this pass.
+        foreach (var group in deferred.GroupBy(x => x.Query).Concat(repeats.GroupBy(x => x.Query)))
         {
-            foreach (var (result, query) in deferred)
-            {
-                if (playableCount >= targetSize) break;
-                cancellationToken.ThrowIfCancellationRequested();
-                if (!IsEligibleCandidate(result, query, tracks, excluded, allowPureInstrumental, filterAgitated))
-                    continue;
+            if (playableCount >= targetSize) break;
+            await AddQueryAsync(group.Key, group.Select(x => x.Result).ToList(), refill: true);
+        }
 
-                if (await TryAddCandidateAsync(result, context, tracks, playableCount, cancellationToken))
-                    playableCount++;
+        async Task AddQueryAsync(string query, List<OnlineTrack> results, bool refill)
+        {
+            var before = playableCount;
+            var start = tracks.Count;
+            var attempted = false;
+            await AddBatchAsync(results);
+            if (attempted && results[0].DjAlternatives is { } alternatives &&
+                triedQueries.Add(query) && playableCount == before)
+            {
+                var backups = await alternatives(cancellationToken);
+                if (backups.Count > 0)
+                {
+                    // Failed placeholders must not block the same recording on a working source.
+                    var failed = tracks.GetRange(start, tracks.Count - start);
+                    tracks.RemoveRange(start, failed.Count);
+                    var pending = repeats.Count;
+                    await AddBatchAsync(backups);
+                    if (tracks.Count == start && repeats.Count == pending) tracks.AddRange(failed);
+                }
+            }
+
+            async Task AddBatchAsync(List<OnlineTrack> batch)
+            {
+                var addedForQuery = 0;
+                // 首曲只在当前批次内重排，避免小曲库为排重多等一轮网络。
+                var seenArtists = new HashSet<string>();
+                var candidates = batch.Select(item =>
+                {
+                    var artist = automatic ? ArtistKey(item.Artist) : "";
+                    var repeat = recent.Length > 0 && (IsExcluded(item, recent) || IsRecent(item.Title, item.Artist));
+                    var duplicateArtist = artist.Length > 0 && !repeat && !seenArtists.Add(artist);
+                    return (Item: item, Repeat: repeat, Artist: artist, DuplicateArtist: duplicateArtist);
+                });
+                var ranked = refill ? candidates : candidates.OrderBy(x => x.Repeat)
+                  .ThenBy(x => previousArtist.Length > 0 && x.Artist == previousArtist)
+                  .ThenBy(x => x.DuplicateArtist);
+                foreach (var (result, repeat, artist, _) in ranked)
+                {
+                    if (playableCount >= targetSize) break;
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (taste == StationTaste.Brighter && StationTasteRules.AvoidSadTitle(result.Title)) continue;
+                    if (!IsEligibleCandidate(result, query, tracks, excluded, allowPureInstrumental, filterAgitated))
+                        continue;
+
+                    if (!refill && targetSize > 1 && repeat)
+                    {
+                        repeats.Add((result, query));
+                        continue;
+                    }
+                    if (!refill && addedForQuery >= PerQueryLimit)
+                    {
+                        deferred.Add((result, query));
+                        continue;
+                    }
+
+                    attempted = true;
+                    if (await TryAddCandidateAsync(result, context, tracks, playableCount, cancellationToken))
+                    {
+                        playableCount++;
+                        addedForQuery++;
+                        previousArtist = artist;
+                    }
+                }
             }
         }
 

@@ -138,6 +138,60 @@ public class MusicPluginTests
         Assert.Single(await broker.SearchAcrossProvidersAsync("tone", 1, ExampleSource.Id, default));
     }
 
+    [Theory]
+    [InlineData(Status.Ok, false)]
+    [InlineData(Status.Subscription, false)]
+    [InlineData(Status.SignIn, false)]
+    [InlineData(Status.Subscription, true)]
+    public async Task PrimaryPluginOnlySearchesAlternativesAfterResolutionFails(Status status, bool recent)
+    {
+        var channel = new Channel
+        {
+            Change = reply => reply.Operation switch
+            {
+                Operation.Search => reply with { Songs = [new("tone", "Morning Lights", "Singer", "Album", 180000)] },
+                Operation.Resolve => reply with { Status = status },
+                _ => reply
+            }
+        };
+        var plugin = await PluginMusicProvider.ConnectAsync(Binding with { AllowDj = true },
+            "publisher", "package", channel, default);
+        var other = new Mock<IMusicProvider>();
+        other.SetupGet(p => p.Descriptor).Returns(new MusicProviderDescriptor("other", "Other"));
+        other.Setup(p => p.SearchAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new OnlineTrack { Id = "other:1", Title = "Morning Lights", Artist = "Singer" }]);
+        other.Setup(p => p.ResolveAsync(It.IsAny<ProviderTrackRef>(), It.IsAny<IReadOnlyDictionary<string, string>?>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(MediaResolutionResult.Playable(new ResolvedMedia(new ProviderTrackRef("other", "1"),
+                new Uri("https://example.com/stream.mp3"))));
+        using var client = new HttpClient(new MockMedia());
+        var broker = new MusicSourceBroker(plugin, other.Object)
+        {
+            MediaUriValidator = (_, _, _) => Task.FromResult(true),
+            RedirectGuard = new PlaybackRedirectGuard(client)
+        };
+        var dir = Directory.CreateTempSubdirectory();
+        RadioProgram program;
+        try
+        {
+            var history = new RecentMusicHistory(new FixedAppPaths(dir.FullName));
+            if (recent)
+                history.Record(new Track { SourceId = "jamendo:1", Title = "Morning Lights", Artist = "Singer" });
+            var service = new RecommendationService(Mock.Of<ILLMService>(), broker) { LocalHistory = history };
+            var request = new RecommendationRequest { SkipLlm = true };
+            program = recent
+                ? await service.CreateProgramAsync(request)
+                : await service.CreateOpeningProgramAsync(request, default);
+        }
+        finally { dir.Delete(true); }
+        var track = Assert.Single(program.Tracks);
+        Assert.True(track.IsPlayable);
+        Assert.Equal(status == Status.Ok ? ExampleSource.Id + ":tone" : "other:1", track.Track.SourceId);
+        Assert.Single(channel.Requests, r => r.Operation == Operation.Resolve);
+        other.Verify(p => p.SearchAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<CancellationToken>()),
+            status == Status.Ok ? Times.Never() : Times.Once());
+    }
+
     [Fact]
     public async Task AutomaticSearchRequiresBothGrantsAndInvalidatesEarlierResults()
     {

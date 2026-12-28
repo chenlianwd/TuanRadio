@@ -51,6 +51,9 @@ public class OnlineTrack
 {
     // Only automatic search results are pinned to the consenting connection. Never persist it.
     internal (Music.PluginMusicProvider Provider, long Generation)? DjSession { get; set; }
+    // Only the primary plugin short-circuits a DJ search. Defer the remaining
+    // providers until the caller exhausts its playable candidates.
+    internal Func<CancellationToken, Task<List<OnlineTrack>>>? DjAlternatives { get; set; }
     internal bool IsCurrentDjResult => DjSession is not { } session ||
         (session.Provider.CanUseForDj && session.Provider.Generation == session.Generation);
     public string Id { get; set; } = string.Empty;
