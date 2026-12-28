@@ -10,10 +10,14 @@ namespace AIRadio.Desktop.Services;
 
 internal sealed class LibraryWorkspace(IAppPaths paths, IAudioService audio, RecommendationService recommendation,
     Func<Task<LibraryBundle>> snapshot, Func<LibraryBundle, Stack<Func<Task>>, Task> apply,
-    Func<LibrarySong, Task> play)
+    Func<LibrarySong, Task> play, Action<string?>? onProgramTheme = null)
 {
     internal ListeningLibrary Library { get; } = new(paths);
-    internal Task PlayAsync(LibrarySong song) => play(song);
+    internal Task PlayAsync(LibrarySong song, string? programNote = null)
+    {
+        onProgramTheme?.Invoke(programNote);
+        return play(song);
+    }
     internal Task<LibraryList?> DailyAsync(bool evening, bool refresh, CancellationToken token) =>
         Library.DailyAsync(DateTime.Now, evening, refresh, recommendation.BuildDailyAsync, token);
 

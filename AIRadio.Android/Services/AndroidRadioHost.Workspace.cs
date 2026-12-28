@@ -16,6 +16,10 @@ public sealed partial class AndroidRadioHost
         var result = await PlayOnlineTrackAsync(song.Online());
         if (SelectionFeedback(result, song.Id.StartsWith("local:"), song.Title) != null)
             throw new InvalidOperationException();
+    }, note =>
+    {
+        if (Dj is DJService djService)
+            djService.UpdateProgramTheme(note);
     });
 
     private async Task ImportLibraryAsync(LibraryBundle delta, Stack<Func<Task>> undo)

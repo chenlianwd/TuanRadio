@@ -235,6 +235,8 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
         _preview.Children.Clear();
         _result.Children.Clear();
         Status = $"{list.Name} · {list.Songs.Length}";
+        if (!string.IsNullOrWhiteSpace(list.Note))
+            _result.Children.Add(Label(list.Note));
         if (evening is bool slot)
             _result.Children.Add(Run(T("重新编排", "Refresh"), ct => Daily(slot, true, ct)));
         const int size = 20;
@@ -242,7 +244,7 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
         {
             var button = Run("", async ct =>
             {
-                await _workspace.PlayAsync(song);
+                await _workspace.PlayAsync(song, list.Generated ? list.Note : null);
                 Status = T($"已请求播放 · {song.Title}", $"Playback requested · {song.Title}");
             });
             button.HorizontalAlignment = HorizontalAlignment.Stretch;

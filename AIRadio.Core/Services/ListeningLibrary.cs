@@ -56,7 +56,8 @@ internal sealed record LibrarySong(string Id, string Title, string Artist, strin
         tracks.Select(t => From(t, true)).OfType<LibrarySong>().Where(t => t.Valid(true)).DistinctBy(t => t.Id).ToArray();
 }
 
-internal sealed record LibraryList(string Name, LibrarySong[] Songs, bool Generated = false);
+internal sealed record LibraryList(string Name, LibrarySong[] Songs, bool Generated = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Note = null);
 internal sealed class LibraryChangedException : InvalidOperationException;
 
 internal sealed record LibraryHost(string Name, string Bio, string Prompt, string Accent, string Voice, int Pitch, int Rate)
@@ -85,7 +86,8 @@ internal sealed record LibraryBundle(int Version, LibrarySong[] Favorites, Libra
     {
         if (Version != 1 || Favorites is not { Length: <= 5000 } || Lists is not { Length: <= 100 } ||
             Hosts is not { Length: <= 40 } || Lists.Any(l => l == null || string.IsNullOrWhiteSpace(l.Name) ||
-                l.Name.Length > 128 || l.Songs is not { Length: > 0 and <= 5000 }) ||
+                l.Name.Length > 128 || (l.Note != null && (l.Note.Length > 160 || l.Note.Any(char.IsControl))) ||
+                l.Songs is not { Length: > 0 and <= 5000 }) ||
             Lists.Sum(l => l.Songs.Length) > 10000 ||
             Favorites.Concat(Lists.SelectMany(l => l.Songs)).Any(t => t == null || !t.Valid(portable)) ||
             Hosts.Any(h => h == null || string.IsNullOrWhiteSpace(h.Name) || h.Name.Length > 40 ||
@@ -170,6 +172,27 @@ internal sealed class ListeningLibrary(IAppPaths paths)
     internal static string Slot(DateTime day, bool evening) =>
         day.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) + (evening ? " PM" : " AM");
 
+    internal static string BuildDailyNote(DateTime day, bool evening, RadioProgram? program = null)
+    {
+        var weekend = day.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday;
+        var baseNote = (weekend, evening) switch
+        {
+            (false, false) => AppLanguage.T("工作日晨间 · 清爽开场，唤醒节奏", "Weekday morning · Fresh start for the day"),
+            (true, false) => AppLanguage.T("周末晨间 · 慢享轻松时光", "Weekend morning · Easy, unhurried start"),
+            (false, true) => AppLanguage.T("工作日傍晚 · 放缓脚步，卸下疲惫", "Weekday evening · Unwind after the day"),
+            (true, true) => AppLanguage.T("周末夜晚 · 氛围精选，自在收听", "Weekend evening · Laid-back evening picks")
+        };
+        var moodLabel = program?.Context.Mood?.ToLowerInvariant() switch
+        {
+            "calm" => AppLanguage.T("舒缓", "Calm"),
+            "focus" => AppLanguage.T("专注", "Focus"),
+            "energetic" => AppLanguage.T("活力", "Energetic"),
+            "sad" => AppLanguage.T("治愈", "Reflective"),
+            _ => null
+        };
+        return moodLabel == null ? baseNote : $"{baseNote} · {moodLabel}";
+    }
+
     internal async Task<LibraryList?> DailyAsync(DateTime day, bool evening, bool refresh,
         Func<DateTime, CancellationToken, Task<RadioProgram>> generate, CancellationToken token)
     {
@@ -182,7 +205,7 @@ internal sealed class ListeningLibrary(IAppPaths paths)
         var songs = program.Tracks.Where(t => t.IsPlayable).Select(t => LibrarySong.From(t.Track))
             .OfType<LibrarySong>().Where(t => t.Valid(false)).DistinctBy(t => t.Id).ToArray();
         if (songs.Length == 0) return null;
-        var current = new LibraryList(key, songs, true);
+        var current = new LibraryList(key, songs, true, BuildDailyNote(day, evening, program));
         await UpdateAsync(all =>
         {
             token.ThrowIfCancellationRequested();

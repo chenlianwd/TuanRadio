@@ -197,4 +197,56 @@ public sealed class ListeningUpgradeTests : IDisposable
         await service.LocalHistory.ClearAsync();
         Assert.Equal("audius:old", Assert.Single((await service.CreateOpeningProgramAsync(request, default)).Tracks).Track.SourceId);
     }
+
+    [Fact]
+    public async Task DailyNoteDistinguishesWeekdayAndWeekendAndLegacyJsonWithoutNoteDecodesCleanly()
+    {
+        var library = new ListeningLibrary(Paths);
+        var weekday = new DateTime(2026, 12, 28); // Monday
+        var weekend = new DateTime(2026, 12, 27); // Sunday
+
+        Task<RadioProgram> Generate(DateTime when, CancellationToken _) =>
+            Task.FromResult(new RadioProgram
+            {
+                Context = new ListeningContext { Mood = RecommendationService.BuildDailyMoodBias(when) },
+                Tracks = [new() { IsPlayable = true, Track = new Track { SourceId = $"audius:{when:yyyyMMddHH}", Title = "T", Artist = "A" } }]
+            });
+
+        var weekdayAm = await library.DailyAsync(weekday, false, false, Generate, default);
+        var weekendAm = await library.DailyAsync(weekend, false, false, Generate, default);
+        var weekdayPm = await library.DailyAsync(weekday, true, false, Generate, default);
+        var weekendPm = await library.DailyAsync(weekend, true, false, Generate, default);
+
+        Assert.NotNull(weekdayAm?.Note);
+        Assert.NotNull(weekendAm?.Note);
+        Assert.NotNull(weekdayPm?.Note);
+        Assert.NotNull(weekendPm?.Note);
+        Assert.NotEqual(weekdayAm!.Note, weekendAm!.Note);
+        Assert.NotEqual(weekdayPm!.Note, weekendPm!.Note);
+        Assert.Equal("calm", RecommendationService.BuildDailyMoodBias(weekday.AddHours(20)));
+        Assert.Equal("calm", RecommendationService.BuildDailyMoodBias(weekend.AddHours(8)));
+        Assert.NotEqual(RecommendationService.BuildDailyMoodBias(weekday.AddHours(8)),
+            RecommendationService.BuildDailyMoodBias(weekend.AddHours(8)));
+
+        // Legacy JSON without Note field must decode cleanly under UnmappedMemberHandling.Disallow
+        var legacyJson = """{"Version":1,"Favorites":[],"Lists":[{"Name":"2026-12-26 AM","Songs":[{"Id":"audius:1","Title":"Song","Artist":"Singer","Album":"","Duration":1000,"AlbumId":null,"Attribution":null,"License":null}],"Generated":true}],"Hosts":[],"Preferences":null}""";
+        var decoded = LibraryBundle.Decode(System.Text.Encoding.UTF8.GetBytes(legacyJson));
+        Assert.Null(Assert.Single(decoded.Lists).Note);
+    }
+
+    [Fact]
+    public void BackupRejectsCorruptedJsonOversizedNotesAndNonPublicLinks()
+    {
+        var oversizedNoteList = new LibraryList("Mix", [Example], true, new string('x', 161));
+        Assert.Throws<InvalidDataException>(() => (LibraryBundle.Empty with { Lists = [oversizedNoteList] }).Encode());
+        var controlCharNoteList = new LibraryList("Mix", [Example], true, "line1\nline2");
+        Assert.Throws<InvalidDataException>(() => (LibraryBundle.Empty with { Lists = [controlCharNoteList] }).Encode());
+        Assert.Throws<System.Text.Json.JsonException>(() => LibraryBundle.Decode("{not-json"u8.ToArray()));
+
+        var badAttribution = Example with { Attribution = "https://example.invalid/track?token=abc" };
+        Assert.Throws<InvalidDataException>(() => (LibraryBundle.Empty with { Favorites = [badAttribution] }).Encode());
+
+        var badLicense = Example with { License = "https://example.invalid/license#secret" };
+        Assert.Throws<InvalidDataException>(() => (LibraryBundle.Empty with { Favorites = [badLicense] }).Encode());
+    }
 }

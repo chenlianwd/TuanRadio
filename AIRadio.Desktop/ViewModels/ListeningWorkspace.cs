@@ -20,6 +20,10 @@ public partial class MainWindowViewModel
             {
                 _audioService.PlayOneShot(song.Online().ToTrack(""), AppLanguage.T("每日节目", "Daily radio"));
                 return Task.CompletedTask;
+            }, note =>
+            {
+                if (_djService is DJService djService)
+                    djService.UpdateProgramTheme(note);
             }) : null;
 }
 

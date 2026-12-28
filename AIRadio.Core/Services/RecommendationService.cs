@@ -181,6 +181,8 @@ public class RecommendationService : IRecommendationService
         }
         if (taste != StationTaste.Default)
             moodBias = taste == StationTaste.Gentler ? "calm" : taste.Hint();
+        else if (scheduled is { } slot && string.IsNullOrWhiteSpace(moodBias) && sceneMode == RadioSceneMode.Default)
+            moodBias = BuildDailyMoodBias(slot);
 
         // 口味摘要后台刷新：内部自带水位/退避/全异常内吞，当次节目单仍用旧摘要
         if (_profile != null)
@@ -670,7 +672,8 @@ public class RecommendationService : IRecommendationService
 
     private void DropExpiredPrefetchUnsafe()
     {
-        if (_prefetchedProgram != null && _clock() - _prefetchedAt > PrefetchBufferTtl)
+        if (_prefetchedProgram != null && (_clock() - _prefetchedAt > PrefetchBufferTtl ||
+            !_prefetchedProgram.Tracks.Any(t => t.IsPlayable)))
             _prefetchedProgram = null;
     }
 
@@ -1047,6 +1050,19 @@ public class RecommendationService : IRecommendationService
             zhContext += $"\n语种配比：{langMixText}";
         zhContext += timeBandLine;
         return ("其中至少 1 个关键词尝试听众画像之外的相近新方向。", zhContext);
+    }
+
+    internal static string BuildDailyMoodBias(DateTime slot)
+    {
+        var weekend = slot.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday;
+        var evening = slot.Hour >= 12;
+        return (weekend, evening) switch
+        {
+            (false, false) => AppLanguage.T("清新 轻快", "fresh upbeat morning"),
+            (true, false) => "calm",
+            (false, true) => "calm",
+            (true, true) => AppLanguage.T("氛围 流行", "chill evening vibes")
+        };
     }
 
     private static ListeningContext BuildContext(string? moodBias, RadioSceneMode sceneMode, RecommendationRequest request, DateTime now)
