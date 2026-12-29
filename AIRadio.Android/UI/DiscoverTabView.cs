@@ -12,6 +12,7 @@ using Avalonia.Media;
 using Avalonia.Threading;
 using Button = Avalonia.Controls.Button;
 using Orientation = Avalonia.Layout.Orientation;
+using PluginManagementPanel = AIRadio.Desktop.Views.PluginManagementPanel;
 
 namespace AIRadio.Android.UI;
 
@@ -31,7 +32,8 @@ public sealed partial class DiscoverTabView : UserControl
     private readonly StackPanel _quickShortcutsRow;
     private readonly ContentControl _platforms = new() { IsVisible = false };
     private readonly Button _platformButton;
-    private bool _restorePlatforms;
+    private PluginManagementPanel? _management;
+    private PluginManagementPanel.PermissionDraft[]? _platformDrafts;
     private readonly HashSet<(string Package, long Version)> _announced = new();
     private readonly Button _favoritesShortcutBtn;
     private readonly Button _recentShortcutBtn;
@@ -370,10 +372,10 @@ public sealed partial class DiscoverTabView : UserControl
         if (host.MusicBroker.PluginManager is { } manager)
         {
             manager.Changed += PlatformsChanged;
-            if (_restorePlatforms) OpenPlatforms();
+            if (_platformDrafts != null) OpenPlatforms();
             PlatformsChanged();
         }
-        _restorePlatforms = false;
+        _platformDrafts = null;
         Refresh();
     }
 
@@ -403,13 +405,14 @@ public sealed partial class DiscoverTabView : UserControl
     private void OpenPlatforms()
     {
         if (_host is not { } host || host.MusicBroker.PluginManager is not { } manager) return;
+        _management = new PluginManagementPanel(manager, host.TryOpenPluginAppInfo, expanded: true,
+            prepareCompanion: host.PrepareCompanion, drafts: _platformDrafts);
         var content = new StackPanel
         {
             Spacing = 10,
             Children =
             {
-                new AIRadio.Desktop.Views.PluginManagementPanel(manager, host.TryOpenPluginAppInfo,
-                    expanded: true, openCompanion: host.TryOpenCompanion),
+                _management,
                 new AIRadio.Desktop.Views.MusicPluginPanel(host.MusicBroker, host.Audio)
             }
         };
@@ -427,6 +430,7 @@ public sealed partial class DiscoverTabView : UserControl
     {
         _platforms.IsVisible = false;
         _platforms.Content = null;
+        _management = null;
         BackStateChanged?.Invoke();
     }
 
@@ -434,7 +438,7 @@ public sealed partial class DiscoverTabView : UserControl
     {
         if (_host?.MusicBroker.PluginManager is { } manager) manager.Changed -= PlatformsChanged;
         // OnStop detaches the host when opening a companion. Attach may detach again.
-        _restorePlatforms |= _platforms.IsVisible;
+        if (_management != null) _platformDrafts = _management.CaptureDrafts();
         ClosePlatforms();
         _host = null;
         _searchVersion++;

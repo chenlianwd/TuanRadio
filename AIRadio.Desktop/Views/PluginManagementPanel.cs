@@ -12,6 +12,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using TuanRadio.Plugins;
 using static AIRadio.Desktop.Services.AppLanguage;
 using Button = Avalonia.Controls.Button;
@@ -25,7 +26,14 @@ internal sealed class PluginManagementPanel : StackPanel
     private readonly Button _heading = new() { HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 40 };
     private readonly PluginManager _manager;
     private readonly Func<string, bool>? _openAppInfo;
-    private readonly Func<VerifiedPlugin, bool>? _openCompanion;
+    internal enum CompanionLaunchResult { Started, Aborted, Failed }
+    internal interface ICompanionLaunch : IDisposable
+    {
+        CompanionLaunchResult TryStart();
+    }
+    private readonly Func<VerifiedPlugin, ICompanionLaunch?>? _prepareCompanion;
+    private int _attachment;
+    private object? _companionLaunchToken;
     private readonly StackPanel _body = new() { Spacing = 8 };
     private readonly TextBlock _overview = Label("", muted: true);
     private readonly Button _filter = new() { MinHeight = 34 };
@@ -36,18 +44,28 @@ internal sealed class PluginManagementPanel : StackPanel
     private IPluginPreview? _pending;
     private int _previewRequest;
     private readonly StackPanel _summary = new() { Spacing = 4 };
-    private sealed record Card(PluginListing Entry, PluginApproval? Approval, Control View);
+    internal sealed record PermissionDraft(VerifiedPlugin Plugin, PluginApproval? Approval, Capability Available,
+        Capability Requested, string? Fingerprint, Capability Selected, bool AllowDj);
+    private IReadOnlyList<PermissionDraft>? _drafts;
+    private sealed record Card(PluginListing Entry, PluginApproval? Approval, Control View)
+    {
+        public Func<PermissionDraft?>? ReadDraft { get; set; }
+    }
+    internal PermissionDraft[] CaptureDrafts() => _drafts != null
+        ? _drafts.ToArray()
+        : _rows.Select(row => row.ReadDraft?.Invoke()).OfType<PermissionDraft>().ToArray();
     private readonly List<Card> _rows = new();
     private TopLevel? _window;
     private PluginSnapshot? _last;
     private string? _renderedLanguage;
 
     internal PluginManagementPanel(PluginManager manager, Func<string, bool>? openAppInfo = null, bool expanded = false,
-        Func<VerifiedPlugin, bool>? openCompanion = null)
+        Func<VerifiedPlugin, ICompanionLaunch?>? prepareCompanion = null, IReadOnlyList<PermissionDraft>? drafts = null)
     {
         _manager = manager;
         _openAppInfo = openAppInfo;
-        _openCompanion = openCompanion;
+        _prepareCompanion = prepareCompanion;
+        _drafts = drafts;
         Spacing = 6;
         _body.IsVisible = expanded;
         _filter.Click += (_, _) =>
@@ -85,6 +103,8 @@ internal sealed class PluginManagementPanel : StackPanel
     private void Closed(object? sender, EventArgs e) => Detach();
     private void Detach()
     {
+        _attachment++;
+        _companionLaunchToken = null;
         CancelPreview();
         if (_window != null) _window.Closed -= Closed;
         _window = null;
@@ -131,8 +151,8 @@ internal sealed class PluginManagementPanel : StackPanel
             bool success;
             try { success = await action(); }
             catch (Exception) { success = false; }
+            finally { button.IsEnabled = true; }
             if (_window == null) return;
-            button.IsEnabled = true;
             if (!success && string.IsNullOrEmpty(_notice.Text))
                 _notice.Text = T("操作未完成。请核对文件、指纹和存储权限后重试。", "Check the file, fingerprint and storage permissions, then retry.");
         };
@@ -184,7 +204,7 @@ internal sealed class PluginManagementPanel : StackPanel
         }
         _pending = preview;
         _notice.Text = T("确认前不会安装或替换插件。", "Nothing is installed or replaced until you confirm.");
-        _review.Children.Add(CreateCard(new(item, approval == null ? PluginStatus.Pairing : PluginStatus.NeedsConsent, available), approval, preview));
+        _review.Children.Add(CreateCard(new(item, approval == null ? PluginStatus.Pairing : PluginStatus.NeedsConsent, available), approval, preview).View);
         return true;
     }
 
@@ -315,14 +335,15 @@ internal sealed class PluginManagementPanel : StackPanel
         var remaining = _rows.ToList();
         _rows.Clear();
         foreach (var entry in _last.Listings.OrderByDescending(e => e.Status is PluginStatus.Pairing or PluginStatus.NeedsConsent)
-            .ThenByDescending(e => _openCompanion != null && e.CanRetryOnResume))
+            .ThenByDescending(e => _prepareCompanion != null && e.CanRetryOnResume))
         {
             var approval = approvals.GetValueOrDefault(entry.Plugin.Manifest.ProviderId);
             var card = remaining.Find(c => c.Entry == entry && c.Approval == approval);
-            if (card == null) card = new(entry, approval, CreateCard(entry, approval));
+            if (card == null) card = CreateCard(entry, approval);
             else remaining.Remove(card);
             _rows.Add(card);
         }
+        _drafts = null;
         ApplyFilter();
         foreach (var old in remaining) _cards.Children.Remove(old.View);
         for (int i = 0; i < _rows.Count; ++i)
@@ -335,7 +356,7 @@ internal sealed class PluginManagementPanel : StackPanel
         }
     }
 
-    private Control CreateCard(PluginListing entry, PluginApproval? approval, IPluginPreview? preview = null)
+    private Card CreateCard(PluginListing entry, PluginApproval? approval, IPluginPreview? preview = null)
     {
         var plugin = entry.Plugin;
         var m = plugin.Manifest;
@@ -377,6 +398,7 @@ internal sealed class PluginManagementPanel : StackPanel
         string ShortNames(Capability flags) => string.Join(" / ", shortOptions.Where(o => flags.HasFlag(o.Key)).Select(o => o.Value));
 
         var box = new StackPanel { Spacing = 6, Margin = new Thickness(0, 6, 0, 4) };
+        var card = new Card(entry, approval, box);
 
         // 1. Compact header row: DisplayName · vN | status
         var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
@@ -411,7 +433,7 @@ internal sealed class PluginManagementPanel : StackPanel
 
         // 3. Contextual guidance / error messages (only shown when attention is needed)
         if (Guidance(entry.Status) is { } guidance) box.Children.Add(Label(guidance, muted: true));
-        var offerLaunch = _openCompanion != null && entry.CanRetryOnResume;
+        var offerLaunch = _prepareCompanion != null && entry.CanRetryOnResume;
         if (offerLaunch)
             box.Children.Add(Label(T("未能连接。点「打开配套应用」，再返回电台，系统会自动重试一次。若仍失败，请在「应用信息」检查关联启动权限。",
                 "Open the companion app and return here to retry once. If it still fails, check background launch in App info."), muted: true));
@@ -464,7 +486,7 @@ internal sealed class PluginManagementPanel : StackPanel
         var detail = new StackPanel { Spacing = 5 };
 
         Task<bool> OpenPermissionEditor() => ReviewPermissions(Capability.None);
-        Task<bool> ReviewPermissions(Capability requested)
+        Task<bool> ReviewPermissions(Capability requested, PermissionDraft? draft = null)
         {
             detail.Children.Clear();
             var known = PluginRegistry.KnownPublisher(plugin, approval);
@@ -479,9 +501,13 @@ internal sealed class PluginManagementPanel : StackPanel
             TextInputOptions.SetShowSuggestions(pin, false);
             TextInputOptions.SetAutoCapitalization(pin, false);
             TextInputOptions.SetContentType(pin, TextInputContentType.Url);
-            if (known == null) detail.Children.Add(pin);
+            if (known == null)
+            {
+                pin.Text = draft?.Fingerprint;
+                detail.Children.Add(pin);
+            }
             var recommended = Capability.Search | Capability.Resolve;
-            var defaults = requested | (approval?.Selected ?? (entry.Available.HasFlag(recommended) ? recommended : Capability.None));
+            var defaults = draft?.Selected ?? (requested | (approval?.Selected ?? (entry.Available.HasFlag(recommended) ? recommended : Capability.None)));
             if (requested != Capability.None)
                 detail.Children.Add(Label(T("本次补充 · ", "Also requested · ") + ShortNames(requested & ~(approval?.Selected ?? Capability.None))));
             var checks = new Dictionary<Capability, CheckBox>();
@@ -556,7 +582,7 @@ internal sealed class PluginManagementPanel : StackPanel
                     Content = Label(T("允许 AI DJ 自动推荐（发送生成的搜索词和曲目标识）",
                         "Allow AI DJ recommendations (sends generated queries and track IDs)")),
                     MinHeight = 38,
-                    IsChecked = entry.Status != PluginStatus.NeedsConsent && approval?.AllowDj == true
+                    IsChecked = draft?.AllowDj ?? (entry.Status != PluginStatus.NeedsConsent && approval?.AllowDj == true)
                 };
                 void UpdateDj()
                 {
@@ -574,12 +600,16 @@ internal sealed class PluginManagementPanel : StackPanel
             detail.Children.Add(feedback);
             var actions = Row();
             detail.Children.Add(actions);
+            Capability Selection() => checks.Where(c => c.Value.IsChecked == true)
+                .Aggregate(Capability.None, (mask, c) => mask | c.Key);
+            card.ReadDraft = () => detail.Children.Contains(actions)
+                ? new(plugin, approval, entry.Available, requested, pin.Text, Selection(), dj?.IsChecked == true)
+                : null;
             ActionButton(actions, approval?.Enabled == false ? T("保存并保持停用", "Save and keep disabled") :
                 preview != null ? T("同意并安装", "Agree and install") : T("确认并启用", "Confirm and enable"), async () =>
             {
                 var fingerprint = known ?? (pin.Text ?? "").Replace(":", "").Replace(" ", "").Trim().ToUpperInvariant();
-                var selected = checks.Where(c => c.Value.IsChecked == true)
-                    .Aggregate(Capability.None, (mask, c) => mask | c.Key);
+                var selected = Selection();
                 if (selected == Capability.None || fingerprint != plugin.SignerSha256)
                 {
                     feedback.Text = selected == Capability.None
@@ -683,7 +713,7 @@ internal sealed class PluginManagementPanel : StackPanel
             box.Children.Add(Label($"{id} / {m.Package} · {PluginMediaHostPolicy.FormatForDisplay(m.MediaHost)} · {m.LoginHost}", muted: true));
             box.Children.Add(detail);
             _ = OpenPermissionEditor();
-            return box;
+            return card;
         }
 
         // Primary contextual actions
@@ -705,10 +735,43 @@ internal sealed class PluginManagementPanel : StackPanel
                 "Could not open the companion. Rescan or open it from your home screen and return."));
             launchError.IsVisible = false;
             box.Children.Add(launchError);
-            ActionButton(primaryRow, T("打开配套应用", "Open companion app"), () =>
+            ActionButton(primaryRow, T("打开配套应用", "Open companion app"), async () =>
             {
-                launchError.IsVisible = !_openCompanion!(plugin);
-                return Task.FromResult(true);
+                if (_companionLaunchToken != null) return true;
+                int attachment = _attachment;
+                var token = _companionLaunchToken = new object();
+                bool leftPage = false;
+                var ancestors = box.GetSelfAndVisualAncestors().OfType<Visual>().ToArray();
+                void OnVisibilityChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+                {
+                    if (e.Property == IsVisibleProperty && !box.IsEffectivelyVisible)
+                    {
+                        leftPage = true;
+                        if (_companionLaunchToken == token) _companionLaunchToken = null;
+                    }
+                }
+                foreach (var ancestor in ancestors) ancestor.PropertyChanged += OnVisibilityChanged;
+                launchError.IsVisible = false;
+                ICompanionLaunch? launch = null;
+                try
+                {
+                    try { launch = await Task.Run(() => _prepareCompanion!(plugin)); }
+                    catch (Exception) { launch = null; }
+                    if (leftPage || _companionLaunchToken != token || attachment != _attachment || _window == null ||
+                        !box.IsEffectivelyVisible || !_rows.Contains(card) ||
+                        !_manager.Snapshot.Listings.Contains(entry) ||
+                        (approval != null && !_manager.Snapshot.Approvals.Contains(approval)))
+                        return true;
+                    var result = launch == null ? CompanionLaunchResult.Failed : launch.TryStart();
+                    launchError.IsVisible = result == CompanionLaunchResult.Failed;
+                    return true;
+                }
+                finally
+                {
+                    launch?.Dispose();
+                    foreach (var ancestor in ancestors) ancestor.PropertyChanged -= OnVisibilityChanged;
+                    if (_companionLaunchToken == token) _companionLaunchToken = null;
+                }
             });
         }
         if (entry.Status == PluginStatus.Disabled)
@@ -813,7 +876,12 @@ internal sealed class PluginManagementPanel : StackPanel
         if (!removeInPrimary && (approval != null || (_manager.CanImport && entry.Status is PluginStatus.Pairing or PluginStatus.Conflict)))
             ActionButton(secondaryRow, approval != null ? T("解除信任", "Forget") : T("移除本地包", "Remove package"), OpenForgetOrRemoveConfirm);
 
-        return box;
+        if (entry.Status is PluginStatus.Pairing or PluginStatus.NeedsConsent or PluginStatus.Disabled
+            or PluginStatus.Connected or PluginStatus.Ready &&
+            _drafts?.FirstOrDefault(d => d.Plugin == plugin && d.Approval == approval &&
+                d.Available == entry.Available) is { } draft)
+            _ = ReviewPermissions(draft.Requested, draft);
+        return card;
     }
 
     // Avalonia.Android 11.3.9 fails when enumerating toggle providers. Expose the checked

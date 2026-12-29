@@ -301,6 +301,13 @@ public sealed class PluginManagementPanelTests
         }
     }
 
+    private sealed class StubCompanionLaunch(Func<PluginManagementPanel.CompanionLaunchResult> onStart, Action? onDispose = null)
+        : PluginManagementPanel.ICompanionLaunch
+    {
+        public PluginManagementPanel.CompanionLaunchResult TryStart() => onStart();
+        public void Dispose() => onDispose?.Invoke();
+    }
+
     [AvaloniaFact]
     public async Task AppInfoButtonAndAndroidBindFailureGuidanceAppearWhenCallbackProvided()
     {
@@ -313,8 +320,11 @@ public sealed class PluginManagementPanelTests
         string? openedPackage = null;
         VerifiedPlugin? launched = null;
         bool allowLaunch = false;
+        int disposed = 0;
         var panel = new PluginManagementPanel(manager, pkg => { openedPackage = pkg; return true; },
-            openCompanion: item => { launched = item; return allowLaunch; });
+            prepareCompanion: item => new StubCompanionLaunch(
+                () => { launched = item; return allowLaunch ? PluginManagementPanel.CompanionLaunchResult.Started : PluginManagementPanel.CompanionLaunchResult.Failed; },
+                () => Interlocked.Increment(ref disposed)));
         var window = new Window { Content = new ScrollViewer { Content = panel }, Width = 340, Height = 640 };
         IEnumerable<T> Controls<T>() => panel.GetVisualDescendants().OfType<T>();
         Button? Find(string title) => Controls<Button>().SingleOrDefault(b => b.Content as string == title);
@@ -348,12 +358,12 @@ public sealed class PluginManagementPanelTests
             Assert.Contains(Controls<TextBlock>(), t => t.Text?.Contains("关联启动") == true);
             Assert.Null(launched);
             Click("打开配套应用");
-            Assert.Equal(platform.Items.Single(), launched);
             bool LaunchFailed() => Controls<TextBlock>().Any(t => t.IsVisible && t.Text?.Contains("无法打开配套应用") == true);
-            Assert.True(LaunchFailed());
+            await Wait(() => launched == platform.Items.Single() && LaunchFailed() && Find("打开配套应用")!.IsEnabled);
+            Assert.Equal(1, Volatile.Read(ref disposed));
             allowLaunch = true;
             Click("打开配套应用");
-            Assert.False(LaunchFailed());
+            await Wait(() => !LaunchFailed() && Volatile.Read(ref disposed) == 2 && Find("打开配套应用")!.IsEnabled);
             platform.FailOpen = false;
             await manager.RefreshOnResumeAsync();
             await Wait(() => broker.Plugins.Count == 1 && Find("打开配套应用") == null);
@@ -620,6 +630,381 @@ public sealed class PluginManagementPanelTests
             manager.Dispose();
             folder.Delete(true);
             AppLanguage.Apply(prevLang);
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task PermissionDraftsSurvivePanelRecreationAndDropOnCancelUpdateOrResignWithoutCrossTalk()
+    {
+        var lang = AppLanguage.Current;
+        AppLanguage.Apply("en");
+        var folder = Directory.CreateTempSubdirectory("plugin-drafts-");
+        var platform = new Platform();
+        var demo = platform.Items.Single() with { Revision = "1001:100" };
+        var peerPin = new string('E', 64);
+        var peer = new VerifiedPlugin(
+            new(1, "plugin.peer", "Peer", "org.peer", 2, Capability.Search | Capability.Resolve, "peer.example.invalid"),
+            "org.peer", peerPin, 2, PluginManifest.Supported, "1002:100");
+        platform.Items = [demo, peer];
+        var broker = new MusicSourceBroker();
+        using var manager = new PluginManager(broker, Path.Combine(folder.FullName, "state.json"), platform);
+        var host = new ContentControl();
+        var window = new Window { Content = new ScrollViewer { Content = host }, Width = 360, Height = 680 };
+
+        PluginManagementPanel Mount(PluginManagementPanel.PermissionDraft[]? drafts = null)
+        {
+            var panel = new PluginManagementPanel(manager, expanded: true, drafts: drafts);
+            host.Content = panel;
+            Dispatcher.UIThread.RunJobs();
+            return panel;
+        }
+        static StackPanel CardFor(PluginManagementPanel panel, string prefix) =>
+            panel.GetVisualDescendants().OfType<StackPanel>()
+                .First(sp => sp.Children.OfType<Grid>().Any(g => g.Children.OfType<TextBlock>()
+                    .Any(t => t.Text?.StartsWith(prefix, StringComparison.Ordinal) == true)));
+        static Button FindIn(Control scope, string title) =>
+            scope.GetVisualDescendants().OfType<Button>().Single(b => b.Content as string == title);
+        static void Click(Button button)
+        {
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+        }
+        async Task Wait(Func<bool> condition)
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (!condition())
+            {
+                await Task.Delay(10, timeout.Token);
+                Dispatcher.UIThread.RunJobs();
+            }
+        }
+
+        try
+        {
+            Assert.True(await manager.RefreshAsync());
+            window.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            // 1. Enter distinct partial fingerprints and permission edits on two plugins.
+            var panel = Mount();
+            var demoCard = CardFor(panel, "Demo ·");
+            var peerCard = CardFor(panel, "Peer ·");
+            Click(FindIn(demoCard, "Pair"));
+            Click(FindIn(peerCard, "Pair"));
+
+            var demoPinBox = Assert.Single(demoCard.GetVisualDescendants().OfType<TextBox>());
+            demoPinBox.Text = "ABCD1234";
+            var demoChecks = demoCard.GetVisualDescendants().OfType<CheckBox>().Skip(1).ToArray();
+            demoChecks[1].IsChecked = false; // Search only -> Resolve unchecked, DJ disabled.
+
+            var peerPinBox = Assert.Single(peerCard.GetVisualDescendants().OfType<TextBox>());
+            peerPinBox.Text = "99887766";
+            var peerChecks = peerCard.GetVisualDescendants().OfType<CheckBox>().Skip(1).ToArray();
+            peerChecks[2].IsChecked = true; // Search + Resolve + AllowDj.
+            Dispatcher.UIThread.RunJobs();
+
+            // 2. Detach & recreate panel (simulating Android OnStop -> OnStart): both drafts restore independently, no auto-pair.
+            var captured = panel.CaptureDrafts();
+            Assert.Equal(2, captured.Length);
+
+            // Also verify CaptureDrafts preserves pending drafts if detached before attaching to visual tree.
+            var unattached = new PluginManagementPanel(manager, expanded: true, drafts: captured);
+            Assert.Equal(2, unattached.CaptureDrafts().Length);
+
+            panel = Mount(captured);
+            Assert.Equal(0, platform.Calls);
+            Assert.Empty(manager.Snapshot.Approvals);
+
+            demoCard = CardFor(panel, "Demo ·");
+            peerCard = CardFor(panel, "Peer ·");
+            Assert.Equal("ABCD1234", Assert.Single(demoCard.GetVisualDescendants().OfType<TextBox>()).Text);
+            var restoredDemoChecks = demoCard.GetVisualDescendants().OfType<CheckBox>().Skip(1).ToArray();
+            Assert.True(restoredDemoChecks[0].IsChecked);
+            Assert.False(restoredDemoChecks[1].IsChecked);
+            Assert.False(restoredDemoChecks[2].IsChecked);
+            Assert.False(restoredDemoChecks[2].IsEnabled);
+
+            Assert.Equal("99887766", Assert.Single(peerCard.GetVisualDescendants().OfType<TextBox>()).Text);
+            var restoredPeerChecks = peerCard.GetVisualDescendants().OfType<CheckBox>().Skip(1).ToArray();
+            Assert.True(restoredPeerChecks[0].IsChecked);
+            Assert.True(restoredPeerChecks[1].IsChecked);
+            Assert.True(restoredPeerChecks[2].IsChecked);
+
+            // 3. Cancel on Demo clears only Demo's draft; Peer's draft survives.
+            Click(FindIn(demoCard, "Cancel"));
+            captured = panel.CaptureDrafts();
+            Assert.Single(captured);
+            panel = Mount(captured);
+            demoCard = CardFor(panel, "Demo ·");
+            peerCard = CardFor(panel, "Peer ·");
+            Assert.Empty(demoCard.GetVisualDescendants().OfType<TextBox>());
+            Assert.Equal("99887766", Assert.Single(peerCard.GetVisualDescendants().OfType<TextBox>()).Text);
+
+            // 4. Overwrite update (revision/version change) on Demo discards Demo's draft without affecting Peer.
+            Click(FindIn(demoCard, "Pair"));
+            Assert.Single(demoCard.GetVisualDescendants().OfType<TextBox>()).Text = "STALE_UPDATE";
+            captured = panel.CaptureDrafts();
+            Assert.Equal(2, captured.Length);
+
+            var demoUpdated = demo with { Version = 3, Revision = "1001:200", Manifest = demo.Manifest with { Version = 3 } };
+            platform.Items = [demoUpdated, peer];
+            Assert.True(await manager.RefreshAsync());
+            panel = Mount(captured);
+            demoCard = CardFor(panel, "Demo ·");
+            peerCard = CardFor(panel, "Peer ·");
+            Assert.Empty(demoCard.GetVisualDescendants().OfType<TextBox>());
+            Assert.Equal("99887766", Assert.Single(peerCard.GetVisualDescendants().OfType<TextBox>()).Text);
+
+            // 5. Re-sign on Demo discards Demo's draft without affecting Peer.
+            Click(FindIn(demoCard, "Pair"));
+            Assert.Single(demoCard.GetVisualDescendants().OfType<TextBox>()).Text = "STALE_SIGNER";
+            captured = panel.CaptureDrafts();
+            platform.Items = [demoUpdated with { SignerSha256 = new string('A', 64) }, peer];
+            Assert.True(await manager.RefreshAsync());
+            panel = Mount(captured);
+            demoCard = CardFor(panel, "Demo ·");
+            peerCard = CardFor(panel, "Peer ·");
+            Assert.Empty(demoCard.GetVisualDescendants().OfType<TextBox>());
+            Assert.Equal("99887766", Assert.Single(peerCard.GetVisualDescendants().OfType<TextBox>()).Text);
+
+            // 6. Completing authorization clears the draft.
+            Assert.Single(peerCard.GetVisualDescendants().OfType<TextBox>()).Text = peerPin;
+            Click(FindIn(peerCard, "Confirm and enable"));
+            await Wait(() => manager.Snapshot.Approvals.Any(a => a.Manifest.ProviderId == "plugin.peer"));
+            Assert.Empty(panel.CaptureDrafts());
+        }
+        finally
+        {
+            window.Close();
+            manager.Dispose();
+            folder.Delete(true);
+            AppLanguage.Apply(lang);
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task CompanionLaunchVerifiesOffUiThreadBlocksDuplicatesAbortsOnStateOrPageChangeAndAllowsRetry()
+    {
+        var lang = AppLanguage.Current;
+        AppLanguage.Apply("en");
+        var theme = new Avalonia.Themes.Fluent.FluentTheme();
+        var app = Avalonia.Application.Current!;
+        app.Styles.Add(theme);
+        var folder = Directory.CreateTempSubdirectory("plugin-launch-async-");
+        var platform = new Platform { FailOpen = true };
+        var demo = platform.Items.Single() with { Revision = "1001:100" };
+        platform.Items = [demo];
+        var broker = new MusicSourceBroker();
+        using var manager = new PluginManager(broker, Path.Combine(folder.FullName, "state.json"), platform);
+
+        using var prepareEntered = new ManualResetEventSlim(false);
+        using var prepareRelease = new ManualResetEventSlim(false);
+        bool? prepareOnUiThread = null;
+        int prepareCalls = 0;
+        int startCalls = 0;
+        int disposeCalls = 0;
+        bool returnNull = false;
+        bool throwOnPrepare = false;
+        var startResult = PluginManagementPanel.CompanionLaunchResult.Started;
+
+        var panel = new PluginManagementPanel(manager, _ => true, expanded: true,
+            prepareCompanion: _ =>
+            {
+                Interlocked.Increment(ref prepareCalls);
+                prepareOnUiThread = Dispatcher.UIThread.CheckAccess();
+                prepareEntered.Set();
+                prepareRelease.Wait(TimeSpan.FromSeconds(5));
+                if (throwOnPrepare) throw new InvalidOperationException("Simulated scan error");
+                if (returnNull) return null;
+                return new StubCompanionLaunch(
+                    () => { Interlocked.Increment(ref startCalls); return startResult; },
+                    () => Interlocked.Increment(ref disposeCalls));
+            });
+        var pageContainer = new Border { Child = panel, MinHeight = 600 };
+        var scroller = new ScrollViewer { Content = pageContainer, Width = 360, Height = 200 };
+        var window = new Window { Content = scroller, Width = 360, Height = 200 };
+
+        IEnumerable<T> Controls<T>() => panel.GetVisualDescendants().OfType<T>();
+        Button? Find(string title) => Controls<Button>().SingleOrDefault(b => b.Content as string == title);
+        bool LaunchErrorVisible() => Controls<TextBlock>().Any(t => t.IsVisible && t.Text?.Contains("Could not open the companion") == true);
+        async Task Wait(Func<bool> condition)
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (!condition())
+            {
+                await Task.Delay(10, timeout.Token);
+                Dispatcher.UIThread.RunJobs();
+            }
+        }
+        async Task WaitForOpenButtonAsync() => await Wait(() => Find("Open companion app") is { IsEnabled: true });
+
+        try
+        {
+            Assert.True(await manager.RefreshAsync());
+            Assert.True(await manager.PairAsync(demo, Pin, Capability.Search));
+            window.Show();
+            Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+            await WaitForOpenButtonAsync();
+
+            // 1. Slow verification runs off UI thread, keeps UI scrollable, and suppresses repeated clicks.
+            var openBtn = Find("Open companion app")!;
+            openBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(prepareEntered.Wait(TimeSpan.FromSeconds(5)));
+            Assert.False(prepareOnUiThread);
+            Assert.False(openBtn.IsEnabled);
+
+            // UI thread remains responsive and scrollable while verification is in flight.
+            window.UpdateLayout();
+            Dispatcher.UIThread.RunJobs(DispatcherPriority.ApplicationIdle);
+            Assert.True(scroller.Extent.Height > scroller.Viewport.Height, $"Extent={scroller.Extent}, Viewport={scroller.Viewport}");
+            scroller.Offset = new Avalonia.Vector(0, 24);
+            window.UpdateLayout();
+            Dispatcher.UIThread.RunJobs(DispatcherPriority.ApplicationIdle);
+            Assert.True(scroller.Offset.Y > 0);
+
+            // Repeated clicks while in flight do not start another verification or launch.
+            openBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(1, Volatile.Read(ref prepareCalls));
+
+            prepareRelease.Set();
+            await Wait(() => Volatile.Read(ref startCalls) == 1 && Volatile.Read(ref disposeCalls) == 1 && openBtn.IsEnabled);
+            Assert.False(LaunchErrorVisible());
+
+            // 2. Verification failure (null or exception) shows companion error and allows retry.
+            prepareEntered.Reset();
+            prepareRelease.Reset();
+            returnNull = true;
+            openBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(prepareEntered.Wait(TimeSpan.FromSeconds(5)));
+            prepareRelease.Set();
+            await Wait(() => LaunchErrorVisible() && openBtn.IsEnabled);
+            Assert.Equal(1, Volatile.Read(ref startCalls));
+
+            prepareEntered.Reset();
+            prepareRelease.Reset();
+            returnNull = false;
+            throwOnPrepare = true;
+            openBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(prepareEntered.Wait(TimeSpan.FromSeconds(5)));
+            prepareRelease.Set();
+            await Wait(() => LaunchErrorVisible() && openBtn.IsEnabled);
+            Assert.Equal(1, Volatile.Read(ref startCalls));
+
+            prepareEntered.Reset();
+            prepareRelease.Reset();
+            throwOnPrepare = false;
+            startResult = PluginManagementPanel.CompanionLaunchResult.Aborted;
+            openBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(prepareEntered.Wait(TimeSpan.FromSeconds(5)));
+            prepareRelease.Set();
+            await Wait(() => Volatile.Read(ref startCalls) == 2 && !LaunchErrorVisible() && openBtn.IsEnabled);
+
+            prepareEntered.Reset();
+            prepareRelease.Reset();
+            startResult = PluginManagementPanel.CompanionLaunchResult.Started;
+            openBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(prepareEntered.Wait(TimeSpan.FromSeconds(5)));
+            prepareRelease.Set();
+            await Wait(() => Volatile.Read(ref startCalls) == 3 && !LaunchErrorVisible() && openBtn.IsEnabled);
+
+            // 3. Leaving page during verification (even if returning before completion) aborts launch and disposes handle.
+            int startsBefore = Volatile.Read(ref startCalls);
+            int disposesBefore = Volatile.Read(ref disposeCalls);
+            prepareEntered.Reset();
+            prepareRelease.Reset();
+            openBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(prepareEntered.Wait(TimeSpan.FromSeconds(5)));
+            pageContainer.IsVisible = false;
+            Dispatcher.UIThread.RunJobs();
+            pageContainer.IsVisible = true;
+            Dispatcher.UIThread.RunJobs();
+            prepareRelease.Set();
+            await Wait(() => Volatile.Read(ref disposeCalls) == disposesBefore + 1 && openBtn.IsEnabled);
+            Assert.Equal(startsBefore, Volatile.Read(ref startCalls));
+
+            // 4. Detaching during verification aborts launch, disposes handle, and re-enables button on re-attach.
+            disposesBefore = Volatile.Read(ref disposeCalls);
+            prepareEntered.Reset();
+            prepareRelease.Reset();
+            openBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(prepareEntered.Wait(TimeSpan.FromSeconds(5)));
+            scroller.Content = null;
+            Dispatcher.UIThread.RunJobs();
+            prepareRelease.Set();
+            await Wait(() => Volatile.Read(ref disposeCalls) == disposesBefore + 1);
+            scroller.Content = pageContainer;
+            Dispatcher.UIThread.RunJobs();
+            await WaitForOpenButtonAsync();
+            Assert.Equal(startsBefore, Volatile.Read(ref startCalls));
+
+            // 5. Disabling plugin during verification aborts launch.
+            openBtn = Find("Open companion app")!;
+            disposesBefore = Volatile.Read(ref disposeCalls);
+            prepareEntered.Reset();
+            prepareRelease.Reset();
+            openBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(prepareEntered.Wait(TimeSpan.FromSeconds(5)));
+            Assert.True(await manager.EnableAsync("plugin.demo", false));
+            Dispatcher.UIThread.RunJobs();
+            prepareRelease.Set();
+            await Wait(() => Volatile.Read(ref disposeCalls) == disposesBefore + 1);
+            Assert.Equal(startsBefore, Volatile.Read(ref startCalls));
+
+            // Re-enable and wait for transport failure state to return.
+            Assert.True(await manager.EnableAsync("plugin.demo", true));
+            await WaitForOpenButtonAsync();
+
+            // 6. Revoking (forgetting) plugin during verification aborts launch.
+            openBtn = Find("Open companion app")!;
+            disposesBefore = Volatile.Read(ref disposeCalls);
+            prepareEntered.Reset();
+            prepareRelease.Reset();
+            openBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(prepareEntered.Wait(TimeSpan.FromSeconds(5)));
+            Assert.True(await manager.ForgetAsync("plugin.demo"));
+            Dispatcher.UIThread.RunJobs();
+            prepareRelease.Set();
+            await Wait(() => Volatile.Read(ref disposeCalls) == disposesBefore + 1);
+            Assert.Equal(startsBefore, Volatile.Read(ref startCalls));
+
+            // Re-pair and wait for transport failure state to return.
+            Assert.True(await manager.PairAsync(demo, Pin, Capability.Search));
+            await WaitForOpenButtonAsync();
+
+            // 7. Replacing installed package during verification aborts launch.
+            openBtn = Find("Open companion app")!;
+            disposesBefore = Volatile.Read(ref disposeCalls);
+            prepareEntered.Reset();
+            prepareRelease.Reset();
+            openBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(prepareEntered.Wait(TimeSpan.FromSeconds(5)));
+            platform.Items = [demo with { Revision = "1001:200", Version = 3, Manifest = demo.Manifest with { Version = 3 } }];
+            Assert.True(await manager.RefreshAsync());
+            Dispatcher.UIThread.RunJobs();
+            prepareRelease.Set();
+            await Wait(() => Volatile.Read(ref disposeCalls) == disposesBefore + 1);
+            Assert.Equal(startsBefore, Volatile.Read(ref startCalls));
+        }
+        finally
+        {
+            prepareRelease.Set();
+            window.Close();
+            app.Styles.Remove(theme);
+            manager.Dispose();
+            folder.Delete(true);
+            AppLanguage.Apply(lang);
         }
     }
 }

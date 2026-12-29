@@ -396,29 +396,60 @@ public sealed partial class AndroidRadioHost : IDisposable
         NotifyUpdated();
     });
 
+    private volatile object? _foregroundSession;
+
     public void NotifyWindowResumed()
     {
+        _foregroundSession = new object();
         if (MusicBroker.PluginManager is { } manager) _ = manager.RefreshOnResumeAsync();
         WindowResumed?.Invoke();
         OnUpdateWindowResumed();
     }
 
-    public void NotifyWindowPaused() => OnUpdateWindowPaused();
+    public void NotifyWindowPaused()
+    {
+        _foregroundSession = null;
+        OnUpdateWindowPaused();
+    }
 
     public string? TryReadClipboard() => PlatformBridge.TryReadClipboardText(_appContext);
 
     public bool TryCopyClipboard(string label, string text) => PlatformBridge.TryCopyClipboardText(_appContext, label, text);
 
-    internal bool TryOpenCompanion(VerifiedPlugin reviewed)
+    private sealed class AbortedCompanionLaunch : AIRadio.Desktop.Views.PluginManagementPanel.ICompanionLaunch
     {
-        if (MusicBroker.PluginManager?.Snapshot.Listings.Any(row => row.Plugin == reviewed && row.CanRetryOnResume) != true)
-            return false;
+        public static readonly AbortedCompanionLaunch Instance = new();
+        public AIRadio.Desktop.Views.PluginManagementPanel.CompanionLaunchResult TryStart() =>
+            AIRadio.Desktop.Views.PluginManagementPanel.CompanionLaunchResult.Aborted;
+        public void Dispose() { }
+    }
+
+    private sealed class CompanionLaunch(AndroidRadioHost host, object session, VerifiedPlugin reviewed, Intent intent)
+        : AIRadio.Desktop.Views.PluginManagementPanel.ICompanionLaunch
+    {
+        public AIRadio.Desktop.Views.PluginManagementPanel.CompanionLaunchResult TryStart()
+        {
+            if (host._foregroundSession != session || Volatile.Read(ref host._disposed) != 0 ||
+                host.MusicBroker.PluginManager?.Snapshot.Listings.Any(row => row.Plugin == reviewed && row.CanRetryOnResume) != true)
+                return AIRadio.Desktop.Views.PluginManagementPanel.CompanionLaunchResult.Aborted;
+            return host.PlatformBridge.TryStartActivity(intent, host._appContext)
+                ? AIRadio.Desktop.Views.PluginManagementPanel.CompanionLaunchResult.Started
+                : AIRadio.Desktop.Views.PluginManagementPanel.CompanionLaunchResult.Failed;
+        }
+        public void Dispose() => intent.Dispose();
+    }
+
+    internal AIRadio.Desktop.Views.PluginManagementPanel.ICompanionLaunch? PrepareCompanion(VerifiedPlugin reviewed)
+    {
+        if (_foregroundSession is not { } session || Volatile.Read(ref _disposed) != 0 ||
+            MusicBroker.PluginManager?.Snapshot.Listings.Any(row => row.Plugin == reviewed && row.CanRetryOnResume) != true)
+            return AbortedCompanionLaunch.Instance;
         try
         {
-            using var intent = AndroidPluginPlatform.CompanionIntent(_appContext.PackageManager!, reviewed);
-            return intent != null && PlatformBridge.TryStartActivity(intent, _appContext);
+            var intent = AndroidPluginPlatform.CompanionIntent(_appContext.PackageManager!, reviewed);
+            return intent == null ? null : new CompanionLaunch(this, session, reviewed, intent);
         }
-        catch (Exception) { return false; } // The package may have changed since the last scan.
+        catch (Exception) { return null; } // The package may have changed since the last scan.
     }
 
     public bool TryOpenPluginAppInfo(string packageName)
