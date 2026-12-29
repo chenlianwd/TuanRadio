@@ -114,6 +114,44 @@ public sealed class StationTasteTests
     }
 
     [Fact]
+    public async Task ExpiryDiscardsCurrentAndReadyPrefetchBeforeAutomaticPlayback()
+    {
+        var now = new DateTime(2026, 12, 29, 10, 0, 0);
+        var station = new RecommendationService(_llm.Object, _search.Object, null, clock: () => now)
+            { FavoriteArtistProvider = () => "FavoriteArtist" };
+        var queries = new List<string>();
+        _search.Setup(s => s.SearchAsync(It.IsAny<string>(), 8)).ReturnsAsync((string query, int _) =>
+        {
+            queries.Add(query);
+            return new List<OnlineTrack> { Song($"Song{queries.Count}", "Alpha") };
+        });
+        var request = new RecommendationRequest { SkipLlm = true };
+        station.AdjustStation(StationTaste.Cantonese);
+        now += StationTasteRules.DefaultTtl - TimeSpan.FromMinutes(1);
+        await station.CreateOpeningProgramAsync(request, default);
+        Assert.True(await station.PrefetchNextProgramIfLowAsync(request));
+        var expected = $"Song{queries.Count + 1}";
+        now += TimeSpan.FromMinutes(1);
+        Assert.Equal(expected, (await station.GetOpeningTrackAsync(request, default))?.Title);
+        Assert.Contains("FavoriteArtist", queries.Last());
+        Assert.False(station.HasPrefetchedProgram);
+    }
+
+    [Fact]
+    public async Task ExpiryDuringSearchRebuildsBeforeReturning()
+    {
+        var now = new DateTime(2026, 12, 29);
+        var station = new RecommendationService(_llm.Object, _search.Object, null, clock: () => now);
+        station.AdjustStation(StationTaste.Classics);
+        _search.Setup(s => s.SearchAsync(It.IsAny<string>(), 8)).ReturnsAsync((string query, int _) =>
+        {
+            now += StationTasteRules.DefaultTtl;
+            return new List<OnlineTrack> { Song(query == StationTaste.Classics.Query() ? "Old" : "Fresh", "A") };
+        });
+        Assert.Equal("Fresh", (await station.GetOpeningTrackAsync(new() { SkipLlm = true }, default))?.Title);
+    }
+
+    [Fact]
     public async Task ChangingTasteDiscardsReadyPrefetchAndLatestPreferenceWins()
     {
         var request = new RecommendationRequest { SkipLlm = true };
@@ -164,5 +202,171 @@ public sealed class StationTasteTests
         _llm.Verify(l => l.ChatAsync(It.Is<string>(prompt => prompt.Contains(StationTaste.Brighter.Hint())),
             It.IsAny<List<ChatMessage>>()), Times.Once);
         _search.Verify(s => s.GetPlayUrlAsync(It.IsAny<string>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task TemporaryTaste_CoversCantoneseRelaxingReplaceCancelNaturalExpiryAndProfileIsolation()
+    {
+        var prevLang = AppLanguage.Current;
+        AppLanguage.Apply("zh");
+        try
+        {
+            Assert.Equal(StationTaste.Cantonese, StationTasteRules.Parse("今晚只听粤语"));
+            Assert.Equal(StationTaste.Gentler, StationTasteRules.Parse("接下来轻松一点"));
+            Assert.Equal(StationTaste.Default, StationTasteRules.Parse("恢复默认推荐"));
+            Assert.Null(StationTasteRules.Parse("播放《今晚只听粤语》"));
+
+            var now = new DateTime(2026, 12, 28, 21, 0, 0);
+            // Strict profile mock: allows read-only GetSnapshot/RefreshDigestAsync; ANY write call would throw!
+            var profile = new Mock<IListeningProfileService>(MockBehavior.Strict);
+            profile.Setup(p => p.GetSnapshot()).Returns(new ListenerProfileSnapshot());
+            profile.Setup(p => p.RefreshDigestAsync(It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
+
+            var queries = new List<string>();
+            var search = new Mock<IMusicSearchService>();
+            search.Setup(s => s.SearchAsync(It.IsAny<string>(), 8))
+                .ReturnsAsync((string q, int _) =>
+                {
+                    queries.Add(q);
+                    return [Song("Track-" + queries.Count, "Artist-" + queries.Count)];
+                });
+            search.Setup(s => s.GetPlayUrlAsync(It.IsAny<string>())).ReturnsAsync("https://example.invalid/ok");
+
+            var llmPrompts = new List<string>();
+            var llm = new Mock<ILLMService>();
+            llm.Setup(l => l.ChatAsync(It.IsAny<string>(), It.IsAny<List<ChatMessage>>()))
+                .ReturnsAsync((string p, List<ChatMessage> _) => { llmPrompts.Add(p); return "陈奕迅 富士山下"; });
+
+            var rec = new RecommendationService(llm.Object, search.Object, profile.Object, clock: () => now);
+            var dj = new DJService(llm.Object, clock: () => now);
+
+            // 1. "今晚只听粤语" activates Cantonese temporary taste.
+            rec.AdjustStation(StationTaste.Cantonese);
+            dj.UpdateStationTaste(StationTaste.Cantonese);
+            Assert.Equal(StationTaste.Cantonese, rec.CurrentStationTaste);
+            Assert.Equal(StationTaste.Cantonese, dj.GetActiveStationTaste());
+            await rec.CreateOpeningProgramAsync(new RecommendationRequest { SkipLlm = true }, default);
+            Assert.Equal(StationTaste.Cantonese.Query(), queries.Last());
+
+            // 2. Replace with "接下来轻松一点" -> Gentler immediately overrides Cantonese.
+            rec.AdjustStation(StationTaste.Gentler);
+            dj.UpdateStationTaste(StationTaste.Gentler);
+            Assert.Equal(StationTaste.Gentler, rec.CurrentStationTaste);
+            await rec.CreateOpeningProgramAsync(new RecommendationRequest { SkipLlm = true }, default);
+            Assert.Equal(StationTaste.Gentler.Query(), queries.Last());
+
+            // 3. Explicit cancel restores default.
+            rec.AdjustStation(StationTaste.Default);
+            dj.UpdateStationTaste(StationTaste.Default);
+            Assert.Equal(StationTaste.Default, rec.CurrentStationTaste);
+            Assert.Equal(StationTaste.Default, dj.GetActiveStationTaste());
+
+            // 4. Natural expiry after DefaultTtl (4 hours) clears both RecommendationService and DJService automatically.
+            rec.AdjustStation(StationTaste.Cantonese);
+            dj.UpdateStationTaste(StationTaste.Cantonese);
+            now = now.Add(StationTasteRules.DefaultTtl).AddMinutes(1);
+            Assert.Equal(StationTaste.Default, rec.CurrentStationTaste);
+            Assert.Equal(StationTaste.Default, dj.GetActiveStationTaste());
+            await rec.CreateOpeningProgramAsync(new RecommendationRequest { SkipLlm = true }, default);
+            Assert.NotEqual(StationTaste.Cantonese.Query(), queries.Last());
+
+            // Verify only read-only snapshot/refresh calls occurred and zero writes touched long-term profile.
+            profile.Verify(p => p.GetSnapshot(), Times.AtLeastOnce);
+            profile.Verify(p => p.RefreshDigestAsync(It.IsAny<CancellationToken>(), false), Times.AtLeastOnce);
+            profile.VerifyNoOtherCalls();
+        }
+        finally
+        {
+            AppLanguage.Apply(prevLang);
+        }
+    }
+
+    [Fact]
+    public async Task PersonalizedPrograms_DifferentiateMorningCommuteLateNightHistoryFavoritesAndNewUser()
+    {
+        var prevLang = AppLanguage.Current;
+        AppLanguage.Apply("zh");
+        try
+        {
+            var queries = new List<string>();
+            var search = new Mock<IMusicSearchService>();
+            search.Setup(s => s.SearchAsync(It.IsAny<string>(), 8))
+                .ReturnsAsync((string q, int _) =>
+                {
+                    queries.Add(q);
+                    return [Song("S-" + queries.Count, "Artist-" + queries.Count)];
+                });
+            search.Setup(s => s.GetPlayUrlAsync(It.IsAny<string>())).ReturnsAsync("https://example.invalid/ok");
+
+            // 1. Compare Morning, Commute, Late-Night contexts for a brand-new user (zero history & zero favorites).
+            var newUserMorning = new RecommendationService(Mock.Of<ILLMService>(), search.Object, profile: null, clock: () => new DateTime(2026, 12, 28, 8, 0, 0));
+            var morningProgram = await newUserMorning.CreateOpeningProgramAsync(new RecommendationRequest { SkipLlm = true }, default);
+            Assert.Equal("morning", morningProgram.Context.TimeOfDay);
+            Assert.Single(morningProgram.Tracks, t => t.IsPlayable);
+
+            var newUserCommute = new RecommendationService(Mock.Of<ILLMService>(), search.Object, profile: null, clock: () => new DateTime(2026, 12, 28, 18, 15, 0));
+            var commuteProgram = await newUserCommute.CreateOpeningProgramAsync(new RecommendationRequest { SkipLlm = true, UserIntent = "开车通勤" }, default);
+            Assert.Equal("commute", commuteProgram.Context.Scene);
+            Assert.Single(commuteProgram.Tracks, t => t.IsPlayable);
+
+            var newUserLateNight = new RecommendationService(Mock.Of<ILLMService>(), search.Object, profile: null, clock: () => new DateTime(2026, 12, 29, 1, 30, 0));
+            var lateNightProgram = await newUserLateNight.CreateOpeningProgramAsync(new RecommendationRequest { SkipLlm = true }, default);
+            Assert.Equal("late-night", lateNightProgram.Context.TimeOfDay);
+            Assert.Single(lateNightProgram.Tracks, t => t.IsPlayable);
+
+            // 2. Favorites & recent history influence selection even without LLM.
+            queries.Clear();
+            var withFavs = new RecommendationService(Mock.Of<ILLMService>(), search.Object, profile: null, clock: () => new DateTime(2026, 12, 28, 20, 0, 0));
+            await withFavs.CreateProgramAsync(new RecommendationRequest
+            {
+                SkipLlm = true,
+                Favorites = [new Track { Title = "七里香", Artist = "周杰伦" }]
+            });
+            Assert.Contains(queries, q => q.Contains("周杰伦"));
+
+            queries.Clear();
+            var withHistory = new RecommendationService(Mock.Of<ILLMService>(), search.Object, profile: null, clock: () => new DateTime(2026, 12, 28, 20, 0, 0));
+            withHistory.RecordPlayedTrack(new Track { Id = "h1", Title = "十年", Artist = "陈奕迅" });
+            withHistory.RecordPlayedTrack(new Track { Id = "h2", Title = "红豆", Artist = "王菲" });
+            await withHistory.CreateProgramAsync(new RecommendationRequest
+            {
+                SkipLlm = true,
+                UserIntentKey = RecommendationIntentKeys.ContinueStation
+            });
+            Assert.Contains(queries, q => q.Contains("陈奕迅") && q.Contains("王菲"));
+        }
+        finally
+        {
+            AppLanguage.Apply(prevLang);
+        }
+    }
+
+    [Fact]
+    public async Task RecommendationDedup_RefillsSmallCatalogAndKeepsManualRequestsIntact()
+    {
+        var dir = Directory.CreateTempSubdirectory("rec-dedup-");
+        try
+        {
+            var history = new RecentMusicHistory(new FixedAppPaths(dir.FullName));
+            history.Record(new Track { SourceId = "audius:only", Title = "Only Song", Artist = "Solo Artist" });
+
+            var search = new Mock<IMusicSearchService>();
+            search.Setup(s => s.SearchAsync(It.IsAny<string>(), 8))
+                .ReturnsAsync([Song("Only Song", "Solo Artist")]);
+            search.Setup(s => s.GetPlayUrlAsync(It.IsAny<string>())).ReturnsAsync("https://example.invalid/only");
+
+            var rec = new RecommendationService(Mock.Of<ILLMService>(), search.Object) { LocalHistory = history };
+            // Small catalog: even when the sole candidate is in recent history, refill still produces a playable track.
+            var smallProgram = await rec.CreateProgramAsync(new RecommendationRequest { SkipLlm = true });
+            Assert.Single(smallProgram.Tracks, t => t.IsPlayable && t.Track.Title == "Only Song");
+
+            // Manual explicit request for the same song is never suppressed by recent history.
+            var manualProgram = await rec.CreateProgramAsync(new RecommendationRequest { SkipLlm = true, UserIntent = "Solo Artist Only Song" });
+            Assert.Single(manualProgram.Tracks, t => t.IsPlayable && t.Track.Title == "Only Song");
+        }
+        finally
+        {
+            dir.Delete(true);
+        }
     }
 }

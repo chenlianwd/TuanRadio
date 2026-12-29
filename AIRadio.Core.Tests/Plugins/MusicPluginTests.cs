@@ -1133,4 +1133,98 @@ public class MusicPluginTests
             AppLanguage.Apply(prevLang);
         }
     }
+
+    [Fact]
+    public async Task FirstSearchColdStartTimingTimeoutRetryCancelAndPeerResults()
+    {
+        // Splits cold-start connect, first-search timeout (anonymous init + slow first search > 5s),
+        // retry success, active cancellation, and immediate peer source results.
+        int searchAttempt = 0;
+        var slowChannel = new Mock<IMusicChannel>();
+        slowChannel.Setup(c => c.ExchangeAsync(It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
+            .Returns<byte[], CancellationToken>(async (raw, ct) =>
+            {
+                var req = MusicProtocol.ReadRequest(raw);
+                var reply = new Reply(req.Version, req.RequestId, req.Generation, req.Operation, Status.Ok);
+                if (req.Operation == Operation.Hello)
+                {
+                    await Task.Delay(60, ct);
+                    return MusicProtocol.Encode(reply with
+                    {
+                        Provider = "plugin.netease.sim",
+                        Capabilities = Capability.Search | Capability.Resolve
+                    });
+                }
+                if (req.Operation == Operation.Search)
+                {
+                    var attempt = Interlocked.Increment(ref searchAttempt);
+                    if (attempt == 1)
+                    {
+                        await Task.Delay(TimeSpan.FromSeconds(10), ct);
+                    }
+                    else if (attempt == 2)
+                    {
+                        await Task.Delay(80, ct);
+                        return MusicProtocol.Encode(reply with
+                        {
+                            Songs = [new Song("186016", "稻香", "周杰伦", "魔杰座", 223000)]
+                        });
+                    }
+                    else
+                    {
+                        await Task.Delay(TimeSpan.FromSeconds(10), ct);
+                    }
+                }
+                return MusicProtocol.Encode(reply);
+            });
+
+        var connectSw = System.Diagnostics.Stopwatch.StartNew();
+        var slowPlugin = await PluginMusicProvider.ConnectAsync(
+            new PluginBinding("plugin.netease.sim", "NeteaseSim", "publisher", "pkg", "media.example.invalid",
+                Capability.Search | Capability.Resolve),
+            "publisher", "pkg", slowChannel.Object, default);
+        var connectMs = connectSw.Elapsed.TotalMilliseconds;
+
+        var fastPeer = new Mock<IMusicProvider>();
+        fastPeer.SetupGet(p => p.Descriptor).Returns(new MusicProviderDescriptor("peer", "FastPeer"));
+        fastPeer.Setup(p => p.SearchAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .Returns<string, int, CancellationToken>(async (_, _, ct) =>
+            {
+                await Task.Delay(35, ct);
+                return [new OnlineTrack { Id = "peer:1", Source = "FastPeer", Title = "稻香", Artist = "周杰伦" }];
+            });
+
+        var broker = new MusicSourceBroker(slowPlugin, fastPeer.Object);
+
+        // 1. First search: slowPlugin times out (~5s), FastPeer still presents results, total wait bounded.
+        var firstSw = System.Diagnostics.Stopwatch.StartNew();
+        var firstOutcome = await broker.SearchAcrossProvidersWithReportAsync("稻香", 10, null, default);
+        var firstMs = firstSw.Elapsed.TotalMilliseconds;
+        Assert.Equal("peer:1", Assert.Single(firstOutcome.Tracks).Id);
+        Assert.Contains(firstOutcome.Report, r => r.Name == "NeteaseSim" && r.Status == "timeout");
+        Assert.Contains(firstOutcome.Report, r => r.Name == "FastPeer" && r.Status == "ok" && r.Count == 1);
+        Assert.InRange(firstMs, 4500, 7500);
+
+        // 2. Retry succeeds immediately without tripping circuit breaker; both sources present results.
+        var retrySw = System.Diagnostics.Stopwatch.StartNew();
+        var retryOutcome = await broker.SearchAcrossProvidersWithReportAsync("稻香", 10, null, default);
+        var retryMs = retrySw.Elapsed.TotalMilliseconds;
+        Assert.Equal(2, retryOutcome.Tracks.Count);
+        Assert.Contains(retryOutcome.Tracks, t => t.Id == "plugin.netease.sim:186016");
+        Assert.Contains(retryOutcome.Tracks, t => t.Id == "peer:1");
+        Assert.True(retryMs < 2000, $"Warm retry took {retryMs:F1}ms");
+
+        // 3. Active cancellation stops promptly without waiting for 5s timeout.
+        using var cancelCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(150));
+        var cancelSw = System.Diagnostics.Stopwatch.StartNew();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            broker.SearchAcrossProvidersWithReportAsync("稻香", 10, null, cancelCts.Token));
+        var cancelMs = cancelSw.Elapsed.TotalMilliseconds;
+        Assert.True(cancelMs < 1500, $"Active cancellation took {cancelMs:F1}ms");
+
+        var logDir = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "release", "night-1228");
+        Directory.CreateDirectory(logDir);
+        File.WriteAllText(Path.Combine(logDir, "b3-search-timing.log"),
+            $"coldStartConnectMs={connectMs:F1}\nfirstSearchTimeoutTotalMs={firstMs:F1}\npeerResultsOnTimeout={firstOutcome.Tracks.Count}\nretrySearchMs={retryMs:F1}\nretryResults={retryOutcome.Tracks.Count}\ncancelElapsedMs={cancelMs:F1}\n");
+    }
 }

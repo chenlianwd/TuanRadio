@@ -361,4 +361,56 @@ public class RadioOrchestratorTests
         Assert.Single(upcoming!);
         Assert.Equal("Q3", upcoming[0].Title);
     }
+
+    [Fact]
+    public async Task FailureFallbacks_ModelTimeoutSingleSourceFailureAndEmptyCandidatesPreserveQueueAndHint()
+    {
+        // 1. Model timeout falls back to local queries and still delivers a playable track.
+        var slowLlm = new Mock<ILLMService>();
+        slowLlm.Setup(l => l.ChatAsync(It.IsAny<string>(), It.IsAny<List<ChatMessage>>()))
+            .ThrowsAsync(new TimeoutException("LLM timed out"));
+        var workingSource = new Mock<AIRadio.Desktop.Services.Music.IMusicProvider>();
+        workingSource.SetupGet(p => p.Descriptor).Returns(new AIRadio.Desktop.Services.Music.MusicProviderDescriptor("working", "Working"));
+        workingSource.Setup(p => p.SearchAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new OnlineTrack { Id = "working:1", Source = "Working", Title = "Fallback Song", Artist = "Artist A" }]);
+        workingSource.Setup(p => p.ResolveAsync(It.IsAny<ProviderTrackRef>(), It.IsAny<IReadOnlyDictionary<string, string>?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(AIRadio.Desktop.Services.Music.MediaResolutionResult.Playable(
+                new AIRadio.Desktop.Services.Music.ResolvedMedia(new ProviderTrackRef("working", "1"), new Uri("https://example.invalid/ok.mp3"))));
+
+        var failingSource = new Mock<AIRadio.Desktop.Services.Music.IMusicProvider>();
+        failingSource.SetupGet(p => p.Descriptor).Returns(new AIRadio.Desktop.Services.Music.MusicProviderDescriptor("broken", "Broken"));
+        failingSource.Setup(p => p.SearchAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException("source down"));
+
+        var broker = new AIRadio.Desktop.Services.Music.MusicSourceBroker(failingSource.Object, workingSource.Object)
+        {
+            MediaUriValidator = (_, _, _) => Task.FromResult(true)
+        };
+        var recWithFallback = new RecommendationService(slowLlm.Object, broker);
+        var recovered = await recWithFallback.CreateOpeningProgramAsync(new RecommendationRequest(), default);
+        Assert.Single(recovered.Tracks, t => t.IsPlayable && t.Track.Title == "Fallback Song");
+
+        // 2. Empty candidates: explicit clear opening hint, existing playback queue preserved, manual queued item still plays first.
+        var emptyBroker = new AIRadio.Desktop.Services.Music.MusicSourceBroker(failingSource.Object);
+        var recEmpty = new RecommendationService(slowLlm.Object, emptyBroker);
+        var emptyProgram = await recEmpty.CreateProgramAsync(new RecommendationRequest());
+        Assert.Empty(emptyProgram.Tracks);
+        Assert.False(string.IsNullOrWhiteSpace(emptyProgram.DjOpening));
+
+        var engine = new StubPlaybackEngine();
+        using var audio = new AudioService(engine, new InstantTtsOutput());
+        var current = MakeTrack("Current Track");
+        var manualNext = MakeTrack("Manual Queued Track");
+        audio.StartPlaybackContext([current, manualNext], 0);
+        var gen = Assert.Single(engine.Opened).Generation;
+        Assert.Equal(2, audio.PlaybackQueue.Count);
+
+        // Even if recommendation returns null (empty candidates), existing queue is untouched and manual next plays with priority.
+        using var timer = new SleepTimerService(audio, uiScheduler: ImmediateUiDispatcher.Instance.Scheduler);
+        using var orch = new RadioOrchestrator(audio, Mock.Of<IDJService>(), recEmpty, timer,
+            uiDispatcher: ImmediateUiDispatcher.Instance);
+        await orch.HandleAutoRadioTrackEndedAsync(current, gen);
+        Assert.Equal(2, audio.PlaybackQueue.Count);
+        Assert.Equal("Manual Queued Track", audio.CurrentTrack?.Title);
+    }
 }

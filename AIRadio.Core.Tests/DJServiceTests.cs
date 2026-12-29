@@ -2005,4 +2005,59 @@ public class DJServiceTests
             profileEn, null, next, now, null, variant: 1, programTheme: "Weekday morning · Fresh start");
         Assert.Contains("Weekday morning · Fresh start", openingEn.Text);
     }
+
+    [Fact]
+    public async Task ConsecutiveTransitions_AvoidRepetitionMechanicalClocksOversizedCopyAndRespectExpiredTaste()
+    {
+        var now = new DateTime(2026, 12, 28, 21, 15, 0);
+        var capturedPrompts = new List<string>();
+        var llm = new Mock<ILLMService>();
+        int idx = 0;
+        llm.Setup(m => m.ChatAsync(It.IsAny<string>(), It.IsAny<List<ChatMessage>>()))
+            .Callback<string, List<ChatMessage>>((p, _) => capturedPrompts.Add(p))
+            .ReturnsAsync(() =>
+            {
+                idx++;
+                return $"第{idx}段自然串场，马上送出《Song{idx}》。[calm]";
+            });
+
+        var dj = new DJService(llm.Object, clock: () => now);
+        dj.Initialize(new DJProfile { Name = "小音", Language = "zh" });
+        dj.UpdateStationTaste(StationTaste.Cantonese);
+
+        // 1. Consecutive fallback transitions rotate cleanly across 6 variants without clock digits or excessive length.
+        var fallbackTexts = new List<string>();
+        var prev = new Track { Title = "Prev", Artist = "Singer A" };
+        for (int v = 0; v < 6; v++)
+        {
+            var script = DJService.BuildFallbackIntroduction(
+                new DJProfile { Name = "小音", Language = "zh" }, prev,
+                new Track { Title = $"Song{v}", Artist = $"Artist{v}" },
+                now, null, variant: v, stationTaste: StationTaste.Cantonese);
+            fallbackTexts.Add(script.Text);
+            Assert.DoesNotContain("21:15", script.Text);
+            Assert.InRange(script.Text.Length, 10, 160);
+        }
+        Assert.Equal(6, fallbackTexts.Distinct().Count());
+        // Cantonese taste clause appears intermittently (variants 0 and 3), not mechanically on every track.
+        Assert.Equal(2, fallbackTexts.Count(t => t.Contains("粤语歌")));
+
+        // 2. Consecutive LLM transitions carry recent on-air lines anti-repetition memory & no clock digits in prompt.
+        for (int i = 1; i <= 4; i++)
+        {
+            var next = new Track { Title = $"Song{i}", Artist = $"Artist{i}" };
+            var res = await dj.GenerateTrackIntroductionAsync(prev, next, CancellationToken.None);
+            Assert.Contains($"Song{i}", res.Text);
+            prev = next;
+        }
+        Assert.Contains("粤语歌", capturedPrompts[0]);
+        Assert.DoesNotContain("21:15", capturedPrompts[0]);
+        Assert.Contains("第1段自然串场", capturedPrompts[1]);
+        Assert.Contains("第3段自然串场", capturedPrompts[3]);
+
+        // 3. After natural TTL expiry, Cantonese temporary taste stops appearing in transition prompts.
+        now = now.Add(StationTasteRules.DefaultTtl).AddMinutes(1);
+        await dj.GenerateTrackIntroductionAsync(prev, new Track { Title = "Song5", Artist = "Artist5" }, CancellationToken.None);
+        Assert.DoesNotContain("粤语歌", capturedPrompts.Last());
+    }
 }

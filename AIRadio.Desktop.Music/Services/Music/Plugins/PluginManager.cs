@@ -52,6 +52,16 @@ internal sealed class PluginManager : IDisposable
     }
 
     internal Task<bool> RefreshAsync() => RunAsync(null, true);
+
+    // Some Android launchers allow binding only after the user opens the companion.
+    // A foreground transition gets one attempt, without restarting the automatic retry loop.
+    internal Task<bool> RefreshOnResumeAsync() => RunAsync(() =>
+    {
+        foreach (var row in _snapshot.Listings)
+            if (row is { Status: PluginStatus.Ready, Failure: PluginFailure.Transport, Attempts: >= 3 })
+                _waiting.Remove(row.Plugin.Manifest.ProviderId);
+        return Task.CompletedTask;
+    }, true);
     internal Task<bool> ImportAsync(Stream input) => RunAsync(async () =>
     {
         await ((IPluginImporter)_platform).ImportAsync(input, _stop.Token).ConfigureAwait(false);
@@ -197,6 +207,7 @@ internal sealed class PluginManager : IDisposable
                 if (registry == _registry && registry.Connected.Contains(active))
                 {
                     _waiting.Remove(id);
+                    if (_restarts.GetValueOrDefault(id) >= 3) _restarts.Remove(id);
                     _failures.Remove(id);
                 }
                 return Task.CompletedTask;

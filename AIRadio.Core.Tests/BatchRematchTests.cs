@@ -96,4 +96,103 @@ public class BatchRematchTests
         Assert.True(row.Saved);
         Assert.Equal(2, writes);
     }
+
+    [Fact]
+    public async Task LargeBatchPauseResumeRetryDeselectAndIdempotentSavePreservesOriginals()
+    {
+        var originals = Enumerable.Range(1, 18)
+            .Select(i => new OnlineTrack
+            {
+                Id = (i % 2 == 0 ? "netease:" : "kugou:") + i,
+                Title = $"Song {i}",
+                Artist = $"Artist {i}",
+                Album = $"Album {i}",
+                DurationMs = 180_000
+            }.ToTrack(""))
+            .ToList();
+        var originalSnapshots = originals.Select(t => (t.SourceId, t.Title, t.Artist)).ToArray();
+
+        int searchCalls = 0;
+        var pauseGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pauseRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool firstPassFailsEven = true;
+
+        var broker = new Mock<IMusicSourceBroker>();
+        broker.Setup(b => b.SearchAcrossProvidersWithReportAsync(It.IsAny<string>(), 10, null, It.IsAny<CancellationToken>()))
+            .Returns<string, int, string?, CancellationToken>(async (query, _, _, ct) =>
+            {
+                var call = Interlocked.Increment(ref searchCalls);
+                var num = int.Parse(query.Split(' ')[1], System.Globalization.CultureInfo.InvariantCulture);
+                if (call == 5)
+                {
+                    pauseGate.TrySetResult();
+                    await pauseRelease.Task.WaitAsync(ct);
+                }
+                if (firstPassFailsEven && num % 4 == 0)
+                    return new SearchOutcome([], []);
+                var cand = new OnlineTrack
+                {
+                    Id = $"audius:new-{num}",
+                    Title = $"Song {num}",
+                    Artist = $"Artist {num}",
+                    Album = $"Album {num}",
+                    DurationMs = 180_000
+                };
+                return new SearchOutcome([cand], []);
+            });
+        broker.Setup(b => b.ResolveTrackAsync(It.IsAny<OnlineTrack>(), true, It.IsAny<CancellationToken>()))
+            .Returns<OnlineTrack, bool, CancellationToken>((track, _, _) => Task.FromResult<ResolveTrackResult?>(
+                new ResolveTrackResult($"https://example.invalid/{track.Id}.mp3",
+                    ProviderTrackRef.FromSourceId(track.Id)!, "Audius", new Dictionary<string, string>())));
+
+        var committedIds = new List<string>();
+        using var batch = new BatchRematch(originals, broker.Object, null, "Library",
+            (editions, _) =>
+            {
+                foreach (var e in editions) committedIds.Add(e.Candidate.Id);
+                return Task.FromResult(true);
+            }, TimeSpan.Zero);
+
+        // 1. Start large batch, pause mid-way (at item 5).
+        var searchTask = batch.SearchAsync();
+        await pauseGate.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        batch.Pause();
+        pauseRelease.SetResult();
+        await searchTask;
+        Assert.Equal(4, batch.Rows.Count(r => r.Searched));
+
+        // 2. Resume completes the remaining 14 items without re-searching the first 4.
+        await batch.SearchAsync();
+        Assert.All(batch.Rows, r => Assert.True(r.Searched));
+        var retryableBefore = batch.Rows.Count(r => r.Retryable);
+        Assert.Equal(4, retryableBefore); // 4, 8, 12, 16
+
+        // 3. Retry unmatched fills the 4 previously unmatched rows.
+        firstPassFailsEven = false;
+        await batch.SearchAsync(retry: true);
+        Assert.Equal(0, batch.Rows.Count(r => r.Retryable));
+        Assert.All(batch.Rows, r => Assert.NotNull(r.Recommended));
+
+        // 4. Select strong matches -> Deselect all -> verify cleared -> re-select first 6 and save.
+        batch.SelectRecommended();
+        Assert.Equal(18, batch.Rows.Count(r => r.Selected != null));
+        foreach (var row in batch.Rows) row.Choose(null);
+        Assert.Equal(0, batch.Rows.Count(r => r.Selected != null));
+
+        foreach (var row in batch.Rows.Take(6)) row.Choose(row.Recommended);
+        await batch.SaveAsync();
+        Assert.Equal(6, committedIds.Count);
+        Assert.Equal(6, batch.Rows.Count(r => r.Saved));
+
+        // 5. Saving again with remaining selections must NOT re-write already-saved 6 items, and originals stay untouched!
+        batch.SelectRecommended();
+        Assert.Equal(12, batch.Rows.Count(r => r.Selected != null));
+        await batch.SaveAsync();
+        Assert.Equal(18, committedIds.Count);
+        Assert.Equal(18, committedIds.Distinct().Count());
+        Assert.All(batch.Rows, r => Assert.True(r.Saved));
+        await batch.SaveAsync();
+        Assert.Equal(18, committedIds.Count);
+        Assert.Equal(originalSnapshots, originals.Select(t => (t.SourceId, t.Title, t.Artist)).ToArray());
+    }
 }

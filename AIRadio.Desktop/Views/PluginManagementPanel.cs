@@ -369,8 +369,11 @@ internal sealed class PluginManagementPanel : StackPanel
                         "Cannot start or bind. Open the plugin once and allow auto-start or background launch in App Info, then retry.")
                     : T("插件无法启动或绑定，请检查安装。", "Cannot start or bind. Check installation.")
             }, muted: true));
-        if (entry.Attempts >= 3)
-            box.Children.Add(Label(T("自动重试已停止，可手动重新连接。", "Automatic retries stopped. Reconnect manually."), muted: true));
+        if (entry.Attempts >= 3 && entry.Status == PluginStatus.Ready)
+            box.Children.Add(Label(_openAppInfo != null && entry.Failure == PluginFailure.Transport
+                ? T("打开插件后返回电台会重试一次，也可手动重新连接。",
+                    "Open the companion and return here to retry once, or reconnect manually.")
+                : T("自动重试已停止，可手动重新连接。", "Automatic retries stopped. Reconnect manually."), muted: true));
         if (approval != null && entry.Status == PluginStatus.Connected && (approval.Selected & ~entry.Granted) != Capability.None)
             box.Children.Add(Label(T("已授权但插件未提供 · ", "Approved but unavailable · ") + ShortNames(approval.Selected & ~entry.Granted), muted: true));
         if (approval != null && entry.Status == PluginStatus.NeedsConsent)

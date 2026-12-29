@@ -420,4 +420,179 @@ public sealed class PluginManagementPanelTests
             AppLanguage.Apply(lang);
         }
     }
+
+    [AvaloniaFact]
+    public async Task ManagementPanelDistinguishesConnectionFailureSignatureChangeAndReconsent()
+    {
+        var lang = AppLanguage.Current;
+        var folder = Directory.CreateTempSubdirectory("plugin-states-");
+        var platform = new Platform { FailOpen = true };
+        var original = platform.Items.Single();
+        var broker = new MusicSourceBroker();
+        using var manager = new PluginManager(broker, Path.Combine(folder.FullName, "state.json"), platform);
+        string? openedAppInfo = null;
+        var panel = new PluginManagementPanel(manager, pkg => { openedAppInfo = pkg; return true; });
+        var window = new Window { Content = new ScrollViewer { Content = panel }, Width = 360, Height = 680 };
+
+        IEnumerable<T> Visible<T>() where T : Control => panel.GetVisualDescendants().OfType<T>().Where(c => c.IsEffectivelyVisible);
+        Button? Find(string title) => Visible<Button>().SingleOrDefault(b => b.Content as string == title);
+        bool HasText(string fragment) => Visible<TextBlock>().Any(t => t.Text?.Contains(fragment, StringComparison.Ordinal) == true);
+        void Click(string title)
+        {
+            var button = Assert.IsType<Button>(Find(title));
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+        }
+        async Task Wait(Func<bool> condition)
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            while (!condition())
+            {
+                await Task.Delay(15, timeout.Token);
+                Dispatcher.UIThread.RunJobs();
+            }
+        }
+
+        try
+        {
+            AppLanguage.Apply("zh");
+            await manager.RefreshAsync();
+            Assert.True(await manager.PairAsync(original, Pin, Capability.Search | Capability.Resolve));
+            window.Show();
+            Dispatcher.UIThread.RunJobs();
+            Click("▸  管理音乐插件");
+
+            // 1. Connection failure after 3 transport attempts: shows App info, Reconnect, and Details summary.
+            await Wait(() => Find("重新连接") != null);
+            Assert.True(HasText("连接失败"));
+            Assert.True(HasText("打开插件后返回电台会重试一次"));
+            Assert.NotNull(Find("应用信息"));
+            Click("应用信息");
+            Assert.Equal("org.demo", openedAppInfo);
+            Click("更多 ▾");
+            Click("诊断");
+            Assert.True(HasText("Status=Ready"));
+            Assert.True(HasText("Failure=Transport Attempts=3"));
+            Click("关闭");
+
+            // Manual reconnect succeeds once transport recovers.
+            platform.FailOpen = false;
+            Click("重新连接");
+            await Wait(() => HasText("已连接") && broker.Plugins.Count == 1);
+
+            // 2. Signature change (Untrusted): distinct status & guidance, offers Forget, NOT Reconnect or Permissions.
+            var newSigner = new string('9', 64);
+            platform.Items = [original with { SignerSha256 = newSigner }];
+            await manager.RefreshAsync();
+            await Wait(() => HasText("身份或域名不符"));
+            Assert.True(HasText("请向发布者核实签名"));
+            Assert.NotNull(Find("解除信任"));
+            Assert.Null(Find("重新连接"));
+            Assert.Null(Find("更改授权"));
+            Click("更多 ▾");
+            Assert.NotNull(Find("应用信息"));
+            Click("诊断");
+            Assert.True(HasText("Status=Untrusted"));
+            Assert.True(HasText(newSigner));
+            Click("关闭");
+
+            // 3. Needs re-consent (same signer, newer version + added capability): offers Permissions, NOT Reconnect.
+            platform.Items = [original with
+            {
+                Version = 3,
+                Manifest = original.Manifest with { Version = 3, Requested = Capability.Search | Capability.Resolve | Capability.Lyrics }
+            }];
+            await manager.RefreshAsync();
+            await Wait(() => Find("更改授权") != null);
+            Assert.True(HasText("需重新授权"));
+            Assert.True(HasText("上次确认 v2"));
+            Assert.True(HasText("新增申请"));
+            Assert.NotNull(Find("更改授权"));
+            Assert.Null(Find("重新连接"));
+            Click("更多 ▾");
+            Click("诊断");
+            Assert.True(HasText("Status=NeedsConsent"));
+            Assert.True(HasText("LastApprovedVersion=2"));
+
+            // English consistency check.
+            AppLanguage.Apply("en");
+            await Wait(() => HasText("Review required") && Find("Permissions") != null);
+        }
+        finally
+        {
+            window.Close();
+            manager.Dispose();
+            folder.Delete(true);
+            AppLanguage.Apply(lang);
+        }
+    }
+
+    [AvaloniaTheory]
+    [InlineData("zh", true, 320)]
+    [InlineData("en", false, 320)]
+    [InlineData("zh", false, 520)]
+    [InlineData("en", true, 520)]
+    public async Task PluginPanelsConsistentAcrossNarrowWidthThemesLanguagesAndLongTitles(string language, bool dark, double width)
+    {
+        var prevLang = AppLanguage.Current;
+        var folder = Directory.CreateTempSubdirectory("plugin-layout-");
+        var longName = "VeryLongPluginDisplayNameForNarrowScreenConsistencyCheck 音乐插件超长名称测试 2026";
+        var platform = new Platform
+        {
+            FailOpen = true,
+            Items = [new(new(1, "plugin.long", longName, "org.example.verylongpluginpackagename", 5,
+                Capability.Search | Capability.Resolve | Capability.Playlists, "media.example.invalid"),
+                "org.example.verylongpluginpackagename", Pin, 5, PluginManifest.Supported)]
+        };
+        var broker = new MusicSourceBroker();
+        using var manager = new PluginManager(broker, Path.Combine(folder.FullName, "state.json"), platform);
+        var panel = new PluginManagementPanel(manager, _ => true);
+        var scroller = new ScrollViewer { Content = panel, Width = width, Height = 640 };
+        var window = new Window
+        {
+            Content = scroller,
+            Width = width,
+            Height = 640,
+            RequestedThemeVariant = dark ? Avalonia.Styling.ThemeVariant.Dark : Avalonia.Styling.ThemeVariant.Light
+        };
+
+        try
+        {
+            AppLanguage.Apply(language);
+            await manager.RefreshAsync();
+            window.Show();
+            Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+
+            var heading = Assert.Single(panel.GetVisualDescendants().OfType<Button>(), b => b.IsEffectivelyVisible);
+            heading.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+
+            // Primary buttons must remain visible, clickable (min height >= 34), and not overflow narrow viewport.
+            var visibleButtons = panel.GetVisualDescendants().OfType<Button>().Where(b => b.IsEffectivelyVisible).ToArray();
+            Assert.NotEmpty(visibleButtons);
+            foreach (var button in visibleButtons)
+            {
+                Assert.True(button.Bounds.Height >= 34, $"Button '{button.Content}' height {button.Bounds.Height} < 34");
+                Assert.True(button.Bounds.Width > 0 && button.Bounds.Right <= width + 2,
+                    $"Button '{button.Content}' overflows width {width}: Right={button.Bounds.Right}");
+            }
+            // Wrapping text blocks must not clip horizontally beyond viewport width.
+            var visibleTexts = panel.GetVisualDescendants().OfType<TextBlock>()
+                .Where(t => t.IsEffectivelyVisible && !string.IsNullOrEmpty(t.Text)).ToArray();
+            Assert.Contains(visibleTexts, t => t.Text!.Contains(longName, StringComparison.Ordinal));
+            foreach (var tb in visibleTexts)
+            {
+                Assert.True(tb.Bounds.Width <= width + 2, $"TextBlock '{tb.Text}' width {tb.Bounds.Width} exceeds {width}");
+            }
+        }
+        finally
+        {
+            window.Close();
+            manager.Dispose();
+            folder.Delete(true);
+            AppLanguage.Apply(prevLang);
+        }
+    }
 }

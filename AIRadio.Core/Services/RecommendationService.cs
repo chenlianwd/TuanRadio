@@ -23,6 +23,8 @@ public class RecommendationService : IRecommendationService
     private readonly object _stateGate = new();
     private string? _moodBias;
     private StationTaste _stationTaste;
+    private DateTime? _stationTasteExpiresAt;
+    internal Func<string?>? FavoriteArtistProvider { get; init; }
     private RadioSceneMode _sceneMode = RadioSceneMode.Default;
 
     // 节目单容量与单搜索词入单上限：单个搜索词（往往锚当前在播歌手）最多占 2 席，
@@ -71,6 +73,7 @@ public class RecommendationService : IRecommendationService
         {
             lock (_stateGate)
             {
+                GetActiveStationTasteUnsafe();
                 DropExpiredPrefetchUnsafe();
                 return _prefetchedProgram != null;
             }
@@ -138,11 +141,16 @@ public class RecommendationService : IRecommendationService
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 long generation;
-                lock (_stateGate) generation = _programGeneration;
+                lock (_stateGate)
+                {
+                    GetActiveStationTasteUnsafe();
+                    generation = _programGeneration;
+                }
                 var program = await BuildProgramSnapshotAsync(request, additionalExcluded: null, cancellationToken, targetSize);
                 lock (_stateGate)
                 {
                     // 前台编排也可能在等待网络时被新的口味或场景作废。
+                    GetActiveStationTasteUnsafe();
                     if (generation != _programGeneration) continue;
                     _returnedTrackIds.Clear();
                     CurrentProgram = program;
@@ -177,7 +185,7 @@ public class RecommendationService : IRecommendationService
             moodBias = _moodBias;
             sceneMode = _sceneMode;
             taste = automatic && sceneMode is not (RadioSceneMode.Focus or RadioSceneMode.Sleep)
-                ? _stationTaste : StationTaste.Default;
+                ? GetActiveStationTasteUnsafe() : StationTaste.Default;
         }
         if (taste != StationTaste.Default)
             moodBias = taste == StationTaste.Gentler ? "calm" : taste.Hint();
@@ -443,6 +451,7 @@ public class RecommendationService : IRecommendationService
 
             lock (_stateGate)
             {
+                GetActiveStationTasteUnsafe();
                 // 已播记忆：防止调用方未把已播曲目放进 ExcludedTracks 时，同一首被反复返回
                 var next = CurrentProgram?.Tracks.FirstOrDefault(x =>
                     x.IsPlayable &&
@@ -477,6 +486,7 @@ public class RecommendationService : IRecommendationService
                 excluded = BuildExcludedTracks(request, blacklistSnapshot);
                 lock (_stateGate)
                 {
+                    GetActiveStationTasteUnsafe();
                     if (TryPromotePrefetchedProgramUnsafe(excluded, blacklistSnapshot, out var promotedAfterWait))
                         return promotedAfterWait;
                 }
@@ -519,6 +529,7 @@ public class RecommendationService : IRecommendationService
 
         lock (_stateGate)
         {
+            GetActiveStationTasteUnsafe();
             // 显式生成节目单进行中，不并行叠加预编排
             if (_isCreatingProgram)
                 return false;
@@ -609,6 +620,7 @@ public class RecommendationService : IRecommendationService
             var hasPlayable = program.Tracks.Any(x => x.IsPlayable);
             lock (_stateGate)
             {
+                GetActiveStationTasteUnsafe();
                 if (generation == _programGeneration)
                 {
                     if (hasPlayable)
@@ -793,6 +805,29 @@ public class RecommendationService : IRecommendationService
         }
     }
 
+    internal StationTaste CurrentStationTaste
+    {
+        get
+        {
+            lock (_stateGate)
+                return GetActiveStationTasteUnsafe();
+        }
+    }
+
+    private StationTaste GetActiveStationTasteUnsafe()
+    {
+        if (_stationTaste != StationTaste.Default && _stationTasteExpiresAt is { } expiresAt && _clock() >= expiresAt)
+        {
+            _stationTaste = StationTaste.Default;
+            _stationTasteExpiresAt = null;
+            CurrentProgram = null;
+            // 先隔离旧代次，再异步执行取消回调，避免在状态锁内调用音源。
+            if (InvalidatePrefetchUnsafe() is { } stale)
+                _ = Task.Run(() => CancelQuietly(stale));
+        }
+        return _stationTaste;
+    }
+
     internal string AdjustStation(StationTaste taste)
     {
         CancellationTokenSource? stale;
@@ -800,6 +835,7 @@ public class RecommendationService : IRecommendationService
         lock (_stateGate)
         {
             _stationTaste = taste;
+            _stationTasteExpiresAt = taste == StationTaste.Default ? null : _clock() + StationTasteRules.DefaultTtl;
             scene = _sceneMode;
             CurrentProgram = null;
             stale = InvalidatePrefetchUnsafe();
@@ -1124,7 +1160,7 @@ public class RecommendationService : IRecommendationService
             .ToArray();
     }
 
-    private static List<string> BuildFallbackQueries(
+    private List<string> BuildFallbackQueries(
         RecommendationRequest request,
         ListeningContext context,
         RadioSceneMode sceneMode,
@@ -1164,12 +1200,21 @@ public class RecommendationService : IRecommendationService
                 $"{preferredProfileArtist} 相似歌曲",
                 $"songs similar to {preferredProfileArtist}")
             : null;
+        var favoriteArtist = recentArtists.Count == 0 && profileArtistQuery == null
+            ? request.Favorites.Select(t => t.Artist).FirstOrDefault(a => !string.IsNullOrWhiteSpace(a))
+                ?? FavoriteArtistProvider?.Invoke()
+            : null;
+        var favoriteArtistQuery = !string.IsNullOrWhiteSpace(favoriteArtist)
+            ? AppLanguage.T(
+                $"{favoriteArtist} 相似歌曲",
+                $"songs similar to {favoriteArtist}")
+            : null;
 
         // 词序按意图分叉：继续电台=最近听歌的多歌手方向打头（对应"按当前收听风格编排"的承诺）、
         // 当前歌手降位为第二信号；SIM 等以当前歌为锚的意图维持当前歌手优先
         var orderedQueries = request.UserIntentKey == RecommendationIntentKeys.ContinueStation
-            ? new[] { recentArtistsQuery, profileArtistQuery, currentArtistQuery }
-            : new[] { currentArtistQuery, recentArtistsQuery, profileArtistQuery };
+            ? new[] { recentArtistsQuery, profileArtistQuery, favoriteArtistQuery, currentArtistQuery }
+            : new[] { currentArtistQuery, recentArtistsQuery, profileArtistQuery, favoriteArtistQuery };
         foreach (var query in orderedQueries)
         {
             if (!string.IsNullOrWhiteSpace(query))

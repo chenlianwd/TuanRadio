@@ -21,6 +21,7 @@ public class DJService : IDJService
     private volatile WeatherInfo? _weatherSnapshot;
     private volatile RadioSceneMode _sceneMode = RadioSceneMode.Default;
     private volatile StationTaste _stationTaste = StationTaste.Default;
+    private DateTime? _stationTasteExpiresAt;
     private volatile Func<string?>? _settingsSummaryProvider;
     private volatile Func<int>? _curatedSetSizeProvider;
     private volatile Func<string?>? _settingCatalogProvider;
@@ -74,7 +75,27 @@ public class DJService : IDJService
     public void UpdateWeatherSnapshot(WeatherInfo? weather) => _weatherSnapshot = weather;
     public RadioSceneMode CurrentSceneMode => _sceneMode;
     public void UpdateSceneMode(RadioSceneMode mode) => _sceneMode = mode;
-    internal void UpdateStationTaste(StationTaste taste) => _stationTaste = taste;
+    internal void UpdateStationTaste(StationTaste taste)
+    {
+        lock (_memoryGate)
+        {
+            _stationTaste = taste;
+            _stationTasteExpiresAt = taste == StationTaste.Default ? null : _clock() + StationTasteRules.DefaultTtl;
+        }
+    }
+
+    internal StationTaste GetActiveStationTaste()
+    {
+        lock (_memoryGate)
+        {
+            if (_stationTaste != StationTaste.Default && _stationTasteExpiresAt is { } expiresAt && _clock() >= expiresAt)
+            {
+                _stationTaste = StationTaste.Default;
+                _stationTasteExpiresAt = null;
+            }
+            return _stationTaste;
+        }
+    }
 
     public void SetTtsEnabled(bool enabled) => _profile.TtsEnabled = enabled;
 
@@ -274,7 +295,7 @@ Response rules:
 
             var prompt = BuildTransitionPrompt(
                 _profile, current, next, _clock(), _weatherSnapshot, BuildProfileContextBlock(includeImpression: false),
-                recentOnAirLines, listenerTopic, _sceneMode, _stationTaste, programTheme);
+                recentOnAirLines, listenerTopic, _sceneMode, GetActiveStationTaste(), programTheme);
             var text = _llm is LLMService llm
                 ? await llm.ChatRawAsync(prompt, cancellationToken)
                 : await _llm.ChatAsync(prompt, new List<ChatMessage>())
@@ -632,13 +653,14 @@ Requirements:
         StationTaste.Brighter => isEn ? "cheerful songs and avoiding sad ones" : "轻快的歌、避开伤感曲风",
         StationTaste.Gentler => isEn ? "gentle, relaxing music" : "舒缓轻柔的音乐",
         StationTaste.Upbeat => isEn ? "upbeat, energetic songs" : "节奏欢快有活力的歌",
+        StationTaste.Cantonese => isEn ? "Cantonese songs" : "粤语歌",
         _ => string.Empty
     };
 
     private DJScript BuildFallbackIntroduction(Track? current, Track next, string? programTheme)
     {
         var variant = Interlocked.Increment(ref _fallbackVariantCounter);
-        return BuildFallbackIntroduction(_profile, current, next, _clock(), _weatherSnapshot, variant, _sceneMode, _stationTaste, programTheme);
+        return BuildFallbackIntroduction(_profile, current, next, _clock(), _weatherSnapshot, variant, _sceneMode, GetActiveStationTaste(), programTheme);
     }
 
     internal static DJScript BuildFallbackIntroduction(
@@ -847,6 +869,7 @@ Requirements:
             StationTaste.Brighter => isEn ? "brighter, cheerful tunes" : "轻快氛围",
             StationTaste.Gentler => isEn ? "gentle, relaxing tunes" : "舒缓轻柔的节奏",
             StationTaste.Upbeat => isEn ? "upbeat, energetic tunes" : "欢快有活力的节奏",
+            StationTaste.Cantonese => isEn ? "Cantonese songs" : "粤语歌",
             _ => string.Empty
         };
         if (label.Length == 0) return string.Empty;

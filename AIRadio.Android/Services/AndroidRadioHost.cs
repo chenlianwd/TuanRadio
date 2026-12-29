@@ -214,7 +214,16 @@ public sealed partial class AndroidRadioHost : IDisposable
         // 自定义主播在后台读；启动时选中的是自定义主播的话，等它读完由存储初始化那一步重新上岗
         _charactersReady = LoadCustomCharactersAsync();
         ApplyCharacterProfile(SettingsStore.Current.CharacterId, SettingsStore.Current.TtsEnabled);
-        Recommendation = new RecommendationService(Llm, MusicBroker, ListeningProfile) { LocalHistory = Audio.RecentMusic };
+        Recommendation = new RecommendationService(Llm, MusicBroker, ListeningProfile)
+        {
+            LocalHistory = Audio.RecentMusic,
+            FavoriteArtistProvider = () => GetOnlineFavorites()
+                .Where(t => !t.Id.StartsWith("local:", StringComparison.OrdinalIgnoreCase) &&
+                    (!t.Id.StartsWith("plugin.", StringComparison.OrdinalIgnoreCase) ||
+                     MusicBroker.Plugins.Any(p => p.CanUseForDj && MusicBroker.IsProviderEnabled(p.Descriptor.Id) &&
+                         t.Id.StartsWith(p.Descriptor.Id + ":", StringComparison.Ordinal))))
+                .Select(t => t.Artist).FirstOrDefault(a => !string.IsNullOrWhiteSpace(a))
+        };
 
         _playbackSessionStore = new PlaybackSessionStore(Paths.GetAppDataPath("playback-session.json"));
         BindPlaybackSession();
@@ -389,7 +398,7 @@ public sealed partial class AndroidRadioHost : IDisposable
 
     public void NotifyWindowResumed()
     {
-        if (MusicBroker.PluginManager is { } manager) _ = manager.RefreshAsync();
+        if (MusicBroker.PluginManager is { } manager) _ = manager.RefreshOnResumeAsync();
         WindowResumed?.Invoke();
         OnUpdateWindowResumed();
     }
