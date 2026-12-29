@@ -52,6 +52,18 @@ internal sealed class PluginManagementPanel : StackPanel
     private sealed record Card(PluginListing Entry, PluginApproval? Approval, Control View)
     {
         public Func<PermissionDraft?>? ReadDraft { get; set; }
+        public Func<Task<bool>>? ReviewPlayback { get; set; }
+    }
+    internal void ReviewPlayback(string provider)
+    {
+        var card = _rows.FirstOrDefault(c => c.Entry.Plugin.Manifest.ProviderId == provider);
+        if (card?.ReviewPlayback == null)
+        {
+            _notice.Text = T("平台或授权已变化，请返回重新搜索。", "Platform or permissions changed. Search again.");
+            return;
+        }
+        _ = card.ReviewPlayback();
+        Dispatcher.UIThread.Post(() => card.View.BringIntoView(), DispatcherPriority.Loaded);
     }
     internal PermissionDraft[] CaptureDrafts() => _drafts != null
         ? _drafts.ToArray()
@@ -133,7 +145,7 @@ internal sealed class PluginManagementPanel : StackPanel
         if (_window == null) return;
         var next = _manager.Snapshot;
         if (_last != null && next.Listings.SequenceEqual(_last.Listings) && next.Approvals.SequenceEqual(_last.Approvals)
-            && next.Rejected == _last.Rejected &&
+            && next.Rejected == _last.Rejected && next.Incompatible == _last.Incompatible &&
             next.StorageError == _last.StorageError) return;
         RenderSnapshot(refresh: true);
     });
@@ -252,6 +264,13 @@ internal sealed class PluginManagementPanel : StackPanel
         _notice.Text = T("正在检查插件…", "Checking plugin…");
         IPluginPreview preview;
         try { preview = await _manager.PreviewAsync(package); }
+        catch (PluginCompatibilityException)
+        {
+            if (request == _previewRequest)
+                _notice.Text = T("插件协议或所需功能与当前播放器不兼容。请检查双方版本，原安装未变。",
+                    "Incompatible protocol or features. Check player and plugin versions. Installation unchanged.");
+            return false;
+        }
         catch
         {
             if (request == _previewRequest)
@@ -388,9 +407,13 @@ internal sealed class PluginManagementPanel : StackPanel
             _body.Children.Add(_cards);
         }
         _summary.Children.Clear();
-        if (_last.Rejected > 0)
-            _summary.Children.Add(Label(T($"有 {_last.Rejected} 项未通过扫描，请检查签名和清单。",
-                $"{_last.Rejected} rejected. Check signatures and manifests."), muted: true));
+        if (_last.Incompatible > 0)
+            _summary.Children.Add(Label(T($"有 {_last.Incompatible} 项不兼容，请核对播放器版本和配套应用的宿主绑定。",
+                $"{_last.Incompatible} incompatible. Check player version and companion host binding."), muted: true));
+        var rejected = _last.Rejected - _last.Incompatible;
+        if (rejected > 0)
+            _summary.Children.Add(Label(T($"有 {rejected} 项未通过扫描，请检查签名和清单。",
+                $"{rejected} rejected. Check signatures and manifests."), muted: true));
         if (total == 0 && !_last.StorageError)
         {
             _summary.Children.Add(Label(_manager.CanImport
@@ -564,7 +587,8 @@ internal sealed class PluginManagementPanel : StackPanel
                 : approval == null ? T("发布者身份已核验", "Publisher verified")
                     : T("与上次确认的发布者一致", "Same publisher as previously confirmed")));
             if (_manager.CanImport)
-                detail.Children.Add(Label(T("插件将以当前用户权限运行，可访问本机文件。", "Plugins run with your user privileges and can access local files."), muted: true));
+                detail.Children.Add(Label(T("插件在独立的 Windows 容器中运行，可访问互联网。请只信任已核验的发布者。",
+                    "Plugins run in separate Windows containers with internet access. Only trust verified publishers."), muted: true));
             var pin = new TextBox { Watermark = T("粘贴 SHA-256 指纹", "Paste SHA-256 fingerprint"), MaxLength = 128 };
             TextInputOptions.SetShowSuggestions(pin, false);
             TextInputOptions.SetAutoCapitalization(pin, false);
@@ -795,7 +819,10 @@ internal sealed class PluginManagementPanel : StackPanel
                 ActionButton(primaryRow, T("连接我的歌单", "Connect playlists"), () => ReviewPermissions(library));
             if (entry.Status == PluginStatus.Connected && entry.Available.HasFlag(Capability.Resolve) &&
                 !entry.Granted.HasFlag(Capability.Resolve))
-                ActionButton(primaryRow, T("允许播放", "Allow playback"), () => ReviewPermissions(Capability.Resolve));
+            {
+                card.ReviewPlayback = () => ReviewPermissions(Capability.Resolve);
+                ActionButton(primaryRow, T("允许播放", "Allow playback"), card.ReviewPlayback);
+            }
         }
         if (offerLaunch)
         {

@@ -9,6 +9,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Win32.SafeHandles;
 using TuanRadio.Plugins;
+using AIRadio.Desktop.Services.Music;
 
 namespace AIRadio.Desktop.Services;
 
@@ -29,18 +30,18 @@ internal sealed class WindowsPluginPipe : IMusicChannel
         _disconnected = disconnected;
     }
 
-    internal static async Task<WindowsPluginPipe> StartAsync(string exe, Action disconnected, CancellationToken lifetime)
+    internal static async Task<WindowsPluginPipe> StartAsync(string exe, VerifiedPlugin plugin, Action disconnected, CancellationToken lifetime)
     {
         lifetime.ThrowIfCancellationRequested();
         var name = "TuanRadio-" + Guid.NewGuid().ToString("N");
-        var job = KillOnCloseJob.TryCreate() ?? throw new IOException("Cannot supervise music process");
+        var job = KillOnCloseJob.TryCreate(singleProcess: true) ?? throw new IOException("Cannot supervise music process");
         WindowsPluginPipe? owner = null;
         try
         {
-            var pipe = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
-                PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly | PipeOptions.FirstPipeInstance);
+            using var container = new WindowsPluginContainer(plugin, exe);
+            var pipe = container.CreatePipe(name);
             owner = new(pipe, job, disconnected);
-            var process = Launch(exe, name, job);
+            var process = Launch(exe, name, job, container);
             var pid = process.Id;
             var registration = lifetime.Register(() => owner.Close(false));
             owner.Exit = owner.ObserveExitAsync(process, exe, registration);
@@ -98,22 +99,24 @@ internal sealed class WindowsPluginPipe : IMusicChannel
     }
 
     // Create suspended: a plugin cannot spawn a child before job assignment.
-    private static Process Launch(string exe, string name, KillOnCloseJob job)
+    private static Process Launch(string exe, string name, KillOnCloseJob job, WindowsPluginContainer container)
     {
-        var startup = new StartupInfo { Size = Marshal.SizeOf<StartupInfo>() };
+        var startup = new StartupInfo { Size = Marshal.SizeOf<StartupInfo>(), Attributes = container.Attributes };
         var command = new StringBuilder($"\"{exe}\" --music-pipe {name}");
         const uint suspended = 4, unicodeEnvironment = 0x400, noWindow = 0x08000000;
-        var environment = new StringBuilder();
-        foreach (var key in new[] { "APPDATA", "LOCALAPPDATA", "SystemRoot", "TEMP", "TMP", "USERPROFILE" })
-            if (Environment.GetEnvironmentVariable(key) is { } value)
-                environment.Append(key).Append('=').Append(value).Append('\0');
-        var block = Encoding.Unicode.GetBytes(environment.Append('\0').ToString());
-        if (!CreateProcessW(exe, command, 0, 0, false, suspended | unicodeEnvironment | noWindow,
+        var data = Path.Combine(container.Folder, "LocalState");
+        var temp = Path.Combine(container.Folder, "TempState");
+        var block = Encoding.Unicode.GetBytes($"APPDATA={data}\0DOTNET_BUNDLE_EXTRACT_BASE_DIR={temp}\\bundle\0" +
+            $"LOCALAPPDATA={data}\0SystemRoot={Environment.GetEnvironmentVariable("SystemRoot")}\0" +
+            $"TEMP={temp}\0TMP={temp}\0TUANRADIO_PLUGIN_DATA={data}\0USERPROFILE={container.Folder}\0\0");
+        const uint extendedStartupInfo = 0x80000;
+        if (!CreateProcessW(exe, command, 0, 0, false, suspended | unicodeEnvironment | noWindow | extendedStartupInfo,
                 block, Path.GetDirectoryName(exe)!, ref startup, out var info))
             throw new Win32Exception();
         Process? process = null;
         try
         {
+            container.VerifyIdentity(info.Process);
             process = Process.GetProcessById(info.ProcessId);
             if (!job.TryAssign(process) || ResumeThread(info.Thread) == uint.MaxValue)
                 throw new Win32Exception();
@@ -139,7 +142,7 @@ internal sealed class WindowsPluginPipe : IMusicChannel
         public nint Reserved, Desktop, Title;
         public int X, Y, Width, Height, Columns, Rows, Fill, Flags;
         public short Show, ReservedSize;
-        public nint ReservedData, Input, Output, Error;
+        public nint ReservedData, Input, Output, Error, Attributes;
     }
 
     [StructLayout(LayoutKind.Sequential)]

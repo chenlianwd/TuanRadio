@@ -11,6 +11,9 @@ namespace AIRadio.Android.Platform;
 /// </summary>
 public sealed class AndroidUpdateInstaller(Context appContext, AndroidPlatformBridge bridge) : IAndroidUpdateInstaller
 {
+    public void ReportDownload(int percent) => UpdateDownloadService.Report(appContext, percent);
+    public void EndDownload() => UpdateDownloadService.Finish(appContext);
+
     public bool CanInstallPackages()
         => appContext.PackageManager?.CanRequestPackageInstalls() == true;
 

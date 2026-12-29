@@ -62,6 +62,10 @@
                     <TextBlock Text="{Binding PlaylistVM.SearchStatusMessage}"
                                Foreground="{DynamicResource C_FFFFC86B}" FontFamily="Microsoft YaHei UI"
                                FontSize="11" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                    <Button x:Name="AllowPlaybackButton" Grid.Column="1"
+                            Content="{DynamicResource S_AllowPlayback}"
+                            IsVisible="{Binding PlaylistVM.PlaybackPermissionProvider, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                            Padding="8,3" FontSize="11" VerticalAlignment="Center"/>
                     <Button x:Name="KugouSearchLoginButton"
                             Grid.Column="1"
                             Content="{DynamicResource S_GoToQrLogin}"

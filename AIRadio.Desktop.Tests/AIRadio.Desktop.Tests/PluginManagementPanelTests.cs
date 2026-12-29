@@ -1,4 +1,5 @@
 using AIRadio.Desktop.Services;
+using System.Reactive.Linq;
 using AIRadio.Desktop.Services.Music;
 using AIRadio.Desktop.Views;
 using Avalonia;
@@ -42,6 +43,52 @@ public sealed class PluginManagementPanelTests
                 r.Operation, Status.Ok, "plugin.demo", PluginManifest.Supported)));
         }
         public void Dispose() { }
+    }
+
+    [AvaloniaFact]
+    public async Task SearchOpensOnlyTheMissingPlaybackGrantWithoutAutoConsent()
+    {
+        var folder = Directory.CreateTempSubdirectory("plugin-playback-");
+        var platform = new Platform();
+        var broker = new MusicSourceBroker();
+        using var manager = new PluginManager(broker, Path.Combine(folder.FullName, "state.json"), platform);
+        using var vm = SearchDrawerTests.CreateViewModel(new Mock<IMusicSearchService>(), folder.FullName, broker);
+        var app = Application.Current!;
+        var theme = new Avalonia.Themes.Fluent.FluentTheme();
+        app.Styles.Add(theme);
+        var window = new MainWindow { DataContext = vm, IsExplicitExit = true };
+        try
+        {
+            Assert.True(await manager.RefreshAsync());
+            Assert.True(await manager.PairAsync(platform.Items.Single(), Pin, Capability.Search));
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (manager.Snapshot.Listings.Single().Status != PluginStatus.Connected)
+                await Task.Delay(10, timeout.Token);
+            window.Show();
+            await vm.ToggleSearchCommand.Execute().FirstAsync();
+            await vm.PlaylistVM.PlayOnlineCommand.Execute(new OnlineTrack { Id = "plugin.demo:42", Title = "Demo" }).FirstAsync();
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal("plugin.demo", vm.PlaylistVM.PlaybackPermissionProvider);
+            var button = window.FindDescendantOfType<SearchDrawer>()!.FindControl<Button>("AllowPlaybackButton")!;
+            Assert.True(button.IsEffectivelyVisible);
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            var dialog = Assert.Single(window.OwnedWindows);
+            var panel = dialog.FindDescendantOfType<PluginManagementPanel>()!;
+            var draft = Assert.Single(panel.CaptureDrafts());
+            Assert.Equal(Capability.Resolve, draft.Requested);
+            Assert.Equal(Capability.Search | Capability.Resolve, draft.Selected);
+            Assert.Equal(Capability.Search, broker.Plugins.Single().Granted);
+            dialog.Close();
+            vm.PlaylistVM.SetSearchStatus(() => "next");
+            Assert.Null(vm.PlaylistVM.PlaybackPermissionProvider);
+        }
+        finally
+        {
+            window.Close();
+            app.Styles.Remove(theme);
+            folder.Delete(true);
+        }
     }
 
     [AvaloniaFact]

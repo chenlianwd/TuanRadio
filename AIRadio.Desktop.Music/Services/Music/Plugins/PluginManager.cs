@@ -9,7 +9,7 @@ using TuanRadio.Plugins;
 namespace AIRadio.Desktop.Services.Music;
 
 internal sealed record PluginSnapshot(PluginListing[] Listings, PluginApproval[] Approvals,
-    int Rejected, bool StorageError = false);
+    int Rejected, bool StorageError = false, int Incompatible = 0);
 
 // Serializes package snapshots and durable changes off the UI thread. Opening a transport does
 // not hold the queue: a disable, uninstall or shutdown can cancel a pending handshake.
@@ -206,7 +206,7 @@ internal sealed class PluginManager : IDisposable
             listings[i] = row with { Status = PluginStatus.Connecting };
             _ = ConnectAsync(registry, id, ticket);
         }
-        _snapshot = new(listings.ToArray(), approvals, _scan.Rejected);
+        _snapshot = new(listings.ToArray(), approvals, _scan.Rejected, Incompatible: _scan.Incompatible);
         Changed?.Invoke();
     }
 

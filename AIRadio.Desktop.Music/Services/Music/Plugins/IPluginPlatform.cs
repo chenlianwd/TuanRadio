@@ -8,7 +8,7 @@ using TuanRadio.Plugins;
 namespace AIRadio.Desktop.Services.Music;
 
 internal sealed record PluginScan(IReadOnlyList<VerifiedPlugin> Items, int Rejected = 0,
-    IReadOnlyDictionary<string, VerifiedPlugin>? Backups = null);
+    IReadOnlyDictionary<string, VerifiedPlugin>? Backups = null, int Incompatible = 0);
 
 internal interface IPluginRecovery
 {

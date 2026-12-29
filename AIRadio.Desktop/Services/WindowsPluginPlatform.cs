@@ -75,6 +75,7 @@ internal sealed class WindowsPluginPlatform(string folder) : IPluginPlatform, IP
         var items = new List<VerifiedPlugin>();
         var backups = new Dictionary<string, VerifiedPlugin>();
         int rejected = 0;
+        int incompatible = 0;
         foreach (var path in Directory.EnumerateFiles(_root, "*.trplugin").Take(33))
         {
             if (items.Count + rejected >= 32) throw new InvalidDataException("Too many plugin packages");
@@ -91,13 +92,14 @@ internal sealed class WindowsPluginPlatform(string folder) : IPluginPlatform, IP
                     else rejected++;
                 }
             }
+            catch (PluginCompatibilityException) { rejected++; incompatible++; }
             catch (Exception ex) when (ex is IOException or InvalidDataException or CryptographicException
                 or UnauthorizedAccessException or System.Text.Json.JsonException or ArgumentException)
             {
                 rejected++;
             }
         }
-        return new(items, rejected, backups);
+        return new(items, rejected, backups, incompatible);
     }
 
     public async Task ImportAsync(Stream package, CancellationToken token)
@@ -210,7 +212,6 @@ internal sealed class WindowsPluginPlatform(string folder) : IPluginPlatform, IP
         }
 
         var json = Read("plugin.json", 8192);
-        var manifest = PluginManifest.Parse(json);
         using var certificate = X509CertificateLoader.LoadCertificate(Read("publisher.cer", 16384));
         using var key = certificate.GetRSAPublicKey();
         if (key == null || key.KeySize < 2048 || certificate.NotBefore > DateTime.Now ||
@@ -232,6 +233,7 @@ internal sealed class WindowsPluginPlatform(string folder) : IPluginPlatform, IP
         if (total != entry.Length || !key.VerifyData(signed, Read("signature.bin", 1024),
                 HashAlgorithmName.SHA256, RSASignaturePadding.Pss))
             throw new InvalidDataException("Invalid package signature");
+        var manifest = PluginManifest.Parse(json, preflight: true);
         return new(manifest, manifest.Package, certificate.GetCertHashString(HashAlgorithmName.SHA256),
             manifest.Version, PluginManifest.Supported, Convert.ToHexString(digest));
     }
@@ -252,7 +254,7 @@ internal sealed class WindowsPluginPlatform(string folder) : IPluginPlatform, IP
             using var locked = File.OpenRead(exe);
             if (Convert.ToHexString(SHA256.HashData(locked)) != reviewed.Revision)
                 throw new UnauthorizedAccessException();
-            return await WindowsPluginPipe.StartAsync(exe, disconnected, lifetime).ConfigureAwait(false);
+            return await WindowsPluginPipe.StartAsync(exe, reviewed, disconnected, lifetime).ConfigureAwait(false);
         }
         catch
         {

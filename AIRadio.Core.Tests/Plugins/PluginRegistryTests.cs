@@ -15,6 +15,21 @@ public sealed class PluginRegistryTests : IDisposable
         """;
     private static readonly PluginBinding Policy = new(Id, "Probe", new string('A', 64),
         "fm.test.probe", "media.example.invalid", Capability.Search | Capability.Resolve);
+    [Fact]
+    public void PreflightChecksProtocolAndCompanionBindingWithoutReplacingTrustChecks()
+    {
+        var a = new string('A', 64);
+        var b = new string('B', 64);
+        Assert.True(PluginCompatibility.MatchesHost(null, null, "host", a, b));
+        Assert.True(PluginCompatibility.MatchesHost("host", "same", "host", a, a));
+        Assert.False(PluginCompatibility.MatchesHost("host", "same", "host", a, b));
+        Assert.False(PluginCompatibility.MatchesHost("other", a, "host", a, b));
+        Assert.False(PluginCompatibility.MatchesHost("host", null, "host", a, b));
+        Assert.True(PluginCompatibility.MatchesHost("host", a.ToLowerInvariant(), "host", a, b));
+        Assert.Throws<PluginCompatibilityException>(() => PluginManifest.Parse(
+            Encoding.UTF8.GetBytes(ManifestJson.Replace("\"protocol\":1", "\"protocol\":99")), preflight: true));
+    }
+
     private static readonly VerifiedPlugin Installed = new(PluginManifest.Parse(Encoding.UTF8.GetBytes(ManifestJson)),
         Policy.Package, Policy.Publisher, 2, PluginManifest.Supported);
     private readonly string _dir = Directory.CreateTempSubdirectory("radio-plugin-").FullName;

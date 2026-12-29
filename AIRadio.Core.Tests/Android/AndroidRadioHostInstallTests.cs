@@ -7,7 +7,7 @@ using AIRadio.Desktop.Services;
 namespace AIRadio.Core.Tests.Android;
 
 // 应用内下载并安装更新：下载进度、交给系统安装器、系统没放行「安装未知应用」时停在半路并带去设置、
-// 失败后不留半截包、连接停摆不干等、下好的包重启后复用、应用在后台时不抢着弹安装器
+// 断点续传、连接停摆不干等、下好的包重启后复用、应用在后台时不抢着弹安装器
 public sealed class AndroidRadioHostInstallTests : IDisposable
 {
     private const int TotalBytes = 5 * 100_000;
@@ -240,7 +240,7 @@ public sealed class AndroidRadioHostInstallTests : IDisposable
     }
 
     [Fact]
-    public async Task Install_WhenTheConnectionDropsHalfway_NoHalfPackageIsKept()
+    public async Task Install_WhenTheConnectionDropsHalfway_ResumesAfterRestartAndVerifiesWholePackage()
     {
         ServeRelease();
         ServePackage(() => new ChunkedContent(5, 100_000) { FailAfterChunks = 2 });
@@ -252,8 +252,70 @@ public sealed class AndroidRadioHostInstallTests : IDisposable
 
         Assert.Equal(AndroidUpdateInstallState.DownloadFailed, host.UpdateInstallState);
         Assert.False(File.Exists(PackagePath));
-        Assert.Empty(Directory.GetFiles(PackagesDir));
+        var length = new FileInfo(Assert.Single(Directory.GetFiles(PackagesDir, "*.partial"))).Length;
+        Assert.InRange(length, 1, TotalBytes - 1);
         Assert.Empty(installer.Launched);
+        Assert.Equal(1, installer.Ends);
+        Assert.Equal(-1, installer.Progress.First());
+        _handler.On(ApkUrl, request =>
+        {
+            Assert.Equal(length, request.Headers.Range?.Ranges.Single().From);
+            var body = new ByteArrayContent(Enumerable.Repeat((byte)0xAB, TotalBytes - (int)length).ToArray());
+            body.Headers.ContentRange = new(length, TotalBytes - 1, TotalBytes);
+            return new HttpResponseMessage(HttpStatusCode.PartialContent) { Content = body };
+        });
+        using var restarted = await ReadyHostAsync(installer);
+        restarted.OnUpdateWindowResumed();
+        await restarted.InstallUpdateAsync();
+        Assert.Equal(2, installer.Ends);
+        Assert.Equal(100, installer.Progress.Last());
+        Assert.Single(installer.Launched);
+        Assert.Equal(TotalBytes, new FileInfo(PackagePath).Length);
+        Assert.Empty(Directory.GetFiles(PackagesDir, "*.partial"));
+    }
+
+    [Theory]
+    [InlineData(200)]
+    [InlineData(206)]
+    [InlineData(416)]
+    public async Task ResumeFallsBackToFullDownloadForIgnoredOrInvalidRanges(int status)
+    {
+        ServeRelease();
+        var installer = new FakeInstaller();
+        using var host = await ReadyHostAsync(installer);
+        Directory.CreateDirectory(PackagesDir);
+        File.WriteAllBytes(PackagePath + "." + Digest + ".partial", [0, 1, 2]);
+        _handler.On(ApkUrl, request =>
+        {
+            if (request.Headers.Range == null || status == 200)
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ChunkedContent(1, TotalBytes) };
+            var content = new ByteArrayContent([0]);
+            content.Headers.ContentRange = new(0, 0, TotalBytes);
+            return new HttpResponseMessage((HttpStatusCode)status) { Content = content };
+        });
+        await host.InstallUpdateAsync();
+        Assert.Equal(status == 200 ? 1 : 2, DownloadRequests());
+        Assert.Equal(AndroidUpdateInstallState.ReadyToInstall, host.UpdateInstallState);
+    }
+
+    [Fact]
+    public async Task ResumeRejectsCorruptPrefixEvenWhenTheSuffixIsValid()
+    {
+        ServeRelease();
+        var installer = new FakeInstaller();
+        using var host = await ReadyHostAsync(installer);
+        Directory.CreateDirectory(PackagesDir);
+        File.WriteAllBytes(PackagePath + "." + Digest + ".partial", [0]);
+        _handler.On(ApkUrl, _ =>
+        {
+            var body = new ByteArrayContent(Enumerable.Repeat((byte)0xAB, TotalBytes - 1).ToArray());
+            body.Headers.ContentRange = new(1, TotalBytes - 1, TotalBytes);
+            return new HttpResponseMessage(HttpStatusCode.PartialContent) { Content = body };
+        });
+        await host.InstallUpdateAsync();
+        Assert.Equal(AndroidUpdateInstallState.IntegrityFailed, host.UpdateInstallState);
+        Assert.Empty(installer.Launched);
+        Assert.Empty(Directory.GetFiles(PackagesDir));
     }
 
     [Fact]
@@ -271,7 +333,7 @@ public sealed class AndroidRadioHostInstallTests : IDisposable
 
         Assert.Equal(AndroidUpdateInstallState.DownloadFailed, host.UpdateInstallState);
         Assert.False(File.Exists(PackagePath));
-        Assert.Empty(Directory.GetFiles(PackagesDir));
+        Assert.Single(Directory.GetFiles(PackagesDir, "*.partial"));
         Assert.Empty(installer.Launched);
     }
 
@@ -308,7 +370,7 @@ public sealed class AndroidRadioHostInstallTests : IDisposable
         await host.InstallUpdateAsync();
 
         Assert.Equal(AndroidUpdateInstallState.DownloadFailed, host.UpdateInstallState);
-        Assert.Empty(Directory.GetFiles(PackagesDir));
+        Assert.False(Directory.Exists(PackagesDir) && Directory.EnumerateFiles(PackagesDir).Any());
     }
 
     [Fact]
@@ -350,7 +412,7 @@ public sealed class AndroidRadioHostInstallTests : IDisposable
 
         Assert.Equal(AndroidUpdateInstallState.DownloadFailed, host.UpdateInstallState);
         Assert.False(File.Exists(PackagePath));
-        Assert.Empty(Directory.GetFiles(PackagesDir));
+        Assert.Single(Directory.GetFiles(PackagesDir, "*.partial"));
     }
 
     [Fact]
@@ -541,7 +603,7 @@ public sealed class AndroidRadioHostInstallTests : IDisposable
         await live.CheckForUpdateAsync(force: true);
         // 分不清哪一份半截文件是在途的：下载在跑时一律不动，整包照清
         Assert.Equal(
-            new[] { "TuanRadio-Android-0.9.0.apk.partial", "TuanRadio-Android-1.0.0.apk.partial" },
+            new[] { "TuanRadio-Android-0.9.0.apk.partial", $"TuanRadio-Android-1.0.0.apk.{Digest}.partial" },
             PackageNames());
         await download;
         Assert.Equal(AndroidUpdateInstallState.ReadyToInstall, live.UpdateInstallState);
@@ -737,6 +799,10 @@ public sealed class AndroidRadioHostInstallTests : IDisposable
     private sealed class FakeInstaller : IAndroidUpdateInstaller
     {
         public bool CanInstall { get; set; } = true;
+        public List<int> Progress { get; } = [];
+        public int Ends { get; private set; }
+        public void ReportDownload(int percent) => Progress.Add(percent);
+        public void EndDownload() => Ends++;
         public bool LaunchResult { get; set; } = true;
         public List<string> Launched { get; } = [];
         public TaskCompletionSource LaunchedSignal { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);

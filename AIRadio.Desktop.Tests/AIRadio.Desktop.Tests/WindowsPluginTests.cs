@@ -13,6 +13,20 @@ public sealed class WindowsPluginTests : IDisposable
     private readonly string _root = Directory.CreateTempSubdirectory("music-import-").FullName;
     public void Dispose() => Directory.Delete(_root, true);
 
+    [Fact]
+    public void ContainerProfileSeparatesProvidersAndPublishersButSurvivesUpdates()
+    {
+        var manifest = new PluginManifest(1, "plugin.one", "First", "org.one", 1,
+            Capability.Search, "media.example.invalid");
+        var original = new VerifiedPlugin(manifest, manifest.Package, new string('A', 64), 1, Capability.Search);
+        var profile = WindowsPluginContainer.ProfileName(original);
+        Assert.Equal(profile, WindowsPluginContainer.ProfileName(original with
+            { Version = 2, Manifest = manifest with { Version = 2 }, Revision = "new" }));
+        Assert.NotEqual(profile, WindowsPluginContainer.ProfileName(original with { SignerSha256 = new string('B', 64) }));
+        Assert.NotEqual(profile, WindowsPluginContainer.ProfileName(original with
+            { Manifest = manifest with { ProviderId = "plugin.two" } }));
+    }
+
     public sealed class DualFactAttribute : FactAttribute
     {
         public DualFactAttribute()
@@ -193,6 +207,8 @@ public sealed class WindowsPluginTests : IDisposable
         using var manager = new PluginManager(new MusicSourceBroker(), store, platform);
         Assert.True(await manager.RefreshAsync());
         using var incompatible = Make(2, 99);
+        await Assert.ThrowsAsync<PluginCompatibilityException>(() => manager.PreviewAsync(incompatible));
+        incompatible.Position = 0;
         Assert.False(await manager.ImportAsync(incompatible));
         Assert.Equal(PluginStatus.Disabled, manager.Snapshot.Listings.Single().Status);
         using var two = Make(2);

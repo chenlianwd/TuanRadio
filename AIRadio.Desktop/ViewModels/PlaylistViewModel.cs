@@ -127,6 +127,7 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
     [Reactive] public partial bool IsSearching { get; set; }
     [Reactive] public partial bool HasSearchStatus { get; set; }
     [Reactive] public partial string SearchStatusMessage { get; set; } = string.Empty;
+    [Reactive] public partial string? PlaybackPermissionProvider { get; private set; }
     [Reactive] public partial bool HasKugouNotSignedInSearchHint { get; private set; }
     [Reactive] public partial string SearchButtonText { get; set; } = AppLanguage.T("搜索", "Search");
     private bool _canRetrySearch;
@@ -1197,7 +1198,11 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
         {
             var outcome = await broker.ResolveTrackDetailedAsync(track, true, _lifetimeCts.Token);
             if (generation == Interlocked.Read(ref _searchGeneration) && Volatile.Read(ref _disposed) == 0)
-                SetSearchStatus(() => PluginPlaybackFeedback.Message(outcome.Failure));
+                SetSearchStatus(() => PluginPlaybackFeedback.Message(outcome.Failure),
+                    playbackProvider: outcome.Failure == PlaybackFailureKind.PluginPermissionRequired &&
+                        broker.PluginManager?.Snapshot.Listings.Any(e => e.Plugin.Manifest.ProviderId == plugin.Descriptor.Id &&
+                            e.Status == PluginStatus.Connected && e.Available.HasFlag(TuanRadio.Plugins.Capability.Resolve) &&
+                            !e.Granted.HasFlag(TuanRadio.Plugins.Capability.Resolve)) == true ? plugin.Descriptor.Id : null);
         }
         catch (OperationCanceledException) { }
         return true;
@@ -2125,8 +2130,10 @@ public partial class PlaylistViewModel : ViewModelBase, IDisposable
         => SourceStatusText.Format(status);
 
     /// <summary>写搜索状态行并登记工厂委托（语言切换时按新语言重算，code-behind 复制反馈共用）。</summary>
-    internal void SetSearchStatus(Func<string> messageFactory, bool preserveKugouHint = false, bool canRetry = false)
+    internal void SetSearchStatus(Func<string> messageFactory, bool preserveKugouHint = false, bool canRetry = false,
+        string? playbackProvider = null)
     {
+        PlaybackPermissionProvider = playbackProvider;
         _canRetrySearch = canRetry;
         if (!IsSearching) SearchButtonText = SearchActionText;
         _searchStatusFactory = messageFactory;

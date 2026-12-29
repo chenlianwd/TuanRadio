@@ -27,7 +27,7 @@ internal sealed class MusicPlatformButton : Button
     /// 「我的音乐平台」对话框。带 <paramref name="packagePath"/> 时（双击 .trplugin 启动的）打开即把它送去审查，
     /// 装不装仍由用户在那张卡片上决定。不可用时返回 null。
     /// </summary>
-    internal static Task? Show(MainWindowViewModel vm, Window owner, string? packagePath = null)
+    internal static Task? Show(MainWindowViewModel vm, Window owner, string? packagePath = null, string? playbackFor = null)
     {
         if (vm.SettingsVM.PluginBroker is not { PluginManager: { } manager } broker ||
             vm.SettingsVM.PluginAudio is not { } audio) return null;
@@ -62,6 +62,7 @@ internal sealed class MusicPlatformButton : Button
             owner.Activate();
             dialog.Opened += (_, _) => _ = plugins.OpenPackageAsync(packagePath);
         }
+        if (playbackFor != null) dialog.Opened += (_, _) => plugins.ReviewPlayback(playbackFor);
         return dialog.ShowDialog(owner);
     }
 

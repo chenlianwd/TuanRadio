@@ -18,6 +18,12 @@ public partial class SearchDrawer : UserControl
     public SearchDrawer()
     {
         InitializeComponent();
+        AllowPlaybackButton.Click += (_, _) =>
+        {
+            if (DataContext is MainWindowViewModel vm && vm.PlaylistVM.PlaybackPermissionProvider is { } provider &&
+                TopLevel.GetTopLevel(this) is Window owner)
+                _ = MusicPlatformButton.Show(vm, owner, playbackFor: provider);
+        };
         PlaylistDrawer.AttachRowContextMenu(SearchResultsList, this, PlaylistDrawer.PlaylistListKind.Search);
 
         DataContextChanged += (_, _) => BindOpenFocusSubscription();

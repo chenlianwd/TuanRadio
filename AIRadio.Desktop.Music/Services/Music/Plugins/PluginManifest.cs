@@ -8,6 +8,21 @@ using TuanRadio.Plugins;
 
 namespace AIRadio.Desktop.Services.Music;
 
+internal sealed class PluginCompatibilityException : IOException;
+
+internal static class PluginCompatibility
+{
+    // Older APKs have neither key. The service still authenticates every caller independently.
+    internal static bool MatchesHost(string? package, string? signer, string host, string hostSigner, string pluginSigner)
+    {
+        if (package == null && signer == null) return true;
+        if (package != host || string.IsNullOrWhiteSpace(signer)) return false;
+        var expected = signer == "same" ? pluginSigner : signer.Replace(":", "").Replace(" ", "");
+        return expected.Length == 64 && expected.All(char.IsAsciiHexDigit) &&
+            expected.Equals(hostSigner, StringComparison.OrdinalIgnoreCase);
+    }
+}
+
 internal static class PluginMediaHostPolicy
 {
     internal const int MaxEntries = 8;
@@ -113,10 +128,12 @@ internal sealed record PluginManifest(int Protocol, string ProviderId, string Di
     internal const Capability Supported = Capability.Search | Capability.Resolve |
         Capability.Account | Capability.Playlists | Capability.Lyrics | Capability.Artwork;
 
-    internal static PluginManifest Parse(ReadOnlySpan<byte> data)
+    internal static PluginManifest Parse(ReadOnlySpan<byte> data, bool preflight = false)
     {
         if (data.Length is 0 or > 8192) throw new InvalidDataException("Invalid manifest size");
         var manifest = JsonSerializer.Deserialize(data, PluginJson.Strict.PluginManifest);
+        if (preflight && manifest != null && (manifest.Protocol != MusicProtocol.Version ||
+            (manifest.Requested & ~Supported) != 0)) throw new PluginCompatibilityException();
         if (manifest?.IsValid() != true) throw new InvalidDataException("Invalid plugin manifest");
         return manifest;
     }

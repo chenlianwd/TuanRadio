@@ -21,7 +21,7 @@ internal sealed class KillOnCloseJob : IDisposable
     private KillOnCloseJob(IntPtr handle) => _handle = handle;
 
     /// <summary>句柄默认不可继承：子进程永不持有本作业句柄，父进程退出即触发终止。</summary>
-    public static KillOnCloseJob? TryCreate()
+    public static KillOnCloseJob? TryCreate(bool singleProcess = false)
     {
         var handle = CreateJobObjectW(IntPtr.Zero, null);
         if (handle == IntPtr.Zero)
@@ -29,6 +29,11 @@ internal sealed class KillOnCloseJob : IDisposable
 
         var info = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
         info.BasicLimitInformation.LimitFlags = JobObjectLimitKillOnJobClose;
+        if (singleProcess)
+        {
+            info.BasicLimitInformation.LimitFlags |= 0x8; // JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+            info.BasicLimitInformation.ActiveProcessLimit = 1;
+        }
         if (!SetInformationJobObject(
                 handle, JobObjectExtendedLimitInformationClass, ref info,
                 Marshal.SizeOf<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>()))

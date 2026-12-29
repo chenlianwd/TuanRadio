@@ -6,6 +6,7 @@
   <uses-permission android:name="android.permission.INTERNET" />
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
   <!-- 应用内下载并安装更新：把下好的安装包交给系统安装器。「允许安装未知应用」由听众在系统设置里放行 -->
   <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />

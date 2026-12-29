@@ -50,6 +50,7 @@ internal sealed class AndroidPluginPlatform : IPluginPlatform
         using var intent = new Intent(ActionName);
         var entries = new List<VerifiedPlugin>();
         int rejected = 0;
+        int incompatible = 0;
         foreach (var match in _pm.QueryIntentServices(intent, 0) ?? [])
         {
             var service = match.ServiceInfo;
@@ -60,9 +61,10 @@ internal sealed class AndroidPluginPlatform : IPluginPlatform
                 continue;
             }
             try { entries.Add(Inspect(package).Identity); }
+            catch (PluginCompatibilityException) { rejected++; incompatible++; }
             catch (Exception) { rejected++; } // A disappearing or malformed APK must not hide its peers.
         }
-        return new(entries, rejected);
+        return new(entries, rejected, Incompatible: incompatible);
     }
 
     private (VerifiedPlugin Identity, int Uid) Inspect(string package) => Inspect(_pm, package);
@@ -112,9 +114,24 @@ internal sealed class AndroidPluginPlatform : IPluginPlatform
         using var asset = resources.Assets!.Open("tuanradio-plugin.json");
         var data = new byte[8193];
         var count = asset.ReadAtLeast(data, data.Length, false);
-        var manifest = PluginManifest.Parse(data.AsSpan(0, count));
+        var manifest = PluginManifest.Parse(data.AsSpan(0, count), preflight: true);
         if (manifest.Package != package || manifest.Version != version) throw new InvalidDataException();
-        return (new(manifest, package, Convert.ToHexString(SHA256.HashData(certificate)),
+        var fingerprint = Convert.ToHexString(SHA256.HashData(certificate));
+        using var app = pm.GetApplicationInfo(package, PackageInfoFlags.MetaData);
+        var metadata = app?.MetaData;
+        if (metadata != null && (metadata.ContainsKey("fm.tuanradio.host") || metadata.ContainsKey("fm.tuanradio.signer")))
+        {
+            var host = global::Android.App.Application.Context.PackageName!;
+            var declaration = metadata.GetString("fm.tuanradio.signer");
+            if (!OperatingSystem.IsAndroidVersionAtLeast(28) || declaration?.StartsWith("sha256:", StringComparison.Ordinal) != true)
+                throw new PluginCompatibilityException();
+            using var info = pm.GetPackageInfo(host, PackageInfoFlags.SigningCertificates);
+            if (info?.SigningInfo?.GetApkContentsSigners() is not [var hostCertificate] ||
+                !PluginCompatibility.MatchesHost(metadata.GetString("fm.tuanradio.host"), declaration[7..], host,
+                    Convert.ToHexString(SHA256.HashData(hostCertificate.ToByteArray()!)), fingerprint))
+                throw new PluginCompatibilityException();
+        }
+        return (new(manifest, package, fingerprint,
             version, PluginManifest.Supported, FormattableString.Invariant($"{uid}:{updated}")), uid);
     }
 

@@ -273,7 +273,7 @@ public sealed partial class AndroidRadioHost
             if (forceDownload || !await MatchesPackageAsync(file, update.ApkSize, hash).ConfigureAwait(false))
             {
                 TryDeleteFile(file);
-                await DownloadUpdateAsync(url, file, update.ApkSize, hash).ConfigureAwait(false);
+                await DownloadUpdateAsync(url, file, update.ApkSize, hash, forceDownload).ConfigureAwait(false);
             }
             if (!SamePackage(update, PendingUpdate))
             {
@@ -305,67 +305,91 @@ public sealed partial class AndroidRadioHost
     // 下载途中这么久收不到新数据就按失败处理：共用的联网客户端只管到响应头，正文读多久它不管
     internal static TimeSpan UpdateDownloadStall { get; set; } = TimeSpan.FromSeconds(60);
 
-    private async Task DownloadUpdateAsync(string url, string file, long? declaredSize, string hash)
+    private async Task DownloadUpdateAsync(string url, string file, long? declaredSize, string hash, bool force)
     {
-        var partial = file + ".partial";
-        using var stall = new CancellationTokenSource();
+        var partial = file + "." + hash.ToLowerInvariant() + ".partial";
+        var installer = _installer;
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, url);
-            request.Headers.UserAgent.ParseAdd("TuanRadio-Android");
-            using var response = await _httpClient
-                .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, CancellationToken.None)
-                .ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode)
-                throw new HttpRequestException($"Update package request failed with HTTP {(int)response.StatusCode}.");
-
-            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-            await using var source = await response.Content.ReadAsStreamAsync(stall.Token).ConfigureAwait(false);
-            await using var target = new FileStream(partial, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true);
-            // 进度与大小核对用同一把尺子：优先发布里登记的，没登记再看响应头的长度
-            var total = declaredSize ?? response.Content.Headers.ContentLength;
-            if (total is > 0)
-                Volatile.Write(ref _installPercent, 0);
-            using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            var buffer = new byte[81920];
-            long done = 0;
-            var lastPercent = -1;
-            while (true)
+            installer?.ReportDownload(-1);
+            var offset = !force && File.Exists(partial) ? new FileInfo(partial).Length : 0;
+            if (offset >= declaredSize || offset > MaxUpdateBytes) offset = 0;
+            if (offset == 0) TryDeleteFile(partial);
+            using var stall = new CancellationTokenSource();
+            for (;;)
             {
-                // 每收到一段就续一次停摆的期限
+                using var request = new HttpRequestMessage(HttpMethod.Get, url);
+                request.Headers.UserAgent.ParseAdd("TuanRadio-Android");
+                if (offset > 0) request.Headers.Range = new(offset, null);
+                using var response = await _httpClient.SendAsync(request,
+                    HttpCompletionOption.ResponseHeadersRead, stall.Token).ConfigureAwait(false);
+                var headers = response.Content.Headers;
+                var range = headers.ContentRange;
+                if (offset > 0 && ((int)response.StatusCode == 416 ||
+                    ((int)response.StatusCode == 206 && (range?.Unit != "bytes" || range.From != offset ||
+                        range.Length == null || range.To != range.Length - 1 ||
+                        (declaredSize != null && range.Length != declaredSize) ||
+                        (headers.ContentLength != null && headers.ContentLength != range.Length - offset)))))
+                {
+                    TryDeleteFile(partial);
+                    offset = 0;
+                    continue;
+                }
+                if ((int)response.StatusCode == 200) offset = 0;
+                else if ((int)response.StatusCode != 206 || offset == 0)
+                    throw new HttpRequestException($"Unexpected update response: {(int)response.StatusCode}.");
+
+                var total = declaredSize ?? (offset > 0 ? range!.Length : headers.ContentLength);
+                if (total > MaxUpdateBytes || (total != null && headers.ContentLength != null &&
+                    total - offset != headers.ContentLength)) throw new IOException("Unexpected update size.");
+
+                Directory.CreateDirectory(Path.GetDirectoryName(file)!);
                 stall.CancelAfter(UpdateDownloadStall);
-                var read = await source.ReadAsync(buffer, stall.Token).ConfigureAwait(false);
-                if (read == 0)
-                    break;
-                await target.WriteAsync(buffer.AsMemory(0, read), CancellationToken.None).ConfigureAwait(false);
-                if (total is { } limit && done + read > limit)
-                    throw new IOException("Update package exceeds declared size.");
-                sha.AppendData(buffer, 0, read);
-                done += read;
-                if (total is not > 0)
-                    continue;
-                var percent = (int)Math.Min(100, done * 100 / total.Value);
-                if (percent == lastPercent)
-                    continue;
-                lastPercent = percent;
-                Volatile.Write(ref _installPercent, percent);
-                NotifyUpdated();
+                await using var source = await response.Content.ReadAsStreamAsync(stall.Token).ConfigureAwait(false);
+                await using var target = new FileStream(partial, offset > 0 ? FileMode.Append : FileMode.Create,
+                    FileAccess.Write, FileShare.None, 81920, useAsync: true);
+                if (target.Length != offset) throw new IOException("Update prefix changed.");
+                var buffer = new byte[81920];
+                var done = offset;
+                var lastPercent = -1;
+                while (true)
+                {
+                    stall.CancelAfter(UpdateDownloadStall);
+                    var read = await source.ReadAsync(buffer, stall.Token).ConfigureAwait(false);
+                    if (read == 0) break;
+                    if (done + read > (total ?? MaxUpdateBytes))
+                        throw new IOException("Update package exceeds declared size.");
+                    await target.WriteAsync(buffer.AsMemory(0, read), CancellationToken.None).ConfigureAwait(false);
+                    done += read;
+                    if (total is not > 0) continue;
+                    var percent = (int)(done * 100 / total.Value);
+                    if (percent == lastPercent) continue;
+                    lastPercent = percent;
+                    Volatile.Write(ref _installPercent, percent);
+                    installer?.ReportDownload(percent);
+                    NotifyUpdated();
+                }
+                if (total is { } size && done != size)
+                    throw new IOException($"Update package is incomplete: {done} of {size} bytes.");
+                break;
             }
 
-            // 下到的字节数与公布的（或响应头说的）对不上：断在半路，也算没下成
-            if (total is { } size && done != size)
-                throw new IOException($"Update package is incomplete: {done} of {size} bytes.");
-            if (!hash.Equals(Convert.ToHexString(sha.GetHashAndReset()), StringComparison.OrdinalIgnoreCase))
+            // Always verify the entire APK, including the prefix recovered from an earlier run.
+            if (!await MatchesPackageAsync(partial, declaredSize, hash).ConfigureAwait(false))
+            {
+                TryDeleteFile(partial);
                 throw new InvalidDataException("APK checksum mismatch.");
+            }
+            File.Move(partial, file, overwrite: true);
         }
-        catch
+        finally
         {
-            TryDeleteFile(partial);
-            throw;
+            installer?.EndDownload();
+            if (File.Exists(partial) && new FileInfo(partial).Length == 0) TryDeleteFile(partial);
         }
-
-        File.Move(partial, file, overwrite: true);
     }
+
+    private const long MaxUpdateBytes = 512L * 1024 * 1024;
 
     // 把下好的安装包交给系统安装器。系统还没放行「安装未知应用」时停在 NeedsPermission：听众去设置里打开、
     // 回到应用，回到前台那一下接着弹。包已经不在了（缓存被系统清掉）就回到起点，下次点「更新」重新下载
@@ -424,8 +448,7 @@ public sealed partial class AndroidRadioHost
     private string UpdatePackagePath(string version)
         => Paths.GetCachePath("updates", $"TuanRadio-Android-{version}.apk");
 
-    // 只留正在等的那个版本的包。正在下载时它的半截文件（.partial）不动；没有下载在跑时，半截文件都是
-    // 应用下载途中被杀留下的，一并清掉。清不掉只记一笔，不影响检查结果
+    // 保留当前版本的可续传文件，旧版无摘要的半包不再使用。
     private void CleanUpdatePackages(string? keepVersion)
     {
         try
@@ -438,7 +461,12 @@ public sealed partial class AndroidRadioHost
             foreach (var path in Directory.EnumerateFiles(dir))
             {
                 var isPartial = path.EndsWith(".partial", StringComparison.OrdinalIgnoreCase);
-                if (Path.GetFileName(path) != keep && !(downloading && isPartial))
+                var name = Path.GetFileName(path);
+                var resumable = isPartial && keep != null && name.StartsWith(keep + ".", StringComparison.Ordinal)
+                    && name.Length == keep.Length + 1 + 64 + ".partial".Length
+                    && (PendingUpdate?.ApkSha256 is not { } known ||
+                        name.AsSpan(keep.Length + 1, 64).Equals(known, StringComparison.OrdinalIgnoreCase));
+                if (name != keep && !resumable && !(downloading && isPartial))
                     File.Delete(path);
             }
         }
@@ -503,6 +531,8 @@ public sealed partial class AndroidRadioHost
 /// </summary>
 public interface IAndroidUpdateInstaller
 {
+    void ReportDownload(int percent) { }
+    void EndDownload() { }
     bool CanInstallPackages();
     bool OpenInstallPermissionSettings();
     bool LaunchInstaller(string apkPath);
