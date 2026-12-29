@@ -32,6 +32,8 @@ public sealed class StationTasteTests
 
     [Theory]
     [InlineData("来点老歌", StationTaste.Classics)]
+    [InlineData("今晚听点轻松的粤语老歌", StationTaste.GentleCantoneseClassics)]
+    [InlineData("play upbeat cantonese songs", StationTaste.UpbeatCantonese)]
     [InlineData("classic oldies!", StationTaste.Classics)]
     [InlineData("少放点悲伤的", StationTaste.Brighter)]
     [InlineData("play something cheerful.", StationTaste.Brighter)]
@@ -45,6 +47,23 @@ public sealed class StationTasteTests
     [InlineData("clear preference", StationTaste.Default)]
     internal void NaturalPhrasesMapToExpectedStationTaste(string text, StationTaste expected) =>
         Assert.Equal(expected, StationTasteRules.Parse(text));
+
+    [Fact]
+    public async Task FeedbackChangesRankingWithoutChangingManualSelection()
+    {
+        var request = new RecommendationRequest { SkipLlm = true, Favorites = [new() { Artist = "Beta" }] };
+        _search.Setup(s => s.SearchAsync(It.IsAny<string>(), 8)).ReturnsAsync([Song("One", "Alpha"), Song("Two", "Beta")]);
+        _service.StationFeedback("多听熟悉的歌手", null);
+        var pick = Assert.Single((await _service.CreateOpeningProgramAsync(request, default)).Tracks);
+        Assert.Equal("Beta", pick.Track.Artist);
+        Assert.Equal("familiar", pick.SelectionBasis);
+        _service.StationFeedback("最近别推荐这个歌手", pick.Track);
+        Assert.Equal("Alpha", (await _service.GetOpeningTrackAsync(request, default))?.Artist);
+        _service.StationFeedback("多来点类似的", pick.Track);
+        Assert.Equal("Beta", (await _service.GetOpeningTrackAsync(request, default))?.Artist);
+        request.UserIntentKey = RecommendationIntentKeys.SimilarToCurrent;
+        Assert.Equal("Alpha", Assert.Single((await _service.CreateOpeningProgramAsync(request, default)).Tracks).Track.Artist);
+    }
 
     [Fact]
     public async Task ArtistsAreSpacedWithoutExtraRequestsOrLosingSmallCatalogs()

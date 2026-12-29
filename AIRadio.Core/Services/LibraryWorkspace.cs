@@ -14,6 +14,74 @@ internal sealed class LibraryWorkspace(IAppPaths paths, IAudioService audio, Rec
     Func<LibrarySong, Task> play, Func<Track, string, Task>? announceOpening = null)
 {
     internal ListeningLibrary Library { get; } = new(paths);
+    internal RadioProgram? Program => recommendation.CurrentProgram;
+    internal string WeeklyRecap() => recommendation.WeeklyRecap();
+    internal async Task<LibraryList?> SceneAsync(string theme, CancellationToken token)
+    {
+        var program = await recommendation.BuildSceneAsync(theme, token);
+        token.ThrowIfCancellationRequested();
+        var songs = program.Tracks.Where(t => t.IsPlayable).Select(t => LibrarySong.From(t.Track))
+            .OfType<LibrarySong>().Where(s => s.Valid(false)).DistinctBy(s => s.Id).ToArray();
+        return songs.Length == 0 ? null : new(theme, songs, true, theme);
+    }
+    internal Track[] Queue => audio.PlaybackQueue.ToArray();
+    internal BatchRematch? Rematch(LibrarySong[] picks)
+    {
+        if (recommendation.RematchBroker is not { } broker) return null;
+        var originals = picks.Where(s => s.Valid(true)).Select(s => s.Online().ToTrack("")).ToArray();
+        if (originals.Length == 0) return null;
+        return new BatchRematch(originals, broker, null,
+            AppLanguage.T("所选在线歌曲 → 新歌单", "Online picks → new playlist"),
+            async (editions, token) =>
+            {
+                var songs = editions.Select(e => LibrarySong.From(e.Resolved)).OfType<LibrarySong>()
+                    .Where(s => s.Valid(false)).ToArray();
+                if (songs.Length != editions.Count) return false;
+                token.ThrowIfCancellationRequested();
+                await SaveListAsync(AppLanguage.T("重新匹配 ", "Matched ") + DateTime.Now.ToString("yyyy-MM-dd HH-mm-ss-fff"), songs);
+                return true;
+            }, matchFactory: t => LegacyTrackMatch.FromDisplayFields(t.Title, t.Artist, (long)t.Duration.TotalMilliseconds));
+    }
+
+    internal async Task SaveHandoffAsync()
+    {
+        var current = audio.CurrentTrack ?? throw new InvalidDataException();
+        var first = LibrarySong.From(current, true);
+        if (first == null || !first.Valid(true)) throw new InvalidDataException();
+        var position = (long)audio.CurrentPosition.TotalMilliseconds;
+        var queue = Queue;
+        var index = audio.PlaybackQueueIndex;
+        var tail = index >= 0 && index < queue.Length && queue[index].SourceId == current.SourceId
+            ? queue.Skip(index + 1) : Enumerable.Empty<Track>();
+        var songs = tail.Select(t => LibrarySong.From(t, true)).OfType<LibrarySong>().Where(t => t.Valid(true))
+            .Prepend(first).Take(5000).ToArray();
+        if (!ReferenceEquals(current, audio.CurrentTrack)) throw new LibraryChangedException();
+        var name = AppLanguage.T("接力 ", "Handoff ") + DateTime.Now.ToString("yyyy-MM-dd HH-mm-ss-fff");
+        await SaveListAsync(name, songs, Math.Clamp(position, 0, 86400000));
+    }
+
+    internal void PlayList(LibraryList list)
+    {
+        var tracks = list.Songs.Select(t => t.Online().ToTrack("")).ToArray();
+        if (list.ResumeMs is long ms && audio is AudioService player)
+            player.ResumeHandoff(tracks, ms, list.Name);
+        else audio.StartPlaybackContext(tracks, contextName: list.Name);
+        if (list.Generated && list.Note != null && announceOpening != null && audio.CurrentTrack is { } target &&
+            target.SourceId == tracks[0].SourceId)
+            _ = AnnounceWhenPlayingAsync(target, list.Note);
+    }
+
+    internal void Append(LibrarySong[] songs)
+    {
+        foreach (var song in songs) audio.AddToQueue(song.Online().ToTrack(""));
+    }
+
+    internal async Task FavoriteAsync(LibrarySong[] songs)
+    {
+        var data = LibraryBundle.Empty with { Favorites = songs.Where(s => s.Valid(true)).DistinctBy(s => s.Id).ToArray() };
+        if (data.Favorites.Length == 0) throw new InvalidDataException();
+        await CommitAsync(data.Additions(await MergeSnapshotAsync()), null);
+    }
     internal async Task PlayAsync(LibrarySong song, string? programNote = null)
     {
         await play(song);
@@ -70,12 +138,17 @@ internal sealed class LibraryWorkspace(IAppPaths paths, IAudioService audio, Rec
     internal async Task SaveQueueAsync(string name)
     {
         var songs = audio.PlaybackQueue.Select(t => LibrarySong.From(t)).OfType<LibrarySong>().Where(t => t.Valid(false)).ToArray();
+        await SaveListAsync(name, songs);
+    }
+
+    internal async Task SaveListAsync(string name, LibrarySong[] songs, long? resumeMs = null)
+    {
         if (songs.Length == 0 || string.IsNullOrWhiteSpace(name)) throw new InvalidDataException();
         // 主曲库和独立歌单按名称合并导出，不能让新队列遮住已有的同名歌单。
         if ((await snapshot()).Lists.Any(l => l.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
             throw new InvalidDataException();
         await Library.UpdateAsync(lists => lists.Any(l => l.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
-            ? throw new InvalidDataException() : [new(name, songs), .. lists]);
+            ? throw new InvalidDataException() : [new(name, songs, ResumeMs: resumeMs), .. lists]);
     }
 
     internal async Task CommitAsync(LibraryBundle additions, LibraryPreferences? previewPreferences)

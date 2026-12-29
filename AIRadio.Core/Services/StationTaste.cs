@@ -5,7 +5,8 @@ using static AIRadio.Desktop.Services.AppLanguage;
 namespace AIRadio.Desktop.Services;
 
 // 只认整句，避免把歌名、否定句或带点歌的复合指令当成偏好。
-internal enum StationTaste { Default, Classics, Brighter, Gentler, Upbeat, Cantonese }
+internal enum StationTaste { Default, Classics, Brighter, Gentler, Upbeat, Cantonese,
+    CantoneseClassics, GentleCantonese, GentleClassics, GentleCantoneseClassics, UpbeatCantonese }
 
 internal static class StationTasteRules
 {
@@ -21,6 +22,11 @@ internal static class StationTasteRules
             "接下来活泼一点" or "多放点欢快的歌" or "来点有活力的" or "提神一点" or "来点提神的" or "来点节奏感强的" or "换点欢快的" or "活泼一点" or "more upbeat music" or "play something upbeat" or "something upbeat" => StationTaste.Upbeat,
             "今晚只听粤语" or "只听粤语" or "今晚听粤语" or "多放点粤语歌" or "来点粤语歌" or "换点粤语歌" or "cantonese only tonight" or "only cantonese tonight" or "play cantonese songs" => StationTaste.Cantonese,
             "恢复默认推荐" or "恢复正常推荐" or "取消临时偏好" or "恢复默认" or "清除临时偏好" or "恢复正常" or "reset recommendations" or "back to normal" or "clear preference" => StationTaste.Default,
+            "来点粤语老歌" or "今晚听点粤语老歌" or "play cantonese oldies" => StationTaste.CantoneseClassics,
+            "来点轻松的粤语歌" or "今晚听点轻松的粤语歌" or "play relaxing cantonese songs" => StationTaste.GentleCantonese,
+            "来点轻松的老歌" or "今晚听点轻松的老歌" or "play relaxing oldies" => StationTaste.GentleClassics,
+            "来点轻松的粤语老歌" or "今晚听点轻松的粤语老歌" or "play relaxing cantonese oldies" => StationTaste.GentleCantoneseClassics,
+            "来点欢快的粤语歌" or "今晚听点欢快的粤语歌" or "play upbeat cantonese songs" => StationTaste.UpbeatCantonese,
             _ => null
         };
 
@@ -31,6 +37,11 @@ internal static class StationTasteRules
         StationTaste.Gentler => T("舒缓 轻音乐", "relaxing music"),
         StationTaste.Upbeat => T("欢快 活力", "upbeat pop"),
         StationTaste.Cantonese => T("粤语 经典流行", "cantonese pop"),
+        StationTaste.CantoneseClassics => T("粤语老歌", "Cantonese oldies"),
+        StationTaste.GentleCantonese => T("轻松的粤语歌", "relaxing Cantonese songs"),
+        StationTaste.GentleClassics => T("轻松的老歌", "relaxing oldies"),
+        StationTaste.GentleCantoneseClassics => T("轻松的粤语老歌", "relaxing Cantonese oldies"),
+        StationTaste.UpbeatCantonese => T("欢快的粤语歌", "upbeat Cantonese songs"),
         _ => string.Empty
     };
 

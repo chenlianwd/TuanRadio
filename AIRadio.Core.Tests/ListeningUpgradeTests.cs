@@ -11,6 +11,70 @@ public sealed class ListeningUpgradeTests : IDisposable
     private static LibrarySong Example => new("audius:1", "Song", "Singer", "", 1000, null, null, null);
 
     [Fact]
+    public void ExplicitRematchIncludesOnlyPortablePicksWithSafeDisplayFields()
+    {
+        var broker = Mock.Of<AIRadio.Desktop.Services.Music.IMusicSourceBroker>();
+        var ws = new LibraryWorkspace(Paths, Mock.Of<IAudioService>(),
+            new RecommendationService(Mock.Of<ILLMService>(), broker),
+            () => Task.FromResult(LibraryBundle.Empty), (_, _) => Task.CompletedTask, _ => Task.CompletedTask);
+        using var batch = ws.Rematch([Example, Example with { Id = "local:1" },
+            Example with { Title = "https://example.invalid/private" }]);
+        Assert.NotNull(batch);
+        Assert.Equal("Song Singer", Assert.Single(batch.Rows).Match.Query);
+    }
+
+    [Fact]
+    public async Task PortableHandoffIncludesProgressAndRemainingQueueWithoutPrivateTracks()
+    {
+        var audio = new Mock<IAudioService>();
+        var first = Example.Online().ToTrack("");
+        var next = (Example with { Id = "audius:2" }).Online().ToTrack("");
+        var local = (Example with { Id = "local:private" }).Online().ToTrack("");
+        audio.SetupGet(a => a.PlaybackQueue).Returns([next, first, local, next, first]);
+        audio.SetupGet(a => a.PlaybackQueueIndex).Returns(1);
+        audio.SetupGet(a => a.CurrentTrack).Returns(first);
+        audio.SetupGet(a => a.CurrentPosition).Returns(TimeSpan.FromMilliseconds(550));
+        var ws = new LibraryWorkspace(Paths, audio.Object,
+            new RecommendationService(Mock.Of<ILLMService>(), Mock.Of<IMusicSearchService>()),
+            () => Task.FromResult(LibraryBundle.Empty), (_, _) => Task.CompletedTask, _ => Task.CompletedTask);
+        await ws.SaveHandoffAsync();
+        var bundle = LibraryBundle.Decode((await ws.ExportSnapshotAsync()).Encode());
+        var list = Assert.Single(bundle.Lists);
+        Assert.Equal(550L, list.ResumeMs);
+        Assert.Equal(new[] { "audius:1", "audius:2", "audius:1" }, list.Songs.Select(t => t.Id));
+        Assert.Throws<InvalidDataException>(() => (bundle with { Lists = [list with { ResumeMs = -1 }] }).Encode());
+    }
+
+    [Fact]
+    public async Task WeeklyRecapUsesOnlyRetainedLocalEventsAndHonorsLearningSwitch()
+    {
+        var now = new DateTime(2026, 12, 29, 13, 0, 0);
+        using var profile = new ListeningProfileService(Mock.Of<ILLMService>(), Paths, () => now);
+        await profile.LoadAsync(default);
+        profile.Enabled = true;
+        profile.RecordEvent(new() { Type = ListeningEventType.Played, Time = now.AddDays(-7), Artist = "Old" });
+        profile.RecordEvent(new() { Type = ListeningEventType.Played, Time = now.AddDays(-6), Artist = "Recent" });
+        Assert.Contains("Recent × 1", profile.WeeklyRecap());
+        Assert.DoesNotContain("Old", profile.WeeklyRecap());
+        profile.Enabled = false;
+        Assert.DoesNotContain("Recent", profile.WeeklyRecap());
+    }
+
+    [Fact]
+    public async Task SceneUsesChosenThemeWithoutReplacingActiveProgram()
+    {
+        var search = new Mock<IMusicSearchService>();
+        search.Setup(s => s.SearchAsync(It.IsAny<string>(), 8)).ReturnsAsync(
+            (string q, int _) => new List<OnlineTrack> { new() { Id = "audius:1", Title = q, Artist = "Group" } });
+        search.Setup(s => s.GetPlayUrlAsync(It.IsAny<string>())).ReturnsAsync("https://example.invalid/song");
+        var service = new RecommendationService(Mock.Of<ILLMService>(), search.Object);
+        var active = await service.CreateOpeningProgramAsync(new() { SkipLlm = true }, default);
+        var scene = await service.BuildSceneAsync("Rainy jazz", default);
+        Assert.Equal("Rainy jazz", scene.Tracks.First().Track.Title);
+        Assert.Same(active, service.CurrentProgram);
+    }
+
+    [Fact]
     public async Task DailyOpeningWaitsForPlaybackAndDropsSupersededThemes()
     {
         var audio = new Mock<IAudioService>();

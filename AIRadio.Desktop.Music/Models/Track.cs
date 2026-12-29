@@ -294,6 +294,7 @@ public class ListeningContext
 
 public class RecommendedTrack
 {
+    internal string? SelectionBasis { get; set; }
     public Track Track { get; set; } = new();
     public string Reason { get; set; } = string.Empty;
     public List<string> Tags { get; set; } = new();

@@ -794,7 +794,8 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
         // 路径不同：那怕兜底回声污染 DJ 输出，这是聚合统计；语音路径经纠错后写回输入框，
         // 天然记录纠错版。归纳触发由服务内部水位/退避把关（微秒级检查，每次调用无害）。
         var taste = _recommendationService is RecommendationService ? StationTasteRules.Parse(text) : null;
-        if (taste == null)
+        var stationFeedback = _recommendationService is RecommendationService && RecommendationService.IsStationFeedback(text);
+        if (taste == null && !stationFeedback)
         {
             _listeningProfile?.RecordListenerChat(text);
             _ = _listeningProfile?.RefreshImpressionAsync(_lifetimeCts.Token);
@@ -826,6 +827,13 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
         {
             await DjTtsInterop.StopTtsWithoutBlockingUiAsync(_audioService, _lifetimeCts.Token);
 
+            if (stationFeedback && _recommendationService is RecommendationService engine)
+            {
+                var feedback = engine.StationFeedback(text, _audioService.CurrentTrack);
+                StationTasteChanged?.Invoke();
+                await RespondWithCommandAsync(feedback, null, "happy");
+                return;
+            }
             if (taste is { } preference && _recommendationService is RecommendationService station)
             {
                 var reply = station.AdjustStation(preference);

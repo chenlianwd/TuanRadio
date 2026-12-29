@@ -14,7 +14,13 @@ internal sealed record LegacyTrackMatch(string Title, string Artist, long Durati
 
     public static LegacyTrackMatch? Create(string? id, string? title, string? artist, long durationMs)
     {
-        if (!LegacyMusicData.IsUnavailable(id) || string.IsNullOrWhiteSpace(title) || Unsafe(title)) return null;
+        if (!LegacyMusicData.IsUnavailable(id)) return null;
+        return FromDisplayFields(title, artist, durationMs);
+    }
+
+    internal static LegacyTrackMatch? FromDisplayFields(string? title, string? artist, long durationMs)
+    {
+        if (string.IsNullOrWhiteSpace(title) || Unsafe(title)) return null;
         var singer = artist?.Trim() ?? "";
         if (singer is "未知艺术家" or "未知" or "Unknown artist" or "Unknown" || Unsafe(singer)) singer = "";
         return new(title.Trim(), singer, durationMs);

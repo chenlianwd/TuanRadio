@@ -57,7 +57,8 @@ internal sealed record LibrarySong(string Id, string Title, string Artist, strin
 }
 
 internal sealed record LibraryList(string Name, LibrarySong[] Songs, bool Generated = false,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Note = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Note = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? ResumeMs = null);
 internal sealed class LibraryChangedException : InvalidOperationException;
 
 internal sealed record LibraryHost(string Name, string Bio, string Prompt, string Accent, string Voice, int Pitch, int Rate)
@@ -87,7 +88,7 @@ internal sealed record LibraryBundle(int Version, LibrarySong[] Favorites, Libra
         if (Version != 1 || Favorites is not { Length: <= 5000 } || Lists is not { Length: <= 100 } ||
             Hosts is not { Length: <= 40 } || Lists.Any(l => l == null || string.IsNullOrWhiteSpace(l.Name) ||
                 l.Name.Length > 128 || (l.Note != null && (l.Note.Length > 160 || l.Note.Any(char.IsControl))) ||
-                l.Songs is not { Length: > 0 and <= 5000 }) ||
+                l.ResumeMs is < 0 or > 86400000 || l.Songs is not { Length: > 0 and <= 5000 }) ||
             Lists.Sum(l => l.Songs.Length) > 10000 ||
             Favorites.Concat(Lists.SelectMany(l => l.Songs)).Any(t => t == null || !t.Valid(portable)) ||
             Hosts.Any(h => h == null || string.IsNullOrWhiteSpace(h.Name) || h.Name.Length > 40 ||
@@ -164,7 +165,7 @@ internal sealed class ListeningLibrary(IAppPaths paths)
     internal Task RemoveAsync(LibraryList expected) => UpdateAsync(all =>
     {
         var index = Array.FindIndex(all, l => l.Name == expected.Name);
-        if (index < 0 || all[index].Generated != expected.Generated || !all[index].Songs.SequenceEqual(expected.Songs))
+        if (index < 0 || all[index] with { Songs = expected.Songs } != expected || !all[index].Songs.SequenceEqual(expected.Songs))
             throw new LibraryChangedException();
         return [.. all.Take(index), .. all.Skip(index + 1)];
     });

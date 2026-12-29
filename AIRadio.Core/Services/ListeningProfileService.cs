@@ -160,6 +160,30 @@ public sealed class ListeningProfileService : IListeningProfileService, IDisposa
         ScheduleSave();
     }
 
+    internal string WeeklyRecap()
+    {
+        lock (_gate)
+        {
+            if (!CanIngestLocked()) return AppLanguage.T("收听学习未开启或资料尚未加载。", "Listening history is disabled or still loading.");
+            var now = _clock();
+            var start = now.Date.AddDays(-6);
+            var week = _events.Where(e => e.Time >= start && e.Time <= now).ToArray();
+            var plays = week.Where(e => e.Type == ListeningEventType.Played).ToArray();
+            if (plays.Length == 0) return AppLanguage.T("最近七天暂无播放记录。", "No plays recorded in the last seven days.");
+            var artists = plays.Where(e => !string.IsNullOrWhiteSpace(e.Artist))
+                .GroupBy(e => e.Artist, StringComparer.OrdinalIgnoreCase).OrderByDescending(g => g.Count()).ToArray();
+            var earlier = _events.Where(e => e.Time < start && e.Type == ListeningEventType.Played)
+                .Select(e => e.Artist).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var previous = _events.Count(e => e.Type == ListeningEventType.Played && e.Time >= start.AddDays(-7) && e.Time < start);
+            var first = artists.Count(a => !earlier.Contains(a.Key));
+            var top = string.Join(" · ", artists.Take(3).Select(a => $"{a.Key} × {a.Count()}"));
+            var completed = week.Where(e => e.Type == ListeningEventType.Completed).ToArray();
+            var minutes = completed.Sum(e => long.TryParse(e.Detail, out var seconds) && seconds is > 0 and <= 86400 ? seconds : 0L) / 60;
+            return AppLanguage.T($"最近七天播放 {plays.Length} 次，前七天 {previous} 次。完整播放 {completed.Length} 首，已知曲长合计 {minutes} 分钟。\n听过 {artists.Length} 位歌手，其中 {first} 位在本机保留的记录中首次出现。\n{top}",
+                $"Last seven days: {plays.Length} plays, previous seven: {previous}. {completed.Length} finished tracks, {minutes} min of known durations.\n{artists.Length} artists, {first} new to retained history.\n{top}");
+        }
+    }
+
     public ListenerProfileSnapshot GetSnapshot()
     {
         lock (_gate)
@@ -233,6 +257,7 @@ public sealed class ListeningProfileService : IListeningProfileService, IDisposa
             IngestLocked(new ListeningEventData
             {
                 Type = ListeningEventType.Completed,
+                Detail = ((long)track.Duration.TotalSeconds).ToString(System.Globalization.CultureInfo.InvariantCulture),
                 Title = track.Title,
                 Artist = track.Artist,
                 SourceId = track.SourceId,

@@ -1578,8 +1578,11 @@ public partial class AudioService : IAudioService, IDisposable
     public void StartPlaybackContext(IEnumerable<Track> tracks, int startIndex = 0, bool shuffle = false, string? contextName = null)
         => StartPlaybackContextCore(tracks, startIndex, shuffle, contextName, expectedSelectionVersion: null);
 
+    internal void ResumeHandoff(Track[] tracks, long positionMs, string name) =>
+        StartPlaybackContextCore(tracks, 0, false, name, null, resumeMs: NormalizeSessionPosition(tracks[0], positionMs));
+
     private bool StartPlaybackContextCore(IEnumerable<Track> tracks, int startIndex, bool shuffle, string? contextName,
-        long? expectedSelectionVersion, long? expectedIntent = null)
+        long? expectedSelectionVersion, long? expectedIntent = null, long? resumeMs = null)
     {
         if (IsDisposed) return false;
         var items = tracks.Where(track => track != null).ToList();
@@ -1614,7 +1617,7 @@ public partial class AudioService : IAudioService, IDisposable
             Log.Information(
                 "Playback context started: {Name} ({Count} tracks from index {StartIndex}, shuffle={Shuffle})",
                 contextName ?? "<unnamed>", items.Count, startIndex, shuffle);
-            PlayTrackInstance(items[startIndex], isContextTrack: true);
+            PlayTrackInstance(items[startIndex], isContextTrack: true, resumeMs);
         }
         CancelSupersededNextCallback(supersededNextCts);
         return true;
@@ -1963,7 +1966,7 @@ public partial class AudioService : IAudioService, IDisposable
         return true;
     }
 
-    private void PlayTrackInstance(Track track, bool isContextTrack)
+    private void PlayTrackInstance(Track track, bool isContextTrack, long? resumeMs = null)
     {
         RemoveInactiveTransientTracks(keep: track);
         var index = FindTrackIndex(track);
@@ -1976,7 +1979,8 @@ public partial class AudioService : IAudioService, IDisposable
                     _transientContextTracks.Add(track);
             }
         }
-        PlayTrack(index, isRetry: false);
+        lock (_playerOperationGate)
+            PlayTrackCore(index, resumeAfterWakeMs: resumeMs);
     }
 
     private bool IsCurrentPlaybackIntent(long intentVersion)

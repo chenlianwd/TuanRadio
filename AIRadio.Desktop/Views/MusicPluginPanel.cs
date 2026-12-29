@@ -144,6 +144,9 @@ internal sealed class MusicPluginPanel : StackPanel
         private readonly StackPanel _actions = new() { Spacing = 6 };
         private CancellationTokenSource? _active;
         private PluginPlaylistContinuation? _continuation;
+        private sealed record Snapshot(string Id, long Generation, List<OnlineTrack> Items, string? Next, long Saved);
+        private Snapshot? _lastList;
+        private const int RowsPerView = 100;
         internal Task PendingContinuation => _continuation?.PendingLoad ?? Task.CompletedTask;
         private long _shown;
         private bool _needsReset;
@@ -244,6 +247,7 @@ internal sealed class MusicPluginPanel : StackPanel
 
         private void SessionChanged(object? sender, EventArgs args) => Dispatcher.UIThread.Post(() =>
         {
+            _lastList = null;
             StopContinuation();
             if (_subscribedSession && _active == null && _shown != _plugin.Generation) Reset();
         });
@@ -452,6 +456,7 @@ internal sealed class MusicPluginPanel : StackPanel
             var page = await _plugin.PlaylistsAsync(cursor, generation, token, forceRefresh);
             token.ThrowIfCancellationRequested();
             if (generation != _plugin.Generation) throw new OperationCanceledException();
+            if (forceRefresh) _lastList = null;
             _actions.Children.Clear();
             _state.Text = page.Items.Count == 0 ? T("暂无歌单", "No playlists") : T("我的歌单", "Playlists");
             var bar = Toolbar();
@@ -474,39 +479,83 @@ internal sealed class MusicPluginPanel : StackPanel
 
         private async Task TracksAsync(Playlist list, string? cursor, CancellationToken token,
             List<OnlineTrack>? accumulated = null, bool forceRefresh = false, string? filter = null,
-            ScrollViewer? scroller = null, Vector? scrollOffset = null)
+            ScrollViewer? scroller = null, Vector? scrollOffset = null, bool scan = false, int start = 0)
         {
             var generation = _shown;
-            PluginPage<OnlineTrack> page;
+            // Returning to the same list can reuse the current session's recent snapshot.
+            // For an older snapshot, keep a read-only preview visible during revalidation.
+            if (cursor == null && !forceRefresh && _lastList is { } cached && cached.Id == list.Id &&
+                cached.Generation == generation && !_plugin.IsSuspended)
+            {
+                var age = Environment.TickCount64 - cached.Saved;
+                if (age < 60_000)
+                {
+                    RenderTracks(list, cached.Items, cached.Next, generation, filter);
+                    return;
+                }
+                if (age < 300_000)
+                {
+                    _state.Text = T("正在更新 · 上次浏览的曲目", "Refreshing · recently viewed tracks");
+                    foreach (var song in cached.Items.Take(RowsPerView))
+                        _actions.Children.Add(new TextBlock { Text = $"{song.Title} · {song.Artist}", TextWrapping = TextWrapping.Wrap });
+                    forceRefresh = true;
+                }
+                else _lastList = null;
+            }
+            var items = accumulated != null ? new List<OnlineTrack>(accumulated) : new List<OnlineTrack>();
+            var seen = new HashSet<string>(items.Select(t => t.Id), StringComparer.Ordinal);
+            var cursors = new HashSet<string>(StringComparer.Ordinal);
+            var budget = scan ? 60 : 1;
             try
             {
-                page = await _plugin.TracksAsync(list.Id, cursor, generation, token, forceRefresh);
+                do
+                {
+                    if (cursor != null && !cursors.Add(cursor)) throw new PluginLibraryException(Status.Missing);
+                    var page = await _plugin.TracksAsync(list.Id, cursor, generation, token, forceRefresh);
+                    token.ThrowIfCancellationRequested();
+                    if (generation != _plugin.Generation || _plugin.IsSuspended) throw new OperationCanceledException();
+                    foreach (var song in page.Items)
+                        if (seen.Add(song.Id)) items.Add(song);
+                    cursor = page.NextCursor;
+                    if (scan)
+                    {
+                        _state.Text = T($"正在搜索全歌单 · {items.Count} 首", $"Searching playlist · {items.Count} tracks");
+                        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+                        token.ThrowIfCancellationRequested();
+                        if (generation != _plugin.Generation || _plugin.IsSuspended) throw new OperationCanceledException();
+                    }
+                } while (cursor != null && --budget > 0);
             }
-            catch (Exception ex) when (cursor != null && accumulated != null &&
-                !token.IsCancellationRequested && generation == _plugin.Generation && !_plugin.IsSuspended &&
+            catch (Exception ex) when (!token.IsCancellationRequested && generation == _plugin.Generation && !_plugin.IsSuspended &&
                 ex is PluginLibraryException { Reason: Status.Unavailable } or TimeoutException or OperationCanceledException)
             {
-                RenderTracks(list, accumulated, cursor, generation, filter, retry: true);
+                if (cursor != null && accumulated != null)
+                    RenderTracks(list, items, cursor, generation, filter, retry: true, start: start);
+                else if (_lastList is { } saved && saved.Id == list.Id && saved.Generation == generation &&
+                         Environment.TickCount64 - saved.Saved < 300_000)
+                {
+                    RenderTracks(list, saved.Items, saved.Next, generation, filter, start: start, fromCache: true);
+                }
+                else throw;
                 if (scrollOffset is { } savedOffset) RestoreScroll(scroller, savedOffset);
                 return;
             }
-            token.ThrowIfCancellationRequested();
-            if (generation != _plugin.Generation) throw new OperationCanceledException();
-            var items = accumulated != null ? new List<OnlineTrack>(accumulated) : new List<OnlineTrack>();
-            var seen = new HashSet<string>(items.Select(t => t.Id), StringComparer.Ordinal);
-            foreach (var song in page.Items)
+            catch (PluginLibraryException)
             {
-                if (seen.Add(song.Id))
-                    items.Add(song);
+                _lastList = null;
+                throw;
             }
-            RenderTracks(list, items, page.NextCursor, page.Generation, filter);
+            _lastList = new(list.Id, generation, items, cursor, Environment.TickCount64);
+            RenderTracks(list, items, cursor, generation, filter, start: start);
             if (scrollOffset is { } restoredOffset) RestoreScroll(scroller, restoredOffset);
         }
 
         private void RenderTracks(Playlist list, List<OnlineTrack> items, string? nextCursor, long generation,
-            string? filter, bool retry = false)
+            string? filter, bool retry = false, int start = 0, bool fromCache = false)
         {
             _actions.Children.Clear();
+            if (fromCache)
+                _actions.Children.Add(new TextBlock { Text = T("刷新失败，当前显示缓存。", "Refresh failed. Showing cached tracks."), TextWrapping = TextWrapping.Wrap });
             void UpdateSummary(int visibleCount, bool filtering)
             {
                 if (items.Count == 0)
@@ -530,7 +579,7 @@ internal sealed class MusicPluginPanel : StackPanel
             TextBox? filterBox = null;
             void RestoreCurrentView(ScrollViewer? scroller, Vector savedOffset, string? savedFilter)
             {
-                RenderTracks(list, items, nextCursor, generation, savedFilter, retry);
+                RenderTracks(list, items, nextCursor, generation, savedFilter, retry, start, fromCache);
                 RestoreScroll(scroller, savedOffset);
             }
             AddAsyncTo(bar, T("← 歌单", "← Playlists"), ct => ListsAsync(null, ct));
@@ -543,9 +592,20 @@ internal sealed class MusicPluginPanel : StackPanel
                     ct => TracksAsync(list, null, ct, forceRefresh: true, filter: savedFilter, scroller: scroller, scrollOffset: savedOffset),
                     onCancel: () => RestoreCurrentView(scroller, savedOffset, savedFilter));
             });
+            if (nextCursor != null)
+                AddTo(bar, T("搜索全歌单", "Search entire playlist"), () =>
+                {
+                    var scroller = FindScrollViewer();
+                    var offset = scroller?.Offset ?? default;
+                    var query = filterBox?.Text;
+                    _ = RunAsync(generation, ct => TracksAsync(list, nextCursor, ct, items, filter: query, scan: true),
+                        () => RestoreCurrentView(scroller, offset, query));
+                });
             _actions.Children.Add(bar);
 
             var trackListPanel = new StackPanel { Spacing = 2 };
+            var navigation = Toolbar();
+            var previousQuery = filter;
             if (items.Count > 0 || !string.IsNullOrEmpty(filter))
             {
                 filterBox = new TextBox
@@ -561,11 +621,15 @@ internal sealed class MusicPluginPanel : StackPanel
                 };
                 _actions.Children.Add(filterBox);
             }
+            _actions.Children.Add(navigation);
             _actions.Children.Add(trackListPanel);
 
             void PopulateTrackRows(string? query)
             {
                 trackListPanel.Children.Clear();
+                navigation.Children.Clear();
+                if (previousQuery != query) start = 0;
+                previousQuery = query;
                 var terms = string.IsNullOrWhiteSpace(query)
                     ? Array.Empty<string>()
                     : query.Trim().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
@@ -584,6 +648,7 @@ internal sealed class MusicPluginPanel : StackPanel
                         continue;
 
                     visible++;
+                    if (visible <= start || visible > start + RowsPerView) continue;
                     var versionSuffix = version != null ? $" ({version})" : string.Empty;
                     var title = song.Title + versionSuffix + " · " + song.Artist;
                     if (!_plugin.Granted.HasFlag(Capability.Resolve))
@@ -626,6 +691,12 @@ internal sealed class MusicPluginPanel : StackPanel
                         trackListPanel.Children.Add(button);
                     }
                 }
+                if (start > 0)
+                    AddTo(navigation, T("上一组", "Previous group"), () => { start -= RowsPerView; PopulateTrackRows(query); });
+                if (visible > RowsPerView)
+                    navigation.Children.Add(new TextBlock { Text = $"{start + 1}–{Math.Min(visible, start + RowsPerView)} / {visible}" });
+                if (visible > start + RowsPerView)
+                    AddTo(navigation, T("下一组", "Next group"), () => { start += RowsPerView; PopulateTrackRows(query); });
                 if (visible == 0 && terms.Length > 0)
                     trackListPanel.Children.Add(new TextBlock
                     {
@@ -649,7 +720,7 @@ internal sealed class MusicPluginPanel : StackPanel
                     var savedOffset = scroller?.Offset ?? default;
                     var savedFilter = filterBox?.Text;
                     _ = RunAsync(generation,
-                        ct => TracksAsync(list, nextCursor, ct, items, filter: savedFilter, scroller: scroller, scrollOffset: savedOffset),
+                        ct => TracksAsync(list, nextCursor, ct, items, filter: savedFilter, scroller: scroller, scrollOffset: savedOffset, start: start),
                         onCancel: () => RestoreCurrentView(scroller, savedOffset, savedFilter));
                 });
                 _actions.Children.Add(footer);

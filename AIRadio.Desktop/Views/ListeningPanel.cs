@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -56,7 +57,8 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
         SetCaption(_cancel, T("取消", "Cancel"));
         _cancel.Click += (_, _) => _active?.Cancel();
         Children.Add(Row(Action(T("每日节目", "Daily radio"), DailyPage),
-            Action(T("备份与同步", "Backup & sync"), TransferPage), _cancel));
+            Action(T("备份与同步", "Backup & sync"), TransferPage),
+            Action(T("队列与推荐", "Queue & picks"), QueuePage), _cancel));
         Children.Add(_status);
         Children.Add(_page);
         Children.Add(_preview);
@@ -189,7 +191,23 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
         _page.Children.Add(Label(T("首次选时段会生成节目。已有节目可离线查看，刷新后保留旧版。", "Choose a slot to create a program. Saved editions are available offline.")));
         _page.Children.Add(Row(Run(T("晨间", "Morning"), ct => Daily(false, false, ct)),
             Run(T("晚间", "Evening"), ct => Daily(true, false, ct)),
-            Run(T("历史与歌单", "Saved lists"), _ => Browse())));
+            Run(T("历史与歌单", "Saved lists"), _ => Browse()),
+            Action(T("七日回顾", "Weekly recap"), () =>
+            {
+                _preview.Children.Clear();
+                _result.Children.Clear();
+                Status = _workspace.WeeklyRecap();
+            })));
+        var scenes = Row();
+        foreach (var scene in new[] { T("通勤轻快", "Upbeat commute"), T("加班专注", "Work focus"),
+            T("雨天爵士", "Rainy jazz"), T("周末放松", "Weekend chill"), T("深夜轻音乐", "Late night ambient") })
+            scenes.Children.Add(Run(scene, async ct =>
+            {
+                var list = await _workspace.SceneAsync(AppLanguage.T(scene.Zh, scene.En!), ct);
+                if (list != null) ShowList(list);
+                else Status = T("未找到可播歌曲。", "No playable songs.");
+            }));
+        _page.Children.Add(scenes);
         _page.Children.Add(name);
         _page.Children.Add(Run(T("保存当前队列", "Save queue"), async ct =>
         {
@@ -197,6 +215,101 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
             name.Text = "";
             await Browse();
         }));
+    }
+
+    private void QueuePage()
+    {
+        Reset();
+        _page.Children.Add(Label(T("保存接力后，在备份与同步中发送歌单。接收端打开已保存的接力歌单继续播放。仅包含当前及后续可迁移在线歌曲。",
+            "Save a handoff, then send playlists in Backup & sync. Open the saved list on the other device to resume. Only portable online tracks are included.")));
+        _page.Children.Add(Row(Run(T("保存接力", "Save handoff"), async _ =>
+        {
+            await _workspace.SaveHandoffAsync();
+            await Browse();
+        }), Action(T("整理队列副本", "Edit queue copy"), () =>
+            Edit(_workspace.Queue.Select(t => LibrarySong.From(t)).OfType<LibrarySong>().Where(s => s.Valid(false)).ToList()))));
+        _page.Children.Add(Label(T("对 DJ 说「均衡探索」「多探索新歌手」「多听熟悉的歌手」「最近别推荐这个歌手」或「多来点类似的」。",
+            "Tell the DJ “balanced discovery”, “more discovery”, “more familiar artists”, “skip this artist” or “more like this”.")));
+        if (_workspace.Program is { } program)
+            foreach (var pick in program.Tracks.Where(t => t.IsPlayable))
+                _page.Children.Add(Label($"{pick.Track.Title} · {pick.Track.Artist}\n{pick.Reason}"));
+    }
+
+    private void Edit(List<LibrarySong> songs)
+    {
+        _preview.Children.Clear();
+        _result.Children.Clear();
+        var name = new TextBox { MaxLength = 80 };
+        SetCaption(name, T("新歌单名称", "New playlist name"));
+        var selected = new HashSet<int>();
+        var rows = new StackPanel();
+        var count = Label("");
+        var offset = 0;
+        LibrarySong[] Picks() => songs.Where((_, i) => selected.Contains(i)).ToArray();
+        void UpdateCount() => SetCaption(count, T($"已选 {selected.Count} / {songs.Count}", $"{selected.Count} / {songs.Count} selected"));
+        void Draw()
+        {
+            rows.Children.Clear();
+            UpdateCount();
+            for (var i = offset; i < Math.Min(offset + 20, songs.Count); i++)
+            {
+                var index = i;
+                var box = Choice($"{index + 1}. {songs[i].Title} · {songs[i].Artist}", selected.Contains(i));
+                box.IsCheckedChanged += (_, _) =>
+                {
+                    if (box.IsChecked == true) selected.Add(index); else selected.Remove(index);
+                    UpdateCount();
+                };
+                rows.Children.Add(box);
+            }
+            if (offset > 0) rows.Children.Add(Action(T("上一页", "Previous"), () => { offset -= 20; Draw(); }));
+            if (offset + 20 < songs.Count) rows.Children.Add(Action(T("下一页", "Next"), () => { offset += 20; Draw(); }));
+        }
+        void Replace(IEnumerable<LibrarySong> updated)
+        {
+            songs = updated.ToList();
+            selected.Clear();
+            offset = 0;
+            Draw();
+        }
+        _result.Children.Add(Label(T("编辑副本，原歌单保持不变。保存或播放会使用整个副本。", "Editing a copy. Save or play uses the entire copy.")));
+        _result.Children.Add(name);
+        _result.Children.Add(Row(Run(T("另存", "Save as"), async _ =>
+        {
+            await _workspace.SaveListAsync(name.Text?.Trim() ?? "", songs.ToArray());
+            await Browse();
+        }), Action(T("播放副本", "Play copy"), () =>
+        {
+            if (songs.Count > 0) _workspace.PlayList(new(AppLanguage.T("队列副本", "Queue copy"), songs.ToArray()));
+        }), Action(T("按编号去重", "Deduplicate"), () => Replace(songs.DistinctBy(s => s.Id)))));
+        _result.Children.Add(Row(Action(T("全选", "All"), () => { selected.UnionWith(Enumerable.Range(0, songs.Count)); Draw(); }),
+            Action(T("取消全选", "None"), () => { selected.Clear(); Draw(); }),
+            Action(T("置顶所选", "Move to top"), () => Replace(Picks().Concat(songs.Where((_, i) => !selected.Contains(i))))),
+            Action(T("移除所选", "Exclude"), () => Replace(songs.Where((_, i) => !selected.Contains(i)))),
+            Action(T("重新匹配所选在线歌曲", "Find other versions"), () =>
+            {
+                var batch = _workspace.Rematch(Picks());
+                if (batch == null || batch.TotalCount == 0)
+                {
+                    batch?.Dispose();
+                    Status = T("请选择可迁移的在线歌曲。", "Select portable online tracks.");
+                    return;
+                }
+                Reset();
+                var panel = new BatchRematchPanel(batch);
+                panel.DetachedFromVisualTree += (_, _) => panel.Dispose();
+                _result.Children.Add(panel);
+                Status = T("确认保存后将生成新歌单，原记录不变。", "Saving creates a new list and keeps the originals.");
+            }),
+            Action(T("所选加入队列", "Append selected"), () => { _workspace.Append(Picks()); Status = T("已加入队列", "Added to queue"); }),
+            Run(T("收藏所选在线歌曲", "Favorite online picks"), async _ =>
+            {
+                await _workspace.FavoriteAsync(Picks());
+                Status = T("已合并可迁移收藏", "Portable favorites merged");
+            })));
+        _result.Children.Add(count);
+        _result.Children.Add(rows);
+        Draw();
     }
 
     private async Task Daily(bool evening, bool refresh, CancellationToken token)
@@ -235,6 +348,10 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
         _preview.Children.Clear();
         _result.Children.Clear();
         Status = $"{list.Name} · {list.Songs.Length}";
+        _result.Children.Add(Row(Action(list.ResumeMs is long ms
+            ? T($"接力播放 · {TimeSpan.FromMilliseconds(ms):g}", $"Resume · {TimeSpan.FromMilliseconds(ms):g}")
+            : T("播放全部", "Play all"), () => _workspace.PlayList(list)),
+            Action(T("整理副本", "Edit copy"), () => Edit(list.Songs.ToList()))));
         if (!string.IsNullOrWhiteSpace(list.Note))
             _result.Children.Add(Label(list.Note));
         if (evening is bool slot)

@@ -27,6 +27,7 @@ public sealed class MusicPluginPanelTests
         public bool SignedIn;
         public bool MoreTracks;
         public bool EmptyTracks;
+        public bool Large;
         public Status LibraryStatus = Status.Ok;
         public Status PlaybackStatus = Status.Ok;
 
@@ -54,6 +55,12 @@ public sealed class MusicPluginPanelTests
                 Operation.Playlists => reply with { Status = LibraryStatus, Lists = [new("one", "List 1")] },
                 Operation.Tracks when LibraryStatus != Status.Ok => reply with { Status = LibraryStatus },
                 Operation.Tracks when EmptyTracks => reply with { Songs = [] },
+                Operation.Tracks when Large => reply with
+                {
+                    Songs = Enumerable.Range(r.Cursor == null ? 1 : r.Cursor == "b" ? 51 : 101, 50)
+                        .Select(i => new Song($"s{i}", $"Track {i}", "Artist", "", 1000)).ToArray(),
+                    NextCursor = r.Cursor == null ? "b" : r.Cursor == "b" ? "c" : null
+                },
                 Operation.Tracks when r.Cursor == "more" => reply with { Songs = [new("three", "Song 3", "Artist", "", 3000)] },
                 Operation.Tracks => reply with { NextCursor = MoreTracks ? "more" : null, Songs = [new("one", "Song 1", "Artist", "", 5000),
                     new("two", "Song 2", "Artist", "", 4000)] },
@@ -489,6 +496,47 @@ public sealed class MusicPluginPanelTests
     }
 
     [AvaloniaFact]
+    public async Task LargeListBoundsRowsAndPreservesTheAbsoluteQueueIndex()
+    {
+        var language = AppLanguage.Current;
+        var channel = new Channel { Large = true };
+        var plugin = await PluginMusicProvider.ConnectAsync(new("plugin.demo", "Demo", "publisher", "pkg",
+            "media.example.invalid", Capability.Playlists | Capability.Resolve | Capability.Account,
+            "login.example.invalid"), "publisher", "pkg", channel, default);
+        var audio = new Mock<IAudioService>();
+        var panel = new MusicPluginPanel(new MusicSourceBroker(plugin), audio.Object);
+        var window = new Window { Content = new ScrollViewer { Content = panel }, Width = 420, Height = 700 };
+        IEnumerable<Button> Buttons() => panel.GetVisualDescendants().OfType<Button>();
+        void Click(string title)
+        {
+            Buttons().Single(b => (b.Content as TextBlock)?.Text == title)
+                .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+        }
+        try
+        {
+            AppLanguage.Apply("en");
+            window.Show();
+            Dispatcher.UIThread.RunJobs();
+            Click("Playlists");
+            Click("List 1");
+            Click("Load more");
+            Click("Load more");
+            Assert.Equal(100, Buttons().Count(b => (b.Content as TextBlock)?.Text?.StartsWith("▶ ") == true));
+            Click("Next group");
+            Assert.Equal(50, Buttons().Count(b => (b.Content as TextBlock)?.Text?.StartsWith("▶ ") == true));
+            Click("▶ Track 150 · Artist");
+            audio.Verify(a => a.StartPlaybackContext(It.Is<IEnumerable<Track>>(t => t.Count() == 150),
+                149, false, "List 1"), Times.Once);
+        }
+        finally
+        {
+            window.Close();
+            AppLanguage.Apply(language);
+        }
+    }
+
+    [AvaloniaFact]
     public async Task RefreshButtonsForwardForceRefreshAndLocalFilterPreservesPlaybackIndex()
     {
         var previousLanguage = AppLanguage.Current;
@@ -570,6 +618,25 @@ public sealed class MusicPluginPanelTests
                 1,
                 false,
                 "List 1"), Times.Once);
+            channel.LibraryStatus = Status.Unavailable;
+            Click("Refresh");
+            Assert.Contains(panel.GetVisualDescendants().OfType<Button>(),
+                b => (b.Content as TextBlock)?.Text == "▶ Song 2 · Artist");
+            channel.LibraryStatus = Status.Ok;
+            Click("Refresh");
+            Assert.Single(panel.GetVisualDescendants().OfType<TextBox>()).Text = "Song 3";
+            Dispatcher.UIThread.RunJobs();
+            Click("Search entire playlist");
+            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Contains(panel.GetVisualDescendants().OfType<Button>(),
+                b => (b.Content as TextBlock)?.Text == "▶ Song 3 · Artist");
+            Click("← Playlists");
+            var reads = channel.Calls;
+            Click("List 1");
+            Assert.Equal(reads, channel.Calls);
+            Assert.Contains(panel.GetVisualDescendants().OfType<Button>(),
+                b => (b.Content as TextBlock)?.Text == "▶ Song 3 · Artist");
         }
         finally
         {

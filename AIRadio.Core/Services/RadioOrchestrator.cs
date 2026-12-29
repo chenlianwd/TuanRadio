@@ -630,7 +630,8 @@ public sealed class RadioOrchestrator : IDisposable
 
     private Task<DJScript> GenerateTrackIntroductionAsync(Track? current, Track next, CancellationToken cancellationToken, string? theme = null)
         => _djService is DJService dj
-            ? dj.GenerateTrackIntroductionAsync(current, next, cancellationToken, theme)
+            ? dj.GenerateTrackIntroductionAsync(current, next, cancellationToken,
+                theme ?? RecommendationService.TransitionTheme(_recommendationService.CurrentProgram, next))
             : _djService.GenerateTrackIntroductionAsync(current, next).WaitAsync(cancellationToken);
 
     private async Task RunPrefetchAsync(RecommendationRequest request)

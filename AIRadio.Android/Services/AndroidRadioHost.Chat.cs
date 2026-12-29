@@ -65,11 +65,13 @@ public sealed partial class AndroidRadioHost
             NotifyUpdated();
 
             await _profileReady.WaitAsync(cancellationToken).ConfigureAwait(false);
-            if (StationTasteRules.Parse(trimmed) is { } taste)
+            var taste = StationTasteRules.Parse(trimmed);
+            if (taste != null || RecommendationService.IsStationFeedback(trimmed))
             {
-                var tasteReply = Recommendation.AdjustStation(taste);
-                if (Dj is DJService djService)
-                    djService.UpdateStationTaste(taste);
+                var tasteReply = taste is { } preference ? Recommendation.AdjustStation(preference)
+                    : Recommendation.StationFeedback(trimmed, Audio.CurrentTrack);
+                if (taste.HasValue && Dj is DJService djService)
+                    djService.UpdateStationTaste(taste.Value);
                 AddChatMessage(new ChatMessage
                 {
                     Role = MessageRole.Assistant, AuthorName = Dj.DjName, AuthorId = Dj.DjId,

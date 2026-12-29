@@ -12,6 +12,18 @@ namespace AIRadio.Core.Tests;
 public class RadioOrchestratorTests
 {
     [Fact]
+    public void HandoffPassesPositionOnlyToFirstTrack()
+    {
+        var engine = new StubPlaybackEngine();
+        using var audio = new AudioService(engine, new InstantTtsOutput());
+        audio.ResumeHandoff([MakeTrack("First"), MakeTrack("Second")], 12500, "Transfer");
+        Assert.Equal(12500L, Assert.Single(engine.Opened).ResumePositionMs);
+        audio.Next();
+        Assert.Equal(2, engine.Opened.Count);
+        Assert.Null(engine.Opened.Last().ResumePositionMs);
+    }
+
+    [Fact]
     public async Task OpeningCannotReplaceNewerSelectionThatIsStillResolving()
     {
         var engine = new StubPlaybackEngine();

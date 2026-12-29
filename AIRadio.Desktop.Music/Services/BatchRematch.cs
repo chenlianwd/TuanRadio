@@ -126,7 +126,8 @@ internal sealed class BatchRematch : IDisposable
     }
 
     public BatchRematch(IEnumerable<Track> originals, IMusicSourceBroker broker, string? provider, string scope,
-        Func<IReadOnlyList<RematchEdition>, CancellationToken, Task<bool>> commit, TimeSpan? spacing = null)
+        Func<IReadOnlyList<RematchEdition>, CancellationToken, Task<bool>> commit, TimeSpan? spacing = null,
+        Func<Track, LegacyTrackMatch?>? matchFactory = null)
     {
         _broker = broker;
         _initialProvider = _provider = provider;
@@ -138,7 +139,8 @@ internal sealed class BatchRematch : IDisposable
         Scope = scope;
         _commit = commit;
         _spacing = spacing ?? TimeSpan.FromMilliseconds(300);
-        _allRows = originals.Select(t => LegacyTrackMatch.FromTrack(t) is { } match
+        matchFactory ??= LegacyTrackMatch.FromTrack;
+        _allRows = originals.Select(t => matchFactory(t) is { } match
             ? new RematchRow(t, match) : null).OfType<RematchRow>().ToList();
         _filteredRows = _allRows;
         var groups = _allRows

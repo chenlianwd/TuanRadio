@@ -13,6 +13,7 @@ public class RecommendationService : IRecommendationService
 {
     private readonly ILLMService _llm;
     private readonly IMusicSearchService _musicSearch;
+    internal Music.IMusicSourceBroker? RematchBroker => _musicSearch as Music.IMusicSourceBroker;
     private readonly IListeningProfileService? _profile;
     private readonly Func<DateTime> _clock;
     internal RecentMusicHistory? LocalHistory { get; init; }
@@ -25,6 +26,55 @@ public class RecommendationService : IRecommendationService
     private StationTaste _stationTaste;
     private DateTime? _stationTasteExpiresAt;
     internal Func<string?>? FavoriteArtistProvider { get; init; }
+    private string? _preferArtist, _avoidArtist;
+    private int? _discovery;
+    private DateTime? _artistUntil, _discoveryUntil;
+
+    internal static bool IsStationFeedback(string text) => text.Trim().TrimEnd('。', '!', '！', '.').ToLowerInvariant() is
+        "这首不错，多来点类似的" or "多来点类似的" or "more like this" or
+        "最近别推荐这个歌手" or "skip this artist" or "多探索新歌手" or "more discovery" or
+        "多听熟悉的歌手" or "more familiar artists" or "均衡探索" or "balanced discovery";
+
+    internal string StationFeedback(string text, Track? current)
+    {
+        var command = text.Trim().TrimEnd('。', '!', '！', '.').ToLowerInvariant();
+        var ratio = command switch
+        {
+            "多探索新歌手" or "more discovery" => 75,
+            "多听熟悉的歌手" or "more familiar artists" => 25,
+            "均衡探索" or "balanced discovery" => 50,
+            _ => (int?)null
+        };
+        var artist = ArtistKey(current?.Artist);
+        if (ratio == null && (artist.Length == 0 || current!.IsPodcastEpisode || current.IsLiveStream))
+            return AppLanguage.T("请先播放有歌手信息的歌曲。", "Play a song with an artist first.");
+        CancellationTokenSource? stale;
+        var avoid = command is "最近别推荐这个歌手" or "skip this artist";
+        lock (_stateGate)
+        {
+            GetActiveStationTasteUnsafe();
+            var until = _clock() + StationTasteRules.DefaultTtl;
+            if (ratio != null)
+            {
+                _discovery = ratio;
+                _discoveryUntil = until;
+            }
+            else
+            {
+                _avoidArtist = avoid ? artist : null;
+                _preferArtist = avoid ? null : artist;
+                _artistUntil = until;
+            }
+            CurrentProgram = null;
+            stale = InvalidatePrefetchUnsafe();
+        }
+        CancelQuietly(stale);
+        return ratio != null
+            ? AppLanguage.T($"接下来 4 小时，新歌手目标占比为 {ratio}%，候选不足时灵活补齐。",
+                $"For 4 hours, aim for {ratio}% unfamiliar artists when available.")
+            : avoid ? AppLanguage.T("接下来 4 小时自动推荐会避开这位歌手。", "I'll skip this artist for 4 hours.")
+                    : AppLanguage.T("接下来 4 小时优先从这位歌手的作品中选歌。", "I'll favor this artist for 4 hours.");
+    }
     private RadioSceneMode _sceneMode = RadioSceneMode.Default;
 
     // 节目单容量与单搜索词入单上限：单个搜索词（往往锚当前在播歌手）最多占 2 席，
@@ -170,24 +220,52 @@ public class RecommendationService : IRecommendationService
         BuildProgramSnapshotAsync(new RecommendationRequest { UserIntentKey = RecommendationIntentKeys.ContinueStation },
             null, token, scheduled: slot);
 
+    internal string WeeklyRecap() => (_profile as ListeningProfileService)?.WeeklyRecap()
+        ?? AppLanguage.T("暂无收听记录。", "Listening history unavailable.");
+
+    internal Task<RadioProgram> BuildSceneAsync(string theme, CancellationToken token) =>
+        BuildProgramSnapshotAsync(new RecommendationRequest { UserIntentKey = RecommendationIntentKeys.ContinueStation },
+            null, token, theme: theme);
+
+    internal static string? TransitionTheme(RadioProgram? program, Track next)
+    {
+        if (program == null || string.IsNullOrWhiteSpace(next.SourceId) ||
+            program.Context.UserIntentKey != RecommendationIntentKeys.ContinueStation) return null;
+        var tracks = program.Tracks.Where(t => t.IsPlayable).ToArray();
+        var index = Array.FindIndex(tracks, t => t.Track.SourceId == next.SourceId);
+        if (index < 0 || tracks.Length < 2) return null;
+        var atmosphere = LocalizeTimeOfDay(program.Context.TimeOfDay);
+        return index == 0 ? AppLanguage.T($"{atmosphere}序曲", $"{atmosphere} opening set")
+            : index == tracks.Length - 1 ? AppLanguage.T($"{atmosphere}尾声", $"{atmosphere} finale")
+            : AppLanguage.T($"{atmosphere}随想", $"{atmosphere} interlude");
+    }
+
     private async Task<RadioProgram> BuildProgramSnapshotAsync(
         RecommendationRequest request,
         IReadOnlyList<Track>? additionalExcluded,
-        CancellationToken cancellationToken, int targetSize = ProgramSize, DateTime? scheduled = null)
+        CancellationToken cancellationToken, int targetSize = ProgramSize, DateTime? scheduled = null, string? theme = null)
     {
         string? moodBias;
         var automatic = request.UserIntentKey == RecommendationIntentKeys.ContinueStation ||
             (string.IsNullOrWhiteSpace(request.UserIntentKey) && string.IsNullOrWhiteSpace(request.UserIntent));
         StationTaste taste;
+        string? preferred, avoided;
+        int? discovery;
         RadioSceneMode sceneMode;
         lock (_stateGate)
         {
             moodBias = _moodBias;
             sceneMode = _sceneMode;
+            var activeTaste = GetActiveStationTasteUnsafe();
             taste = automatic && sceneMode is not (RadioSceneMode.Focus or RadioSceneMode.Sleep)
-                ? GetActiveStationTasteUnsafe() : StationTaste.Default;
+                ? activeTaste : StationTaste.Default;
+            preferred = automatic && sceneMode == RadioSceneMode.Default ? _preferArtist : null;
+            avoided = automatic ? _avoidArtist : null;
+            discovery = automatic && sceneMode == RadioSceneMode.Default ? _discovery : null;
         }
-        if (taste != StationTaste.Default)
+        if (theme != null && sceneMode == RadioSceneMode.Default)
+            moodBias = taste == StationTaste.Default ? theme : $"{theme} {taste.Hint()}";
+        else if (taste != StationTaste.Default)
             moodBias = taste == StationTaste.Gentler ? "calm" : taste.Hint();
         else if (scheduled is { } slot && string.IsNullOrWhiteSpace(moodBias) && sceneMode == RadioSceneMode.Default)
             moodBias = BuildDailyMoodBias(slot);
@@ -206,6 +284,8 @@ public class RecommendationService : IRecommendationService
                              string.Equals(context.Mood, "focus", StringComparison.OrdinalIgnoreCase);
         var profileSnapshot = GetUsableProfileSnapshot();
         var queries = await GenerateQueriesAsync(request, context, moodBias, sceneMode, profileSnapshot, currentTimeBand, taste, cancellationToken);
+        if (theme != null && sceneMode == RadioSceneMode.Default)
+            queries = queries.Prepend(theme).Distinct(StringComparer.OrdinalIgnoreCase).Take(3).ToList();
         var excluded = BuildExcludedTracks(request);
         if (additionalExcluded is { Count: > 0 })
             excluded.AddRange(additionalExcluded);
@@ -230,6 +310,11 @@ public class RecommendationService : IRecommendationService
         bool IsRecent(string title, string artist) => heard.Count > 0 &&
             RecordingKey(title, artist) is { } key && heard.Contains(key);
         var previousArtist = automatic ? ArtistKey(anchor?.Artist) : "";
+        var familiar = recent.Concat(request.RecentlyPlayed).Concat(request.Favorites)
+            .Select(t => ArtistKey(t.Artist)).Where(a => a.Length > 0).ToHashSet();
+        if (profileSnapshot != null)
+            foreach (var top in profileSnapshot.TopArtists) familiar.Add(ArtistKey(top.Artist));
+        var discoveries = 0;
         var triedQueries = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var query in queries)
         {
@@ -282,11 +367,23 @@ public class RecommendationService : IRecommendationService
                     return (Item: item, Repeat: repeat, Artist: artist, DuplicateArtist: duplicateArtist);
                 });
                 var ranked = refill ? candidates : candidates.OrderBy(x => x.Repeat)
+                  .ThenBy(x => preferred != null && x.Artist != preferred)
                   .ThenBy(x => previousArtist.Length > 0 && x.Artist == previousArtist)
                   .ThenBy(x => x.DuplicateArtist);
-                foreach (var (result, repeat, artist, _) in ranked)
+                var pool = ranked.ToList();
+                while (pool.Count > 0)
                 {
                     if (playableCount >= targetSize) break;
+                    var index = 0;
+                    if (discovery is int percent && preferred == null && familiar.Count > 0)
+                    {
+                        var wantNew = (playableCount + 1) * percent >= discoveries * 100 + 50;
+                        index = Math.Max(0, pool.FindIndex(x => x.Repeat == pool[0].Repeat &&
+                            x.Artist.Length > 0 && familiar.Contains(x.Artist) != wantNew));
+                    }
+                    var (result, repeat, artist, _) = pool[index];
+                    pool.RemoveAt(index);
+                    if (artist == avoided) continue;
                     cancellationToken.ThrowIfCancellationRequested();
                     if (taste == StationTaste.Brighter && StationTasteRules.AvoidSadTitle(result.Title)) continue;
                     if (!IsEligibleCandidate(result, query, tracks, excluded, allowPureInstrumental, filterAgitated))
@@ -306,6 +403,10 @@ public class RecommendationService : IRecommendationService
                     attempted = true;
                     if (await TryAddCandidateAsync(result, context, tracks, playableCount, cancellationToken))
                     {
+                        if (!familiar.Contains(artist)) discoveries++;
+                        tracks[^1].SelectionBasis = artist == preferred ? "feedback" :
+                            repeat ? "revisit" : !automatic || familiar.Count == 0 || artist.Length == 0 ? null :
+                            familiar.Contains(artist) ? "familiar" : "discovery";
                         playableCount++;
                         addedForQuery++;
                         previousArtist = artist;
@@ -816,16 +917,27 @@ public class RecommendationService : IRecommendationService
 
     private StationTaste GetActiveStationTasteUnsafe()
     {
-        if (_stationTaste != StationTaste.Default && _stationTasteExpiresAt is { } expiresAt && _clock() >= expiresAt)
+        var artistExpired = _artistUntil is { } until && _clock() >= until;
+        var discoveryExpired = _discoveryUntil is { } end && _clock() >= end;
+        var tasteExpired = _stationTasteExpiresAt is { } expiresAt && _clock() >= expiresAt;
+        if (artistExpired || discoveryExpired || tasteExpired)
         {
-            _stationTaste = StationTaste.Default;
-            _stationTasteExpiresAt = null;
+            if (artistExpired) { _preferArtist = _avoidArtist = null; _artistUntil = null; }
+            if (discoveryExpired) { _discovery = null; _discoveryUntil = null; }
+            if (tasteExpired) { _stationTaste = StationTaste.Default; _stationTasteExpiresAt = null; }
             CurrentProgram = null;
             // 先隔离旧代次，再异步执行取消回调，避免在状态锁内调用音源。
             if (InvalidatePrefetchUnsafe() is { } stale)
                 _ = Task.Run(() => CancelQuietly(stale));
         }
         return _stationTaste;
+    }
+
+    private void ClearFeedbackUnsafe()
+    {
+        _preferArtist = _avoidArtist = null;
+        _discovery = null;
+        _artistUntil = _discoveryUntil = null;
     }
 
     internal string AdjustStation(StationTaste taste)
@@ -835,6 +947,7 @@ public class RecommendationService : IRecommendationService
         lock (_stateGate)
         {
             _stationTaste = taste;
+            if (taste == StationTaste.Default) ClearFeedbackUnsafe();
             _stationTasteExpiresAt = taste == StationTaste.Default ? null : _clock() + StationTasteRules.DefaultTtl;
             scene = _sceneMode;
             CurrentProgram = null;
@@ -1354,7 +1467,14 @@ public class RecommendationService : IRecommendationService
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .Take(3)
                 .ToList();
-            item.Reason = item.IsPlayable ? BuildReason(program.Context) : BuildUnavailableReason();
+            item.Reason = !item.IsPlayable ? BuildUnavailableReason() : item.SelectionBasis switch
+            {
+                "feedback" => AppLanguage.T("你刚刚表示喜欢这位歌手。", "You asked for more from this artist."),
+                "revisit" => AppLanguage.T("重温最近听过的歌曲。", "A song you played recently."),
+                "familiar" => AppLanguage.T("来自你的收藏或收听记录中的歌手。", "An artist from your favorites or listening history."),
+                "discovery" => AppLanguage.T("换一位近期不常听的歌手。", "An artist outside your recent rotation."),
+                _ => BuildReason(program.Context)
+            };
         }
     }
 

@@ -654,7 +654,7 @@ Requirements:
         StationTaste.Gentler => isEn ? "gentle, relaxing music" : "舒缓轻柔的音乐",
         StationTaste.Upbeat => isEn ? "upbeat, energetic songs" : "节奏欢快有活力的歌",
         StationTaste.Cantonese => isEn ? "Cantonese songs" : "粤语歌",
-        _ => string.Empty
+        _ => taste.Hint()
     };
 
     private DJScript BuildFallbackIntroduction(Track? current, Track next, string? programTheme)
@@ -741,6 +741,9 @@ Requirements:
         var text = current == null
             ? BuildOpeningIntroduction(djName, nextPhrase, timeBand, now, weather, isEn, variant, programTheme)
             : BuildTransitionIntroduction(djName, nextPhrase, timeBand, current, weather, isEn, variant, stationTaste);
+        if (current != null && CleanProgramTheme(programTheme) is { } theme)
+            text = isEn ? $"You're listening to {theme}. Here's {nextPhrase}."
+                : $"这里是「{theme}」，为你送上{nextPhrase}。";
 
         return new DJScript
         {
@@ -870,7 +873,7 @@ Requirements:
             StationTaste.Gentler => isEn ? "gentle, relaxing tunes" : "舒缓轻柔的节奏",
             StationTaste.Upbeat => isEn ? "upbeat, energetic tunes" : "欢快有活力的节奏",
             StationTaste.Cantonese => isEn ? "Cantonese songs" : "粤语歌",
-            _ => string.Empty
+            _ => taste.Hint()
         };
         if (label.Length == 0) return string.Empty;
         if (isEn)

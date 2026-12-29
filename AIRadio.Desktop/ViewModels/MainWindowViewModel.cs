@@ -2486,7 +2486,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         Track next,
         CancellationToken cancellationToken, string? theme = null)
         => _djService is DJService djService
-            ? djService.GenerateTrackIntroductionAsync(current, next, cancellationToken, theme)
+            ? djService.GenerateTrackIntroductionAsync(current, next, cancellationToken,
+                theme ?? RecommendationService.TransitionTheme(_recommendationService.CurrentProgram, next))
             : _djService.GenerateTrackIntroductionAsync(current, next).WaitAsync(cancellationToken);
 
     private void OnWeatherSnapshotChanged(WeatherInfo? weather)
