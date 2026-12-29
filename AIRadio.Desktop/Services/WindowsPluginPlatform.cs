@@ -101,6 +101,12 @@ internal sealed class WindowsPluginPlatform(string folder) : IPluginPlatform, IP
 
     public async Task ImportAsync(Stream package, CancellationToken token)
     {
+        using var preview = await PreviewAsync(package, token);
+        preview.Commit(token);
+    }
+
+    public async Task<IPluginPreview> PreviewAsync(Stream package, CancellationToken token)
+    {
         Watch();
         var temp = Path.Combine(_root, Guid.NewGuid().ToString("N") + ".tmp");
         try
@@ -119,21 +125,41 @@ internal sealed class WindowsPluginPlatform(string folder) : IPluginPlatform, IP
             var path = Location(plugin.Manifest.ProviderId);
             if (!File.Exists(path) && Directory.EnumerateFiles(_root, "*.trplugin").Take(32).Count() >= 32)
                 throw new InvalidDataException("Too many plugin packages");
-            if (File.Exists(path))
+            var old = File.Exists(path) ? Verify(path) : null;
+            if (old != null && old != plugin && !IsUpdate(old, plugin))
+                throw new UnauthorizedAccessException("Unexpected replacement");
+            return new Preview(_root, temp, path, plugin, old);
+        }
+        catch { File.Delete(temp); throw; }
+    }
+
+    private sealed class Preview(string root, string temp, string path, VerifiedPlugin item,
+        VerifiedPlugin? current) : IPluginPreview
+    {
+        public VerifiedPlugin Item => item;
+        public VerifiedPlugin? Current => current;
+        public void Commit(CancellationToken token)
+        {
+            RejectLink(root);
+            if (Verify(temp) != item || (File.Exists(path) ? Verify(path) : null) != current)
+                throw new UnauthorizedAccessException("Installation changed during review");
+            token.ThrowIfCancellationRequested();
+            if (current == item) return;
+            if (current == null)
             {
-                var old = Verify(path);
-                if (old == plugin) return;
-                if (!IsUpdate(old, plugin))
-                    throw new UnauthorizedAccessException("Unexpected replacement");
-                token.ThrowIfCancellationRequested();
-                if (File.Exists(path + ".previous")) RejectLink(path + ".previous");
-                File.Replace(temp, path, path + ".previous");
+                if (Directory.EnumerateFiles(root, "*.trplugin").Take(32).Count() >= 32)
+                    throw new InvalidDataException("Too many plugin packages");
+                File.Move(temp, path);
                 return;
             }
-            token.ThrowIfCancellationRequested();
-            File.Move(temp, path);
+            if (File.Exists(path + ".previous")) RejectLink(path + ".previous");
+            File.Replace(temp, path, path + ".previous");
         }
-        finally { File.Delete(temp); }
+        public void Dispose()
+        {
+            try { File.Delete(temp); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
     }
 
     // Fixed four-entry envelope. Never use archive paths as destination paths.

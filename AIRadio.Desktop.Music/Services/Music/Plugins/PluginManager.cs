@@ -67,6 +67,42 @@ internal sealed class PluginManager : IDisposable
         await ((IPluginImporter)_platform).ImportAsync(input, _stop.Token).ConfigureAwait(false);
     }, true);
 
+    internal Task<IPluginPreview> PreviewAsync(Stream input) =>
+        Task.Run(async () =>
+        {
+            await _gate.WaitAsync(_stop.Token).ConfigureAwait(false);
+            try { return await ((IPluginImporter)_platform).PreviewAsync(input, _stop.Token).ConfigureAwait(false); }
+            finally { _gate.Release(); }
+        });
+
+    internal Task<bool> InstallAsync(IPluginPreview preview, PluginApproval? previous, string fingerprint,
+        Capability selected, bool dj) => RunAsync(() =>
+    {
+        var plugin = preview.Item;
+        var id = plugin.Manifest.ProviderId;
+        var approval = _registry!.Approvals.SingleOrDefault(a => a.Manifest.ProviderId == id);
+        var available = PluginRegistry.Reviewable(plugin, approval);
+        var scan = _platform.Scan();
+        var reserved = _broker.GetProviderDescriptors().Where(d => !d.Id.StartsWith("plugin.", StringComparison.Ordinal))
+            .Select(d => d.DisplayName).ToArray();
+        if (approval != previous || fingerprint != plugin.SignerSha256 || selected == Capability.None ||
+            (selected & ~available) != 0 || (dj && !PluginRegistry.CanApproveDj(plugin.Manifest, selected)) ||
+            reserved.Contains(plugin.Manifest.DisplayName, StringComparer.OrdinalIgnoreCase) ||
+            scan.Items.Any(p => p != preview.Current && (p.Package.Equals(plugin.Package, StringComparison.OrdinalIgnoreCase) ||
+                p.Manifest.DisplayName.Equals(plugin.Manifest.DisplayName, StringComparison.OrdinalIgnoreCase) ||
+                p.Manifest.ProviderId.Equals(id, StringComparison.OrdinalIgnoreCase))))
+            throw new UnauthorizedAccessException();
+        preview.Commit(_stop.Token);
+        // Exact revision matching keeps an interrupted update inactive until approved or restored.
+        _scan = _platform.Scan();
+        _registry.Discover(_scan.Items, reserved);
+        _registry.Pair(plugin, fingerprint, selected, dj, approval?.PreferredQuality);
+        _failures.Remove(id);
+        _waiting.Remove(id);
+        _restarts.Remove(id);
+        return Task.CompletedTask;
+    }, true);
+
     internal Task<bool> PairAsync(VerifiedPlugin item, string fingerprint, Capability selected, bool allowDj = false,
         string? preferredQuality = null) =>
         ModifyAsync(item.Manifest.ProviderId, r => r.Pair(item, fingerprint, selected, allowDj, preferredQuality));

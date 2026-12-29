@@ -3,6 +3,7 @@
              xmlns:vm="using:AIRadio.Desktop.ViewModels"
              xmlns:services="using:AIRadio.Desktop.Services"
              xmlns:conv="using:AIRadio.Desktop.Converters"
+             xmlns:local="using:AIRadio.Desktop.Views"
              x:Class="AIRadio.Desktop.Views.SearchDrawer"
              x:DataType="vm:MainWindowViewModel">
     <UserControl.Resources>
@@ -16,10 +17,11 @@
             Background="{DynamicResource C_FC0E0E15}" BorderBrush="{DynamicResource C_667B7898}" BorderThickness="1"
             CornerRadius="12" Padding="16">
         <Grid RowDefinitions="Auto,Auto,*" RowSpacing="12">
-            <Grid ColumnDefinitions="*,Auto">
+            <Grid ColumnDefinitions="*,Auto,Auto">
                 <TextBlock Text="{DynamicResource S_SearchTab}" FontSize="18" FontWeight="700"
                            FontFamily="Consolas" Foreground="{DynamicResource C_FFFFFFFF}" VerticalAlignment="Center"/>
-                <Button Grid.Column="1" Width="32" Height="28" Padding="0"
+                <local:MusicPlatformButton Grid.Column="1" Margin="0,0,8,0" FontSize="12" Padding="8,5"/>
+                <Button Grid.Column="2" Width="32" Height="28" Padding="0"
                         Command="{Binding ToggleSearchCommand}" ToolTip.Tip="{DynamicResource S_CloseSearch}"
                         AutomationProperties.Name="{DynamicResource S_CloseSearch}">
                     <Path Width="14" Height="14" Stretch="Uniform" Stroke="{DynamicResource C_FFEDEDF5}" StrokeThickness="2" Data="M18,6 L6,18 M6,6 L18,18"/>

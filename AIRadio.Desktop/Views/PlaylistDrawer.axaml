@@ -158,6 +158,7 @@
                             IsEnabled="{Binding PlaylistVM.IsLocalLibraryScanning, Converter={StaticResource InverseBoolConverter}}"
                             ToolTip.Tip="{DynamicResource S_RescanLocalLibrary}" AutomationProperties.Name="{DynamicResource S_RescanLocalLibrary}"
                             Content="↻"/>
+                    <local:MusicPlatformButton FontSize="12" Padding="6,5"/>
                 </StackPanel>
                 <!-- tab0 过滤/定位在播/清空（清空走 5 秒二次确认，文案由 VM 武装态提供） -->
                 <Grid Grid.Row="1" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6"

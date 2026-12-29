@@ -102,10 +102,11 @@ public sealed class MusicPluginPanelTests
             Dispatcher.UIThread.RunJobs();
             Assert.Contains("Account", Labels());
 
-            Click("Account");
+            Click("Sign in");
             await Task.Delay(20);
             Dispatcher.UIThread.RunJobs();
             Assert.Contains("Sign out", Labels());
+            Assert.DoesNotContain(channel.Requests, r => r.Operation == Operation.BeginLogin);
             Click("Sign out");
             Assert.Equal(new[] { "Confirm", "Cancel" }, Labels());
 

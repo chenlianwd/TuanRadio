@@ -17,8 +17,37 @@ internal sealed record PluginListing(VerifiedPlugin Plugin, PluginStatus Status,
 
 // One registry per host profile. Platform discovery supplies a complete snapshot, never live channels.
 // Policy is independently provisioned by the host, not derived from the discovered manifests.
-internal sealed class PluginRegistry : IDisposable
+internal sealed partial class PluginRegistry : IDisposable
 {
+    // Only isolated builds supply reviewed publisher bindings. No runtime trust file or manifest opt-in.
+    static partial void AddReviewedPublishers(List<PluginBinding> bindings);
+    private static readonly Dictionary<string, PluginBinding> Reviewed = LoadReviewed();
+    private static Dictionary<string, PluginBinding> LoadReviewed()
+    {
+        var bindings = new List<PluginBinding>();
+        AddReviewedPublishers(bindings);
+        return bindings.ToDictionary(b => b.ProviderId, StringComparer.OrdinalIgnoreCase);
+    }
+
+    internal static string? KnownPublisher(VerifiedPlugin item, PluginApproval? approval)
+    {
+        if (approval != null)
+        {
+            var previous = Binding(approval.Manifest, approval.SignerSha256);
+            return item.Matches(previous) ? previous.Publisher : null;
+        }
+        return Reviewed.TryGetValue(item.Manifest.ProviderId, out var binding) && item.Matches(binding)
+            ? binding.Publisher : null;
+    }
+
+    internal static Capability Reviewable(VerifiedPlugin item, PluginApproval? approval)
+    {
+        if (approval != null && (KnownPublisher(item, approval) == null || approval.Manifest.Version > item.Version))
+            return Capability.None;
+        if (Reviewed.TryGetValue(item.Manifest.ProviderId, out var binding))
+            return item.Matches(binding) ? item.Available(binding) : Capability.None;
+        return item.PlatformAllowed & item.Manifest.Requested & PluginManifest.Supported;
+    }
     private readonly object _gate = new();
     private readonly string _file;
     private readonly bool _manual;
@@ -120,11 +149,14 @@ internal sealed class PluginRegistry : IDisposable
     private PluginListing Inspect(VerifiedPlugin plugin)
     {
         var id = plugin.Manifest.ProviderId;
+        var allowed = _manual ? Reviewable(plugin, null) : PluginManifest.Supported;
+        if (_manual && Reviewed.ContainsKey(id) && allowed == Capability.None)
+            return new(plugin, PluginStatus.Untrusted, Capability.None);
         if (_manual && !_policy.ContainsKey(id) && plugin.Matches(Binding(plugin.Manifest, plugin.SignerSha256)))
-            return new(plugin, PluginStatus.Pairing, plugin.PlatformAllowed & plugin.Manifest.Requested);
+            return new(plugin, PluginStatus.Pairing, allowed);
         if (!_policy.TryGetValue(id, out var policy) || !plugin.Matches(policy))
             return new(plugin, PluginStatus.Untrusted, Capability.None);
-        var available = plugin.Available(policy);
+        var available = plugin.Available(policy) & allowed;
         if (!_approvals.TryGetValue(id, out var approval))
             return new(plugin, PluginStatus.NeedsConsent, available);
         if (approval.Manifest.Version > plugin.Version)
@@ -193,7 +225,8 @@ internal sealed class PluginRegistry : IDisposable
                 selected == Capability.None || (selected & ~listing.Available) != 0 ||
                 (allowDj && !CanApproveDj(reviewed.Manifest, selected)))
                 throw new UnauthorizedAccessException("Invalid plugin consent");
-            return new(reviewed.Manifest, reviewed.SignerSha256, selected, true, reviewed.Revision, allowDj, normalizedQuality);
+            return new(reviewed.Manifest, reviewed.SignerSha256, selected, _approvals.GetValueOrDefault(reviewed.Manifest.ProviderId)?.Enabled ?? true,
+                reviewed.Revision, allowDj, normalizedQuality);
         });
 
     internal void SetQuality(string id, string? preferredQuality) => Change(id, current =>

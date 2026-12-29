@@ -25,6 +25,7 @@ public sealed class PluginManagementPanelTests
             PluginManifest.Supported)];
         public PluginScan Scan() => new(Items);
         public Task ImportAsync(Stream package, CancellationToken token) => throw new NotSupportedException();
+        public Task<IPluginPreview> PreviewAsync(Stream package, CancellationToken token) => throw new NotSupportedException();
         public void Remove(VerifiedPlugin reviewed) => Items = Items.Where(i => i != reviewed).ToArray();
         public Task<IMusicChannel> OpenAsync(VerifiedPlugin reviewed, Action lost, CancellationToken token)
             => FailOpen ? Task.FromException<IMusicChannel>(new IOException("Cannot bind plugin")) : Task.FromResult<IMusicChannel>(this);
@@ -77,9 +78,17 @@ public sealed class PluginManagementPanelTests
             Click("Pair");
             Assert.Contains(Controls<TextBlock>(), t => t.IsEffectivelyVisible && t.Text?.Contains("org.demo") == true);
             Assert.Contains(Controls<TextBlock>(), t => t.IsEffectivelyVisible && t.Text?.Contains("media.example.invalid") == true);
-            var checks = Controls<CheckBox>().ToArray();
+            var group = Controls<CheckBox>().First();
+            var checks = Controls<CheckBox>().Skip(1).ToArray();
             Assert.Equal(3, checks.Length);
-            Assert.False(checks[2].IsEnabled);
+            Assert.True(checks[0].IsChecked);
+            Assert.True(checks[1].IsChecked);
+            Assert.True(checks[2].IsEnabled);
+            Assert.False(checks[2].IsChecked);
+            group.IsChecked = false;
+            Assert.False(checks[0].IsChecked);
+            Assert.False(checks[1].IsChecked);
+            Assert.False(Find("Confirm and enable")!.IsEnabled);
             checks[0].IsChecked = checks[1].IsChecked = true;
             Assert.True(checks[2].IsEnabled);
             checks[2].IsChecked = true;
@@ -89,6 +98,7 @@ public sealed class PluginManagementPanelTests
             var input = Assert.Single(Controls<TextBox>());
             input.Text = new string('0', 64);
             checks[0].IsChecked = true;
+            Assert.Null(group.IsChecked);
             Click("Confirm and enable");
             Assert.Equal(0, platform.Calls);
             Assert.Contains(Controls<TextBlock>(), t => t.Text?.Contains("Fingerprint mismatch") == true);
@@ -114,7 +124,8 @@ public sealed class PluginManagementPanelTests
             Click("More ▾");
             await Wait(() => Find("Permissions") != null);
             Click("Permissions");
-            Assert.True(Controls<CheckBox>().First().IsChecked);
+            Assert.Null(Controls<CheckBox>().First().IsChecked);
+            Assert.True(Controls<CheckBox>().Skip(1).First().IsChecked);
             Assert.False(Controls<CheckBox>().Last().IsChecked);
             Click("Cancel");
             Click("Details");
@@ -125,10 +136,10 @@ public sealed class PluginManagementPanelTests
             Assert.Equal(preview, await window.Clipboard!.TryGetTextAsync());
             Assert.Equal(1, platform.Calls);
             Click("Permissions");
-            var edit = Controls<CheckBox>().ToArray();
+            var edit = Controls<CheckBox>().Skip(1).ToArray();
             edit[1].IsChecked = true;
             edit[2].IsChecked = true;
-            Assert.Single(Controls<TextBox>()).Text = Pin;
+            Assert.Empty(Controls<TextBox>());
             Click("Confirm and enable");
             await Wait(() => broker.HasReadySource && Find("Disable") != null);
             Assert.True(Assert.Single(manager.Snapshot.Approvals).AllowDj);
@@ -172,7 +183,7 @@ public sealed class PluginManagementPanelTests
             Assert.True(await manager.RefreshAsync());
             await Wait(() => Controls<TextBlock>().Any(t => t.Text?.Contains("No audio") == true));
             Click("Pair");
-            Assert.Equal(2, Controls<CheckBox>().Count());
+            Assert.Equal(3, Controls<CheckBox>().Count());
             AppLanguage.Apply("zh");
             await Wait(() => Find("配对") != null);
         }
@@ -267,7 +278,7 @@ public sealed class PluginManagementPanelTests
             Assert.True(await manager.RefreshAsync());
             Dispatcher.UIThread.RunJobs();
             Assert.True(Has("New requests · Read lyrics"));
-            Assert.True(Has("No longer requested · Resolve"));
+            Assert.True(Has("No longer requested · Play music"));
             Click("Permissions");
             var checks = Visible<CheckBox>().ToArray();
             Assert.True(checks[0].IsChecked);

@@ -29,6 +29,9 @@ public sealed partial class DiscoverTabView : UserControl
     private readonly TextBox _searchBox;
     private readonly StackPanel _sourceFilterRow;
     private readonly StackPanel _quickShortcutsRow;
+    private readonly ContentControl _platforms = new() { IsVisible = false };
+    private readonly Button _platformButton;
+    private readonly HashSet<(string Package, long Version)> _announced = new();
     private readonly Button _favoritesShortcutBtn;
     private readonly Button _recentShortcutBtn;
     private readonly Button _dailyShortcutBtn;
@@ -98,6 +101,7 @@ public sealed partial class DiscoverTabView : UserControl
 
     internal event Action? BackStateChanged;
     internal bool CanHandleBack =>
+        (_activeSubTab == 0 && _platforms.IsVisible) ||
         (_activeSubTab == 2 && _activePodcastFeed is not null);
 
     public DiscoverTabView()
@@ -191,6 +195,22 @@ public sealed partial class DiscoverTabView : UserControl
         _favoritesShortcutBtn = MakeLocalizedButton(() => AppLanguage.T("♥ 我的收藏", "♥ Favorites"), () => _ = ShowFavoritesAsync());
         _recentShortcutBtn = MakeLocalizedButton(() => AppLanguage.T("最近播放", "Recent"), () => _ = ShowRecentAsync());
         _dailyShortcutBtn = MakeLocalizedButton(() => AppLanguage.T("每日与同步", "Daily & sync"), ShowDaily);
+        _platformButton = MakeLocalizedButton(() => AppLanguage.T("＋ 添加音乐平台 / 我的歌单", "＋ Add platform / My playlists"), () =>
+        {
+            if (_host is not { } host || host.MusicBroker.PluginManager is not { } manager) return;
+            if (_platforms.IsVisible) { ClosePlatforms(); return; }
+            _platforms.Content = new StackPanel
+            {
+                Spacing = 10,
+                Children =
+                {
+                    new AIRadio.Desktop.Views.PluginManagementPanel(manager, host.TryOpenPluginAppInfo, expanded: true),
+                    new AIRadio.Desktop.Views.MusicPluginPanel(host.MusicBroker, host.Audio)
+                }
+            };
+            _platforms.IsVisible = true;
+            BackStateChanged?.Invoke();
+        });
         _localShortcutBtn = MakeLocalizedButton(() => AppLanguage.T("📁 本地音乐", "📁 Local music"), () => _ = OpenLocalLibraryViewAsync());
         _quickShortcutsRow = new StackPanel
         {
@@ -243,7 +263,7 @@ public sealed partial class DiscoverTabView : UserControl
             Content = new StackPanel
             {
                 Spacing = 10,
-                Children = { searchRow, sourceFilterScroller, shortcutsScroller, _searchAlertBanner, _listHeaderBar, _searchList }
+                Children = { searchRow, sourceFilterScroller, shortcutsScroller, _platformButton, _platforms, _searchAlertBanner, _listHeaderBar, _searchList }
             }
         };
 
@@ -343,6 +363,7 @@ public sealed partial class DiscoverTabView : UserControl
 
     internal bool TryHandleBack()
     {
+        if (_activeSubTab == 0 && _platforms.IsVisible) { ClosePlatforms(); return true; }
         if (_activeSubTab == 2 && _activePodcastFeed is not null)
         {
             ClosePodcastEpisodes();
@@ -353,12 +374,40 @@ public sealed partial class DiscoverTabView : UserControl
 
     public void Attach(AndroidRadioHost host)
     {
+        if (_host?.MusicBroker.PluginManager is { } old) old.Changed -= PlatformsChanged;
         _host = host;
+        _platformButton.IsVisible = host.MusicBroker.PluginManager != null;
+        if (host.MusicBroker.PluginManager is { } manager)
+        {
+            manager.Changed += PlatformsChanged;
+            PlatformsChanged();
+        }
         Refresh();
+    }
+
+    private void PlatformsChanged() => Dispatcher.UIThread.Post(() =>
+    {
+        if (_host?.MusicBroker.PluginManager is not { } manager) return;
+        int count = 0;
+        foreach (var entry in manager.Snapshot.Listings)
+            if (entry.Status is PluginStatus.Pairing or PluginStatus.NeedsConsent &&
+                _announced.Add((entry.Plugin.Package, entry.Plugin.Version))) count++;
+        if (count > 0 && !_platforms.IsVisible)
+            _overlay?.ShowToast(AppLanguage.T("发现待连接的音乐平台，请在「发现 → 音乐」查看。",
+                "Music platforms need confirmation. See Discover → Music."));
+    });
+
+    private void ClosePlatforms()
+    {
+        _platforms.IsVisible = false;
+        _platforms.Content = null;
+        BackStateChanged?.Invoke();
     }
 
     public void Detach()
     {
+        if (_host?.MusicBroker.PluginManager is { } manager) manager.Changed -= PlatformsChanged;
+        ClosePlatforms();
         _host = null;
         _searchVersion++;
         _musicSourcesVersion = -1;
@@ -890,6 +939,9 @@ public sealed partial class DiscoverTabView : UserControl
         _searchStatus.Text = tracks.Count == 0
             ? AppLanguage.T("还没有收藏的歌曲，点击任意歌曲的心形即可收藏。", "No favorite tracks yet. Tap the heart on any song to save it.")
             : AppLanguage.T($"我的收藏 · {tracks.Count} 首", $"Favorites · {tracks.Count}");
+        if (originals.Length > 0 && host.MusicBroker.Plugins.Count == 0)
+            _searchStatus.Text += AppLanguage.T(" · 原收藏已保留。可先添加音乐平台，再匹配歌曲版本。",
+                " · Favorites retained. Add a platform to find new versions.");
         var pageItems = tracks.Skip(offset).Take(LocalPageSize).ToArray();
         RenderOnlineTrackList(host, pageItems, playAsListContext: true, contextName: AppLanguage.T("我的收藏", "Favorites"));
         AddPageControls(offset, tracks.Count > offset + LocalPageSize, ShowFavorites);

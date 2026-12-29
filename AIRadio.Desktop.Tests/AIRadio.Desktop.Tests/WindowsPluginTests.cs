@@ -99,6 +99,48 @@ public sealed class WindowsPluginTests : IDisposable
     }
 
     [Fact]
+    public async Task ReviewCanBeCancelledAndCannotReplaceAChangedInstallationOrReenableDisabledSource()
+    {
+        using var rsa = RSA.Create(2048);
+        var req = new CertificateRequest("CN=Preview", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        using var cert = req.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddDays(1));
+        MemoryStream PackageVersion(int version)
+        {
+            var stream = new MemoryStream();
+            WritePackage(stream, cert, rsa, version);
+            return stream;
+        }
+        var platform = new WindowsPluginPlatform(_root);
+        using var one = PackageVersion(1);
+        await platform.ImportAsync(one, default);
+        var original = Assert.Single(platform.Scan().Items);
+        var store = Path.Combine(_root, "state.json");
+        using (var registry = new PluginRegistry(store, [], manualPairing: true))
+        {
+            registry.Discover([original]);
+            registry.Pair(original, original.SignerSha256, Capability.Search);
+            registry.SetEnabled(original.Manifest.ProviderId, false);
+        }
+        using var manager = new PluginManager(new MusicSourceBroker(), store, platform);
+        Assert.True(await manager.RefreshAsync());
+        var approval = Assert.Single(manager.Snapshot.Approvals);
+        using var two = PackageVersion(2);
+        using (var cancel = await manager.PreviewAsync(two))
+            Assert.Equal(original, Assert.Single(platform.Scan().Items));
+        Assert.Empty(Directory.GetFiles(_root, "*.tmp"));
+        using var three = PackageVersion(3);
+        using var stale = await manager.PreviewAsync(three);
+        two.Position = 0;
+        using var next = await manager.PreviewAsync(two);
+        Assert.False(await manager.InstallAsync(next, approval, new string('0', 64), Capability.Search, false));
+        Assert.Equal(original, Assert.Single(platform.Scan().Items));
+        Assert.True(await manager.InstallAsync(next, approval, original.SignerSha256, Capability.Search, false));
+        Assert.Equal(PluginStatus.Disabled, Assert.Single(manager.Snapshot.Listings).Status);
+        Assert.Throws<UnauthorizedAccessException>(() => stale.Commit(default));
+        Assert.Equal(next.Item, Assert.Single(platform.Scan().Items));
+    }
+
+    [Fact]
     public async Task UpdateRequiresConsentAndRecoveryRechecksBothPackagesAndClearsTrust()
     {
         using var rsa = RSA.Create(2048);

@@ -328,7 +328,16 @@ internal sealed class MusicPluginPanel : StackPanel
             if (_plugin.Granted.HasFlag(Capability.Account))
             {
                 if (account == null)
+                {
+                    AddAsyncTo(bar, T("登录", "Sign in"), async ct =>
+                    {
+                        var current = await _plugin.AccountAsync(Operation.Account, ct);
+                        ct.ThrowIfCancellationRequested();
+                        if (current.State == LoginState.SignedIn) Home(current);
+                        else await LoginAsync(ct);
+                    });
                     AddAsyncTo(bar, T("查看账号", "Account"), ct => AccountAsync(Operation.Account, ct));
+                }
                 else if (account.State == LoginState.SignedIn)
                 {
                     var generation = _shown;
@@ -426,7 +435,11 @@ internal sealed class MusicPluginPanel : StackPanel
                 while (response.State is LoginState.Waiting or LoginState.Confirming)
                 {
                     _state.Text = response.State == LoginState.Waiting
-                        ? T("请扫码登录", "Scan to sign in") : T("请在手机上确认", "Confirm on your phone");
+                        ? OperatingSystem.IsAndroid()
+                            ? T("请用另一台设备上的平台应用扫码。也可取消，稍后登录。",
+                                "Scan with the provider app on another device, or cancel and sign in later.")
+                            : T("请扫码登录", "Scan to sign in")
+                        : T("请在手机上确认", "Confirm on your phone");
                     await Task.Delay(2000, token);
                     response = await _plugin.AccountAsync(Operation.PollLogin, token, challenge);
                     token.ThrowIfCancellationRequested();

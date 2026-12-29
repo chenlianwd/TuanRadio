@@ -29,7 +29,8 @@ namespace AIRadio.Desktop.Tests;
 // （无搜索页签、激活页签在静态与悬停/按下态下均解析出 AccentGreen 描边与高亮）。
 public class SearchDrawerTests
 {
-    private static MainWindowViewModel CreateViewModel(Mock<IMusicSearchService> searchMock, string settingsDir)
+    private static MainWindowViewModel CreateViewModel(Mock<IMusicSearchService> searchMock, string settingsDir,
+        IMusicSearchService? service = null)
     {
         var audio = new Mock<IAudioService>();
         audio.SetupGet(a => a.TrackEnded).Returns(new Subject<Track?>());
@@ -46,10 +47,53 @@ public class SearchDrawerTests
             new Mock<IDJService>().Object,
             new Mock<ILLMService>().Object,
             new Mock<ISecureStorage>().Object,
-            searchMock.Object,
+            service ?? searchMock.Object,
             new Mock<ISttService>().Object,
             System.IO.Path.Combine(settingsDir, "playlist.json"),
             System.IO.Path.Combine(settingsDir, "settings.json"));
+    }
+
+    [AvaloniaFact]
+    public void MusicPlatformEntryOpensFromBothDrawersAndPreservesQuery()
+    {
+        var dir = System.IO.Directory.CreateTempSubdirectory("platform-dialog-");
+        var broker = new Services.Music.MusicSourceBroker();
+        using var manager = new Services.Music.PluginManager(broker, System.IO.Path.Combine(dir.FullName, "permissions.json"),
+            new WindowsPluginPlatform(dir.FullName));
+        using var vm = CreateViewModel(new Mock<IMusicSearchService>(), dir.FullName, broker);
+        var app = Avalonia.Application.Current!;
+        var theme = new FluentTheme();
+        app.Styles.Add(theme);
+        var owner = new MainWindow { DataContext = vm, IsExplicitExit = true };
+        try
+        {
+            owner.Show();
+            vm.ToggleSearchCommand.Execute().Subscribe();
+            vm.PlaylistVM.SearchText = "original query";
+            Dispatcher.UIThread.RunJobs();
+            void CheckDialog(Control drawer)
+            {
+                var button = drawer.FindDescendantOfType<MusicPlatformButton>()!;
+                Assert.True(button.IsEffectivelyVisible);
+                button.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                Dispatcher.UIThread.RunJobs();
+                var window = Assert.Single(owner.OwnedWindows);
+                Assert.NotNull(window.FindDescendantOfType<PluginManagementPanel>());
+                Assert.NotNull(window.FindDescendantOfType<MusicPluginPanel>());
+                window.Close();
+                Dispatcher.UIThread.RunJobs();
+            }
+            CheckDialog(owner.FindDescendantOfType<SearchDrawer>()!);
+            Assert.Equal("original query", vm.PlaylistVM.SearchText);
+            vm.ToggleLibraryCommand.Execute().Subscribe();
+            Dispatcher.UIThread.RunJobs();
+            CheckDialog(owner.FindDescendantOfType<PlaylistDrawer>()!);
+        }
+        finally
+        {
+            owner.Close();
+            app.Styles.Remove(theme);
+        }
     }
 
     [AvaloniaFact]

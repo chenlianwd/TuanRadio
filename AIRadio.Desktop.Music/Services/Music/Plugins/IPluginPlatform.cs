@@ -25,5 +25,13 @@ internal interface IPluginPlatform : IDisposable
 internal interface IPluginImporter
 {
     Task ImportAsync(Stream package, CancellationToken token);
+    Task<IPluginPreview> PreviewAsync(Stream package, CancellationToken token);
     void Remove(VerifiedPlugin reviewed);
+}
+
+internal interface IPluginPreview : IDisposable
+{
+    VerifiedPlugin Item { get; }
+    VerifiedPlugin? Current { get; }
+    void Commit(CancellationToken token);
 }
