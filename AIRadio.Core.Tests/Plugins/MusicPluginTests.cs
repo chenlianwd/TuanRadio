@@ -126,7 +126,7 @@ public class MusicPluginTests
     [InlineData(Status.SignIn, MusicSourceFailureKind.PluginSignIn)]
     [InlineData(Status.Region, MusicSourceFailureKind.PluginRegion)]
     [InlineData(Status.Verification, MusicSourceFailureKind.PluginVerification)]
-    [InlineData(Status.Unavailable, MusicSourceFailureKind.ApiBroken)]
+    [InlineData(Status.Unavailable, MusicSourceFailureKind.Unknown)]
     [InlineData(Status.Missing, MusicSourceFailureKind.None)]
     [InlineData(Status.Ok, MusicSourceFailureKind.None)]
     public async Task PluginSearchReportsBusinessFailuresSeparatelyFromEmptyPages(Status status, MusicSourceFailureKind kind)
@@ -140,6 +140,7 @@ public class MusicPluginTests
             var report = Assert.Single(broker.LastSearchReport);
             Assert.Equal(kind == MusicSourceFailureKind.None ? "ok" : "failed", report.Status);
             Assert.Equal(kind, report.FailureKind);
+            Assert.Equal(status == Status.Unavailable, report.CanRetry);
             var text = SourceStatusText.Format(report);
             Assert.DoesNotContain("untrusted-text", text);
             Assert.Equal(text, SourceStatusText.Format(report, hasCaptchaEntry: false));

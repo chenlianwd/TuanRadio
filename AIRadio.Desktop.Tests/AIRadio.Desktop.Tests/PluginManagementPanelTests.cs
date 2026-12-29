@@ -311,7 +311,10 @@ public sealed class PluginManagementPanelTests
         var broker = new MusicSourceBroker();
         using var manager = new PluginManager(broker, Path.Combine(folder.FullName, "state.json"), platform);
         string? openedPackage = null;
-        var panel = new PluginManagementPanel(manager, pkg => { openedPackage = pkg; return true; });
+        VerifiedPlugin? launched = null;
+        bool allowLaunch = false;
+        var panel = new PluginManagementPanel(manager, pkg => { openedPackage = pkg; return true; },
+            openCompanion: item => { launched = item; return allowLaunch; });
         var window = new Window { Content = new ScrollViewer { Content = panel }, Width = 340, Height = 640 };
         IEnumerable<T> Controls<T>() => panel.GetVisualDescendants().OfType<T>();
         Button? Find(string title) => Controls<Button>().SingleOrDefault(b => b.Content as string == title);
@@ -339,8 +342,21 @@ public sealed class PluginManagementPanelTests
             await Wait(() => Find("应用信息") != null);
             Click("应用信息");
             Assert.Equal("org.demo", openedPackage);
+            Assert.Null(Find("打开配套应用"));
             Assert.True(await manager.PairAsync(platform.Items.Single(), Pin, Capability.Search));
-            await Wait(() => Controls<TextBlock>().Any(t => t.Text?.Contains("关联启动") == true));
+            await Wait(() => Find("打开配套应用") != null);
+            Assert.Contains(Controls<TextBlock>(), t => t.Text?.Contains("关联启动") == true);
+            Assert.Null(launched);
+            Click("打开配套应用");
+            Assert.Equal(platform.Items.Single(), launched);
+            bool LaunchFailed() => Controls<TextBlock>().Any(t => t.IsVisible && t.Text?.Contains("无法打开配套应用") == true);
+            Assert.True(LaunchFailed());
+            allowLaunch = true;
+            Click("打开配套应用");
+            Assert.False(LaunchFailed());
+            platform.FailOpen = false;
+            await manager.RefreshOnResumeAsync();
+            await Wait(() => broker.Plugins.Count == 1 && Find("打开配套应用") == null);
         }
         finally
         {

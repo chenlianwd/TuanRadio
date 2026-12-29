@@ -34,7 +34,7 @@ public static class Probe
         var resolved = await broker.ResolveTrackAsync(song, false, token);
         if (resolved?.Url != Address) throw new InvalidDataException("Unexpected fixture");
         var bytes = await channel.ExchangeAsync("fixture:tone"u8.ToArray(), token);
-        if (bytes.Length != 64044 || !bytes.AsSpan(0,4).SequenceEqual("RIFF"u8) ||
+        if (song.DurationMs != 12000 || bytes.Length != 44 + song.DurationMs * 8 || !bytes.AsSpan(0,4).SequenceEqual("RIFF"u8) ||
             bytes.AsSpan(44).IndexOfAnyExcept((byte)128) < 0) throw new InvalidDataException("Invalid WAV");
         await using var server = new ToneServer(bytes);
         {

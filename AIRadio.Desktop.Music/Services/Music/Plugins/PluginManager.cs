@@ -58,7 +58,7 @@ internal sealed class PluginManager : IDisposable
     internal Task<bool> RefreshOnResumeAsync() => RunAsync(() =>
     {
         foreach (var row in _snapshot.Listings)
-            if (row is { Status: PluginStatus.Ready, Failure: PluginFailure.Transport, Attempts: >= 3 })
+            if (row.CanRetryOnResume)
                 _waiting.Remove(row.Plugin.Manifest.ProviderId);
         return Task.CompletedTask;
     }, true);

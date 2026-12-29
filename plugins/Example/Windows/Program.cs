@@ -12,6 +12,9 @@ if (args is ["--source"])
     return;
 }
 
+if (args is not ([] or ["--silent"])) throw new ArgumentException("Expected no arguments or --silent");
+string[] vlcOptions = args is ["--silent"] ? ["--aout=dummy", "--no-video"] : [];
+
 // The test executable can only launch its own fixed example. No plugin discovery in the pilot.
 var start = new ProcessStartInfo(Environment.ProcessPath!)
 {
@@ -28,7 +31,7 @@ using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(35));
 try
 {
     await Probe.RunAsync(new PipeChannel(child.StandardOutput.BaseStream, child.StandardInput.BaseStream),
-        () => new AIRadio.Desktop.Services.LibVlcPlaybackEngine(), Console.WriteLine, timeout.Token);
+        () => new AIRadio.Desktop.Services.LibVlcPlaybackEngine(vlcOptions), Console.WriteLine, timeout.Token);
     child.StandardInput.Close();
     await child.WaitForExitAsync(timeout.Token);
     if (child.ExitCode != 0) throw new IOException("Source did not exit normally");

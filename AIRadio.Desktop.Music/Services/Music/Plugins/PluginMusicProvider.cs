@@ -136,6 +136,8 @@ internal sealed partial class PluginMusicProvider : IMusicProvider
             Status.SignIn => throw new MusicSourceBusinessException("Plugin sign-in required", MusicSourceFailureKind.PluginSignIn),
             Status.Verification => throw new MusicSourceBusinessException("Plugin verification required", MusicSourceFailureKind.PluginVerification),
             Status.Region => throw new MusicSourceBusinessException("Plugin region restriction", MusicSourceFailureKind.PluginRegion),
+            // Offline companions also return Unavailable. Offer retry without diagnosing a broken API.
+            Status.Unavailable => throw new MusicSourceBusinessException("Plugin search unavailable", MusicSourceFailureKind.Unknown),
             _ => throw new MusicSourceBusinessException("Plugin search unavailable", MusicSourceFailureKind.ApiBroken)
         };
     }

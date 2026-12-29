@@ -6,12 +6,14 @@ namespace TuanRadio.Plugins.Example;
 public sealed class ExampleSource
 {
     public const string Id = "plugin.example";
-    private static readonly Song Demo = new("tone", "TuanRadio Test Tone", "TuanRadio", "Demo", 8000);
+    // Leave enough audio after the 7s checkpoint for buffered outputs, including VLC dummy.
+    private const int DurationSeconds = 12;
+    private static readonly Song Demo = new("tone", "TuanRadio Test Tone", "TuanRadio", "Demo", DurationSeconds * 1000);
 
     // Private test fixture outside the product protocol. No network, path or arbitrary input.
     private static byte[] Tone()
     {
-        const int rate = 8000, count = rate * 8;
+        const int rate = 8000, count = rate * DurationSeconds;
         using var stream = new System.IO.MemoryStream();
         using var writer = new System.IO.BinaryWriter(stream);
         writer.Write("RIFF"u8);

@@ -28,7 +28,9 @@ Windows 通过「导入或更新」选择本地包，检查和预览通过后再
 
 Android 通过系统安装同签名更新，返回电台后查看「需重新授权」，未刷新时再点「重新扫描」。宿主发现更新后断开旧会话。若新版异常，请停用并安装同签名、更高版本的修复包。
 
-连接失败时查看卡片及「更多 → 诊断」。超时先检查插件响应，协议不兼容先检查宿主和插件版本，身份校验失败先重新扫描。Android 若提示无法启动或绑定，且两次自动重试均失败，请打开配套应用再返回电台。宿主会尝试连接一次。仍未恢复时可点「重新连接」，或通过「应用信息」检查系统的关联启动限制。其他插件重连不会清空当前配对输入。
+连接失败时查看卡片及「更多 → 诊断」。超时先检查插件响应，协议不兼容先检查宿主和插件版本，身份校验失败先重新扫描。其他插件重连不会清空当前配对输入。
+
+Android 开发版在「发现 → 音乐」入口标出「待确认」或「连接失败」。若绑定失败且两次自动重试均未成功，在对应平台点「打开配套应用」，核对系统提示后打开，再返回电台。电台会重试一次。若应用没有启动入口，可尝试「重新连接」或通过「应用信息」检查关联启动限制。显示「已连接」表示电台能与配套应用通信。若此时搜索暂不可用，请检查手机网络再点「重试」，无需重新配对。
 
 在「我的歌单」里点「刷新」重新读取当前列表。曲目筛选只查已加载的内容。加载下一页时遇到暂时不可用或请求超时，当前会话仍有效时会保留已加载曲目和筛选词，点「重试加载更多」继续。若提示分页已失效，请重新打开歌单。
 
@@ -69,12 +71,12 @@ dotnet publish plugins/Example/WindowsSource -c Release -o release/plugin-source
 
 **会有短暂的低音量测试音**。程序限制自身播放音量，不修改系统音量。推荐在隔离环境中运行。
 
-- Windows 在仓库根执行 `dotnet run --project plugins/Example/Windows -c Release`。子进程只启动同一可执行文件的固定示例模式。宿主使用 LibVLC，关闭管道后等待子进程正常退出。
+- Windows 在仓库根执行 `dotnet run --project plugins/Example/Windows -c Release`。如需静音，在命令末尾追加 ` -- --silent`，LibVLC 将使用虚拟输出，无法验证声卡出声。子进程只启动同一可执行文件的固定示例模式。宿主使用 LibVLC，关闭管道后等待子进程正常退出。
 - Android 用 .NET Android 工作负载与 API 36 SDK，分别对 `plugins/Example/Android/Source` 和 `plugins/Example/Android/Host` 执行 `dotnet build <目录> -c Release -r android-x64 -p:AndroidKeyStore=False`。用同一开发证书构建，在隔离的 x64 模拟器上依次安装两份签名 APK。测试包 ID 为 `fm.tuanradio.probe.source` 和 `fm.tuanradio.probe.host`。宿主使用 Media3 前台服务和媒体会话。只为测试宿主增加网络权限，明文只允许访问本机 127.0.0.1。正式包不引用这些配置或样例程序。
 - 启动 Host，检查本次运行的日志标签 `TuanPluginProbe`。可在刚开始播放时让模拟器熄屏，并在暂停期间对测试源执行 `adb -s <模拟器编号> shell am force-stop fm.tuanradio.probe.source`。用 `dumpsys power` 和 `dumpsys media_session` 核对熄屏期间的系统播放状态。等待重绑和重播后再唤醒。检查同一进程的 PASS 和后续日志，排除延迟崩溃。
 - 两端应依次记录登录和歌单、首播、暂停、跳到第 4 秒、续播至第 7 秒、撤权、短授权过期刷新、HTTP 跳转与传输次数、退出停播、取消晚到请求、PASS。Android 另外检查重新绑定。示例账号自动完成模拟确认，不调用任何真实账号接口。
 
-[测试源](Example/ExampleSource.cs)生成 8 秒 440 Hz WAV。仅测试程序认识固定的音频和短授权指令。[实播程序](Example/Probe.cs)用正式适配器、聚合器和播放服务，模拟保留域名 `media.example.invalid` 的预检。测试引擎只将指定曲目、指定占位地址映射到[临时 HTTP 服务](Example/ToneServer.cs)的随机端口和路径。实际播放器经过 302 读取字节流，服务支持 Range。其他地址拒绝播放。服务不从磁盘打开文件，不代理外部资源。
+[测试源](Example/ExampleSource.cs)生成 12 秒 440 Hz WAV，为第 7 秒的续播检查留出缓冲余量。Android 示例宿主和测试源需一起重建，避免混用旧的 8 秒样例。仅测试程序认识固定的音频和短授权指令。[实播程序](Example/Probe.cs)用正式适配器、聚合器和播放服务，模拟保留域名 `media.example.invalid` 的预检。测试引擎只将指定曲目、指定占位地址映射到[临时 HTTP 服务](Example/ToneServer.cs)的随机端口和路径。实际播放器经过 302 读取字节流，服务支持 Range。其他地址拒绝播放。服务不从磁盘打开文件，不代理外部资源。
 
 独立实播程序验证播放时钟和回环网络行为。普通宿主的插件媒体请求使用受控 HTTPS 连接，重新打开、拖动或跳转时检查授权时效、会话和域名。Windows 以字节流交给 LibVLC，首版面向可按范围读取的普通音频文件。Android 使用 Media3 自定义数据源。仍需对真实获授权 CDN 和设备实测。
 

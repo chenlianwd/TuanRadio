@@ -25,6 +25,7 @@ internal sealed class PluginManagementPanel : StackPanel
     private readonly Button _heading = new() { HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 40 };
     private readonly PluginManager _manager;
     private readonly Func<string, bool>? _openAppInfo;
+    private readonly Func<VerifiedPlugin, bool>? _openCompanion;
     private readonly StackPanel _body = new() { Spacing = 8 };
     private readonly TextBlock _overview = Label("", muted: true);
     private readonly Button _filter = new() { MinHeight = 34 };
@@ -41,10 +42,12 @@ internal sealed class PluginManagementPanel : StackPanel
     private PluginSnapshot? _last;
     private string? _renderedLanguage;
 
-    internal PluginManagementPanel(PluginManager manager, Func<string, bool>? openAppInfo = null, bool expanded = false)
+    internal PluginManagementPanel(PluginManager manager, Func<string, bool>? openAppInfo = null, bool expanded = false,
+        Func<VerifiedPlugin, bool>? openCompanion = null)
     {
         _manager = manager;
         _openAppInfo = openAppInfo;
+        _openCompanion = openCompanion;
         Spacing = 6;
         _body.IsVisible = expanded;
         _filter.Click += (_, _) =>
@@ -311,7 +314,8 @@ internal sealed class PluginManagementPanel : StackPanel
         // A peer reconnecting must not discard a fingerprint being entered for another plugin.
         var remaining = _rows.ToList();
         _rows.Clear();
-        foreach (var entry in _last.Listings.OrderByDescending(e => e.Status is PluginStatus.Pairing or PluginStatus.NeedsConsent))
+        foreach (var entry in _last.Listings.OrderByDescending(e => e.Status is PluginStatus.Pairing or PluginStatus.NeedsConsent)
+            .ThenByDescending(e => _openCompanion != null && e.CanRetryOnResume))
         {
             var approval = approvals.GetValueOrDefault(entry.Plugin.Manifest.ProviderId);
             var card = remaining.Find(c => c.Entry == entry && c.Approval == approval);
@@ -407,7 +411,11 @@ internal sealed class PluginManagementPanel : StackPanel
 
         // 3. Contextual guidance / error messages (only shown when attention is needed)
         if (Guidance(entry.Status) is { } guidance) box.Children.Add(Label(guidance, muted: true));
-        if (entry.Failure != null)
+        var offerLaunch = _openCompanion != null && entry.CanRetryOnResume;
+        if (offerLaunch)
+            box.Children.Add(Label(T("未能连接。点「打开配套应用」，再返回电台，系统会自动重试一次。若仍失败，请在「应用信息」检查关联启动权限。",
+                "Open the companion app and return here to retry once. If it still fails, check background launch in App info."), muted: true));
+        else if (entry.Failure != null)
             box.Children.Add(Label(entry.Failure switch
             {
                 PluginFailure.Timeout => T("连接超时，请检查插件响应。", "Connection timed out. Check the plugin."),
@@ -419,7 +427,7 @@ internal sealed class PluginManagementPanel : StackPanel
                         "Cannot start or bind. Open the plugin once and allow auto-start or background launch in App Info, then retry.")
                     : T("插件无法启动或绑定，请检查安装。", "Cannot start or bind. Check installation.")
             }, muted: true));
-        if (entry.Attempts >= 3 && entry.Status == PluginStatus.Ready)
+        if (!offerLaunch && entry.Attempts >= 3 && entry.Status == PluginStatus.Ready)
             box.Children.Add(Label(_openAppInfo != null && entry.Failure == PluginFailure.Transport
                 ? T("打开插件后返回电台会重试一次，也可手动重新连接。",
                     "Open the companion and return here to retry once, or reconnect manually.")
@@ -690,6 +698,18 @@ internal sealed class PluginManagementPanel : StackPanel
             if (entry.Status == PluginStatus.Connected && entry.Available.HasFlag(Capability.Resolve) &&
                 !entry.Granted.HasFlag(Capability.Resolve))
                 ActionButton(primaryRow, T("允许播放", "Allow playback"), () => ReviewPermissions(Capability.Resolve));
+        }
+        if (offerLaunch)
+        {
+            var launchError = Label(T("无法打开配套应用。请重新扫描，或从手机桌面打开后返回。",
+                "Could not open the companion. Rescan or open it from your home screen and return."));
+            launchError.IsVisible = false;
+            box.Children.Add(launchError);
+            ActionButton(primaryRow, T("打开配套应用", "Open companion app"), () =>
+            {
+                launchError.IsVisible = !_openCompanion!(plugin);
+                return Task.FromResult(true);
+            });
         }
         if (entry.Status == PluginStatus.Disabled)
             ActionButton(primaryRow, T("启用", "Enable"), () => _manager.EnableAsync(id, true));

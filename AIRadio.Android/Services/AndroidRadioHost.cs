@@ -409,6 +409,18 @@ public sealed partial class AndroidRadioHost : IDisposable
 
     public bool TryCopyClipboard(string label, string text) => PlatformBridge.TryCopyClipboardText(_appContext, label, text);
 
+    internal bool TryOpenCompanion(VerifiedPlugin reviewed)
+    {
+        if (MusicBroker.PluginManager?.Snapshot.Listings.Any(row => row.Plugin == reviewed && row.CanRetryOnResume) != true)
+            return false;
+        try
+        {
+            using var intent = AndroidPluginPlatform.CompanionIntent(_appContext.PackageManager!, reviewed);
+            return intent != null && PlatformBridge.TryStartActivity(intent, _appContext);
+        }
+        catch (Exception) { return false; } // The package may have changed since the last scan.
+    }
+
     public bool TryOpenPluginAppInfo(string packageName)
     {
         if (string.IsNullOrWhiteSpace(packageName))

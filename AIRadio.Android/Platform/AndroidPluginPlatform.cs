@@ -65,7 +65,18 @@ internal sealed class AndroidPluginPlatform : IPluginPlatform
         return new(entries, rejected);
     }
 
-    private (VerifiedPlugin Identity, int Uid) Inspect(string package)
+    private (VerifiedPlugin Identity, int Uid) Inspect(string package) => Inspect(_pm, package);
+
+    internal static Intent? CompanionIntent(PackageManager pm, VerifiedPlugin reviewed)
+    {
+        if (Inspect(pm, reviewed.Package).Identity != reviewed) return null;
+        var intent = pm.GetLaunchIntentForPackage(reviewed.Package);
+        if (intent?.Component?.PackageName == reviewed.Package) return intent;
+        intent?.Dispose();
+        return null;
+    }
+
+    private static (VerifiedPlugin Identity, int Uid) Inspect(PackageManager pm, string package)
     {
         byte[] certificate;
         long version;
@@ -73,7 +84,7 @@ internal sealed class AndroidPluginPlatform : IPluginPlatform
         int uid;
         if (OperatingSystem.IsAndroidVersionAtLeast(28))
         {
-            using var info = _pm.GetPackageInfo(package, PackageInfoFlags.SigningCertificates)
+            using var info = pm.GetPackageInfo(package, PackageInfoFlags.SigningCertificates)
                 ?? throw new InvalidDataException();
             if (info.SigningInfo?.GetApkContentsSigners() is not [var signer])
                 throw new UnauthorizedAccessException();
@@ -85,7 +96,7 @@ internal sealed class AndroidPluginPlatform : IPluginPlatform
         else
         {
 #pragma warning disable CS0618
-            using var info = _pm.GetPackageInfo(package, PackageInfoFlags.Signatures)
+            using var info = pm.GetPackageInfo(package, PackageInfoFlags.Signatures)
                 ?? throw new InvalidDataException();
             if (info.Signatures is not [var signer]) throw new UnauthorizedAccessException();
             certificate = signer.ToByteArray()!;
@@ -95,9 +106,9 @@ internal sealed class AndroidPluginPlatform : IPluginPlatform
 #pragma warning restore CS0618
         }
         if (uid == global::Android.OS.Process.MyUid() ||
-            _pm.GetPackagesForUid(uid) is not [var only] || only != package)
+            pm.GetPackagesForUid(uid) is not [var only] || only != package)
             throw new UnauthorizedAccessException();
-        using var resources = _pm.GetResourcesForApplication(package) ?? throw new InvalidDataException();
+        using var resources = pm.GetResourcesForApplication(package) ?? throw new InvalidDataException();
         using var asset = resources.Assets!.Open("tuanradio-plugin.json");
         var data = new byte[8193];
         var count = asset.ReadAtLeast(data, data.Length, false);

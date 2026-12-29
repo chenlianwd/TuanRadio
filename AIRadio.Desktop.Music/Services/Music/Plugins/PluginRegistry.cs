@@ -13,7 +13,10 @@ internal enum PluginStatus { Missing, Pairing, Conflict, Untrusted, Downgrade, N
 internal enum PluginFailure { Transport, Timeout, Identity, Protocol, Disconnected }
 internal sealed record PluginListing(VerifiedPlugin Plugin, PluginStatus Status, Capability Available,
     Capability Granted = Capability.None, PluginFailure? Failure = null, int Attempts = 0,
-    VerifiedPlugin? Previous = null);
+    VerifiedPlugin? Previous = null)
+{
+    public bool CanRetryOnResume => Status == PluginStatus.Ready && Failure == PluginFailure.Transport && Attempts >= 3;
+}
 
 // One registry per host profile. Platform discovery supplies a complete snapshot, never live channels.
 // Policy is independently provisioned by the host, not derived from the discovered manifests.

@@ -31,6 +31,7 @@ public sealed partial class DiscoverTabView : UserControl
     private readonly StackPanel _quickShortcutsRow;
     private readonly ContentControl _platforms = new() { IsVisible = false };
     private readonly Button _platformButton;
+    private bool _restorePlatforms;
     private readonly HashSet<(string Package, long Version)> _announced = new();
     private readonly Button _favoritesShortcutBtn;
     private readonly Button _recentShortcutBtn;
@@ -195,21 +196,10 @@ public sealed partial class DiscoverTabView : UserControl
         _favoritesShortcutBtn = MakeLocalizedButton(() => AppLanguage.T("♥ 我的收藏", "♥ Favorites"), () => _ = ShowFavoritesAsync());
         _recentShortcutBtn = MakeLocalizedButton(() => AppLanguage.T("最近播放", "Recent"), () => _ = ShowRecentAsync());
         _dailyShortcutBtn = MakeLocalizedButton(() => AppLanguage.T("每日与同步", "Daily & sync"), ShowDaily);
-        _platformButton = MakeLocalizedButton(() => AppLanguage.T("＋ 添加音乐平台 / 我的歌单", "＋ Add platform / My playlists"), () =>
+        _platformButton = MakeLocalizedButton(PlatformButtonText, () =>
         {
-            if (_host is not { } host || host.MusicBroker.PluginManager is not { } manager) return;
-            if (_platforms.IsVisible) { ClosePlatforms(); return; }
-            _platforms.Content = new StackPanel
-            {
-                Spacing = 10,
-                Children =
-                {
-                    new AIRadio.Desktop.Views.PluginManagementPanel(manager, host.TryOpenPluginAppInfo, expanded: true),
-                    new AIRadio.Desktop.Views.MusicPluginPanel(host.MusicBroker, host.Audio)
-                }
-            };
-            _platforms.IsVisible = true;
-            BackStateChanged?.Invoke();
+            if (_platforms.IsVisible) ClosePlatforms();
+            else OpenPlatforms();
         });
         _localShortcutBtn = MakeLocalizedButton(() => AppLanguage.T("📁 本地音乐", "📁 Local music"), () => _ = OpenLocalLibraryViewAsync());
         _quickShortcutsRow = new StackPanel
@@ -380,14 +370,27 @@ public sealed partial class DiscoverTabView : UserControl
         if (host.MusicBroker.PluginManager is { } manager)
         {
             manager.Changed += PlatformsChanged;
+            if (_restorePlatforms) OpenPlatforms();
             PlatformsChanged();
         }
+        _restorePlatforms = false;
         Refresh();
+    }
+
+    private string PlatformButtonText()
+    {
+        var items = _host?.MusicBroker.PluginManager?.Snapshot.Listings;
+        if (items?.Any(e => e.Status is PluginStatus.Pairing or PluginStatus.NeedsConsent) == true)
+            return AppLanguage.T("＋ 添加音乐平台 / 我的歌单 · 待确认", "＋ Add platform / My playlists · Review");
+        if (items?.Any(e => e.CanRetryOnResume) == true)
+            return AppLanguage.T("＋ 添加音乐平台 / 我的歌单 · 连接失败", "＋ Add platform / My playlists · Retry");
+        return AppLanguage.T("＋ 添加音乐平台 / 我的歌单", "＋ Add platform / My playlists");
     }
 
     private void PlatformsChanged() => Dispatcher.UIThread.Post(() =>
     {
         if (_host?.MusicBroker.PluginManager is not { } manager) return;
+        _platformButton.Content = PlatformButtonText();
         int count = 0;
         foreach (var entry in manager.Snapshot.Listings)
             if (entry.Status is PluginStatus.Pairing or PluginStatus.NeedsConsent &&
@@ -396,6 +399,29 @@ public sealed partial class DiscoverTabView : UserControl
             _overlay?.ShowToast(AppLanguage.T("发现待连接的音乐平台，请在「发现 → 音乐」查看。",
                 "Music platforms need confirmation. See Discover → Music."));
     });
+
+    private void OpenPlatforms()
+    {
+        if (_host is not { } host || host.MusicBroker.PluginManager is not { } manager) return;
+        var content = new StackPanel
+        {
+            Spacing = 10,
+            Children =
+            {
+                new AIRadio.Desktop.Views.PluginManagementPanel(manager, host.TryOpenPluginAppInfo,
+                    expanded: true, openCompanion: host.TryOpenCompanion),
+                new AIRadio.Desktop.Views.MusicPluginPanel(host.MusicBroker, host.Audio)
+            }
+        };
+        content.Loaded += (_, _) =>
+        {
+            if (_platforms.Content == content && _activeSubTab == 0 && _subTabPanels[0] is ScrollViewer scroll)
+                scroll.Offset = new Vector(0, _platforms.Bounds.Y);
+        };
+        _platforms.Content = content;
+        _platforms.IsVisible = true;
+        BackStateChanged?.Invoke();
+    }
 
     private void ClosePlatforms()
     {
@@ -407,6 +433,8 @@ public sealed partial class DiscoverTabView : UserControl
     public void Detach()
     {
         if (_host?.MusicBroker.PluginManager is { } manager) manager.Changed -= PlatformsChanged;
+        // OnStop detaches the host when opening a companion. Attach may detach again.
+        _restorePlatforms |= _platforms.IsVisible;
         ClosePlatforms();
         _host = null;
         _searchVersion++;
