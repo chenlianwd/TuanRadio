@@ -30,7 +30,7 @@ internal sealed class UpdateAutoCheckScheduler
 
     private readonly Func<DateTimeOffset> _utcNow;
     private readonly Func<TimeSpan, CancellationToken, Task> _delay;
-    private readonly Func<Task<AutoCheckOutcome>> _check;
+    private readonly Func<CancellationToken, Task<AutoCheckOutcome>> _check;
     private readonly Func<DateTimeOffset?> _lastSuccessUtc;
     private readonly Action<Exception> _onError;
 
@@ -40,7 +40,7 @@ internal sealed class UpdateAutoCheckScheduler
     public UpdateAutoCheckScheduler(
         Func<DateTimeOffset> utcNow,
         Func<TimeSpan, CancellationToken, Task> delay,
-        Func<Task<AutoCheckOutcome>> check,
+        Func<CancellationToken, Task<AutoCheckOutcome>> check,
         Func<DateTimeOffset?> lastSuccessUtc,
         Action<Exception> onError)
     {
@@ -71,7 +71,8 @@ internal sealed class UpdateAutoCheckScheduler
     }
 
     /// <summary>
-    /// 停调度并取消当前的等待：在途的自动请求可以照常结束，但不再触发后续调度。之后可以再 <see cref="Start"/>。
+    /// 停调度并取消当前的等待和在途的那一次自动检查（检查不理取消的话可以照常结束），不再触发后续调度。
+    /// 之后可以再 <see cref="Start"/>。
     /// </summary>
     public void Stop()
     {
@@ -120,7 +121,7 @@ internal sealed class UpdateAutoCheckScheduler
                 var outcome = AutoCheckOutcome.Failed;
                 try
                 {
-                    outcome = await _check().ConfigureAwait(false);
+                    outcome = await _check(cancellationToken).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {

@@ -13,6 +13,8 @@ namespace AIRadio.Desktop.ViewModels;
 public partial class PlaylistViewModel
 {
     [Reactive] public partial string BatchRematchLabel { get; private set; } = "";
+    /// <summary>曲库或收藏里还有内置音源时代的歌曲（播不了、要连接平台后批量匹配）；不随页签变。</summary>
+    [Reactive] public partial bool HasLegacyTracks { get; private set; }
 
     private IEnumerable<Track> BatchOriginals => TabIndex switch
     {
@@ -23,7 +25,9 @@ public partial class PlaylistViewModel
 
     private void RefreshBatchLabel()
     {
-        var count = _musicSearchService is IMusicSourceBroker ? BatchOriginals.Count(t => t.CanRematch) : 0;
+        var rematchable = _musicSearchService is IMusicSourceBroker;
+        HasLegacyTracks = rematchable && Tracks.Concat(Favorites).Any(t => t.CanRematch);
+        var count = rematchable ? BatchOriginals.Count(t => t.CanRematch) : 0;
         BatchRematchLabel = count == 0 ? "" : AppLanguage.T($"批量匹配 · {count}", $"Find versions · {count}");
     }
 

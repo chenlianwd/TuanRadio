@@ -365,6 +365,8 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
     [Reactive] public partial bool HasPromptedCloseAction { get; set; } = false;
     /// <summary>用户点 × 关掉过状态栏的「免费开启」提示；配置成功后自动清除，之后再变为未配置会重新提示。</summary>
     [Reactive] public partial bool AiSetupPromptDismissed { get; set; } = false;
+    /// <summary>用户点过「知道了」关掉曲库里的旧歌曲说明（内置音源改为插件后，原来的歌曲要连接平台再批量匹配）；之后不再提示。</summary>
+    [Reactive] public partial bool LegacyNoticeDismissed { get; set; } = false;
     /// <summary>
     /// 当前的大模型配置用的是播放器自己拉起的本地运行时（而不是用户自己装的 Ollama）。
     /// 应用启动时据此把运行时拉起来；退出时停掉它。
@@ -1578,6 +1580,8 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                     HasPromptedCloseAction = promptedClose.GetBoolean();
                 if (root.TryGetProperty("ai_setup_prompt_dismissed", out var aiSetupDismissed))
                     AiSetupPromptDismissed = aiSetupDismissed.GetBoolean();
+                if (root.TryGetProperty("legacy_notice_dismissed", out var legacyDismissed))
+                    LegacyNoticeDismissed = legacyDismissed.GetBoolean();
                 if (root.TryGetProperty("ollama_managed_runtime", out var managedRuntime))
                     OllamaManagedRuntime = managedRuntime.GetBoolean();
 
@@ -3485,6 +3489,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
                 close_action = NormalizeCloseAction(CloseAction),
                 has_prompted_close_action = HasPromptedCloseAction,
                 ai_setup_prompt_dismissed = AiSetupPromptDismissed,
+                legacy_notice_dismissed = LegacyNoticeDismissed,
                 ollama_managed_runtime = managedRuntimeToWrite,
                 radio_sound_fx_enabled = RadioSoundFxEnabled,
                 auto_check_updates = AutoCheckUpdates,

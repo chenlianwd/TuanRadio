@@ -123,7 +123,18 @@ public sealed class AppUpdateService : IAppUpdateService
 
         if (_velopack.IsInstalled)
         {
-            var updateObj = await _velopack.CheckForUpdatesAsync().ConfigureAwait(false);
+            // Velopack 的检查没有取消参数。立即结束等待，迟到的结果不再交给界面。
+            var check = _velopack.CheckForUpdatesAsync();
+            object? updateObj;
+            try
+            {
+                updateObj = await check.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                _ = ObserveCancelledCheckAsync(check);
+                throw;
+            }
             cancellationToken.ThrowIfCancellationRequested();
 
             if (updateObj != null)
@@ -146,6 +157,12 @@ public sealed class AppUpdateService : IAppUpdateService
         }
 
         return await CheckPortableLatestReleaseAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task ObserveCancelledCheckAsync(Task check)
+    {
+        try { await check.ConfigureAwait(false); }
+        catch (Exception ex) { Log.Debug(ex, "Cancelled Velopack check completed with an error"); }
     }
 
     public async Task DownloadUpdatesAsync(

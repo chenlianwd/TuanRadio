@@ -5,15 +5,14 @@ namespace AIRadio.Android.UI;
 
 /// <summary>
 /// 电台页横幅、更新详情与设置页共用的「更新」按钮：按进展做该做的事（下载、安装、去设置、重试）。
-/// 发布里没有可下载的安装包、或系统安装器打不开时退回到发布页；
+/// 发布里没有可下载的安装包、系统安装器打不开、发布里没有校验信息时退回到发布页；
 /// 系统还没放行「安装未知应用」时弹一张说明卡，带听众去设置。
 /// </summary>
 internal static class UpdateAction
 {
     public static async Task RunAsync(AndroidRadioHost host, MobileOverlayHost? overlay)
     {
-        if (host.PendingUpdate?.CanInstallInApp != true ||
-            host.UpdateInstallState is AndroidUpdateInstallState.LaunchFailed or AndroidUpdateInstallState.PermissionSettingsFailed)
+        if (host.UpdateGoesToReleasePage)
         {
             host.OpenUpdatePage();
             return;

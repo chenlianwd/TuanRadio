@@ -10,8 +10,11 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- Which identity to pack: single (test-tone sample), or first / second for the dual-plugin probe. See build-fixtures.ps1. -->
+    <ExamplePluginRole Condition="'$(ExamplePluginRole)' == ''">single</ExamplePluginRole>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../Protocol/*.cs;../ExampleSource.cs" />
+    <Compile Include="../../Protocol/*.cs;../ExampleSource.cs;../DualFixtureSource.cs" />
+    <AssemblyMetadata Include="ExamplePluginRole" Value="$(ExamplePluginRole)" />
   </ItemGroup>
 </Project>

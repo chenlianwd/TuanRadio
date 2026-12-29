@@ -522,6 +522,23 @@ public sealed class AppUpdateServiceTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task InstalledCheck_CancellationAllowsRetryBeforeVelopackReturns()
+    {
+        var pending = new TaskCompletionSource<object?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var client = new FakeVelopackClient { IsInstalled = true, Pending = pending.Task };
+        using var http = new HttpClient();
+        var service = new AppUpdateService(http, client);
+        using var stop = new CancellationTokenSource();
+        var check = service.CheckForUpdatesAsync(stop.Token);
+        stop.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => check.WaitAsync(TimeSpan.FromSeconds(2)));
+        Assert.False(pending.Task.IsCompleted);
+        client.Pending = null;
+        Assert.False((await service.CheckForUpdatesAsync()).HasUpdate);
+        pending.SetException(new TimeoutException());
+    }
+
     private sealed class FakeVelopackClient : IVelopackUpdateClient
     {
         public bool IsInstalled { get; set; }
@@ -530,7 +547,8 @@ public sealed class AppUpdateServiceTests : IDisposable
         public string? TargetVersion { get; set; }
         public Action<object>? OnApplyRestart { get; set; }
 
-        public Task<object?> CheckForUpdatesAsync() => Task.FromResult(NextUpdateObject);
+        public Task<object?>? Pending { get; set; }
+        public Task<object?> CheckForUpdatesAsync() => Pending ?? Task.FromResult(NextUpdateObject);
 
         public string? GetTargetVersion(object updateInfo) => TargetVersion;
 

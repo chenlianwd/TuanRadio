@@ -39,6 +39,9 @@ jobs:
 
       - name: Package public host (win-x64, self-contained + Velopack installer)
         shell: pwsh
+        env:
+          # Optional code signing (see tools/publish.ps1); with the secret unset the output stays unsigned.
+          TUANRADIO_SIGN_TEMPLATE: ${{ secrets.WINDOWS_SIGN_TEMPLATE }}
         run: ./tools/publish.ps1 -Version ${{ steps.ver.outputs.version }} -PackInstaller
 
       - name: Create GitHub Release

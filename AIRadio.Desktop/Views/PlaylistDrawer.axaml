@@ -91,7 +91,7 @@
             Background="{DynamicResource C_FC0E0E15}" BorderBrush="{DynamicResource C_667B7898}" BorderThickness="1"
             CornerRadius="12" Padding="16">
         <Panel>
-        <Grid x:Name="LibraryBody" RowDefinitions="Auto,Auto,*" RowSpacing="12">
+        <Grid x:Name="LibraryBody" RowDefinitions="Auto,Auto,Auto,*" RowSpacing="12">
             <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8">
                 <TextBlock Text="{DynamicResource S_Library}" FontSize="18" FontWeight="700"
                            FontFamily="Consolas" Foreground="{DynamicResource C_FFFFFFFF}" VerticalAlignment="Center"/>
@@ -364,7 +364,17 @@
                            FontSize="11" TextWrapping="Wrap"/>
             </Grid>
 
-            <Grid Grid.Row="2">
+            <!-- 一次性说明：内置音源改为插件后，原来的歌曲要连接平台再批量匹配；点「知道了」后不再显示（VM 侧合成可见性） -->
+            <Grid Grid.Row="2" ColumnDefinitions="*,Auto" ColumnSpacing="8"
+                  IsVisible="{Binding ShowLegacyNotice}">
+                <TextBlock Text="{Binding LegacyNoticeMessage}" TextWrapping="Wrap"
+                           Foreground="{DynamicResource C_FFFFC86B}" FontFamily="Microsoft YaHei UI" FontSize="11"/>
+                <Button Grid.Column="1" Content="{DynamicResource S_GotIt}" FontSize="11" Padding="8,3"
+                        VerticalAlignment="Center"
+                        Command="{Binding DismissLegacyNoticeCommand}"/>
+            </Grid>
+
+            <Grid Grid.Row="3">
                 <ListBox x:Name="LibraryList"
                          ItemsSource="{Binding PlaylistVM.VisibleLibraryTracks}"
                          SelectionMode="Multiple"

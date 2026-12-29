@@ -69,6 +69,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     private readonly Action _onLanguageChanged;
     private readonly IDisposable _showKugouPromptSub;
     private readonly IDisposable _showAiSetupPromptSub;
+    private readonly IDisposable _showLegacyNoticeSub;
     private readonly IDisposable _winterThemeSub;
     private readonly IDisposable _stageDarkSub;
     private int _autoRadioAdvancing;
@@ -145,6 +146,9 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     /// <summary>状态栏「免费开启 AI DJ」引导横幅：未配置且未被用户忽略时显示。</summary>
     [Reactive] public partial bool ShowAiSetupPrompt { get; private set; }
     [Reactive] public partial string AiSetupPromptMessage { get; private set; } = BuildAiSetupPromptMessage();
+    /// <summary>曲库抽屉里的一次性说明：内置音源改为插件后，原来的歌曲要连接平台再批量匹配。用户点过「知道了」就不再显示。</summary>
+    [Reactive] public partial bool ShowLegacyNotice { get; private set; }
+    [Reactive] public partial string LegacyNoticeMessage { get; private set; } = BuildLegacyNoticeMessage();
     [Reactive] public partial bool IsCompactLyricsVisible { get; private set; }
 
     /// <summary>当前时间，1s 推进，供 ClockStage 绑定（spec §5.5）。</summary>
@@ -170,6 +174,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     public ReactiveCommand<Unit, Unit> DismissKugouLoginPromptCommand { get; }
     public ReactiveCommand<Unit, Unit> OpenAiSetupCommand { get; }
     public ReactiveCommand<Unit, Unit> DismissAiSetupPromptCommand { get; }
+    public ReactiveCommand<Unit, Unit> DismissLegacyNoticeCommand { get; }
     public ReactiveCommand<Unit, Unit> ToggleLibraryCommand { get; }
     public ReactiveCommand<Unit, Unit> OpenPlaylistCommand { get; }
     public ReactiveCommand<Unit, Unit> OpenFavoritesCommand { get; }
@@ -386,6 +391,13 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             .Subscribe(show => ShowKugouLoginPrompt = show);
         OpenAiSetupCommand = ReactiveCommand.Create(OpenAiSetup);
         DismissAiSetupPromptCommand = ReactiveCommand.Create(DismissAiSetupPrompt);
+        // 曲库里的一次性说明：有内置音源时代的歌曲、且用户没点过「知道了」时显示；那批歌曲都匹配掉后自己收起
+        DismissLegacyNoticeCommand = ReactiveCommand.Create(DismissLegacyNotice);
+        _showLegacyNoticeSub = this.WhenAnyValue(
+                x => x.PlaylistVM.HasLegacyTracks,
+                x => x.SettingsVM.LegacyNoticeDismissed,
+                (legacy, dismissed) => legacy && !dismissed)
+            .Subscribe(show => ShowLegacyNotice = show);
         // 状态栏中格三条提示叠放（最小窗口宽度放不下并排）：AI 引导让位于酷狗登录引导与
         // 播放恢复错误。不改酷狗横幅自身的合成表达式——有既有测试锁定其语义
         _showAiSetupPromptSub = this.WhenAnyValue(
@@ -721,6 +733,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             UpdateSleepTimerState();
             UpdateCanStopAfterCurrentTrack(_audioService.CurrentTrack);
             AiSetupPromptMessage = BuildAiSetupPromptMessage();
+            LegacyNoticeMessage = BuildLegacyNoticeMessage();
             RefreshWebRemoteUiState();
             UpdateWebRemoteSnapshot(immediate: true);
         };
@@ -1173,6 +1186,16 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         SettingsVM.AiSetupPromptDismissed = true;
         SettingsVM.RequestUiStateSave();
     }
+
+    private void DismissLegacyNotice()
+    {
+        SettingsVM.LegacyNoticeDismissed = true;
+        SettingsVM.RequestUiStateSave();
+    }
+
+    private static string BuildLegacyNoticeMessage()
+        => AppLanguage.T("有些以前加入的歌曲暂时播不了：内置的网易云、酷狗等已改为插件。点「＋ 音乐平台」连接后，再点「批量匹配」找回。",
+            "Some tracks you added earlier can't play yet: NetEase, Kugou and others are now plugins. Connect under \"＋ Platforms\", then use Find versions.");
 
     private void OpenAiSetupFromChat()
     {
@@ -2651,6 +2674,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         _playbackRecoverySub?.Dispose();
         _showKugouPromptSub?.Dispose();
         _showAiSetupPromptSub?.Dispose();
+        _showLegacyNoticeSub?.Dispose();
         // 释放后不再从聊天区弹出向导
         ChatVM.AiSetupRequested = null;
         _darkModePersistSub?.Dispose();

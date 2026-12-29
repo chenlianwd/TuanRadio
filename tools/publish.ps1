@@ -10,13 +10,36 @@
 #           releases.win.json
 # Also reused by .github/workflows/release.yml - keep it PowerShell 5.1 compatible
 # (no ?? operator, no ternary) and ASCII-only to avoid codepage issues.
+# Optional Authenticode signing: -SignTemplate (or the TUANRADIO_SIGN_TEMPLATE environment variable) is a
+# command line in which {{file}} is replaced by the file to sign, e.g.
+#   signtool sign /fd SHA256 /tr http://timestamp.digicert.com/td SHA256 /f cert.pfx /p "..." {{file}}
+# When it is empty nothing is signed and the output is exactly what it was before.
 
 param(
     [string]$Version = "",
-    [switch]$PackInstaller
+    [switch]$PackInstaller,
+    [string]$SignTemplate = $env:TUANRADIO_SIGN_TEMPLATE,
+    [string[]]$SignInclude = @('AIRadio*.exe', 'AIRadio*.dll')
 )
 
 $ErrorActionPreference = 'Stop'
+
+# Runs the template on one file and insists that the tool succeeded and actually changed the file.
+function Invoke-CodeSign([string]$file) {
+    $command = $SignTemplate.Replace('{{file}}', $file)
+    if (-not $SignTemplate.Contains('{{file}}')) { $command = "$command `"$file`"" }
+    $parts = @([regex]::Matches($command, '"([^"]*)"|(\S+)') | ForEach-Object {
+        if ($_.Groups[1].Success) { $_.Groups[1].Value } else { $_.Groups[2].Value }
+    })
+    [string[]]$toolArguments = @($parts | Select-Object -Skip 1)
+    $before = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
+    & $parts[0] @toolArguments
+    if ($LASTEXITCODE -ne 0) { throw "Code signing failed with exit code ${LASTEXITCODE}: $file" }
+    if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -eq $before) {
+        throw "Code signing left the file unchanged: $file"
+    }
+    Write-Host "    signed $(Split-Path -Leaf $file)"
+}
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $project = Join-Path $repoRoot 'AIRadio.Desktop\AIRadio.Desktop.csproj'
@@ -56,6 +79,15 @@ Copy-Item -LiteralPath (Join-Path $repoRoot 'licenses') -Destination $publishDir
 $stageDir = Join-Path $outDir $stageName
 if (Test-Path -LiteralPath $stageDir) { Remove-Item -LiteralPath $stageDir -Recurse -Force }
 Move-Item -LiteralPath $publishDir -Destination $stageDir
+
+# Sign the app's own binaries before anything is archived, so the portable zip and the update package carry them.
+if ($SignTemplate) {
+    $toSign = @($SignInclude | ForEach-Object { Get-ChildItem -LiteralPath $stageDir -Recurse -Filter $_ -File } |
+        Sort-Object FullName -Unique)
+    if ($toSign.Count -eq 0) { throw "Code signing was requested but nothing matched: $($SignInclude -join ', ')" }
+    Write-Host "==> code signing ($($toSign.Count) files)"
+    foreach ($file in $toSign) { Invoke-CodeSign $file.FullName }
+}
 
 $zipPath = Join-Path $outDir "$stageName.zip"
 if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
@@ -139,6 +171,11 @@ if ($PackInstaller) {
             throw "Installer payload differs from the verified update"
         }
     } finally { $bundle.Dispose() }
+    # The installer is signed last: a signature is appended to the file, so the payload check above must run first.
+    if ($SignTemplate) {
+        Write-Host "==> code signing (installer)"
+        Invoke-CodeSign $setupPath
+    }
     $setupHash = (Get-FileHash -LiteralPath $setupPath -Algorithm SHA256).Hash.ToLowerInvariant()
     "$setupHash  $(Split-Path -Leaf $setupPath)" | Out-File -FilePath "$setupPath.sha256" -Encoding ascii
     $setupSizeMb = [math]::Round((Get-Item -LiteralPath $setupPath).Length / 1MB, 1)

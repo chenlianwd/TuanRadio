@@ -71,6 +71,7 @@ internal sealed class WindowsPluginPlatform(string folder) : IPluginPlatform, IP
     public PluginScan Scan()
     {
         Watch();
+        SweepAbandonedStaging();
         var items = new List<VerifiedPlugin>();
         var backups = new Dictionary<string, VerifiedPlugin>();
         int rejected = 0;
@@ -108,6 +109,7 @@ internal sealed class WindowsPluginPlatform(string folder) : IPluginPlatform, IP
     public async Task<IPluginPreview> PreviewAsync(Stream package, CancellationToken token)
     {
         Watch();
+        SweepAbandonedStaging();
         var temp = Path.Combine(_root, Guid.NewGuid().ToString("N") + ".tmp");
         try
         {
@@ -133,9 +135,27 @@ internal sealed class WindowsPluginPlatform(string folder) : IPluginPlatform, IP
         catch { File.Delete(temp); throw; }
     }
 
+    // A preview cut short by the app exiting leaves its .tmp behind. Every staging file nobody holds open is
+    // removed on the next scan or import; a preview still waiting for the user keeps a handle on its own file.
+    private void SweepAbandonedStaging()
+    {
+        foreach (var path in Directory.EnumerateFiles(_root, "*.tmp"))
+        {
+            try
+            {
+                using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None)) { }
+                File.Delete(path);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
     private sealed class Preview(string root, string temp, string path, VerifiedPlugin item,
         VerifiedPlugin? current) : IPluginPreview
     {
+        // Held until the preview is over, so the cleanup above can tell this file from an abandoned one
+        private readonly FileStream _hold = new(temp, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+
         public VerifiedPlugin Item => item;
         public VerifiedPlugin? Current => current;
         public void Commit(CancellationToken token)
@@ -145,6 +165,8 @@ internal sealed class WindowsPluginPlatform(string folder) : IPluginPlatform, IP
                 throw new UnauthorizedAccessException("Installation changed during review");
             token.ThrowIfCancellationRequested();
             if (current == item) return;
+            // Replacing a file fails while any handle holds the replacement, so the hold ends with the wait
+            _hold.Dispose();
             if (current == null)
             {
                 if (Directory.EnumerateFiles(root, "*.trplugin").Take(32).Count() >= 32)
@@ -157,6 +179,7 @@ internal sealed class WindowsPluginPlatform(string folder) : IPluginPlatform, IP
         }
         public void Dispose()
         {
+            _hold.Dispose();
             try { File.Delete(temp); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }

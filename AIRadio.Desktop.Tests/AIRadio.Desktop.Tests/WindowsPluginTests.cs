@@ -64,7 +64,7 @@ public sealed class WindowsPluginTests : IDisposable
                 capture.First!.ExchangeAsync([], default)), timeout.Token);
     }
 
-    private static MemoryStream Package(bool tamper, bool extra)
+    internal static MemoryStream Package(bool tamper, bool extra)
     {
         var output = new MemoryStream();
         using var rsa = RSA.Create(2048);
@@ -138,6 +138,33 @@ public sealed class WindowsPluginTests : IDisposable
         Assert.Equal(PluginStatus.Disabled, Assert.Single(manager.Snapshot.Listings).Status);
         Assert.Throws<UnauthorizedAccessException>(() => stale.Commit(default));
         Assert.Equal(next.Item, Assert.Single(platform.Scan().Items));
+    }
+
+    [Fact]
+    public async Task AStagingPackageLeftByAKilledPreviewIsSwept_ButNotOneStillWaitingForTheUser()
+    {
+        var abandoned = Path.Combine(_root, Guid.NewGuid().ToString("N") + ".tmp");
+        Directory.CreateDirectory(_root);
+        await File.WriteAllBytesAsync(abandoned, Package(false, false).ToArray());
+        var platform = new WindowsPluginPlatform(_root);
+        using var manager = new PluginManager(new MusicSourceBroker(), Path.Combine(_root, "state.json"), platform);
+
+        // 下一次导入先清掉上一个进程留下的半截包，自己的临时包还在
+        using var waiting = await manager.PreviewAsync(Package(false, false));
+        Assert.False(File.Exists(abandoned));
+        var held = Assert.Single(Directory.GetFiles(_root, "*.tmp"));
+
+        // 又一个遗留的（比如别的实例崩了），随后的扫描照样清；等着用户确认的那个不动
+        var other = Path.Combine(_root, Guid.NewGuid().ToString("N") + ".tmp");
+        await File.WriteAllBytesAsync(other, new byte[16]);
+        platform.Scan();
+        Assert.False(File.Exists(other));
+        Assert.Equal(held, Assert.Single(Directory.GetFiles(_root, "*.tmp")));
+
+        // 持有的句柄不妨碍确认安装（新装走移动；升级走替换的那几条在别的用例里）
+        Assert.True(await manager.InstallAsync(waiting, null, waiting.Item.SignerSha256, Capability.Search, false));
+        Assert.Empty(Directory.GetFiles(_root, "*.tmp"));
+        Assert.Single(Directory.GetFiles(_root, "*.trplugin"));
     }
 
     [Fact]

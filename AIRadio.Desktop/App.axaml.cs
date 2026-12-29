@@ -28,6 +28,10 @@ public partial class App : Application
     private TrayIconService? _trayIconService;
     private IDisposable? _thumbnailFavoriteSub;
     private readonly UpdateRestartMarker _updateRestartMarker = new(UpdateRestartMarker.DefaultPath);
+    private PluginOpenRequest? _pluginOpenRequest;
+    private readonly System.Collections.Generic.Queue<string> _pendingPackages = new();
+    private bool _reviewingPackage;
+    private bool _windowOpened;
     private Task? _initializationTask;
     private readonly CancellationTokenSource _lifetimeCts = new();
 
@@ -106,6 +110,12 @@ public partial class App : Application
                 mainWindow.Opened += OnMainWindowOpenedForThumbnailToolbar;
                 _trayIconService = new TrayIconService(_serviceProvider.GetRequiredService<IAudioService>(), _mainVm);
                 mainWindow.Opened += OnMainWindowOpenedForTrayIcon;
+                // 别的实例（双击 .trplugin 带起来的）交来的插件包：转到界面审查
+                mainWindow.Opened += (_, _) =>
+                {
+                    _windowOpened = true;
+                    ReviewPendingPackages();
+                };
                 _initializationTask = StartMusicAndInitializeAsync(_lifetimeCts.Token);
 
                 Log.Information("AI Radio shell started successfully");
@@ -166,6 +176,12 @@ public partial class App : Application
                 {
                     await _mainVm.LoadLocalStateAsync(cancellationToken);
                     if (_pluginManager != null) _ = _pluginManager.RefreshAsync();
+                    // 双击 .trplugin 启动的：本地状态就绪后送到「我的音乐平台」里审查，不自动安装
+                    OpenPluginPackage(PluginOpenRequest.FindPackage(
+                        (ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.Args ?? []));
+                    _pluginOpenRequest = new PluginOpenRequest(DesktopAppPaths.Instance.AppDataDirectory);
+                    _pluginOpenRequest.Start(package => Dispatcher.UIThread.Post(() => OpenPluginPackage(package)));
+                    _ = Task.Run(RegisterPluginFileAssociation);
                     // 更新的自动检查等设置加载成功后再起：首次延迟 30 秒，不占启动
                     await _mainVm.StartUpdateAutoCheckAsync(cancellationToken);
                 }
@@ -229,6 +245,49 @@ public partial class App : Application
             settings.Model,
             settings.BaseUrl,
             cancellationToken);
+    }
+
+    // 一定要在界面线程上调：开的是模态对话框，主窗口要先显示出来
+    private void OpenPluginPackage(string? package)
+    {
+        if (package == null) return;
+        _pendingPackages.Enqueue(package);
+        ReviewPendingPackages();
+    }
+
+    private async void ReviewPendingPackages()
+    {
+        if (!_windowOpened || _reviewingPackage || _mainVm == null ||
+            ApplicationLifetime is not IClassicDesktopStyleApplicationLifetime { MainWindow: { } owner }) return;
+        _reviewingPackage = true;
+        try
+        {
+            while (!_lifetimeCts.IsCancellationRequested && owner.PlatformImpl != null &&
+                   _pendingPackages.TryDequeue(out var package))
+            {
+                try
+                {
+                    if (Views.MusicPlatformButton.Show(_mainVm, owner, package) is { } review)
+                        await review;
+                }
+                catch (Exception ex) { Log.Warning(ex, "Could not open plugin review"); }
+            }
+        }
+        finally { _reviewingPackage = false; }
+    }
+
+    // 安装版（有 Velopack 的安装目录）才登记 .trplugin 的打开方式；写不进去只记日志，不影响启动
+    private void RegisterPluginFileAssociation()
+    {
+        try
+        {
+            if (Environment.ProcessPath is { } exe && new Velopack.UpdateManager().IsInstalled)
+                PluginFileAssociation.Register(exe);
+        }
+        catch (Exception ex)
+        {
+            Log.Debug(ex, "Could not register the .trplugin file association");
+        }
     }
 
 
@@ -413,6 +472,7 @@ public partial class App : Application
         }
         _lifetimeCts.Cancel();
         Log.Information("Shutdown trace: lifetime cancelled");
+        _pluginOpenRequest?.Dispose();
         _pluginManager?.Dispose();
         _mainVm?.Dispose();
         Log.Information("Shutdown trace: main view model disposed");

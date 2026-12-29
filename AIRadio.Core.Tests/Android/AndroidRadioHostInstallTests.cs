@@ -649,6 +649,34 @@ public sealed class AndroidRadioHostInstallTests : IDisposable
     }
 
     [Fact]
+    public async Task PermissionTurnedOnElsewhere_AfterTheSettingsPageFailedToOpen_IsPickedUpWhenTheAppComesBack()
+    {
+        ServeRelease();
+        ServePackage(() => new ChunkedContent(1, TotalBytes));
+        var installer = new FakeInstaller { CanInstall = false, PermissionSettingsResult = false };
+        using var host = await ReadyHostAsync(installer);
+        host.OnUpdateWindowResumed();
+        await host.InstallUpdateAsync();
+        await host.RunUpdateActionAsync();
+        Assert.Equal(AndroidUpdateInstallState.PermissionSettingsFailed, host.UpdateInstallState);
+
+        // 权限还没开时回到应用：不动
+        host.OnUpdateWindowPaused();
+        host.OnUpdateWindowResumed();
+        Assert.Empty(installer.Launched);
+        Assert.Equal(AndroidUpdateInstallState.PermissionSettingsFailed, host.UpdateInstallState);
+
+        // 听众自己找到系统设置把权限打开了，再回到应用：接着弹安装器，包不用重下，也不用重启
+        installer.CanInstall = true;
+        host.OnUpdateWindowPaused();
+        host.OnUpdateWindowResumed();
+        await installer.LaunchedSignal.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(new[] { PackagePath }, installer.Launched);
+        Assert.Equal(AndroidUpdateInstallState.ReadyToInstall, host.UpdateInstallState);
+        Assert.Equal(1, DownloadRequests());
+    }
+
+    [Fact]
     public async Task CorruptDownload_NeverLaunches_ThenRetryRechecksCacheAndAllowsForcedDownload()
     {
         ServeRelease();
@@ -692,8 +720,18 @@ public sealed class AndroidRadioHostInstallTests : IDisposable
         host.OnUpdateWindowResumed();
         await host.InstallUpdateAsync();
         Assert.Equal(match ? 1 : 0, installer.Launched.Count);
-        Assert.Equal(match ? AndroidUpdateInstallState.ReadyToInstall : AndroidUpdateInstallState.IntegrityFailed,
+        Assert.Equal(match ? AndroidUpdateInstallState.ReadyToInstall : AndroidUpdateInstallState.ChecksumUnavailable,
             host.UpdateInstallState);
+        if (match)
+            return;
+        // 清单里没有这个包那一行：不是下载坏了。不下载，也不让重下，直接带去发布页
+        Assert.Equal(0, DownloadRequests());
+        Assert.Equal(AppLanguage.T("发布里没有这个安装包的校验信息，可前往发布页安装。", "The release has no checksum for this package. Install it from the release page."), host.UpdateStatusText);
+        Assert.Equal(AppLanguage.T("发布页", "Release page"), host.UpdateActionLabel);
+        Assert.True(host.UpdateGoesToReleasePage);
+        await host.RunUpdateActionAsync();
+        Assert.Equal(0, DownloadRequests());
+        Assert.Equal(AndroidUpdateInstallState.ChecksumUnavailable, host.UpdateInstallState);
     }
 
     private sealed class FakeInstaller : IAndroidUpdateInstaller

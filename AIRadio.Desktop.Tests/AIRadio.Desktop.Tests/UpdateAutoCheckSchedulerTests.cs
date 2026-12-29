@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System;
 using System.Collections.Concurrent;
 using System.Threading;
@@ -111,7 +112,7 @@ public sealed class UpdateAutoCheckSchedulerTests
         public DateTimeOffset? LastSuccess { get; set; }
         public int Checks { get; set; }
 
-        public Func<Task<AutoCheckOutcome>> Succeed => () =>
+        public Func<CancellationToken, Task<AutoCheckOutcome>> Succeed => _ =>
         {
             Checks++;
             LastSuccess = Time.Now;
@@ -119,14 +120,14 @@ public sealed class UpdateAutoCheckSchedulerTests
             return Task.FromResult(AutoCheckOutcome.Succeeded);
         };
 
-        public Func<Task<AutoCheckOutcome>> Fail => () =>
+        public Func<CancellationToken, Task<AutoCheckOutcome>> Fail => _ =>
         {
             Checks++;
             Time.Record("check");
             return Task.FromResult(AutoCheckOutcome.Failed);
         };
 
-        public UpdateAutoCheckScheduler Create(Func<Task<AutoCheckOutcome>> check, Action<Exception>? onError = null)
+        public UpdateAutoCheckScheduler Create(Func<CancellationToken, Task<AutoCheckOutcome>> check, Action<Exception>? onError = null)
             => new(Time.UtcNow, Time.Delay, check, () => LastSuccess, onError ?? (_ => { }));
     }
 
@@ -243,7 +244,7 @@ public sealed class UpdateAutoCheckSchedulerTests
     {
         var rig = new Rig();
         var calls = 0;
-        var scheduler = rig.Create(() =>
+        var scheduler = rig.Create(_ =>
         {
             calls++;
             rig.Time.Record("check");
@@ -265,7 +266,7 @@ public sealed class UpdateAutoCheckSchedulerTests
     {
         // 时钟异常、成功时间没被刷新：也不能连续请求
         var rig = new Rig();
-        var scheduler = rig.Create(() =>
+        var scheduler = rig.Create(_ =>
         {
             rig.Checks++;
             rig.Time.Record("check");
@@ -355,14 +356,15 @@ public sealed class UpdateAutoCheckSchedulerTests
     }
 
     [Fact]
-    public async Task Stop_DuringInFlightCheck_NoFurtherScheduling()
+    public async Task Stop_DuringInFlightCheck_CancelsIt_AndSchedulesNothingFurther()
     {
         var rig = new Rig();
         var gate = new TaskCompletionSource<AutoCheckOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var calls = 0;
-        var scheduler = rig.Create(() =>
+        StrongBox<CancellationToken>? seen = null;
+        var scheduler = rig.Create(token =>
         {
-            calls++;
+            // 先存令牌再记事件：测试线程看到事件时令牌一定已经在了（机器忙时两句之间会被拉开）
+            Volatile.Write(ref seen, new StrongBox<CancellationToken>(token));
             rig.Time.Record("check");
             return gate.Task;
         });
@@ -371,13 +373,15 @@ public sealed class UpdateAutoCheckSchedulerTests
         Assert.Equal("delay:30000", rig.Time.NextEvent());
         rig.Time.Wake(Milliseconds(30000));
         Assert.Equal("check", rig.Time.NextEvent());
+        Assert.False(Volatile.Read(ref seen)!.Value.IsCancellationRequested);
 
-        // 请求在途时关掉开关：请求可以照常结束，但不再有后续调度
+        // 请求在途时关掉开关：在途的这一下被取消
         scheduler.Stop();
+        Assert.True(Volatile.Read(ref seen)!.Value.IsCancellationRequested);
+        // 不理取消、照常结束的检查也不会带回后续调度
         gate.SetResult(AutoCheckOutcome.Succeeded);
         await Task.Delay(200);
 
-        Assert.Equal(1, calls);
         Assert.False(rig.Time.TryNextEvent(Soon, out _));
     }
 
@@ -387,7 +391,7 @@ public sealed class UpdateAutoCheckSchedulerTests
         var rig = new Rig();
         Exception? reported = null;
         var scheduler = rig.Create(
-            () => { rig.Checks++; rig.Time.Record("check"); throw new InvalidOperationException("boom"); },
+            _ => { rig.Checks++; rig.Time.Record("check"); throw new InvalidOperationException("boom"); },
             ex => reported = ex);
         scheduler.Start();
 
@@ -408,7 +412,7 @@ public sealed class UpdateAutoCheckSchedulerTests
         var scheduler = new UpdateAutoCheckScheduler(
             () => throw new InvalidOperationException("clock"),
             time.Delay,
-            () => Task.FromResult(AutoCheckOutcome.Succeeded),
+            _ => Task.FromResult(AutoCheckOutcome.Succeeded),
             () => null,
             ex => reported = ex);
 

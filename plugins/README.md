@@ -49,6 +49,8 @@ dotnet publish plugins/Example/WindowsSource -c Release -o release/plugin-source
 ./release/plugin-source/WindowsSource.exe --pack "$PWD/release/example.trplugin"
 ```
 
+`plugins/Example/build-fixtures.ps1` 把下面用到的三份样例一次做完（构建、打包、输出指纹），产物在 `release/plugin-fixtures/`：`single` 是上面这份测试音样例，`first` 与 `second` 是「两个离线插件联合验收」用的两份离线样例，身份由构建参数 `ExamplePluginRole` 决定。加 `-Test` 会带着这三份包直接跑两条 Windows 进程实测。脚本从哪个目录起跑就用那里的 SDK，仓库根没有 `global.json`。
+
 包是最多 128 MiB 的 ZIP，只有四个根文件。签名输入按顺序拼接 UTF-8 字节 `TuanRadio.Plugin.v1`、`plugin.json` 原始字节的 SHA-256 摘要和单文件 `plugin.exe` 的 SHA-256 摘要。两份摘要均为 32 字节。用 RSA-PSS / SHA-256 签名，签名写入 `signature.bin`，公钥证书为 DER 格式的 `publisher.cer`。使用证书指纹配对，签名校验不代表平台内容授权。安装目录为 `%APPDATA%\AIRadio\music-plugins`。每次启动重新验证签名和程序摘要，只将单文件程序放入独立临时目录。
 
 宿主挂起创建程序，加入随宿主关闭的作业对象后恢复执行。参数为 `--music-pipe <随机管道名>`。管道只接受当前用户及刚启动的进程 PID。两次自动重试耗尽后可手动重连。
@@ -63,7 +65,7 @@ dotnet publish plugins/Example/WindowsSource -c Release -o release/plugin-source
 
 使用两份不同来源的离线样例，均支持搜索、账号、歌单，搜索 `demo` 各返回一条，模拟登录后歌单 `demo` 有 53 条。支持一次或多次轮询确认。将媒体域名为 `offline.invalid` 的授权样例放在第二位（Windows 的 B，Android 按包名排序）。联合用例会为该样例额外批准取流，验证第 1 首授权通过、第 3 首需要会员、第 8 首会话过期及重新登录后恢复。网易云与酷狗的离线样例均按这一位置安排。酷狗重新登录仍是同一位听众，听众 B 才是会员。随后保留第二个插件的会话和分页标记，中断第一个插件，再依次重连、停用、启用、撤权，最后核对另一个插件仍能读取剩下 3 条。
 
-- Windows 设置 `TUANRADIO_DUAL_A`、`TUANRADIO_DUAL_B` 为本地包路径，`TUANRADIO_DUAL_PIN_A`、`TUANRADIO_DUAL_PIN_B` 为独立核对过的证书 SHA-256 大写指纹。执行下方桌面插件专项测试。不提供样例时跳过这个用例。
+- Windows 运行 `plugins/Example/build-fixtures.ps1 -Test`：它用仓库自带的联合样例（`first` 放 A、`second` 放 B）打包、算出指纹、设好下面四个环境变量并执行联合用例。手工运行时，`TUANRADIO_DUAL_A`、`TUANRADIO_DUAL_B` 为本地包路径，`TUANRADIO_DUAL_PIN_A`、`TUANRADIO_DUAL_PIN_B` 为独立核对过的证书 SHA-256 大写指纹。不提供样例时跳过这个用例。
 - Android 仅在空白模拟器上使用专用测试宿主。构建下方 Host 时附加 `-p:ApplicationId=fm.tuanradio.testhost`，与同包名的手动验收播放器分开使用。安装同一测试证书签名的两份样例，名称以 ` Offline` 结尾，媒体域名为 `media.example.invalid` 或 `offline.invalid`。启动 `adb -s <模拟器编号> shell am start -S -n fm.tuanradio.testhost/fm.tuanradio.probe.host.ProbeActivity --ez dual true`。在 `TuanPluginProbe` 日志出现 `dual bound` 后强停该行指示的样例包，确认 `PASS: dual plugins`。
 - 同签名升级场景先给按包名排序的第一份样例安装仅支持搜索的旧版，额外传入 `--ez upgrade true`。出现 `upgrade ready` 后以 `adb install -r` 在同一模拟器覆盖安装新版，确认旧会话断开、旧授权无法自动恢复，再执行上面的强停步骤。测试宿主只在临时目录配对，不使用日常配置。
 
@@ -122,6 +124,6 @@ dotnet publish plugins/Example/WindowsSource -c Release -o release/plugin-source
 
 - `dotnet test AIRadio.Core.Tests -c Release --filter FullyQualifiedName~Plugin`
 - `dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests -c Release --filter FullyQualifiedName~Plugin`
-- Windows 进程实测需设置 `TUANRADIO_TEST_PLUGIN` 为自己生成的完整样例包路径，`TUANRADIO_TEST_SIGNER` 为生成时的指纹。
+- Windows 进程实测需设置 `TUANRADIO_TEST_PLUGIN` 为自己生成的完整样例包路径，`TUANRADIO_TEST_SIGNER` 为生成时的指纹。`plugins/Example/build-fixtures.ps1 -Test` 会生成样例、带上这两项与联合样例的四个变量，把这两条直接跑完。
 
 真实平台接入仍待单独核实开放授权后推进。

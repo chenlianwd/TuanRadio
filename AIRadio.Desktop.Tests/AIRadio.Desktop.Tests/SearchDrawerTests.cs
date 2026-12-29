@@ -29,7 +29,7 @@ namespace AIRadio.Desktop.Tests;
 // （无搜索页签、激活页签在静态与悬停/按下态下均解析出 AccentGreen 描边与高亮）。
 public class SearchDrawerTests
 {
-    private static MainWindowViewModel CreateViewModel(Mock<IMusicSearchService> searchMock, string settingsDir,
+    internal static MainWindowViewModel CreateViewModel(Mock<IMusicSearchService> searchMock, string settingsDir,
         IMusicSearchService? service = null)
     {
         var audio = new Mock<IAudioService>();

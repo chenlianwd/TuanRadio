@@ -147,7 +147,7 @@ public partial class SettingsViewModel
             () => UpdateUtcNow(),
             (delay, token) => UpdateDelay(delay, token),
             // 调度只在开关开着时跑；下载中、待重启或有请求在途时由检查入口自己跳过
-            () => RunUpdateCheckAsync(automatic: true),
+            token => RunUpdateCheckAsync(automatic: true, token),
             () => LastUpdateCheckSuccessUtc,
             ex => Log.Debug(ex, "Automatic update check threw"));
 
@@ -229,7 +229,7 @@ public partial class SettingsViewModel
     /// 检查的公共部分。手动与自动共用这道闸，同一时刻只会有一个请求在途；
     /// 待重启时不发起检查，不替换已下载的目标。
     /// </summary>
-    private async Task<AutoCheckOutcome> RunUpdateCheckAsync(bool automatic)
+    private async Task<AutoCheckOutcome> RunUpdateCheckAsync(bool automatic, CancellationToken autoCheckToken = default)
     {
         if (Volatile.Read(ref _disposed) != 0 || IsUpdateReadyToRestart
             || Interlocked.CompareExchange(ref _updateRequestGate, 1, 0) != 0)
@@ -247,7 +247,9 @@ public partial class SettingsViewModel
 
         try
         {
-            var result = await _appUpdate.CheckForUpdatesAsync(_lifetimeCts.Token);
+            // 自动检查跟着调度走，关掉开关时释放请求闸门。
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token, autoCheckToken);
+            var result = await _appUpdate.CheckForUpdatesAsync(linked.Token);
 
             // 释放后才到达的结果不再落任何状态
             if (Volatile.Read(ref _disposed) != 0)
@@ -267,6 +269,12 @@ public partial class SettingsViewModel
         }
         catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested)
         {
+            return AutoCheckOutcome.Skipped;
+        }
+        catch (Exception) when (autoCheckToken.IsCancellationRequested)
+        {
+            // 关掉开关取消了在途的自动检查：不算失败也不算成功（不记成功时间），界面回到检查前
+            RunOnUiThread(() => ApplyUpdateCheckCancelled(operation, stateBefore));
             return AutoCheckOutcome.Skipped;
         }
         catch (Exception ex)
@@ -362,6 +370,17 @@ public partial class SettingsViewModel
         SetUpdateStatus(() => AppLanguage.T(
             $"检查更新失败：{DescribeUpdateFailure(_updateFailure)}，请检查网络或稍后重试",
             $"Update check failed: {DescribeUpdateFailure(_updateFailure)}; check your network and try again"));
+    }
+
+    // 在途的自动检查被取消（关掉了开关）：回到检查前的状态，不记成功时间，也不当成失败
+    private void ApplyUpdateCheckCancelled(int operation, UpdateNoticeState stateBefore)
+    {
+        if (!IsCurrentUpdateOperation(operation))
+            return;
+
+        Interlocked.Exchange(ref _updateRequestGate, 0);
+        Volatile.Write(ref _updateCheckWatched, false);
+        SetUpdateState(stateBefore);
     }
 
     // ───────────── 下载与重启 ─────────────

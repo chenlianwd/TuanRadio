@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Numerics;
 using System.Threading.Tasks;
@@ -7,6 +8,7 @@ using AIRadio.Desktop.Services;
 using AIRadio.Desktop.Services.Music;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Input.TextInput;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -85,6 +87,12 @@ internal sealed class PluginManagementPanel : StackPanel
         Children.Add(_overview);
         Children.Add(_notice);
         Children.Add(_body);
+        if (_manager.CanImport)
+        {
+            DragDrop.SetAllowDrop(this, true);
+            AddHandler(DragDrop.DragOverEvent, OnDragOver);
+            AddHandler(DragDrop.DropEvent, OnDrop);
+        }
         AttachedToVisualTree += (_, _) =>
         {
             Detach();
@@ -152,11 +160,16 @@ internal sealed class PluginManagementPanel : StackPanel
             try { success = await action(); }
             catch (Exception) { success = false; }
             finally { button.IsEnabled = true; }
-            if (_window == null) return;
-            if (!success && string.IsNullOrEmpty(_notice.Text))
-                _notice.Text = T("操作未完成。请核对文件、指纹和存储权限后重试。", "Check the file, fingerprint and storage permissions, then retry.");
+            Report(success);
         };
         row.Children.Add(button);
+    }
+
+    private void Report(bool success)
+    {
+        if (_window == null) return;
+        if (!success && string.IsNullOrEmpty(_notice.Text))
+            _notice.Text = T("操作未完成。请核对文件、指纹和存储权限后重试。", "Check the file, fingerprint and storage permissions, then retry.");
     }
 
     private void CancelPreview()
@@ -165,6 +178,54 @@ internal sealed class PluginManagementPanel : StackPanel
         _pending?.Dispose();
         _pending = null;
         _review.Children.Clear();
+    }
+
+    // A single .trplugin dragged from Explorer is reviewed like one chosen in the file picker.
+    // Anything else is left alone, so the host's own drag handlers still see it.
+    private void OnDragOver(object? sender, DragEventArgs e)
+    {
+        if (DroppedPackage(e.DataTransfer) == null) return;
+        e.DragEffects = DragDropEffects.Copy;
+        e.Handled = true;
+    }
+
+    private async void OnDrop(object? sender, DragEventArgs e)
+    {
+        if (DroppedPackage(e.DataTransfer) is not { } path) return;
+        e.Handled = true;
+        await OpenPackageAsync(path);
+    }
+
+    // Reviews a package file the user pointed at from outside the app (dragged in, or opened from
+    // Explorer). Only the review card is shown; nothing is installed until the user agrees there.
+    internal async Task<bool> OpenPackageAsync(string path)
+    {
+        if (_window == null) return false;
+        CancelPreview();
+        if (!_body.IsVisible)
+        {
+            _body.IsVisible = true;
+            _attentionOnly = false;
+            RenderSnapshot();
+        }
+        _notice.Text = "";
+        bool success;
+        try
+        {
+            using var stream = File.OpenRead(path);
+            success = await ReviewAsync(stream, _previewRequest);
+        }
+        catch (Exception) { success = false; }
+        Report(success);
+        return success;
+    }
+
+    private static string? DroppedPackage(IDataTransfer transfer)
+    {
+        var files = transfer.TryGetFiles()?.Take(2).ToArray();
+        if (files is not [var file]) return null;
+        var path = file.TryGetLocalPath();
+        return path != null && path.EndsWith(".trplugin", StringComparison.OrdinalIgnoreCase) ? path : null;
     }
 
     private async Task<bool> ImportAsync()
@@ -181,9 +242,16 @@ internal sealed class PluginManagementPanel : StackPanel
         if (files.Count == 0) return true;
         using var file = files[0];
         await using var stream = await file.OpenReadAsync();
+        return await ReviewAsync(stream, request);
+    }
+
+    // Checks one package and shows its review card. Nothing is installed until the user confirms there.
+    private async Task<bool> ReviewAsync(Stream package, int request)
+    {
+        if (_window == null) return false;
         _notice.Text = T("正在检查插件…", "Checking plugin…");
         IPluginPreview preview;
-        try { preview = await _manager.PreviewAsync(stream); }
+        try { preview = await _manager.PreviewAsync(package); }
         catch
         {
             if (request == _previewRequest)
@@ -326,8 +394,8 @@ internal sealed class PluginManagementPanel : StackPanel
         if (total == 0 && !_last.StorageError)
         {
             _summary.Children.Add(Label(_manager.CanImport
-                ? T("选择可信发布者的 .trplugin 文件，核对发布者并确认用途后安装。",
-                    "Choose a trusted .trplugin file, then review the publisher and permissions before installing.")
+                ? T("选择或拖入可信发布者的 .trplugin 文件，核对发布者并确认用途后安装。",
+                    "Choose or drop a trusted .trplugin file, then review the publisher and permissions before installing.")
                 : T("打开已安装的配套应用一次，返回这里即可查找并连接。", "Open the installed companion once, then return here to connect."), muted: true));
         }
         _summary.IsVisible = _summary.Children.Count > 0;

@@ -1,12 +1,16 @@
 using AIRadio.Desktop.Services;
 using AIRadio.Desktop.Services.Music;
 using AIRadio.Desktop.Views;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
+using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
+using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using Moq;
 using TuanRadio.Plugins;
 using Xunit;
 
@@ -1003,6 +1007,110 @@ public sealed class PluginManagementPanelTests
             window.Close();
             app.Styles.Remove(theme);
             manager.Dispose();
+            folder.Delete(true);
+            AppLanguage.Apply(lang);
+        }
+    }
+
+    // IStorageItem 不允许用户代码实现（引用程序集里有编译期的挡板），拖放用例用运行时代理造
+    private static IStorageItem Dropped(string path)
+    {
+        var item = new Mock<IStorageItem>();
+        item.Setup(i => i.Path).Returns(new Uri(path));
+        item.Setup(i => i.Name).Returns(Path.GetFileName(path));
+        return item.Object;
+    }
+
+    [AvaloniaFact]
+    public async Task DroppingASingleTrpluginOnThePanelReviewsItLikeTheFilePicker()
+    {
+        var lang = AppLanguage.Current;
+        AppLanguage.Apply("en");
+        var theme = new Avalonia.Themes.Fluent.FluentTheme();
+        var app = Avalonia.Application.Current!;
+        app.Styles.Add(theme);
+        var folder = Directory.CreateTempSubdirectory("plugin-drop-");
+        Window? window = null;
+        PluginManager? manager = null;
+        try
+        {
+            var root = Path.Combine(folder.FullName, "plugins");
+            using var platform = new WindowsPluginPlatform(root);
+            manager = new PluginManager(new MusicSourceBroker(), Path.Combine(folder.FullName, "state.json"), platform);
+            var panel = new PluginManagementPanel(manager);
+            window = new Window { Content = new ScrollViewer { Content = panel }, Width = 360, Height = 640 };
+            await manager.RefreshAsync();
+            window.Show();
+            Dispatcher.UIThread.RunJobs();
+            var heading = panel.GetVisualDescendants().OfType<Button>().First();
+            IEnumerable<T> Controls<T>() => panel.GetVisualDescendants().OfType<T>();
+            bool Has(string title) => Controls<Button>().Any(b => b.IsEffectivelyEnabled && b.Content as string == title);
+            async Task Wait(Func<bool> condition)
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                while (!condition())
+                {
+                    await Task.Delay(10, timeout.Token);
+                    Dispatcher.UIThread.RunJobs();
+                }
+            }
+
+            var package = Path.Combine(folder.FullName, "Fixture.trplugin");
+            await File.WriteAllBytesAsync(package, WindowsPluginTests.Package(false, false).ToArray());
+            var notes = Path.Combine(folder.FullName, "notes.txt");
+            await File.WriteAllBytesAsync(notes, [1, 2, 3]);
+            DragEventArgs Drag(RoutedEvent<DragEventArgs> routed, params string[] paths)
+            {
+                var transfer = new DataTransfer();
+                foreach (var path in paths) transfer.Add(DataTransferItem.CreateFile(Dropped(path)));
+                // 起始值故意用一个面板不会给的值：没接手的话应当原样留着
+                return new DragEventArgs(routed, transfer, panel, new Point(5, 5), KeyModifiers.None) { DragEffects = DragDropEffects.Link };
+            }
+
+            // 折叠着的时候拖到标题上：只接单个 .trplugin，别的文件与一次拖多个都不接手
+            var over = Drag(DragDrop.DragOverEvent, package);
+            heading.RaiseEvent(over);
+            Assert.Equal(DragDropEffects.Copy, over.DragEffects);
+            Assert.True(over.Handled);
+            foreach (var rejected in new[] { Drag(DragDrop.DragOverEvent, notes), Drag(DragDrop.DragOverEvent, package, package) })
+            {
+                heading.RaiseEvent(rejected);
+                Assert.Equal(DragDropEffects.Link, rejected.DragEffects);
+                Assert.False(rejected.Handled);
+            }
+
+            // 放下之后走与文件选择器相同的审查：面板展开、文件还没安装、要用户同意
+            var drop = Drag(DragDrop.DropEvent, package);
+            heading.RaiseEvent(drop);
+            Assert.True(drop.Handled);
+            await Wait(() => Has("Agree and install"));
+            Assert.True(Has("Import or update"));
+            Assert.Empty(Directory.GetFiles(root, "*.trplugin"));
+            Assert.Single(Directory.GetFiles(root, "*.tmp"));
+            Assert.Contains(Controls<TextBlock>(), t => t.Text == "Nothing is installed or replaced until you confirm.");
+
+            // 不是插件的文件放上来：不接手，等着确认的那张卡片还在
+            var ignored = Drag(DragDrop.DropEvent, notes);
+            heading.RaiseEvent(ignored);
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(ignored.Handled);
+            Assert.True(Has("Agree and install"));
+
+            // 坏包放上来：如实报无法导入，上一张等着确认的卡片撤掉，不留临时文件
+            var broken = Path.Combine(folder.FullName, "Broken.trplugin");
+            await File.WriteAllBytesAsync(broken, [1, 2, 3]);
+            var rejectedDrop = Drag(DragDrop.DropEvent, broken);
+            heading.RaiseEvent(rejectedDrop);
+            await Wait(() => Controls<TextBlock>().Any(t => t.Text == "Check signature, format and version. Installation unchanged."));
+            Assert.True(rejectedDrop.Handled);
+            Assert.False(Has("Agree and install"));
+            Assert.Empty(Directory.GetFiles(root, "*.tmp"));
+        }
+        finally
+        {
+            window?.Close();
+            app.Styles.Remove(theme);
+            manager?.Dispose();
             folder.Delete(true);
             AppLanguage.Apply(lang);
         }

@@ -89,6 +89,7 @@ public sealed partial class AndroidRadioHost
                     AndroidUpdateInstallState.LaunchFailed => AppLanguage.T("没能打开系统安装器，可前往发布页安装。", "The system installer couldn't open. Install from the release page instead."),
                     AndroidUpdateInstallState.PermissionSettingsFailed => AppLanguage.T("无法打开安装权限设置，请从发布页下载安装。", "Can't open install permissions. Download from the release page."),
                     AndroidUpdateInstallState.IntegrityFailed => AppLanguage.T("更新包校验失败，请重新下载。", "Package verification failed. Download again."),
+                    AndroidUpdateInstallState.ChecksumUnavailable => AppLanguage.T("发布里没有这个安装包的校验信息，可前往发布页安装。", "The release has no checksum for this package. Install it from the release page."),
                     _ => pending.CanInstallInApp
                         ? AppLanguage.T($"发现新版本 {version}，点「更新」即可安装。", $"Version {version} is available. Tap Update to install.")
                         : AppLanguage.T($"发现新版本 {version}，可前往发布页安装。", $"Version {version} is available. Install it from the release page.")
@@ -196,6 +197,12 @@ public sealed partial class AndroidRadioHost
         NotifyUpdated();
     }
 
+    // 点更新按钮时直接带去发布页的情况：发布里没有可下载的安装包、系统安装器打不开、
+    // 安装权限设置打不开、发布里没有校验信息
+    public bool UpdateGoesToReleasePage => PendingUpdate?.CanInstallInApp != true
+        || UpdateInstallState is AndroidUpdateInstallState.LaunchFailed or AndroidUpdateInstallState.PermissionSettingsFailed
+            or AndroidUpdateInstallState.ChecksumUnavailable;
+
     // 更新按钮上的字：随进展换成 更新 / 安装 / 去设置 / 重试 / 发布页。下载中按钮藏起来，进度写在状态那一行
     public string UpdateActionLabel => UpdateInstallState switch
     {
@@ -204,7 +211,8 @@ public sealed partial class AndroidRadioHost
         AndroidUpdateInstallState.NeedsPermission => AppLanguage.T("去设置", "Allow"),
         AndroidUpdateInstallState.DownloadFailed => AppLanguage.T("重试", "Retry"),
         AndroidUpdateInstallState.IntegrityFailed => AppLanguage.T("重新下载", "Download again"),
-        AndroidUpdateInstallState.LaunchFailed or AndroidUpdateInstallState.PermissionSettingsFailed => AppLanguage.T("发布页", "Release page"),
+        AndroidUpdateInstallState.LaunchFailed or AndroidUpdateInstallState.PermissionSettingsFailed
+            or AndroidUpdateInstallState.ChecksumUnavailable => AppLanguage.T("发布页", "Release page"),
         _ => PendingUpdate?.CanInstallInApp == true ? AppLanguage.T("更新", "Update") : AppLanguage.T("去下载", "Get it")
     };
 
@@ -229,6 +237,7 @@ public sealed partial class AndroidRadioHost
             case AndroidUpdateInstallState.PermissionSettingsFailed:
             case AndroidUpdateInstallState.Downloading:
             case AndroidUpdateInstallState.LaunchFailed:
+            case AndroidUpdateInstallState.ChecksumUnavailable:
                 break;
             default:
                 await InstallUpdateAsync().ConfigureAwait(false);
@@ -253,6 +262,14 @@ public sealed partial class AndroidRadioHost
             Volatile.Write(ref _installState, (int)AndroidUpdateInstallState.Downloading);
             NotifyUpdated();
             var hash = update.ApkSha256 ?? await ReadChecksumAsync(update).ConfigureAwait(false);
+            if (hash is null)
+            {
+                // 清单里没有这个包那一行：不是下载坏了，重下没用，带去发布页
+                Volatile.Write(ref _installState, (int)AndroidUpdateInstallState.ChecksumUnavailable);
+                AppendLog("Update checksum is missing from the release");
+                NotifyUpdated();
+                return;
+            }
             if (forceDownload || !await MatchesPackageAsync(file, update.ApkSize, hash).ConfigureAwait(false))
             {
                 TryDeleteFile(file);
@@ -382,11 +399,12 @@ public sealed partial class AndroidRadioHost
     }
 
     // 回到前台：停在「等放行」那一步、而系统现在已经放行了，就接着弹安装器。
+    // 设置页打不开之后听众可能自己找到并打开了权限，停在「设置打不开」那一步时也一样认。
     // 这两段由主文件在界面恢复与退到后台时调用
     internal void OnUpdateWindowResumed()
     {
         _windowActive = true;
-        if (UpdateInstallState != AndroidUpdateInstallState.NeedsPermission)
+        if (UpdateInstallState is not (AndroidUpdateInstallState.NeedsPermission or AndroidUpdateInstallState.PermissionSettingsFailed))
             return;
         try
         {
@@ -435,7 +453,8 @@ public sealed partial class AndroidRadioHost
         => left?.LatestVersion == right?.LatestVersion && left?.ApkUrl == right?.ApkUrl &&
            left?.ApkSha256 == right?.ApkSha256 && left?.ChecksumsUrl == right?.ChecksumsUrl;
 
-    private async Task<string> ReadChecksumAsync(AndroidUpdateInfo update)
+    // 清单里没有这个安装包那一行时返回 null
+    private async Task<string?> ReadChecksumAsync(AndroidUpdateInfo update)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, update.ChecksumsUrl);
         request.Headers.UserAgent.ParseAdd("TuanRadio-Android");
@@ -451,7 +470,7 @@ public sealed partial class AndroidRadioHost
                 line[66..] == update.ApkName && AndroidUpdateCheck.ParseSha256(line[..64]) is { } hash)
                 return hash;
         }
-        throw new InvalidDataException("Missing APK checksum.");
+        return null;
     }
 
     private static async Task<bool> MatchesPackageAsync(string file, long? size, string expected)
@@ -504,5 +523,7 @@ public enum AndroidUpdateInstallState
     /// <summary>包下好了，系统安装器打不开。</summary>
     LaunchFailed,
     PermissionSettingsFailed,
-    IntegrityFailed
+    IntegrityFailed,
+    /// <summary>发布里没有这个安装包的校验信息（附件没带摘要、清单里也没有它那一行），核对不了下载的内容。</summary>
+    ChecksumUnavailable
 }

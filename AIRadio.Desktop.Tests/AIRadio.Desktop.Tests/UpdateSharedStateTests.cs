@@ -143,14 +143,16 @@ public sealed class UpdateSharedStateTests : IDisposable
 
     // ───────────── 失败保留、成功清除 ─────────────
 
-    [Fact]
-    public async Task RecheckFailure_KeepsThePreviousUpdateHint()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RecheckFailure_KeepsThePreviousUpdateHint(bool httpTimeout)
     {
         var service = new FakeUpdateService();
         using var vm = CreateVm(service);
         await FindAsync(vm, service, "1.7.0");
 
-        service.EnqueueCheck(_ => throw new TimeoutException());
+        service.EnqueueCheck(_ => throw (httpTimeout ? (Exception)new TaskCanceledException() : new TimeoutException()));
         await vm.CheckForUpdatesCommand.Execute().FirstAsync();
 
         Assert.Equal(UpdateNoticeState.UpdateAvailable, vm.UpdateState);
@@ -547,6 +549,46 @@ public sealed class UpdateSharedStateTests : IDisposable
         Assert.False(CanExecute(vm.DownloadUpdateCommand, "1.7.0"));
         Assert.Contains("上次发现的新版本 v1.7.0", vm.UpdateStatusText);
         Assert.True(CanExecute(vm.CheckForUpdatesCommand));
+    }
+
+    [Fact]
+    public async Task TurningAutoCheckOff_CancelsTheAutomaticCheckInFlight_WithoutLeavingAFailureBehind()
+    {
+        var service = new FakeUpdateService();
+        using var vm = CreateVm(service);
+        var time = await StartAsync(vm);
+
+        // 没查过：30 秒后到期。自动检查挂在替身里，直到被取消
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        service.EnqueueCheck(async token =>
+        {
+            started.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            return Installed("1.7.0");
+        });
+        Assert.Equal("delay:30000", time.NextEvent());
+        time.Wake(TimeSpan.FromSeconds(30));
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(UpdateNoticeState.Checking, vm.UpdateState);
+        // 这时有人展开着卡片
+        vm.NotifyUpdateDetailsOpened();
+
+        // 关掉开关：在途的这一下被取消，界面回到检查前，不记成功时间，也不显示成检查失败
+        vm.AutoCheckUpdates = false;
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (vm.UpdateState == UpdateNoticeState.Checking && DateTime.UtcNow < deadline)
+            await Task.Delay(10);
+        Assert.Equal(UpdateNoticeState.NotChecked, vm.UpdateState);
+        Assert.Null(vm.LastUpdateCheckSuccessUtc);
+        Assert.DoesNotContain("失败", vm.UpdateStatusText);
+        Assert.True(CanExecute(vm.CheckForUpdatesCommand));
+
+        // 手动检查不受影响；关着开关时不再调度
+        service.EnqueueInstalledUpdate("1.8.0");
+        await vm.CheckForUpdatesCommand.Execute().FirstAsync();
+        Assert.Equal("1.8.0", vm.UpdateTargetVersion);
+        Assert.Equal(2, service.CheckCalls);
+        Assert.False(time.TryNextEvent(Shortly, out _));
     }
 
     [Fact]
