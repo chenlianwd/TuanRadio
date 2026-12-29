@@ -795,13 +795,8 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
         // 天然记录纠错版。归纳触发由服务内部水位/退避把关（微秒级检查，每次调用无害）。
         var taste = _recommendationService is RecommendationService ? StationTasteRules.Parse(text) : null;
         var stationFeedback = _recommendationService is RecommendationService && RecommendationService.IsStationFeedback(text);
-        var companionReply = StationCompanion.Reply(text, _djService.DjId, _listeningProfile, _audioService,
+        var companionReply = StationCompanion.ReplyAsync(text, _djService.DjId, _listeningProfile, _audioService,
             _recommendationService?.CurrentProgram);
-        if (taste == null && !stationFeedback && companionReply == null)
-        {
-            _listeningProfile?.RecordListenerChat(text);
-            _ = _listeningProfile?.RefreshImpressionAsync(_lifetimeCts.Token);
-        }
         IsProcessing = true;
         RefreshStatus();
         // 上一轮 DJ 已承诺的播放动作不能随新消息静默丢弃：说"播放晴天"后在播报期间
@@ -827,11 +822,17 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
 
         try
         {
+            var note = await companionReply;
+            if (taste == null && !stationFeedback && note == null)
+            {
+                _listeningProfile?.RecordListenerChat(text);
+                _ = _listeningProfile?.RefreshImpressionAsync(_lifetimeCts.Token);
+            }
             await DjTtsInterop.StopTtsWithoutBlockingUiAsync(_audioService, _lifetimeCts.Token);
 
-            if (companionReply != null)
+            if (note != null)
             {
-                AddAssistantMessage(companionReply);
+                AddAssistantMessage(note);
                 return;
             }
             if (stationFeedback && _recommendationService is RecommendationService engine)

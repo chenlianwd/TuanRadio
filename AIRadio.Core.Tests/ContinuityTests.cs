@@ -80,7 +80,7 @@ public sealed class ContinuityTests
             using (var first = Open())
             {
                 await first.LoadAsync(default);
-                Assert.NotNull(StationCompanion.Reply("记住我喜欢这位歌手", "a", first, audio.Object, null));
+                Assert.NotNull(await StationCompanion.ReplyAsync("记住我喜欢这位歌手", "a", first, audio.Object, null));
                 Assert.Equal("Ada", first.RememberedArtist("a"));
                 Assert.Null(first.RememberedArtist("b"));
                 Assert.False(first.RememberArtist("b", "https://private.invalid"));
@@ -97,6 +97,47 @@ public sealed class ContinuityTests
             using var third = Open();
             await third.LoadAsync(default);
             Assert.Null(third.RememberedArtist("a"));
+        }
+        finally { dir.Delete(true); }
+    }
+
+    [Fact]
+    public async Task MemoryAcknowledgementWaitsForDiskAndForgetSurvivesImmediately()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        try
+        {
+            var file = Path.Combine(dir.FullName, "profile.json");
+            var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var profile = new ListeningProfileService(Mock.Of<ILLMService>(), file, null, async (path, json, token) =>
+            {
+                started.TrySetResult();
+                await release.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+                await File.WriteAllTextAsync(path, json, token);
+            });
+            await profile.LoadAsync(default);
+            var audio = new Mock<IAudioService>();
+            audio.SetupGet(a => a.CurrentTrack).Returns(new Track { Artist = "Ada" });
+            var reply = StationCompanion.ReplyAsync("remember this artist", "a", profile, audio.Object, null);
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.False(reply.IsCompleted);
+            release.TrySetResult();
+            Assert.NotNull(await reply);
+            async Task<string?> ReadDisk()
+            {
+                using var reader = new ListeningProfileService(Mock.Of<ILLMService>(), file);
+                await reader.LoadAsync(default);
+                return reader.RememberedArtist("a");
+            }
+            Assert.Equal("Ada", await ReadDisk());
+            Assert.NotNull(await StationCompanion.ReplyAsync("forget my artist", "a", profile, audio.Object, null));
+            Assert.Null(await ReadDisk());
+            using var broken = new ListeningProfileService(Mock.Of<ILLMService>(), file, null,
+                (_, _, _) => throw new IOException());
+            await broken.LoadAsync(default);
+            Assert.Equal(AppLanguage.T("未能确认本机记忆已保存，请重试。", "Could not confirm the change was saved. Please retry."),
+                await StationCompanion.ReplyAsync("remember this artist", "a", broken, audio.Object, null));
         }
         finally { dir.Delete(true); }
     }

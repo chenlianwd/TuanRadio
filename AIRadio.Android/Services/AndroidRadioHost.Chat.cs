@@ -65,11 +65,14 @@ public sealed partial class AndroidRadioHost
             NotifyUpdated();
 
             await _profileReady.WaitAsync(cancellationToken).ConfigureAwait(false);
-            if (StationCompanion.Reply(trimmed, Dj.DjId, ListeningProfile, Audio, Recommendation.CurrentProgram) is { } note)
+            var djId = Dj.DjId;
+            var djName = Dj.DjName;
+            if (await StationCompanion.ReplyAsync(trimmed, djId, ListeningProfile, Audio, Recommendation.CurrentProgram)
+                .ConfigureAwait(false) is { } note)
             {
                 AddChatMessage(new ChatMessage
                 {
-                    Role = MessageRole.Assistant, AuthorName = Dj.DjName, AuthorId = Dj.DjId,
+                    Role = MessageRole.Assistant, AuthorName = djName, AuthorId = djId,
                     Content = note, Timestamp = DateTime.Now
                 });
                 return string.Empty;

@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using AIRadio.Desktop.Models;
 using static AIRadio.Desktop.Services.AppLanguage;
 
@@ -54,7 +56,7 @@ internal static class StationCompanion
             : T("暂无待播曲目。", "Nothing queued yet.");
     }
 
-    internal static string? Reply(string text, string dj, IListeningProfileService? profile,
+    internal static async Task<string?> ReplyAsync(string text, string dj, IListeningProfileService? profile,
         IAudioService audio, RadioProgram? program)
     {
         var local = profile as ListeningProfileService;
@@ -65,15 +67,21 @@ internal static class StationCompanion
             return local?.RememberedArtist(dj) is { } name
                 ? T($"你让我记住了{name}。", $"You asked me to remember {name}.")
                 : T("我还没有记下你指定的歌手。", "No artist saved for this DJ.");
-        if (command is "忘掉我指定的歌手" or "forget my artist")
-            return local?.RememberArtist(dj, null) == true
-                ? T("已清除这位主播记下的歌手。", "Cleared this DJ’s saved artist.")
-                : T("暂时无法更新本机记忆。", "Local memory is unavailable.");
-        if (command is not ("记住我喜欢这位歌手" or "remember this artist")) return null;
-        if (audio.CurrentTrack is not { IsPodcastEpisode: false, IsLiveStream: false } song ||
-            string.IsNullOrWhiteSpace(song.Artist)) return T("请先播放有歌手信息的歌曲。", "Play a song with an artist first.");
-        return local?.RememberArtist(dj, song.Artist) == true
-            ? T("这位主播已在本机记住当前歌手。", "This DJ saved the current artist on this device.")
-            : T("无法保存，请检查收听和聊天学习开关及歌手信息。", "Check learning settings and artist details.");
+        string? artist = null;
+        if (command is "记住我喜欢这位歌手" or "remember this artist")
+        {
+            if (audio.CurrentTrack is not { IsPodcastEpisode: false, IsLiveStream: false } song ||
+                string.IsNullOrWhiteSpace(song.Artist)) return T("请先播放有歌手信息的歌曲。", "Play a song with an artist first.");
+            artist = song.Artist.Trim();
+        }
+        else if (command is not ("忘掉我指定的歌手" or "forget my artist")) return null;
+        if (local == null || !local.RememberArtist(dj, artist))
+            return T("无法更新，请检查学习开关及歌手信息。", "Check learning settings and artist details.");
+        // Explicit changes must survive process termination as soon as the acknowledgement appears.
+        if (!await local.TryFlushAsync(CancellationToken.None).ConfigureAwait(false) || local.RememberedArtist(dj) != artist)
+            return T("未能确认本机记忆已保存，请重试。", "Could not confirm the change was saved. Please retry.");
+        return artist == null
+            ? T("已清除这位主播记下的歌手。", "Cleared this DJ’s saved artist.")
+            : T("这位主播已在本机记住当前歌手。", "This DJ saved the current artist on this device.");
     }
 }

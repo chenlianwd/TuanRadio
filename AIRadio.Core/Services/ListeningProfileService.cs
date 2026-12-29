@@ -775,14 +775,18 @@ public sealed class ListeningProfileService : IListeningProfileService, IDisposa
 
     /// <summary>保存到最新变更版本；异步续体不依赖 UI，供退出时有界等待。</summary>
     public async Task FlushAsync(CancellationToken cancellationToken)
+        => await TryFlushAsync(cancellationToken).ConfigureAwait(false);
+
+    internal async Task<bool> TryFlushAsync(CancellationToken cancellationToken)
     {
         if (!_dirty)
-            return;
+            return true;
         await _saveGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             while (_dirty)
                 await SaveCoreAsync(cancellationToken).ConfigureAwait(false);
+            return true;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -791,6 +795,7 @@ public sealed class ListeningProfileService : IListeningProfileService, IDisposa
         catch (Exception ex)
         {
             Log.Warning(ex, "Failed to flush listener profile");
+            return false;
         }
         finally
         {
