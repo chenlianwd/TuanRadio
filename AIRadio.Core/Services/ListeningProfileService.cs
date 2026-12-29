@@ -71,6 +71,36 @@ public sealed class ListeningProfileService : IListeningProfileService, IDisposa
     private ListenerImpressionData? _impression;
     private bool _enabled = true;
     private bool _chatLearningEnabled = true;
+    private Dictionary<string, string> _djArtists = new(StringComparer.Ordinal);
+
+    internal string? RememberedArtist(string dj)
+    {
+        lock (_gate)
+            return !string.IsNullOrWhiteSpace(dj) && CanIngestLocked() && _chatLearningEnabled
+                ? _djArtists.GetValueOrDefault(dj) : null;
+    }
+
+    internal bool RememberArtist(string dj, string? artist)
+    {
+        lock (_gate)
+        {
+            if (!_loaded || _futureFormatSkipped || _disposed != 0 || string.IsNullOrWhiteSpace(dj)) return false;
+            if (artist == null) _djArtists.Remove(dj);
+            else
+            {
+                if (!CanIngestLocked() || !_chatLearningEnabled || !ValidMemory(dj, artist) ||
+                    (_djArtists.Count >= 64 && !_djArtists.ContainsKey(dj))) return false;
+                _djArtists[dj] = artist.Trim();
+            }
+            _dirty = true;
+            ScheduleSave();
+            return true;
+        }
+    }
+
+    private static bool ValidMemory(string dj, string? artist) =>
+        dj.Length is > 0 and <= 128 && !string.IsNullOrWhiteSpace(artist) && artist.Length <= 80 &&
+        !artist.Any(char.IsControl) && artist.IndexOfAny(['/', '\\', '<', '>', '[', ']', '{', '}']) < 0;
     private bool _loaded;
     private bool _futureFormatSkipped;
 
@@ -149,8 +179,9 @@ public sealed class ListeningProfileService : IListeningProfileService, IDisposa
 
     private void ClearChatLearningLocked()
     {
-        if (_pendingChats.Count == 0 && _impression == null && !_impressionInProgress)
+        if (_pendingChats.Count == 0 && _impression == null && !_impressionInProgress && _djArtists.Count == 0)
             return;
+        _djArtists.Clear();
         _pendingChats.Clear();
         _impression = null;
         _impressionFailureCount = 0;
@@ -338,6 +369,7 @@ public sealed class ListeningProfileService : IListeningProfileService, IDisposa
         lock (_gate)
         {
             _events = new List<ListeningEventData>();
+            _djArtists.Clear();
             _totalEventsIngested = 0;
             _digest = null;
             _digestFailureCount = 0;
@@ -417,6 +449,8 @@ public sealed class ListeningProfileService : IListeningProfileService, IDisposa
                 _digest = data.Digest;
                 _digestFailureCount = data.Digest?.ConsecutiveFailures ?? 0;
                 _pendingChats = data.PendingChats ?? new List<ChatWindowEntry>();
+                _djArtists = (data.DjArtists ?? new()).Where(p => ValidMemory(p.Key, p.Value))
+                    .Take(64).ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
                 _impression = data.Impression;
                 _impressionFailureCount = data.Impression?.ConsecutiveFailures ?? 0;
                 _dirty = false;
@@ -435,6 +469,7 @@ public sealed class ListeningProfileService : IListeningProfileService, IDisposa
             {
                 _loaded = true;
                 _events = new List<ListeningEventData>();
+                _djArtists.Clear();
                 _totalEventsIngested = 0;
                 _digest = null;
                 _pendingChats = new List<ChatWindowEntry>();
@@ -1145,6 +1180,7 @@ public sealed class ListeningProfileService : IListeningProfileService, IDisposa
                 Events = _events.ToList(),
                 Digest = _digest,
                 PendingChats = _pendingChats.ToList(),
+                DjArtists = _djArtists.Count == 0 ? null : new(_djArtists),
                 Impression = _impression,
             };
         }
@@ -1434,6 +1470,8 @@ public sealed class ListeningProfileService : IListeningProfileService, IDisposa
 
     internal sealed class ListenerProfileData
     {
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public Dictionary<string, string>? DjArtists { get; set; }
         public int Version { get; set; } = CurrentVersion;
         public long TotalEventsIngested { get; set; }
         public List<ListeningEventData> Events { get; set; } = new();

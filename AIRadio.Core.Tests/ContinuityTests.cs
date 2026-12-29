@@ -1,0 +1,198 @@
+using AIRadio.Desktop.Models;
+using AIRadio.Desktop.Services;
+using AIRadio.Desktop.Services.Music;
+using Moq;
+
+namespace AIRadio.Core.Tests;
+
+public sealed class ContinuityTests
+{
+    private static LibrarySong Song(string id, string artist, string album) =>
+        new("audius:" + id, id, artist, album, 180000, null, null, null);
+
+    [Fact]
+    public void LocalLibrarySeparatesNamesakesAndRanksByAlbumArtistAndSharedList()
+    {
+        var song = Song("one", "Singer", "First");
+        var album = Song("two", "singer", "First");
+        var artist = Song("three", "Singer", "Second");
+        var together = Song("four", "Other", "Third");
+        var unrelated = Song("five", "Other", "First");
+        var data = LibraryBundle.Empty with
+        {
+            Favorites = [album, song],
+            Lists = [new("Mix", [together, song])]
+        };
+        var library = new MusicLibraryIndex(data, [artist, unrelated, album]);
+        Assert.Equal(5, library.Songs.Length);
+        Assert.True(library.IsFavorite(album));
+        Assert.False(library.IsFavorite(artist));
+        Assert.Equal(MusicLibraryIndex.Album(song), MusicLibraryIndex.Album(album));
+        Assert.NotEqual(MusicLibraryIndex.Album(song), MusicLibraryIndex.Album(unrelated));
+        Assert.Equal(new[] { album, artist, together }, library.Related(song));
+    }
+
+    [Fact]
+    public async Task DeviceFavoritesStayLocalAndLibraryCanBrowseUnplayedFiles()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        try
+        {
+            var audio = new Mock<IAudioService>();
+            audio.SetupGet(a => a.Playlist).Returns([]);
+            audio.SetupGet(a => a.PlaybackQueue).Returns([]);
+            var favorite = Song("one", "Ada", "First") with { Id = "local:one" };
+            var index = Path.Combine(dir.FullName, "index.json");
+            var file = Path.Combine(dir.FullName, "two.wav");
+            await File.WriteAllBytesAsync(file, []);
+            await File.WriteAllTextAsync(index, System.Text.Json.JsonSerializer.Serialize(new LocalLibraryProvider.LocalLibraryIndex
+            {
+                Entries = [new("two", file, "Two", "Ada", "Second", 60000) { ReplayGain = "-6" }]
+            }));
+            var provider = new LocalLibraryProvider(index);
+            await provider.LoadAsync();
+            var workspace = new LibraryWorkspace(new FixedAppPaths(dir.FullName), audio.Object,
+                new RecommendationService(Mock.Of<ILLMService>(), Mock.Of<IMusicSearchService>()),
+                () => Task.FromResult(LibraryBundle.Empty), (_, _) => Task.CompletedTask, _ => Task.CompletedTask)
+            {
+                DeviceFavorites = () => [favorite.Online().ToTrack("")], LocalLibrary = provider
+            };
+            var library = await workspace.BrowseMusicAsync(default);
+            Assert.True(library.IsFavorite(favorite));
+            var other = Assert.Single(library.Related(favorite));
+            Assert.Equal("Two", other.Title);
+            Assert.True((await workspace.ExportSnapshotAsync()).IsEmpty);
+            var result = await new MusicSourceBroker(provider).ResolveExactEditionAsync(other.Online(), default);
+            Assert.Equal("-6", result?.ProviderMetadata["replaygain_track_gain"]);
+        }
+        finally { dir.Delete(true); }
+    }
+
+    [Fact]
+    public async Task ExplicitMemoryIsScopedByDjPersistsAndClearsWithChatLearning()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        try
+        {
+            ListeningProfileService Open() => new(Mock.Of<ILLMService>(), new FixedAppPaths(dir.FullName));
+            var audio = new Mock<IAudioService>();
+            audio.SetupGet(a => a.CurrentTrack).Returns(Song("one", "Ada", "Album").Online().ToTrack(""));
+            using (var first = Open())
+            {
+                await first.LoadAsync(default);
+                Assert.NotNull(StationCompanion.Reply("记住我喜欢这位歌手", "a", first, audio.Object, null));
+                Assert.Equal("Ada", first.RememberedArtist("a"));
+                Assert.Null(first.RememberedArtist("b"));
+                Assert.False(first.RememberArtist("b", "https://private.invalid"));
+                await first.FlushAsync(default);
+            }
+            using (var second = Open())
+            {
+                await second.LoadAsync(default);
+                Assert.Contains("Ada", StationCompanion.Welcome(second, "a", DateTime.Now));
+                second.ChatLearningEnabled = false;
+                Assert.False(second.RememberArtist("b", "New"));
+                await second.FlushAsync(default);
+            }
+            using var third = Open();
+            await third.LoadAsync(default);
+            Assert.Null(third.RememberedArtist("a"));
+        }
+        finally { dir.Delete(true); }
+    }
+
+    [Fact]
+    public void ProgramPreviewDoesNotPromiseAnOrderDuringShuffle()
+    {
+        var audio = new Mock<IAudioService>();
+        audio.SetupGet(a => a.PlaybackQueue).Returns([new() { Title = "Previous" }, new() { Title = "Upcoming" }]);
+        audio.SetupGet(a => a.PlaybackQueueIndex).Returns(0);
+        Assert.Contains("Upcoming", StationCompanion.Preview(audio.Object, null));
+        audio.SetupGet(a => a.IsShuffled).Returns(true);
+        Assert.DoesNotContain("Upcoming", StationCompanion.Preview(audio.Object, null));
+    }
+
+    [Fact]
+    public void LevelingNeverBoostsAndUnknownDurationsDoNotFade()
+    {
+        var track = new Track { Duration = TimeSpan.FromMinutes(3) };
+        foreach (var gain in new[] { "+5 dB", "NaN", "-Infinity", "?" })
+        {
+            track.ProviderMetadata["replaygain_track_gain"] = gain;
+            Assert.Equal(1f, AudioService.GainFor(track));
+        }
+        track.ProviderMetadata["replaygain_track_gain"] = "-6 dB";
+        Assert.InRange(AudioService.GainFor(track), .50f, .51f);
+        Assert.Equal(1f, AudioService.TailGain(0, 12000));
+        Assert.Equal(.5f, AudioService.TailGain(180000, 179000));
+        Assert.Equal(1f, AudioService.TailGain(180000, 150000));
+        Assert.Equal(39500L, AudioService.RetryPosition(track, 40000));
+        Assert.Null(AudioService.RetryPosition(track, 179000));
+        track.ProviderMetadata["is_live"] = "true";
+        Assert.Null(AudioService.RetryPosition(track, 40000));
+    }
+
+    [Fact]
+    public async Task PlayerErrorReopensSameSongNearLastPosition()
+    {
+        var engine = new Mock<IPlaybackEngine>();
+        var first = new TaskCompletionSource<PlaybackMediaRequest>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var retry = new TaskCompletionSource<PlaybackMediaRequest>(TaskCreationOptions.RunContinuationsAsynchronously);
+        engine.Setup(e => e.OpenAndPlay(It.IsAny<PlaybackMediaRequest>())).Callback<PlaybackMediaRequest>(r =>
+        {
+            if (!first.TrySetResult(r)) retry.TrySetResult(r);
+        });
+        engine.Setup(e => e.GetPositionMs()).Returns(40000);
+        using var audio = new AudioService(engine.Object, Mock.Of<ITtsOutput>());
+        audio.StartPlaybackContext([new Track
+        {
+            Title = "Demo", FilePath = "https://example.invalid/demo", Duration = TimeSpan.FromMinutes(3)
+        }]);
+        var request = await first.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        engine.Raise(e => e.Playing += null, request.Generation);
+        audio.Seek(TimeSpan.FromSeconds(40));
+        engine.Raise(e => e.EncounteredError += null, request.Generation);
+        var resumed = await retry.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Equal(request.Source, resumed.Source);
+        Assert.Equal(39500L, resumed.ResumePositionMs);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PreparationDoesNotStartPlaybackAndRespectsSleepStop(bool stop)
+    {
+        var engine = new Mock<IPlaybackEngine>();
+        var provider = new Mock<IMusicProvider>();
+        provider.SetupGet(p => p.Descriptor).Returns(new MusicProviderDescriptor("audius", "Audius"));
+        provider.Setup(p => p.ResolveAsync(It.IsAny<ProviderTrackRef>(), It.IsAny<IReadOnlyDictionary<string, string>?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(MediaResolutionResult.Playable(new ResolvedMedia(new ProviderTrackRef("audius", "two"),
+                new Uri("https://example.invalid/two"))));
+        var started = new TaskCompletionSource<PlaybackMediaRequest>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var next = new TaskCompletionSource<PlaybackMediaRequest>(TaskCreationOptions.RunContinuationsAsynchronously);
+        engine.Setup(e => e.OpenAndPlay(It.IsAny<PlaybackMediaRequest>())).Callback<PlaybackMediaRequest>(r =>
+        {
+            if (!started.TrySetResult(r)) next.TrySetResult(r);
+        });
+        using var audio = new AudioService(engine.Object, Mock.Of<ITtsOutput>()) { Continuous = true };
+        audio.BindMusicSessions(new MusicSourceBroker(provider.Object)
+        {
+            MediaUriValidator = (_, uri, _) => Task.FromResult(uri.AbsoluteUri == "https://example.invalid/two")
+        });
+        var end = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        audio.SetBeforeAutoAdvanceCallback(_ => { end.TrySetResult(); return stop; });
+        var track = Song("two", "Other", "Record").Online().ToTrack("");
+        audio.StartPlaybackContext([new Track { Title = "First", FilePath = "first.wav" }, track]);
+        var generation = (await started.Task.WaitAsync(TimeSpan.FromSeconds(3))).Generation;
+        await audio.PrepareNextAsync(generation);
+        await audio.PrepareNextAsync(generation);
+        provider.Verify(p => p.ResolveAsync(It.IsAny<ProviderTrackRef>(), It.IsAny<IReadOnlyDictionary<string, string>?>(),
+            It.IsAny<CancellationToken>()), Times.Once);
+        Assert.Empty(track.FilePath);
+        Assert.False(next.Task.IsCompleted);
+        engine.Raise(e => e.EndReached += null, generation);
+        await end.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        if (stop) Assert.False(next.Task.IsCompleted);
+        else Assert.Equal("https://example.invalid/two", (await next.Task.WaitAsync(TimeSpan.FromSeconds(3))).Source);
+    }
+}

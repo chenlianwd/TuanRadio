@@ -65,6 +65,15 @@ public sealed partial class AndroidRadioHost
             NotifyUpdated();
 
             await _profileReady.WaitAsync(cancellationToken).ConfigureAwait(false);
+            if (StationCompanion.Reply(trimmed, Dj.DjId, ListeningProfile, Audio, Recommendation.CurrentProgram) is { } note)
+            {
+                AddChatMessage(new ChatMessage
+                {
+                    Role = MessageRole.Assistant, AuthorName = Dj.DjName, AuthorId = Dj.DjId,
+                    Content = note, Timestamp = DateTime.Now
+                });
+                return string.Empty;
+            }
             var taste = StationTasteRules.Parse(trimmed);
             if (taste != null || RecommendationService.IsStationFeedback(trimmed))
             {

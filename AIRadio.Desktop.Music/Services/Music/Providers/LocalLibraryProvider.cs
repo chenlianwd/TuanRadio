@@ -246,7 +246,8 @@ public sealed class LocalLibraryProvider : IMusicProvider
         var track = Track.FromFile(path);
         return new LocalLibraryEntry(
             BuildId(path),
-            path, track.Title, track.Artist, track.Album, track.Duration.TotalMilliseconds);
+            path, track.Title, track.Artist, track.Album, track.Duration.TotalMilliseconds)
+            { ReplayGain = track.ProviderMetadata.GetValueOrDefault("replaygain_track_gain") };
     }
 
     private static string BuildId(string path)
@@ -356,7 +357,9 @@ public sealed class LocalLibraryProvider : IMusicProvider
     private static OnlineTrack ToOnlineTrack(LocalLibraryEntry entry) => new()
     {
         Id = $"local:{entry.Id}", Title = entry.Title, Artist = entry.Artist,
-        Album = entry.Album, DurationMs = (long)entry.DurationMs, Source = "Local Library"
+        Album = entry.Album, DurationMs = (long)entry.DurationMs, Source = "Local Library",
+        ProviderMetadata = entry.ReplayGain == null ? new(StringComparer.OrdinalIgnoreCase) :
+            new(StringComparer.OrdinalIgnoreCase) { ["replaygain_track_gain"] = entry.ReplayGain }
     };
 
     public async Task<MediaResolutionResult> ResolveAsync(
@@ -378,7 +381,7 @@ public sealed class LocalLibraryProvider : IMusicProvider
         // '#' 会被正确转义且 LocalPath 完整往返；预转义反而让 %23 被当作既成转义
         // 破坏往返（LocalLibraryProviderTests.HashInFileName 锚定此行为）
         return MediaResolutionResult.Playable(new ResolvedMedia(
-            new ProviderTrackRef(track.ProviderId, entry.Id), new Uri(entry.Path)));
+            new ProviderTrackRef(track.ProviderId, entry.Id), new Uri(entry.Path)) { ReplayGain = entry.ReplayGain });
     }
 
     public sealed class LocalLibraryIndex
@@ -390,5 +393,8 @@ public sealed class LocalLibraryProvider : IMusicProvider
     }
 
     public sealed record LocalLibraryEntry(
-        string Id, string Path, string Title, string Artist, string Album, double DurationMs);
+        string Id, string Path, string Title, string Artist, string Album, double DurationMs)
+    {
+        public string? ReplayGain { get; init; }
+    }
 }

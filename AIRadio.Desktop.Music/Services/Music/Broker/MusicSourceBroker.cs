@@ -877,6 +877,8 @@ public partial class MusicSourceBroker : IMusicSourceBroker
         ResolvedMedia? declaredMedia = null)
     {
         var metadata = new Dictionary<string, string>(track.ProviderMetadata, StringComparer.OrdinalIgnoreCase);
+        if (declaredMedia?.ReplayGain is { } gain)
+            metadata["replaygain_track_gain"] = gain;
         if (declaredMedia?.AttributionMetadata is { Count: > 0 } attribution)
         {
             foreach (var (key, value) in attribution)

@@ -15,6 +15,11 @@ internal sealed class LibraryWorkspace(IAppPaths paths, IAudioService audio, Rec
 {
     internal ListeningLibrary Library { get; } = new(paths);
     internal RadioProgram? Program => recommendation.CurrentProgram;
+    internal Func<string>? DjId { get; init; }
+    internal Music.LocalLibraryProvider? LocalLibrary { get; init; }
+    internal Func<IEnumerable<Track>>? DeviceFavorites { get; init; }
+    internal string Welcome() => recommendation.Welcome(DjId?.Invoke() ?? "");
+    internal string Preview() => StationCompanion.Preview(audio, recommendation.CurrentProgram);
     internal string WeeklyRecap() => recommendation.WeeklyRecap();
     internal async Task<LibraryList?> SceneAsync(string theme, CancellationToken token)
     {
@@ -25,6 +30,26 @@ internal sealed class LibraryWorkspace(IAppPaths paths, IAudioService audio, Rec
         return songs.Length == 0 ? null : new(theme, songs, true, theme);
     }
     internal Track[] Queue => audio.PlaybackQueue.ToArray();
+    internal AudioService? Player => audio as AudioService;
+    internal async Task<MusicLibraryIndex> BrowseMusicAsync(CancellationToken token)
+    {
+        var data = await MergeSnapshotAsync();
+        var history = recommendation.LocalHistory == null ? [] : await recommendation.LocalHistory.ReadAsync().WaitAsync(token);
+        token.ThrowIfCancellationRequested();
+        var extra = Queue.Concat(audio.Playlist).Concat(history).Select(t => LibrarySong.From(t)).OfType<LibrarySong>().ToArray();
+        if (DeviceFavorites != null)
+            data = data with { Favorites = data.Favorites.Concat(DeviceFavorites().Select(t => LibrarySong.From(t))
+                .OfType<LibrarySong>()).DistinctBy(s => s.Id).ToArray() };
+        return await Task.Run(async () =>
+        {
+            if (LocalLibrary == null || recommendation.RematchBroker?.IsProviderEnabled("local") == false)
+                return new MusicLibraryIndex(data, extra);
+            var local = await LocalLibrary.SearchAsync("", LocalLibrary.TrackCount, token);
+            token.ThrowIfCancellationRequested();
+            return new MusicLibraryIndex(data, extra.Concat(local.Select(t =>
+                new LibrarySong(t.Id, t.Title, t.Artist, t.Album, t.DurationMs, null, null, null))));
+        }, token);
+    }
     internal BatchRematch? Rematch(LibrarySong[] picks)
     {
         if (recommendation.RematchBroker is not { } broker) return null;

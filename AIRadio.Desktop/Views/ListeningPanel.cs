@@ -58,7 +58,8 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
         _cancel.Click += (_, _) => _active?.Cancel();
         Children.Add(Row(Action(T("每日节目", "Daily radio"), DailyPage),
             Action(T("备份与同步", "Backup & sync"), TransferPage),
-            Action(T("队列与推荐", "Queue & picks"), QueuePage), _cancel));
+            Action(T("队列与推荐", "Queue & picks"), QueuePage),
+            Run(T("浏览曲库", "Explore library"), Explore), _cancel));
         Children.Add(_status);
         Children.Add(_page);
         Children.Add(_preview);
@@ -217,9 +218,124 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
         }));
     }
 
+    private async Task Explore(CancellationToken token)
+    {
+        Reset();
+        var library = await _workspace.BrowseMusicAsync(token);
+        token.ThrowIfCancellationRequested();
+        var search = new TextBox { MaxLength = 120 };
+        SetCaption(search, T("搜索歌名、歌手或专辑", "Search titles, artists or albums"));
+        var favorites = Choice(T("只看收藏", "Favorites only"), false);
+        var mode = 0;
+        var offset = 0;
+        var scope = library.Songs;
+        var title = "";
+        var back = new Stack<(LibrarySong[] Songs, string Title, int Mode, int Offset)>();
+        void Open(LibrarySong[] songs, string heading, int grouping = 0)
+        {
+            back.Push((scope, title, mode, offset));
+            (scope, title, mode, offset) = (songs, heading, grouping, 0);
+            Draw();
+        }
+        void Home(int grouping)
+        {
+            back.Clear();
+            (scope, title, mode, offset) = (library.Songs, "", grouping, 0);
+            Draw();
+        }
+        void Draw()
+        {
+            _result.Children.Clear();
+            if (back.Count > 0)
+                _result.Children.Add(Action(T("← 返回", "← Back"), () =>
+                {
+                    (scope, title, mode, offset) = back.Pop();
+                    Draw();
+                }));
+            var filter = search.Text?.Trim() ?? "";
+            var songs = scope.Where(s => favorites.IsChecked != true || library.IsFavorite(s))
+                .Where(s => back.Count > 0 || filter.Length == 0 ||
+                    $"{s.Title} {s.Artist} {s.Album}".Contains(filter, StringComparison.OrdinalIgnoreCase)).ToArray();
+            Status = (title.Length == 0 ? "" : title + " · ") +
+                T($"本机收录 {songs.Length} 首", $"{songs.Length} tracks on this device");
+            if (songs.Length == 0)
+            {
+                _result.Children.Add(Label(T("没有符合条件的已收录歌曲。", "No matching songs on this device.")));
+                return;
+            }
+            _result.Children.Add(Row(Action(T("播放全部", "Play all"), () =>
+                _workspace.PlayList(new(title.Length == 0 ? AppLanguage.T("曲库", "Library") : title, songs))),
+                Action(T("整理与分类", "Organize"), () => Edit(songs.ToList()))));
+            const int size = 20;
+            var count = songs.Length;
+            if (mode != 0)
+            {
+                var groups = songs.Where(s => mode == 1 ? !string.IsNullOrWhiteSpace(s.Artist) : !string.IsNullOrWhiteSpace(s.Album))
+                    .GroupBy(s => mode == 1 ? (MusicLibraryIndex.Artist(s), "") : MusicLibraryIndex.Album(s))
+                    .OrderByDescending(g => g.Count()).ThenBy(g => g.Key.Item1).ToArray();
+                count = groups.Length;
+                if (count == 0) _result.Children.Add(Label(T("这些曲目缺少分组信息。", "No grouping metadata available.")));
+                foreach (var group in groups.Skip(offset).Take(size))
+                {
+                    var first = group.First();
+                    var heading = mode == 1 ? first.Artist : $"{first.Album} · {first.Artist}";
+                    _result.Children.Add(Action($"{heading} · {group.Count()}", () => Open(group.ToArray(), heading)));
+                }
+            }
+            else foreach (var song in songs.Skip(offset).Take(size))
+            {
+                var play = Run("", async _ =>
+                {
+                    await _workspace.PlayAsync(song);
+                    Status = song.Title;
+                });
+                play.Content = Label($"{(library.IsFavorite(song) ? "♥ " : "")}{song.Title} · {song.Artist}");
+                _result.Children.Add(play);
+                var links = Row();
+                if (!string.IsNullOrWhiteSpace(song.Artist))
+                    links.Children.Add(Action(T("歌手", "Artist"), () => Open(library.Songs.Where(s =>
+                        MusicLibraryIndex.Artist(s) == MusicLibraryIndex.Artist(song)).ToArray(), song.Artist)));
+                if (!string.IsNullOrWhiteSpace(song.Album))
+                    links.Children.Add(Action(T("专辑", "Album"), () => Open(library.Songs.Where(s =>
+                        MusicLibraryIndex.Album(s) == MusicLibraryIndex.Album(song)).ToArray(), song.Album)));
+                links.Children.Add(Action(T("相似歌曲", "Related"), () => Open(library.Related(song), song.Title)));
+                _result.Children.Add(links);
+            }
+            if (offset > 0) _result.Children.Add(Action(T("上一页", "Previous"), () => { offset -= size; Draw(); }));
+            if (offset + size < count) _result.Children.Add(Action(T("下一页", "Next"), () => { offset += size; Draw(); }));
+        }
+        _page.Children.Add(search);
+        _page.Children.Add(favorites);
+        _page.Children.Add(Row(Action(T("歌曲", "Tracks"), () => Home(0)),
+            Action(T("歌手索引", "Artists"), () => Home(1)), Action(T("专辑索引", "Albums"), () => Home(2))));
+        _page.Children.Add(Label(T("相似歌曲按同歌手、同专辑和共同歌单排序。可将收藏分类另存为歌单。",
+            "Related tracks share artists, albums or playlists. Save groups of favorites as playlists.")));
+        search.TextChanged += (_, _) => { if (_page.Children.Contains(search)) Home(mode); };
+        favorites.IsCheckedChanged += (_, _) => Home(mode);
+        Draw();
+    }
+
     private void QueuePage()
     {
         Reset();
+        _page.Children.Add(Label(_workspace.Welcome()));
+        _page.Children.Add(Label(_workspace.Preview()));
+        _page.Children.Add(Label(T("可以说「记住我喜欢这位歌手」「忘掉我指定的歌手」或「节目预告」。",
+            "Try “Remember this artist”, “Forget my artist” or “What’s up next?”.")));
+        if (_workspace.Player is { } player)
+        {
+            var continuous = Choice(T("连续播放 · 提前解析下一首", "Continuous · prepare next track"), player.Continuous);
+            var fade = Choice(T("曲尾淡出", "Fade out"), player.FadeEnding);
+            var level = Choice(T("响度均衡 · ReplayGain", "Level volume · ReplayGain"), player.LevelVolume);
+            continuous.IsCheckedChanged += (_, _) => player.Continuous = continuous.IsChecked == true;
+            fade.IsCheckedChanged += (_, _) => player.FadeEnding = fade.IsChecked == true;
+            level.IsCheckedChanged += (_, _) => player.LevelVolume = level.IsChecked == true;
+            _page.Children.Add(Row(continuous, fade, level));
+            _page.Children.Add(Label(T("本次运行有效。连续播放会提前向音源请求下一首地址。响度均衡只降低带增益标签的较响曲目。",
+                "Applies until exit. Continuous playback requests the next URL early. Leveling attenuates louder tracks with gain tags.")));
+        }
+        _page.Children.Add(Label(T("对主播说「记住我喜欢这位歌手」「忘掉我指定的歌手」或「节目预告」。每位主播在本机记住一位歌手。",
+            "Try “remember this artist”, “forget my artist” or “what’s up next”. Each DJ remembers one artist locally.")));
         _page.Children.Add(Label(T("保存接力后，在备份与同步中发送歌单。接收端打开已保存的接力歌单继续播放。仅包含当前及后续可迁移在线歌曲。",
             "Save a handoff, then send playlists in Backup & sync. Open the saved list on the other device to resume. Only portable online tracks are included.")));
         _page.Children.Add(Row(Run(T("保存接力", "Save handoff"), async _ =>

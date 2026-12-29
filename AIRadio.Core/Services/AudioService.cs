@@ -309,11 +309,9 @@ public partial class AudioService : IAudioService, IDisposable
 
     private float GetEffectiveVolumeRatio()
     {
-        if (_isVoiceCaptureActive)
-            return VoiceCaptureDuckVolumeRatio;
-        if (IsTtsPlaybackActive && _speechMixMode != "pause")
-            return TtsDuckVolumeRatio;
-        return 1.0f;
+        var duck = _isVoiceCaptureActive ? VoiceCaptureDuckVolumeRatio :
+            IsTtsPlaybackActive && _speechMixMode != "pause" ? TtsDuckVolumeRatio : 1.0f;
+        return duck * (_levelVolume ? _trackGain : 1) * _endingRatio;
     }
 
     public bool IsRadioSoundFxEnabled
@@ -806,7 +804,7 @@ public partial class AudioService : IAudioService, IDisposable
                 if (TryReplayCurrentTrackForSingleLoop(completedTrack))
                     return;
             }
-            else if (TryAdvancePlaybackContextCore(allowWrap: _repeatMode == "list", clearOnExhausted: true, out var hadContext))
+            else if (TryAdvancePlaybackContextCore(allowWrap: _repeatMode == "list", clearOnExhausted: true, out var hadContext, requestId))
             {
                 return;
             }
@@ -838,7 +836,7 @@ public partial class AudioService : IAudioService, IDisposable
             {
                 OnTrackEndReached();
             }
-        });
+        }, naturalEnd: true);
     }
 
     private void OnSpectrumReady(float[] data)
@@ -1114,6 +1112,7 @@ public partial class AudioService : IAudioService, IDisposable
             var positionMs = Math.Max(0, (long)position.TotalMilliseconds);
             if (TryPlayerOperation(() => _engine.Seek(positionMs)))
             {
+                SetEndingRatio(1);
                 Interlocked.Exchange(ref _lastPositionMs, positionMs);
                 if (CurrentTrack is { IsPodcastEpisode: true } podTrack)
                 {
@@ -1848,7 +1847,7 @@ public partial class AudioService : IAudioService, IDisposable
     private bool TryAdvancePlaybackContext(bool allowWrap, out bool hadContext)
         => TryAdvancePlaybackContextCore(allowWrap, clearOnExhausted: true, out hadContext);
 
-    private bool TryAdvancePlaybackContextCore(bool allowWrap, bool clearOnExhausted, out bool hadContext)
+    private bool TryAdvancePlaybackContextCore(bool allowWrap, bool clearOnExhausted, out bool hadContext, int? completedGeneration = null)
     {
         Track? next = null;
         lock (_contextGate)
@@ -1917,6 +1916,7 @@ public partial class AudioService : IAudioService, IDisposable
             next = _playbackQueue[nextIndex].Track;
             Log.Debug("Advancing playback context '{Name}' to index {Index}", _playbackContextName, nextIndex);
         }
+        if (completedGeneration.HasValue) TakePreparation(next, completedGeneration.Value);
         PlayTrackInstance(next, isContextTrack: true);
         return true;
     }
@@ -2203,6 +2203,7 @@ public partial class AudioService : IAudioService, IDisposable
         }
 
         var requestId = Interlocked.Increment(ref _playRequestId);
+        DiscardPreparation();
         Interlocked.Exchange(ref _recoveryScheduled, 0);
         var saved = Volatile.Read(ref _sessionStart);
         if (saved is not null && !ReferenceEquals(saved.Track, track))
@@ -2337,6 +2338,8 @@ public partial class AudioService : IAudioService, IDisposable
                 ScheduleNextTrack(requestId, "plugin authorization expired");
                 return;
             }
+            _endingRatio = 1;
+            _trackGain = GainFor(track);
             if (!TryPlayerOperation(() => _engine.OpenAndPlay(request)))
             {
                 return;
@@ -2345,9 +2348,18 @@ public partial class AudioService : IAudioService, IDisposable
             ApplyEffectivePlaybackRate(
                 track.IsPodcastEpisode ? Volatile.Read(ref _podcastPlaybackRate) : 1.0f,
                 applyToPlayer: true);
-            QueuePlayerVolume(0);
             NotifyTrackChanged();
-            StartFadeIn();
+            if (Continuous && !FadeEnding && !track.IsLiveStream && !track.IsPodcastEpisode)
+            {
+                _fadeTimer.Change(Timeout.Infinite, Timeout.Infinite);
+                _isFading = false;
+                QueuePlayerVolume((int)(_userVolume * GetEffectiveVolumeRatio() * 100));
+            }
+            else
+            {
+                QueuePlayerVolume(0);
+                StartFadeIn();
+            }
             Log.Information("Playing: {Track}", track);
         }
         catch (Exception ex)
@@ -2619,6 +2631,8 @@ public partial class AudioService : IAudioService, IDisposable
                     requestId == Volatile.Read(ref _playRequestId) &&
                     IsPlaylistEntryAt(index, track))
                 {
+                    if (isRetry && !string.IsNullOrEmpty(resolution.SourceId) && resolution.SourceId != track.SourceId)
+                        resumeAfterWakeMs = null;
                     if (ApplyTrackUrlResolution(track, resolution))
                         Log.Debug("Refreshed URL before play for track {Track}", track.Title);
                     PlayTrackCore(index, isRetry, skipUrlRefresh: true, resumeAfterWakeMs: resumeAfterWakeMs);
@@ -2723,6 +2737,8 @@ public partial class AudioService : IAudioService, IDisposable
         if (IsDisposed || Interlocked.CompareExchange(ref _recoveryScheduled, 1, 0) != 0)
             return;
 
+        var retryTrack = CurrentTrack;
+        var resume = RetryPosition(retryTrack, GetLastKnownPositionMs());
         var cancellationToken = _lifetimeCts.Token;
         _ = Task.Run(async () =>
         {
@@ -2743,7 +2759,12 @@ public partial class AudioService : IAudioService, IDisposable
                     return;
                 }
                 Log.Information("Retrying track {TrackIndex} after {Reason}", index, reason);
-                PlayTrack(index, isRetry: true);
+                lock (_playerOperationGate)
+                {
+                    if (IsDisposed || requestId != Volatile.Read(ref _playRequestId) ||
+                        retryTrack == null || !IsPlaylistEntryAt(index, retryTrack)) return;
+                    PlayTrackCore(index, isRetry: true, resumeAfterWakeMs: resume);
+                }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -2926,7 +2947,7 @@ public partial class AudioService : IAudioService, IDisposable
         }
     }
 
-    private void ScheduleAfterPlaybackCallback(int requestId, Action action)
+    private void ScheduleAfterPlaybackCallback(int requestId, Action action, bool naturalEnd = false)
     {
         if (IsDisposed)
             return;
@@ -2936,7 +2957,8 @@ public partial class AudioService : IAudioService, IDisposable
         {
             try
             {
-                await Task.Delay(PlaybackCallbackReleaseDelay, cancellationToken).ConfigureAwait(false);
+                var delay = naturalEnd && Continuous ? TimeSpan.FromMilliseconds(15) : PlaybackCallbackReleaseDelay;
+                await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
                 if (!cancellationToken.IsCancellationRequested &&
                     !IsDisposed &&
                     requestId == Volatile.Read(ref _playRequestId))
@@ -3030,6 +3052,7 @@ public partial class AudioService : IAudioService, IDisposable
 
     private void CancelPendingPlayback()
     {
+        DiscardPreparation();
         // 停止/换列表必须连在途电台推荐一并作废：NextAsync 回调完成后只校验意图版本，
         // 不校验 requestId（PlayTrackCore 入场会铸造新 requestId），不递增则停止后
         // 迟到的推荐仍会开播。切模式经 SetRepeatMode→ClearPlaybackContextCore 的
@@ -3199,6 +3222,7 @@ public partial class AudioService : IAudioService, IDisposable
 
     private void OnSessionInvalidated(string provider)
     {
+        DiscardPreparation();
         if (!Music.MusicSourceBroker.IsPluginTrack(provider)) return;
         lock (_playbackIntentGate)
         {
@@ -3284,6 +3308,8 @@ public partial class AudioService : IAudioService, IDisposable
                 return;
 
             long pos;
+            int generation;
+            long remaining = 0;
             bool positionChanged;
             lock (_playerOperationGate)
             {
@@ -3291,9 +3317,17 @@ public partial class AudioService : IAudioService, IDisposable
                     return;
 
                 var track = CurrentTrack;
+                generation = Volatile.Read(ref _playRequestId);
                 pos = track?.IsLiveStream == true
                     ? Math.Max(0, Environment.TickCount64 - _trackStartedAtMs)
                     : Math.Max(0, _engine.GetPositionMs());
+                if ((Continuous || FadeEnding) && track is { IsLiveStream: false, IsPodcastEpisode: false, IsPreviewStream: false })
+                {
+                    var duration = _engine.GetDurationMs();
+                    if (FadeEnding) SetEndingRatio(TailGain(duration, pos));
+                    if (duration <= 0) duration = (long)track.Duration.TotalMilliseconds;
+                    remaining = duration - pos;
+                }
                 positionChanged = pos != Interlocked.Read(ref _lastPositionMs);
                 if (positionChanged)
                 {
@@ -3306,7 +3340,11 @@ public partial class AudioService : IAudioService, IDisposable
                 }
             }
             if (positionChanged)
+            {
                 _positionChangedSubject.OnNext(TimeSpan.FromMilliseconds(pos));
+                if (Continuous && remaining is > 0 and <= 12_000)
+                    _ = PrepareNextAsync(generation);
+            }
 
             if (pos >= RecoverySuccessStability.TotalMilliseconds ||
                 Environment.TickCount64 - _trackStartedAtMs >= RecoverySuccessStability.TotalMilliseconds)

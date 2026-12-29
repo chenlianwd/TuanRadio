@@ -44,6 +44,8 @@ public interface IPlaybackEngine : IDisposable
     void SetRate(float rate);
     void SetVolume(int volumePercent);
     long GetPositionMs();
+    // Unknown or live durations must never trigger an early fade.
+    long GetDurationMs() => 0;
 }
 
 /// <summary>无硬件占位播放引擎（仅用于核心层无音频硬件的单元测试）。</summary>

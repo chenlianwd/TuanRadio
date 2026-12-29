@@ -16,7 +16,12 @@ public sealed partial class AndroidRadioHost
         var result = await PlayOnlineTrackAsync(song.Online());
         if (SelectionFeedback(result, song.Id.StartsWith("local:"), song.Title) != null)
             throw new InvalidOperationException();
-    }, Orchestrator.AnnounceDailyAsync);
+    }, Orchestrator.AnnounceDailyAsync)
+    {
+        DjId = () => Dj.DjId,
+        LocalLibrary = LocalMusicEnabled ? LocalLibrary : null,
+        DeviceFavorites = () => GetLocalFavorites().Concat(GetOnlineFavorites()).Select(t => t.ToTrack(""))
+    };
 
     private async Task ImportLibraryAsync(LibraryBundle delta, Stack<Func<Task>> undo)
     {

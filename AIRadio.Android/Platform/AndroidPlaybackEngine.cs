@@ -49,6 +49,7 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
     private bool _currentIsLiveStream;
     private bool _mediaInfoEmitted;
     private long _cachedPositionMs;
+    private long _cachedDurationMs;
     private int _disposed;
 
     public bool IsBuffering => _isBuffering;
@@ -118,6 +119,7 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
             _currentIsLiveStream = request.IsLiveStream;
             _mediaInfoEmitted = false;
             Interlocked.Exchange(ref _cachedPositionMs, request.ResumePositionMs ?? 0);
+            Interlocked.Exchange(ref _cachedDurationMs, 0);
             SetBuffering(true);
 
             if (!RequestAudioFocusOnMain())
@@ -305,6 +307,7 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
     }
 
     public long GetPositionMs() => Math.Max(0, Interlocked.Read(ref _cachedPositionMs));
+    public long GetDurationMs() => Interlocked.Read(ref _cachedDurationMs);
 
     public void OnIsPlayingChanged(bool isPlaying)
     {
@@ -449,7 +452,10 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
         try
         {
             if (_player.IsPlaying)
+            {
                 Interlocked.Exchange(ref _cachedPositionMs, Math.Max(0, _player.CurrentPosition));
+                Interlocked.Exchange(ref _cachedDurationMs, Math.Max(0, _player.Duration));
+            }
         }
         catch { }
 

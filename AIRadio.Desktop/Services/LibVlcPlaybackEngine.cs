@@ -165,6 +165,7 @@ public sealed class LibVlcPlaybackEngine : IPlaybackEngine
     public void SetRate(float rate) => _player.SetRate(rate);
     public void SetVolume(int volumePercent) => _player.Volume = Math.Clamp(volumePercent, 0, 100);
     public long GetPositionMs() => Math.Max(0, _player.Time);
+    public long GetDurationMs() => Math.Max(0, _player.Length);
 
     private void OnPlayerPlaying(object? sender, EventArgs e)
     {

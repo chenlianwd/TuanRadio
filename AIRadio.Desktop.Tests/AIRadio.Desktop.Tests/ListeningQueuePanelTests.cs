@@ -19,6 +19,62 @@ namespace AIRadio.Desktop.Tests;
 public sealed class ListeningQueuePanelTests
 {
     [AvaloniaFact]
+    public async Task ExploreFiltersFavoritesAndNavigatesAlbumsWithoutPlayback()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        var previous = AppLanguage.Current;
+        var audio = new Mock<IAudioService>();
+        audio.SetupGet(a => a.Playlist).Returns([]);
+        audio.SetupGet(a => a.PlaybackQueue).Returns([]);
+        var favorite = new LibrarySong("audius:1", "One", "Ada", "First", 60000, null, null, null);
+        var other = favorite with { Id = "audius:2", Title = "Two" };
+        var data = LibraryBundle.Empty with { Favorites = [favorite], Lists = [new("Mix", [other])] };
+        var workspace = new LibraryWorkspace(new FixedAppPaths(directory.FullName), audio.Object,
+            new RecommendationService(Mock.Of<ILLMService>(), Mock.Of<IMusicSearchService>()),
+            () => Task.FromResult(data), (_, _) => Task.CompletedTask, _ => Task.CompletedTask);
+        var window = new Window { Width = 340, Height = 650 };
+        try
+        {
+            AppLanguage.Apply("en");
+            using var panel = new ListeningPanel(workspace);
+            window.Content = new ScrollViewer { Content = panel };
+            window.Show();
+            IEnumerable<Button> Buttons(string caption) => panel.GetVisualDescendants().OfType<Button>()
+                .Where(b => Equals(b.Content, caption));
+            void Click(string caption)
+            {
+                Buttons(caption).Single().RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Dispatcher.UIThread.RunJobs();
+            }
+            Dispatcher.UIThread.RunJobs();
+            Click("Explore library");
+            var deadline = Environment.TickCount64 + 5000;
+            while (!Buttons("Albums").Any() && Environment.TickCount64 < deadline)
+            {
+                await Task.Delay(10);
+                Dispatcher.UIThread.RunJobs();
+            }
+            Assert.True(Buttons("Albums").Any(), string.Join(" / ",
+                panel.GetVisualDescendants().OfType<TextBlock>().Select(b => b.Text)));
+            Click("Albums");
+            Click("First · Ada · 2");
+            Assert.Equal(2, Buttons("Related").Count());
+            Click("← Back");
+            panel.GetVisualDescendants().OfType<CheckBox>().Single().IsChecked = true;
+            Dispatcher.UIThread.RunJobs();
+            Click("First · Ada · 1");
+            Assert.Single(Buttons("Related"));
+            audio.Verify(a => a.StartPlaybackContext(It.IsAny<IEnumerable<Track>>(), 0, false, It.IsAny<string>()), Times.Never);
+        }
+        finally
+        {
+            window.Close();
+            AppLanguage.Apply(previous);
+            directory.Delete(true);
+        }
+    }
+
+    [AvaloniaFact]
     public void QueueCopyKeepsSelectionAcrossPagesAndPlaysOnlyOnExplicitRequest()
     {
         var directory = Directory.CreateTempSubdirectory();

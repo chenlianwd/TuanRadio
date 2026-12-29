@@ -218,6 +218,9 @@ public class Track : System.ComponentModel.INotifyPropertyChanged
             track.Artist = file.Tag.FirstPerformer ?? string.Empty;
             track.Album = file.Tag.Album ?? string.Empty;
             track.Duration = file.Properties.Duration;
+            var gain = file.Tag.ReplayGainTrackGain;
+            if (double.IsFinite(gain))
+                track.ProviderMetadata["replaygain_track_gain"] = gain.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
             if (file.Tag.Pictures?.Length > 0)
             {

@@ -21,7 +21,8 @@ public partial class MainWindowViewModel
                 _audioService.PlayOneShot(song.Online().ToTrack(""), AppLanguage.T("每日节目", "Daily radio"));
                 return Task.CompletedTask;
             }, (target, theme) => OpeningAnnouncement = AnnounceOpeningAsync(
-                string.Empty, target, SelectedCharacter.Id, _lifetimeCts.Token, theme)) : null;
+                string.Empty, target, SelectedCharacter.Id, _lifetimeCts.Token, theme))
+            { DjId = () => _djService.DjId, LocalLibrary = _localLibrary, DeviceFavorites = () => PlaylistVM.Favorites } : null;
 }
 
 public partial class SettingsViewModel

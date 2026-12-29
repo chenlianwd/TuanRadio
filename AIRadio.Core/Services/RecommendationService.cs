@@ -223,6 +223,8 @@ public class RecommendationService : IRecommendationService
     internal string WeeklyRecap() => (_profile as ListeningProfileService)?.WeeklyRecap()
         ?? AppLanguage.T("暂无收听记录。", "Listening history unavailable.");
 
+    internal string Welcome(string dj) => StationCompanion.Welcome(_profile, dj, _clock());
+
     internal Task<RadioProgram> BuildSceneAsync(string theme, CancellationToken token) =>
         BuildProgramSnapshotAsync(new RecommendationRequest { UserIntentKey = RecommendationIntentKeys.ContinueStation },
             null, token, theme: theme);
