@@ -256,8 +256,8 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
             var songs = scope.Where(s => favorites.IsChecked != true || library.IsFavorite(s))
                 .Where(s => back.Count > 0 || filter.Length == 0 ||
                     $"{s.Title} {s.Artist} {s.Album}".Contains(filter, StringComparison.OrdinalIgnoreCase)).ToArray();
-            Status = (title.Length == 0 ? "" : title + " · ") +
-                T($"本机收录 {songs.Length} 首", $"{songs.Length} tracks on this device");
+            var prefix = title.Length == 0 ? "" : title + " · ";
+            Status = T($"{prefix}本机收录 {songs.Length} 首", $"{prefix}{songs.Length} tracks on this device");
             if (songs.Length == 0)
             {
                 _result.Children.Add(Label(T("没有符合条件的已收录歌曲。", "No matching songs on this device.")));
@@ -320,8 +320,6 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
         Reset();
         _page.Children.Add(Label(_workspace.Welcome()));
         _page.Children.Add(Label(_workspace.Preview()));
-        _page.Children.Add(Label(T("可以说「记住我喜欢这位歌手」「忘掉我指定的歌手」或「节目预告」。",
-            "Try “Remember this artist”, “Forget my artist” or “What’s up next?”.")));
         if (_workspace.Player is { } player)
         {
             var continuous = Choice(T("连续播放 · 提前解析下一首", "Continuous · prepare next track"), player.Continuous);

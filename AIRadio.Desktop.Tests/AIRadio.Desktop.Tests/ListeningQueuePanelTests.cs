@@ -58,6 +58,14 @@ public sealed class ListeningQueuePanelTests
                 panel.GetVisualDescendants().OfType<TextBlock>().Select(b => b.Text)));
             Click("Albums");
             Click("First · Ada · 2");
+            Assert.Contains(panel.GetVisualDescendants().OfType<TextBlock>(),
+                t => t.Text == "First · Ada · 2 tracks on this device");
+            AppLanguage.Apply("zh");
+            panel.ApplyLanguage();
+            Assert.Contains(panel.GetVisualDescendants().OfType<TextBlock>(),
+                t => t.Text == "First · Ada · 本机收录 2 首");
+            AppLanguage.Apply("en");
+            panel.ApplyLanguage();
             Assert.Equal(2, Buttons("Related").Count());
             Click("← Back");
             panel.GetVisualDescendants().OfType<CheckBox>().Single().IsChecked = true;
@@ -104,6 +112,8 @@ public sealed class ListeningQueuePanelTests
                 Dispatcher.UIThread.RunJobs();
             }
             Click("Queue & picks");
+            Assert.Single(panel.GetVisualDescendants().OfType<TextBlock>(), t =>
+                t.Text?.Contains("remember this artist", StringComparison.OrdinalIgnoreCase) == true);
             Click("Edit queue copy");
             Click("Deduplicate");
             Assert.Equal(20, panel.GetVisualDescendants().OfType<CheckBox>().Count());
