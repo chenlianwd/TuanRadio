@@ -45,14 +45,16 @@
     <!-- 安卓端不依赖宿主的几个界面控件直接编进来，在无头环境里做界面测试：舞台、整页歌词、弹层宿主。
          它们复用桌面工程的控件（所以放在这个测试工程里），用到的配色名与频谱样式名单在安卓工程的 Platform 下。
          对话页签只认它那一小片宿主接口（ChatTabHost.cs），所以连页签一起编得进来；
-         其余三个页签直接调用宿主的几十个成员，要先把宿主抽成接口才编得进来，暂不在这里 -->
+         其余三个页签与核心库测试共用无设备宿主，系统交互由 TabTestPlatform.cs 替代。 -->
     <Compile Include="..\..\AIRadio.Android\UI\RetroVisualStageView.cs;..\..\AIRadio.Android\UI\LyricsSheetView.cs;..\..\AIRadio.Android\UI\LyricsSheetLayout.cs;..\..\AIRadio.Android\UI\MobileOverlayHost.cs;..\..\AIRadio.Android\UI\StageSwipeGestureRecognizer.cs;..\..\AIRadio.Android\UI\AndroidThemePalette.cs;..\..\AIRadio.Android\UI\StarfieldCanvas.cs;..\..\AIRadio.Android\UI\SafeToggleSwitch.cs;..\..\AIRadio.Android\UI\ChatKeyboardDismiss.cs" Link="AndroidUi\%(Filename)%(Extension)" />
     <Compile Include="..\..\AIRadio.Android\UI\ChatTabView.cs;..\..\AIRadio.Android\UI\ChatTabHost.cs;..\..\AIRadio.Android\UI\DjAvatarView.cs;..\..\AIRadio.Android\UI\DjMouthAnimator.cs;..\..\AIRadio.Android\UI\UiLabels.cs" Link="AndroidUi\%(Filename)%(Extension)" />
     <Compile Include="..\..\AIRadio.Android\UI\ProgressSeekGesture.cs" Link="AndroidUi\ProgressSeekGesture.cs" />
     <Compile Include="..\..\AIRadio.Android\UI\MiniPlayerButton.cs" Link="AndroidUi\MiniPlayerButton.cs" />
-    <Compile Include="..\..\AIRadio.Android\Platform\AndroidSpectrumStyles.cs" Link="AndroidUi\%(Filename)%(Extension)" />
+    <Compile Include="../../AIRadio.Core.Tests/Android/AndroidRadioHost.TestPlatform.cs" Link="AndroidUi/AndroidRadioHost.TestPlatform.cs" />
+    <Compile Include="../../AIRadio.Android/UI/RadioTabView.cs;../../AIRadio.Android/UI/SettingsTabView*.cs;../../AIRadio.Android/UI/DiscoverTabView*.cs;../../AIRadio.Android/UI/UpdateAction.cs;../../AIRadio.Android/UI/MobileBatchRematch.cs;../../AIRadio.Android/UI/QrCodeBitmapRenderer.cs" Link="AndroidUi/%(Filename)%(Extension)" />
     <!-- 安卓色板的对比度门禁：搭配清单与算法和 tools/contrast 的报告工具共用一份 -->
     <Compile Include="..\..\tools\contrast\AndroidPaletteContrast.cs" Link="Contrast\%(Filename)%(Extension)" />
   </ItemGroup>
 
+  <Import Project="../../AIRadio.Core.Tests/Android/HostSources.props" />
 </Project>

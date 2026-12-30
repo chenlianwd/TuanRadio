@@ -64,12 +64,12 @@ public sealed partial class AndroidRadioHost : IDisposable
     public string AppVersion { get; internal set; } = "0.2.0";
     private readonly Task _storesReady;
     private readonly IUiDispatcher Dispatcher;
-    private readonly IAppPaths Paths;
+    internal readonly IAppPaths Paths;
     private readonly ISecureStorage _storage;
-    private ISecureStorage SecureStorage => _storage;
+    internal ISecureStorage SecureStorage => _storage;
     internal readonly AndroidSettingsStore SettingsStore;
     internal readonly MusicSourceBroker MusicBroker;
-    private readonly LocalLibraryProvider LocalLibrary;
+    internal readonly LocalLibraryProvider LocalLibrary;
     private readonly AudiusProvider Audius;
     internal readonly ListeningProfileService ListeningProfile;
     internal readonly AudioService Audio;

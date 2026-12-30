@@ -1,0 +1,29 @@
+<Project>
+  <!-- 两个测试工程编译同一组移动宿主业务分部，仅替换设备入口。 -->
+  <PropertyGroup>
+    <_AndroidSource>$(MSBuildThisFileDirectory)../../AIRadio.Android</_AndroidSource>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(_AndroidSource)/Platform/AndroidSettingsStore.cs" Link="Android/%(Filename)%(Extension)" />
+    <Compile Include="$(_AndroidSource)/Platform/AndroidSpectrumStyles.cs" Link="Android/%(Filename)%(Extension)" />
+    <Compile Include="$(_AndroidSource)/Platform/AndroidOnlineFavoritesStore.cs" Link="Android/%(Filename)%(Extension)" />
+    <Compile Include="$(_AndroidSource)/Platform/AndroidStationFavoritesStore.cs" Link="Android/%(Filename)%(Extension)" />
+    <Compile Include="$(_AndroidSource)/Services/AndroidRadioHost.Chat.cs" Link="Android/%(Filename)%(Extension)" />
+    <Compile Include="$(_AndroidSource)/Services/AndroidRadioHost.Startup.cs" Link="Android/%(Filename)%(Extension)" />
+    <Compile Include="$(_AndroidSource)/Services/AndroidRadioHost.PlaybackSession.cs" Link="Android/%(Filename)%(Extension)" />
+    <Compile Include="$(_AndroidSource)/Services/AndroidRadioHost.MusicSources.cs" Link="Android/%(Filename)%(Extension)" />
+    <Compile Include="$(_AndroidSource)/Services/AndroidRadioHost.Favorites.cs" Link="Android/%(Filename)%(Extension)" />
+    <Compile Include="$(_AndroidSource)/Services/AndroidRadioHost.Appearance.cs" Link="Android/%(Filename)%(Extension)" />
+    <Compile Include="$(_AndroidSource)/Services/AndroidRadioHost.Weather.cs" Link="Android/%(Filename)%(Extension)" />
+    <Compile Include="$(_AndroidSource)/Services/AndroidRadioHost.Stations.cs" Link="Android/%(Filename)%(Extension)" />
+    <Compile Include="$(_AndroidSource)/Services/AndroidRadioHost.Podcasts.cs" Link="Android/%(Filename)%(Extension)" />
+    <Compile Include="$(_AndroidSource)/Services/AndroidRadioHost.Characters.cs" Link="Android/%(Filename)%(Extension)" />
+    <Compile Include="$(_AndroidSource)/Services/AndroidRadioHost.Feedback.cs" Link="Android/%(Filename)%(Extension)" />
+    <Compile Include="$(_AndroidSource)/Services/AndroidRadioHost.Streams.cs" Link="Android/%(Filename)%(Extension)" />
+    <Compile Include="$(_AndroidSource)/Services/AndroidRadioHost.Covers.cs" Link="Android/%(Filename)%(Extension)" />
+    <Compile Include="$(_AndroidSource)/Services/AndroidRadioHost.DjSettings.cs" Link="Android/%(Filename)%(Extension)" />
+    <Compile Include="$(_AndroidSource)/Services/AndroidRadioHost.Update.cs" Link="Android/%(Filename)%(Extension)" />
+    <Compile Include="$(_AndroidSource)/Services/AndroidSourceCredentials.cs" Link="Android/%(Filename)%(Extension)" />
+    <Compile Include="$(_AndroidSource)/Services/AndroidCoverArtClient.cs" Link="Android/%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>
