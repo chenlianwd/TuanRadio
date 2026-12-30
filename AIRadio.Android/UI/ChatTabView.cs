@@ -1,5 +1,4 @@
 using AIRadio.Android.Platform;
-using AIRadio.Android.Services;
 using AIRadio.Desktop.Models;
 using AIRadio.Desktop.Services;
 using AIRadio.Desktop.Views;
@@ -50,7 +49,7 @@ public sealed class ChatTabView : UserControl
     private readonly Button _sendButton;
     private readonly UiLabels _labels = new();
 
-    private AndroidRadioHost? _host;
+    private IChatTabHost? _host;
     private MobileOverlayHost? _overlay;
     private bool _isForeground = true;
     private bool _suppressSnowTextSplash;
@@ -245,7 +244,7 @@ public sealed class ChatTabView : UserControl
 
     internal void ScrollToLatest() => _messagesScroll.ScrollToEnd();
 
-    public void Attach(AndroidRadioHost host)
+    public void Attach(IChatTabHost host)
     {
         _host = host;
         Refresh();
@@ -299,8 +298,7 @@ public sealed class ChatTabView : UserControl
     {
         // 浅色模式下白色积雪线在浅白底色上易呈现为孤立灰线，仅在深色冬日圣诞启用输入框积雪特效
         var isWinterDark = AndroidSpectrumStyles.IsWinterPalette(_palette.Key) && _palette.IsDark;
-        var s = _host?.SettingsStore.Current;
-        var motionEnabled = _isForeground && (s?.StarfieldEnabled ?? true);
+        var motionEnabled = _isForeground && (_host?.StarfieldEnabled ?? true);
         _inputSnowLine.IsVisible = isWinterDark;
         _inputSnowLine.IsMotionEnabled = motionEnabled;
     }
@@ -335,7 +333,7 @@ public sealed class ChatTabView : UserControl
         _sendButton.Content = host.IsChatBusy ? "..." : AppLanguage.T("发送", "Send");
     }
 
-    private void RefreshHostHeader(AndroidRadioHost host)
+    private void RefreshHostHeader(IChatTabHost host)
     {
         var characters = host.GetCharacters();
         var activeId = host.CurrentCharacterId;
@@ -346,9 +344,9 @@ public sealed class ChatTabView : UserControl
         _hostAvatar.Emotion = host.DjEmotion;
         _hostAvatar.IsSpeaking = host.IsTtsSpeaking;
         _hostNameText.Text = host.IsTtsSpeaking
-            ? AppLanguage.T($"{host.Dj.DjName} · 播报中", $"{host.Dj.DjName} · On air")
-            : host.Dj.DjName;
-        var desc = AndroidRadioHost.GetCharacterDescription(current);
+            ? AppLanguage.T($"{host.DjName} · 播报中", $"{host.DjName} · On air")
+            : host.DjName;
+        var desc = host.DescribeCharacter(current);
         _hostDescText.Text = string.IsNullOrWhiteSpace(desc)
             ? AppLanguage.T("点击切换电台主播", "Tap to switch AI host")
             : desc;
@@ -364,7 +362,7 @@ public sealed class ChatTabView : UserControl
         foreach (var character in host.GetCharacters())
         {
             var captured = character;
-            var capturedDescription = AndroidRadioHost.GetCharacterDescription(captured);
+            var capturedDescription = host.DescribeCharacter(captured);
             var isSelected = string.Equals(captured.Id, activeId, StringComparison.OrdinalIgnoreCase);
 
             var avatarFrame = new Border
@@ -447,7 +445,7 @@ public sealed class ChatTabView : UserControl
         _overlay.ShowSheet(AppLanguage.T("选择 AI 主播", "Choose an AI Host"), stack);
     }
 
-    private void RebuildMessages(AndroidRadioHost host)
+    private void RebuildMessages(IChatTabHost host)
     {
         var list = host.GetChatMessagesSnapshot();
         _clearChatBtn.IsVisible = list.Count > 0;
@@ -460,7 +458,7 @@ public sealed class ChatTabView : UserControl
             last?.Role ?? MessageRole.System,
             last?.Content?.Length ?? 0,
             last?.AuthorId ?? string.Empty,
-            list.Count == 0 ? host.Dj.DjName : string.Empty,
+            list.Count == 0 ? host.DjName : string.Empty,
             list.Count == 0 ? host.IsChatBusy.ToString() : string.Empty,
             styleKey);
         if (signature == _messagesSignature)
@@ -516,8 +514,8 @@ public sealed class ChatTabView : UserControl
                         new TextBlock
                         {
                             Text = AppLanguage.T(
-                                $"你好，我是 {host.Dj.DjName}。想听什么歌、或者聊聊此刻的心情，都可以直接告诉我。",
-                                $"Hi, I'm {host.Dj.DjName}. Ask for a song or tell me how your day is going."),
+                                $"你好，我是 {host.DjName}。想听什么歌、或者聊聊此刻的心情，都可以直接告诉我。",
+                                $"Hi, I'm {host.DjName}. Ask for a song or tell me how your day is going."),
                             Foreground = _palette.BrushTextPrimary,
                             FontSize = 13.5,
                             LineHeight = 20,
@@ -550,7 +548,7 @@ public sealed class ChatTabView : UserControl
         _messagesScroll.ScrollToEnd();
     }
 
-    private Control BuildMessageControl(AndroidRadioHost host, ChatMessage msg)
+    private Control BuildMessageControl(IChatTabHost host, ChatMessage msg)
     {
         if (msg.Role == MessageRole.System)
         {
@@ -665,7 +663,7 @@ public sealed class ChatTabView : UserControl
 
     // DJ 改了设置后挂在回复下面的那一条：当场生效的列出改了什么、可以撤销；
     // 要确认的列出要改什么，点「确认修改」才生效
-    private Control BuildSettingGroup(AndroidRadioHost host, ChatSettingActionGroup group)
+    private Control BuildSettingGroup(IChatTabHost host, ChatSettingActionGroup group)
     {
         var stack = new StackPanel { Spacing = 6 };
         stack.Children.Add(new TextBlock

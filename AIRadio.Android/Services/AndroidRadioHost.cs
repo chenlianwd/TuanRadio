@@ -21,7 +21,7 @@ public sealed record FreeCloudVerifyResult(
 /// 进程级 Android 电台核心运行时（由前台 MediaSessionService 持有生命周期，Activity 销毁不中断播放）。
 /// 完整组装 AIRadio.Core、AIRadio.Desktop.Music（本地曲库 + 开放曲库 + 自选音乐插件 + 网络电台 + 播客）与 Media3/AudioRecord。
 /// </summary>
-public sealed partial class AndroidRadioHost : IDisposable
+public sealed partial class AndroidRadioHost : IDisposable, AIRadio.Android.UI.IChatTabHost
 {
     private static readonly object SingletonGate = new();
     private static AndroidRadioHost? _instance;
@@ -114,6 +114,10 @@ public sealed partial class AndroidRadioHost : IDisposable
     public string AppVersion { get; }
 
     public string CurrentCharacterId => SettingsStore.Current.CharacterId;
+
+    // 对话页签接口里收窄出来的两项：页签只要主播名和积雪线动效开关，不碰整个服务与设置存储
+    public string DjName => Dj.DjName;
+    public bool StarfieldEnabled => SettingsStore.Current.StarfieldEnabled;
 
     public RadioState CurrentRadioState => RadioOrchestrator.DeriveRadioState(
         HasFailure,

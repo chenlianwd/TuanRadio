@@ -838,6 +838,20 @@ public sealed class AndroidRadioHostCharactersTests : IDisposable
     public void GetCharacterDescription_OfNothing_IsEmpty()
         => Assert.Equal(string.Empty, AndroidRadioHost.GetCharacterDescription(null));
 
+    // 对话页签经接口拿到的是这一条，规则与上面静态的那条相同（页签不认具体的宿主）
+    [Fact]
+    public void DescribeCharacter_FollowsTheSameRuleAsTheStaticHelper()
+    {
+        using var host = Create();
+        var lumen = CharacterProfile.Presets[0];
+
+        AppLanguage.Apply("en");
+        Assert.Equal(lumen.DescriptionEn, host.DescribeCharacter(lumen));
+        AppLanguage.Apply("zh");
+        Assert.Equal(lumen.DescriptionZh, host.DescribeCharacter(lumen));
+        Assert.Equal(string.Empty, host.DescribeCharacter(null));
+    }
+
     private sealed class NotFoundHandler : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)

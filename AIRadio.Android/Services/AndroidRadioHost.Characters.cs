@@ -61,6 +61,9 @@ public sealed partial class AndroidRadioHost
                 ? character.Description
                 : AppLanguage.T(character.DescriptionZh, character.DescriptionEn);
 
+    // 对话页签经接口拿到的是这一条（页签不认具体的宿主），取词规则与上面那条相同
+    public string DescribeCharacter(CharacterProfile? character) => GetCharacterDescription(character);
+
     private CharacterProfile? FindCharacter(string? characterId)
         => GetCharacters().FirstOrDefault(character =>
             string.Equals(character.Id, characterId, StringComparison.OrdinalIgnoreCase));
