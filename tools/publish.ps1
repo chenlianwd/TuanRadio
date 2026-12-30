@@ -26,11 +26,12 @@ $ErrorActionPreference = 'Stop'
 
 # Runs the template on one file and insists that the tool succeeded and actually changed the file.
 function Invoke-CodeSign([string]$file) {
-    $command = $SignTemplate.Replace('{{file}}', $file)
-    if (-not $SignTemplate.Contains('{{file}}')) { $command = "$command `"$file`"" }
-    $parts = @([regex]::Matches($command, '"([^"]*)"|(\S+)') | ForEach-Object {
-        if ($_.Groups[1].Success) { $_.Groups[1].Value } else { $_.Groups[2].Value }
+    # Split the template first so even a bare {{file}} stays one argument for paths with spaces.
+    $parts = @([regex]::Matches($SignTemplate, '"([^"]*)"|(\S+)') | ForEach-Object {
+        $part = if ($_.Groups[1].Success) { $_.Groups[1].Value } else { $_.Groups[2].Value }
+        $part.Replace('{{file}}', $file)
     })
+    if (-not $SignTemplate.Contains('{{file}}')) { $parts += $file }
     [string[]]$toolArguments = @($parts | Select-Object -Skip 1)
     $before = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
     & $parts[0] @toolArguments
