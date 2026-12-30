@@ -61,9 +61,10 @@ public sealed class RadioShellView : UserControl
 
     private readonly RadioTabView _radioTab = new();
     private readonly ChatTabView _chatTab = new();
-    private readonly DiscoverTabView _discoverTab = new();
-    private readonly SettingsTabView _settingsTab = new();
-    private readonly Control[] _tabs;
+    private DiscoverTabView? _discoverTab;
+    private SettingsTabView? _settingsTab;
+    private readonly Control?[] _tabs;
+    private readonly Grid _contentHost = new();
 
     private readonly Border _miniPlayer;
     private readonly MiniPlayerButton _miniJump;
@@ -107,7 +108,7 @@ public sealed class RadioShellView : UserControl
     private double _lensScaleY = 1.0;
     private double _lensTargetScaleX = 1.0;
     private double _lensTargetScaleY = 1.0;
-    private bool _isForeground = true;
+    private volatile bool _isForeground = true;
     private bool _keyboardVisible;
     private double _keyboardBottomDip;
     private string _appliedLanguage = string.Empty;
@@ -117,32 +118,28 @@ public sealed class RadioShellView : UserControl
     internal bool CanHandleBack =>
         _overlay.IsSheetOpen ||
         (_activeTab == 0 && _radioTab.CanHandleBack) ||
-        (_activeTab == 2 && _discoverTab.CanHandleBack) ||
-        (_activeTab == 3 && _settingsTab.CanHandleBack);
+        (_activeTab == 2 && _discoverTab?.CanHandleBack == true) ||
+        (_activeTab == 3 && _settingsTab?.CanHandleBack == true);
 
     public RadioShellView()
     {
-        _tabs = [_radioTab, _chatTab, _discoverTab, _settingsTab];
+        _tabs = [_radioTab, _chatTab, null, null];
         _radioTab.SetOverlay(_overlay);
         _chatTab.SetOverlay(_overlay);
-        _discoverTab.SetOverlay(_overlay);
-        _settingsTab.SetOverlay(_overlay);
         _overlay.OpenStateChanged += NotifyCanHandleBack;
         _radioTab.OpenFreeAiSetupRequested += () =>
         {
             SwitchTab(3);
-            _settingsTab.ExpandFreeAiSetup();
+            _settingsTab?.ExpandFreeAiSetup();
         };
         _radioTab.OpenChatRequested += () => SwitchTab(1);
         _radioTab.StationUnavailable += ShowListeningOptions;
         _radioTab.RematchRequested += match =>
         {
             SwitchTab(2);
-            _discoverTab.Rematch(match);
+            _discoverTab?.Rematch(match);
         };
         _radioTab.BackStateChanged += NotifyCanHandleBack;
-        _discoverTab.BackStateChanged += NotifyCanHandleBack;
-        _settingsTab.BackStateChanged += NotifyCanHandleBack;
 
         // 顶部通透液态玻璃栏（冬日圣诞显示桌面同款雪花与双叶冬青浆果徽标）
         _winterSnowflakeIcon = new Path
@@ -223,7 +220,7 @@ public sealed class RadioShellView : UserControl
             else
             {
                 SwitchTab(3);
-                _settingsTab.ExpandFreeAiSetup();
+                _settingsTab?.ExpandFreeAiSetup();
             }
         };
         var brandRow = new StackPanel
@@ -250,9 +247,8 @@ public sealed class RadioShellView : UserControl
         };
 
         // 主内容区
-        var contentHost = new Grid();
-        foreach (var tab in _tabs)
-            contentHost.Children.Add(tab);
+        _contentHost.Children.Add(_radioTab);
+        _contentHost.Children.Add(_chatTab);
 
         // 跨页签悬浮玻璃迷你播控条（全矢量图标）
         _miniNotePath = new PathIcon
@@ -469,10 +465,10 @@ public sealed class RadioShellView : UserControl
         var shell = new Grid
         {
             RowDefinitions = new RowDefinitions("Auto,*,Auto,Auto,Auto"),
-            Children = { _topBar, contentHost, _miniPlayer, _bottomNavBorder, _keyboardSpacer }
+            Children = { _topBar, _contentHost, _miniPlayer, _bottomNavBorder, _keyboardSpacer }
         };
         Grid.SetRow(_topBar, 0);
-        Grid.SetRow(contentHost, 1);
+        Grid.SetRow(_contentHost, 1);
         Grid.SetRow(_miniPlayer, 2);
         Grid.SetRow(_bottomNavBorder, 3);
         Grid.SetRow(_keyboardSpacer, 4);
@@ -702,13 +698,13 @@ public sealed class RadioShellView : UserControl
             return true;
         }
 
-        if (_activeTab == 2 && _discoverTab.TryHandleBack())
+        if (_activeTab == 2 && _discoverTab?.TryHandleBack() == true)
         {
             NotifyCanHandleBack();
             return true;
         }
 
-        if (_activeTab == 3 && _settingsTab.TryHandleBack())
+        if (_activeTab == 3 && _settingsTab?.TryHandleBack() == true)
         {
             NotifyCanHandleBack();
             return true;
@@ -744,8 +740,8 @@ public sealed class RadioShellView : UserControl
 
         _radioTab.Attach(host);
         _chatTab.Attach(host);
-        _discoverTab.Attach(host);
-        _settingsTab.Attach(host);
+        _discoverTab?.Attach(host);
+        _settingsTab?.Attach(host);
 
         ApplySettingsTheme();
         ApplyLanguage();
@@ -777,8 +773,8 @@ public sealed class RadioShellView : UserControl
         _overlay.CloseSheet();
         _radioTab.Detach();
         _chatTab.Detach();
-        _discoverTab.Detach();
-        _settingsTab.Detach();
+        _discoverTab?.Detach();
+        _settingsTab?.Detach();
     }
 
     private void SuspendDock()
@@ -796,10 +792,14 @@ public sealed class RadioShellView : UserControl
             _miniJump.EndGesture();
             SuspendDock();
         }
-        else UpdateLensGeometry(snapImmediately: true);
+        else
+        {
+            UpdateLensGeometry(snapImmediately: true);
+            RefreshVisiblePosition();
+        }
         _radioTab.SetForegroundActive(_isForeground && _activeTab == 0);
         _chatTab.SetForegroundActive(_isForeground && _activeTab == 1);
-        _settingsTab.SetForegroundActive(_isForeground && _activeTab == 3);
+        _settingsTab?.SetForegroundActive(_isForeground && _activeTab == 3);
     }
 
     internal void SetKeyboardInset(double bottomDip, bool visible)
@@ -831,16 +831,42 @@ public sealed class RadioShellView : UserControl
         var actions = new List<SheetAction>
         {
             new(AppLanguage.T("浏览网络电台", "Browse radio stations"),
-                () => { _discoverTab.BrowseStations(); SwitchTab(2); }, IsPrimary: true),
+                () => { SwitchTab(2); _discoverTab?.BrowseStations(); }, IsPrimary: true),
             new(AppLanguage.T("搜索歌曲", "Search for music"),
-                () => { SwitchTab(2); _discoverTab.BrowseMusic(local: false); })
+                () => { SwitchTab(2); _discoverTab?.BrowseMusic(local: false); })
         };
         if (host.LocalMusicEnabled)
             actions.Add(new(AppLanguage.T("打开本地音乐", "Open local music"),
-                () => { SwitchTab(2); _discoverTab.BrowseMusic(local: true); }));
+                () => { SwitchTab(2); _discoverTab?.BrowseMusic(local: true); }));
         _overlay.ShowActions(AppLanguage.T("换个方式收听", "Choose what to play"),
             AppLanguage.T("这次没找到可播放的推荐。你可以自己选台或选歌。",
                 "No playable recommendations this time. Pick a station or a song."), actions);
+    }
+
+    private void EnsureTab(int index)
+    {
+        if (index == 2 && _discoverTab is null)
+        {
+            _discoverTab = new DiscoverTabView();
+            _discoverTab.SetOverlay(_overlay);
+            _discoverTab.BackStateChanged += NotifyCanHandleBack;
+            _discoverTab.ApplyTheme(_palette);
+            _discoverTab.ApplyLanguage();
+            if (_host is { } host) _discoverTab.Attach(host);
+            _tabs[2] = _discoverTab;
+            _contentHost.Children.Add(_discoverTab);
+        }
+        if (index == 3 && _settingsTab is null)
+        {
+            _settingsTab = new SettingsTabView();
+            _settingsTab.SetOverlay(_overlay);
+            _settingsTab.BackStateChanged += NotifyCanHandleBack;
+            _settingsTab.ApplyTheme(_palette);
+            _settingsTab.ApplyLanguage();
+            if (_host is { } host) _settingsTab.Attach(host);
+            _tabs[3] = _settingsTab;
+            _contentHost.Children.Add(_settingsTab);
+        }
     }
 
     private void SwitchTab(int index)
@@ -848,20 +874,21 @@ public sealed class RadioShellView : UserControl
         var target = Math.Clamp(index, 0, _tabs.Length - 1);
         if (target == 3 && _activeTab == 3)
         {
-            _settingsTab.TryHandleBack();
+            _settingsTab?.TryHandleBack();
             _lensTargetX = _activeTab * SlotWidth;
             StartLensAnimation();
             UpdateNavStyles();
             return;
         }
 
+        EnsureTab(target);
         _activeTab = target;
         for (var i = 0; i < _tabs.Length; i++)
-            _tabs[i].IsVisible = i == _activeTab;
+            if (_tabs[i] is { } tab) tab.IsVisible = i == _activeTab;
 
         _radioTab.SetForegroundActive(_isForeground && _activeTab == 0);
         _chatTab.SetForegroundActive(_isForeground && _activeTab == 1);
-        _settingsTab.SetForegroundActive(_isForeground && _activeTab == 3);
+        _settingsTab?.SetForegroundActive(_isForeground && _activeTab == 3);
         if (_host is not null && _tabDirty[_activeTab])
             RefreshTab(_activeTab);
         _lensTargetX = _activeTab * SlotWidth;
@@ -869,15 +896,22 @@ public sealed class RadioShellView : UserControl
             StartLensAnimation();
         UpdateNavStyles();
         UpdateMiniPlayer();
+        RefreshVisiblePosition();
         NotifyCanHandleBack();
     }
 
     private void OnHostStateUpdated() => Dispatcher.UIThread.Post(RefreshAll);
-    private void OnHostPositionUpdated() => Dispatcher.UIThread.Post(() =>
+    private void OnHostPositionUpdated()
     {
-        _radioTab.RefreshPosition();
-        UpdateMiniPosition();
-    });
+        if (_isForeground) Dispatcher.UIThread.Post(RefreshVisiblePosition);
+    }
+
+    private void RefreshVisiblePosition()
+    {
+        if (!_isForeground || _host is null) return;
+        if (_activeTab == 0) _radioTab.RefreshPosition();
+        else UpdateMiniPosition();
+    }
 
     private void UpdateMiniPosition()
     {
@@ -915,8 +949,8 @@ public sealed class RadioShellView : UserControl
         }
         _radioTab.ApplyLanguage();
         _chatTab.ApplyLanguage();
-        _discoverTab.ApplyLanguage();
-        _settingsTab.ApplyLanguage();
+        _discoverTab?.ApplyLanguage();
+        _settingsTab?.ApplyLanguage();
     }
 
     private void ApplySettingsTheme()
@@ -975,8 +1009,8 @@ public sealed class RadioShellView : UserControl
 
         _radioTab.ApplyTheme(palette);
         _chatTab.ApplyTheme(palette);
-        _discoverTab.ApplyTheme(palette);
-        _settingsTab.ApplyTheme(palette);
+        _discoverTab?.ApplyTheme(palette);
+        _settingsTab?.ApplyTheme(palette);
         _overlay.ApplyTheme(palette);
         UpdateNavStyles();
     }
@@ -1027,8 +1061,8 @@ public sealed class RadioShellView : UserControl
         {
             case 0: _radioTab.Refresh(); break;
             case 1: _chatTab.Refresh(); break;
-            case 2: _discoverTab.Refresh(); break;
-            case 3: _settingsTab.Refresh(); break;
+            case 2: _discoverTab?.Refresh(); break;
+            case 3: _settingsTab?.Refresh(); break;
         }
     }
 

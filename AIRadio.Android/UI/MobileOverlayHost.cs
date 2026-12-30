@@ -241,6 +241,8 @@ internal sealed class MobileOverlayHost : Grid
         }
     }
 
+    internal void ScrollSheetToTop() => _sheetScroll.Offset = default;
+
     public void UpdateSheetContent(string title, Control body, Control? headerTrailing = null)
     {
         if (!_sheetOpen)

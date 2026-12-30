@@ -161,6 +161,11 @@ public partial class AudioService : IAudioService, IDisposable
         get { lock (_contextGate) return _playbackQueue.Select(entry => entry.Track).ToArray(); }
     }
 
+    internal int PlaybackQueueCount
+    {
+        get { lock (_contextGate) return _playbackQueue.Count; }
+    }
+
     public int PlaybackQueueIndex
     {
         get { lock (_contextGate) return _playbackQueueIndex; }
@@ -1612,6 +1617,10 @@ public partial class AudioService : IAudioService, IDisposable
     public void StartPlaybackContext(IEnumerable<Track> tracks, int startIndex = 0, bool shuffle = false, string? contextName = null)
         => StartPlaybackContextCore(tracks, startIndex, shuffle, contextName, expectedSelectionVersion: null);
 
+    internal bool PlayQueueSelection(IReadOnlyList<Track> queue, int index, long expectedIntent)
+        => (uint)index < (uint)queue.Count &&
+            StartPlaybackContextCore(queue, index, false, PlaybackContextName, null, expectedIntent);
+
     internal void ResumeHandoff(Track[] tracks, long positionMs, string name) =>
         StartPlaybackContextCore(tracks, 0, false, name, null, resumeMs: NormalizeSessionPosition(tracks[0], positionMs));
 
@@ -1753,12 +1762,16 @@ public partial class AudioService : IAudioService, IDisposable
     }
 
     public bool RemovePlaybackQueueItem(int index)
+        => RemovePlaybackQueueItem(index, null);
+
+    internal bool RemovePlaybackQueueItem(int index, long? expectedIntent)
     {
         if (IsDisposed) return false;
         lock (_playbackIntentGate)
         lock (_contextGate)
         {
             // 正在播放的那一首留在队列里：移除它等于切歌，走显式的切歌入口
+            if (expectedIntent.HasValue && expectedIntent.Value != _playbackIntentVersion) return false;
             if ((uint)index >= (uint)_playbackQueue.Count || index == _playbackQueueIndex)
                 return false;
             var removed = _playbackQueue[index];
@@ -1776,11 +1789,15 @@ public partial class AudioService : IAudioService, IDisposable
     }
 
     public bool MovePlaybackQueueItem(int oldIndex, int newIndex)
+        => MovePlaybackQueueItem(oldIndex, newIndex, null);
+
+    internal bool MovePlaybackQueueItem(int oldIndex, int newIndex, long? expectedIntent)
     {
         if (IsDisposed) return false;
         lock (_playbackIntentGate)
         lock (_contextGate)
         {
+            if (expectedIntent.HasValue && expectedIntent.Value != _playbackIntentVersion) return false;
             if ((uint)oldIndex >= (uint)_playbackQueue.Count || oldIndex == _playbackQueueIndex)
                 return false;
             newIndex = Math.Clamp(newIndex, 0, _playbackQueue.Count - 1);

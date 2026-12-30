@@ -34,15 +34,17 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
     private readonly CheckBox _prefs = Choice(T("播报与调频音效", "Speech and radio effects"), false);
     private readonly Button _cancel;
     private readonly WrapPanel _choices;
-    private readonly string? _address;
+    private readonly string[] _addresses;
+    private Avalonia.Controls.ComboBox? _network;
     private CancellationTokenSource? _active;
     private bool _disposed;
 
-    internal ListeningPanel(LibraryWorkspace workspace, string? address = null)
+    internal ListeningPanel(LibraryWorkspace workspace, IReadOnlyList<string>? addresses = null)
     {
         _workspace = workspace;
         _choices = Row(_favorites, _lists, _hosts, _prefs);
-        _address = address;
+        _addresses = addresses?.Where(a => IPAddress.TryParse(a, out var ip) &&
+            !IPAddress.IsLoopback(ip) && LibraryTransfer.Local(ip)).Distinct().ToArray() ?? [];
         if (!OperatingSystem.IsWindows())
         {
             _invite.MaxLength = 256;
@@ -146,6 +148,7 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
         using var operation = new CancellationTokenSource();
         _active = operation;
         _preview.IsEnabled = _result.IsEnabled = false;
+        if (_network != null) _network.IsEnabled = false;
         foreach (var box in new[] { _favorites, _lists, _hosts, _prefs }) box.IsEnabled = false;
         Status = T("处理中…", "Working…");
         _cancel.IsVisible = true;
@@ -169,6 +172,7 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
         {
             _active = null;
             _preview.IsEnabled = _result.IsEnabled = true;
+            if (_network != null) _network.IsEnabled = true;
             foreach (var box in new[] { _favorites, _lists, _hosts, _prefs }) box.IsEnabled = true;
             _cancel.IsVisible = false;
             if (OperatingSystem.IsWindows()) _invite.Text = "";
@@ -177,6 +181,7 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
 
     private void Reset()
     {
+        _network = null;
         _invite.Text = "";
         _page.Children.Clear();
         _result.Children.Clear();
@@ -507,6 +512,12 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
             "Only portable online songs. DJ prompts are included without avatars, endpoints or credentials. Keep plaintext backups private.")));
         _page.Children.Add(Row(Run(T("导出文件", "Export file"), ExportFile), Run(T("导入预览", "Preview file"), ImportFile)));
         var windows = OperatingSystem.IsWindows();
+        if (windows && _addresses.Length > 1)
+        {
+            _page.Children.Add(Label(T("选择与手机在同一局域网的电脑地址。", "Choose the PC address on your phone’s network.")));
+            _network = new Avalonia.Controls.ComboBox { ItemsSource = _addresses, SelectedIndex = 0 };
+            _page.Children.Add(_network);
+        }
         _page.Children.Add(Label(windows ? T("同一局域网内选择发送或接收，将三分钟一次性配对码交给手机。", "Choose a direction and share the three-minute, single-use code with your phone.") :
             T("粘贴电脑配对码，选择与电脑相反的方向。", "Paste the PC code and choose the opposite direction.")));
         _invite.IsReadOnly = windows;
@@ -543,10 +554,17 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
     {
         _preview.Children.Clear();
         if (!OperatingSystem.IsWindows() && !ValidCode(_invite.Text)) return;
+        var address = _network?.SelectedItem as string ?? _addresses.FirstOrDefault();
+        if (OperatingSystem.IsWindows() && address == null)
+        {
+            Status = T("未找到局域网地址。连接网络后重新打开「每日与同步」。",
+                "No local network address. Connect to a network and reopen Daily & sync.");
+            return;
+        }
         var outgoing = send ? await ExportAsync() : null;
         Status = T("等待另一台设备…取消即撤销本次配对。", "Waiting for peer. Cancel to revoke.");
         var pending = OperatingSystem.IsWindows()
-            ? LibraryTransfer.ListenAsync(IPAddress.Parse(_address ?? throw new IOException()), outgoing, code => _invite.Text = code, ct)
+            ? LibraryTransfer.ListenAsync(IPAddress.Parse(address!), outgoing, code => _invite.Text = code, ct)
             : LibraryTransfer.JoinAsync(_invite.Text ?? "", outgoing, ct);
         await CompleteTransferAsync(pending, ct);
     }

@@ -1359,6 +1359,26 @@ public class AudioServiceEngineContractTests
         engine.EmitPlaying(Assert.Single(engine.OpenedRequests).Generation);
     }
 
+    [Fact]
+    public void QueueRow_RejectsStaleCommandsAfterSameSizeReorder()
+    {
+        var engine = new FakePlaybackEngine();
+        using var audio = new AudioService(engine, new FakeTtsOutput());
+        var tracks = new[] { MakeSessionTrack("audius:1"), MakeSessionTrack("audius:2"), MakeSessionTrack("audius:3") };
+        audio.StartPlaybackContext(tracks, contextName: "Queue");
+        var intent = audio.PlaybackIntent;
+        var snapshot = audio.PlaybackQueue;
+        Assert.True(audio.MovePlaybackQueueItem(1, 2, intent));
+        Assert.False(audio.RemovePlaybackQueueItem(1, intent));
+        Assert.False(audio.MovePlaybackQueueItem(1, 2, intent));
+        Assert.False(audio.PlayQueueSelection(snapshot, 1, intent));
+        Assert.Single(engine.OpenedRequests);
+        Assert.Equal(new[] { tracks[0], tracks[2], tracks[1] }, audio.PlaybackQueue);
+        Assert.True(audio.PlayQueueSelection(audio.PlaybackQueue, 1, audio.PlaybackIntent));
+        Assert.Same(tracks[2], audio.CurrentTrack);
+        Assert.Equal("Queue", audio.PlaybackContextName);
+    }
+
     // 队列逐首移除：正在播放的和越界的不能移除；移除当前曲之前的条目后当前位置前移，当前曲不中断
     [Fact]
     public async Task RemovePlaybackQueueItem_RejectsCurrentAndKeepsPlaying()

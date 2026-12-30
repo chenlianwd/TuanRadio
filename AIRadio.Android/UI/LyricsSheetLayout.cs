@@ -8,15 +8,14 @@ internal static class LyricsSheetLayout
     /// <summary>现在唱到哪一行：最后一个时间不晚于当前位置的行；第一行还没到时为 -1。</summary>
     public static int ActiveIndex(IReadOnlyList<LyricLine> lines, TimeSpan position)
     {
-        var index = -1;
-        for (var i = 0; i < lines.Count; i++)
+        int lo = 0, hi = lines.Count;
+        while (lo < hi)
         {
-            if (lines[i].Time > position)
-                break;
-            index = i;
+            int mid = lo + (hi - lo) / 2;
+            if (lines[mid].Time <= position) lo = mid + 1;
+            else hi = mid;
         }
-
-        return index;
+        return lo - 1;
     }
 
     /// <summary>让这一行落在可视区正中时的滚动位置；内容不够长、或到了头尾时不越过能滚的范围。</summary>

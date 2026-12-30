@@ -26,6 +26,33 @@ namespace AIRadio.Desktop.Tests;
 public class PlaylistDrawerTests
 {
     [AvaloniaFact]
+    public void Transfer_OffersDistinctPrivateInterfacesInPreferredOrder()
+    {
+        using var vm = ChatAreaMicButtonTests.CreateViewModel(out _);
+        var language = AppLanguage.Current;
+        var window = new Window();
+        try
+        {
+            AppLanguage.Apply("en");
+            using var panel = new ListeningPanel(vm.CreateWorkspace()!,
+                ["127.0.0.1", "172.20.10.2", "192.168.70.61", "172.20.10.2", "203.0.113.9", "::1"]);
+            window.Content = panel;
+            window.Show();
+            var transfer = panel.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Backup & sync"));
+            transfer.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            var picker = Assert.Single(panel.GetVisualDescendants().OfType<ComboBox>());
+            Assert.Equal("172.20.10.2", picker.SelectedItem);
+            Assert.Equal(2, picker.ItemCount);
+            picker.SelectedIndex = 1;
+            AppLanguage.Apply("zh");
+            panel.ApplyLanguage();
+            Assert.Equal("192.168.70.61", picker.SelectedItem);
+        }
+        finally { window.Close(); AppLanguage.Apply(language); }
+    }
+
+    [AvaloniaFact]
     public async Task Transfer_SeparatesDeadlineFromCancellation_AndTranslatesRetryHint()
     {
         using var vm = ChatAreaMicButtonTests.CreateViewModel(out _);

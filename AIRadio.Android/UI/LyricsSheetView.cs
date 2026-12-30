@@ -142,6 +142,10 @@ public sealed class LyricsSheetView : UserControl
         // 手动滚动只认指针与滚轮。ScrollChanged 分不出是谁设的偏移：它在布局完成时才触发，
         // 那时自己设的滚动早已返回，拿它来判会把自动居中的每一拍都当成手动
         _scroll.AddHandler(InputElement.PointerPressedEvent, (_, _) => MarkManualScroll(), RoutingStrategies.Tunnel);
+        _scroll.AddHandler(InputElement.PointerMovedEvent, (_, e) =>
+        {
+            if (e.GetCurrentPoint(_scroll).Properties.IsLeftButtonPressed) MarkManualScroll();
+        }, RoutingStrategies.Tunnel);
         _scroll.AddHandler(InputElement.PointerWheelChangedEvent, (_, _) => MarkManualScroll(), RoutingStrategies.Tunnel);
         _scroll.PropertyChanged += (_, e) =>
         {
@@ -340,6 +344,11 @@ public sealed class LyricsSheetView : UserControl
             return;
 
         var index = LyricsSheetLayout.ActiveIndex(_lyrics.Lines, position);
+        if (_manualScrollHoldUntilMs != 0 && Environment.TickCount64 >= _manualScrollHoldUntilMs)
+        {
+            _manualScrollHoldUntilMs = 0;
+            if (index == _activeIndex) CenterActive(animate: true);
+        }
         if (index == _activeIndex)
             return;
 
@@ -354,6 +363,10 @@ public sealed class LyricsSheetView : UserControl
 
     private void Rebuild(LyricResult lyrics)
     {
+        _scrollAnimTimer.Stop();
+        _manualScrollHoldUntilMs = 0;
+        _pendingCenter = false;
+        _scroll.Offset = default;
         _lyrics = lyrics;
         _activeIndex = -1;
         _lines.Children.Clear();

@@ -16,7 +16,7 @@ namespace AIRadio.Desktop.Services;
 // Pairing material remains in memory and expires with the listening socket.
 internal static class LibraryTransfer
 {
-    private static bool Local(IPAddress ip)
+    internal static bool Local(IPAddress ip)
     {
         var b = ip.GetAddressBytes();
         return b.Length == 4 && (IPAddress.IsLoopback(ip) || b[0] == 10 ||

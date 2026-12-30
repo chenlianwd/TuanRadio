@@ -14,6 +14,14 @@ public sealed class LyricsSheetLayoutTests
     ];
 
     [Fact]
+    public void ActiveIndex_AtDuplicateTimestampSelectsLastMatchingLine()
+    {
+        var lines = Enumerable.Range(0, 10000).Select(i => new LyricLine(TimeSpan.FromSeconds(i / 2), "")).ToArray();
+        Assert.Equal(6001, LyricsSheetLayout.ActiveIndex(lines, TimeSpan.FromSeconds(3000)));
+        Assert.Equal(1, LyricsSheetLayout.ActiveIndex(lines, TimeSpan.Zero));
+    }
+
+    [Fact]
     public void ActiveIndex_FollowsThePlayPosition()
     {
         Assert.Equal(-1, LyricsSheetLayout.ActiveIndex(Lines, TimeSpan.Zero));            // 前奏还没唱

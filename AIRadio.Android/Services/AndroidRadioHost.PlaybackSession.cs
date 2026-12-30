@@ -286,21 +286,21 @@ public sealed partial class AndroidRadioHost
 
     // 队列逐首移除与挪动。正在播放的那一首不参与：核心库会拒绝，界面也不给它按钮。
     // 队列变化由订阅统一触发会话保存，这里只负责刷新界面
-    public void RemovePlaybackQueueItem(int index)
+    public void RemovePlaybackQueueItem(int index, long? expectedIntent = null)
     {
         RunTransportCommand(() =>
         {
-            if (Audio.RemovePlaybackQueueItem(index))
-                NotifyUpdated();
+            Audio.RemovePlaybackQueueItem(index, expectedIntent);
+            NotifyUpdated();
         });
     }
 
-    public void MovePlaybackQueueItem(int oldIndex, int newIndex)
+    public void MovePlaybackQueueItem(int oldIndex, int newIndex, long? expectedIntent = null)
     {
         RunTransportCommand(() =>
         {
-            if (Audio.MovePlaybackQueueItem(oldIndex, newIndex))
-                NotifyUpdated();
+            Audio.MovePlaybackQueueItem(oldIndex, newIndex, expectedIntent);
+            NotifyUpdated();
         });
     }
 

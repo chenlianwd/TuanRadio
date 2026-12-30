@@ -40,7 +40,7 @@ public partial class PlaylistDrawer : UserControl
         _batchWindow = TopLevel.GetTopLevel(this);
         if (_batchWindow != null) _batchWindow.Closed += OnBatchWindowClosed;
         var addresses = Services.WebRemote.LanAddressResolver.GetPreferredLanIpv4Addresses();
-        var panel = new ListeningPanel(workspace, addresses.Count > 0 ? addresses[0] : null);
+        var panel = new ListeningPanel(workspace, addresses);
         _batchPanel = panel;
         BatchScroll.Content = panel;
         LibraryBody.IsVisible = false;

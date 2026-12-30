@@ -141,8 +141,8 @@ public sealed class RadioTabView : UserControl
     private readonly Border _seekPreview;
     private bool _drawerExpanded;
     private bool _queueSheetOpen;
-    private int _queueWindowSize = 40;
-    private bool _queueShowFromStart;
+    internal const int QueuePageSize = 40;
+    private int? _queuePageStart;
     private string? _queueSheetSignature;
     private bool _isForeground = true;
     private int _foregroundVersion;
@@ -983,7 +983,7 @@ public sealed class RadioTabView : UserControl
 
     private void UpdateQueueLabel()
     {
-        var count = _host?.Audio.PlaybackQueue.Count ?? 0;
+        var count = _host?.Audio.PlaybackQueueCount ?? 0;
         _queueQuickLabel.Text = count > 1
             ? AppLanguage.T($"队列 · {(count > 999 ? "999+" : count)}", $"Queue · {(count > 999 ? "999+" : count)}")
             : AppLanguage.T("队列", "Queue");
@@ -1118,8 +1118,7 @@ public sealed class RadioTabView : UserControl
             return;
         AndroidHaptics.Tick();
         _queueSheetOpen = true;
-        _queueWindowSize = 40;
-        _queueShowFromStart = false;
+        _queuePageStart = null;
         _queueSheetSignature = null;
         UpdateHeaderIconStyles();
         var (title, body, trailing) = BuildQueueSheetParts(_host);
@@ -1135,12 +1134,12 @@ public sealed class RadioTabView : UserControl
     {
         if (!_queueSheetOpen || _overlay is null || _host is null)
             return;
-        var list = _host.Audio.PlaybackQueue;
+        var count = _host.Audio.PlaybackQueueCount;
         var current = _host.Audio.CurrentTrack;
         var currentIndex = _host.Audio.PlaybackQueueIndex;
         var sig = string.Join('\u0001',
-            list.Count, currentIndex, current?.SourceId ?? current?.Title ?? string.Empty,
-            _host.Audio.IsPlaying, _host.Audio.RepeatMode, _queueWindowSize, _queueShowFromStart,
+            count, currentIndex, current?.SourceId ?? current?.Title ?? string.Empty,
+            _host.Audio.IsPlaying, _host.Audio.RepeatMode, _queuePageStart, _host.Audio.PlaybackIntent,
             AppLanguage.Current, _palette.Key, _palette.IsDark);
         if (!force && sig == _queueSheetSignature)
             return;
@@ -1149,8 +1148,19 @@ public sealed class RadioTabView : UserControl
         _overlay.UpdateSheetContent(title, body, trailing);
     }
 
+    internal static int QueueWindowStart(int count, int current, int? requested)
+        => Math.Clamp(requested ?? current, 0, Math.Max(0, count - 1)) / QueuePageSize * QueuePageSize;
+
+    private void ShowQueuePage(int? start)
+    {
+        _queuePageStart = start;
+        RefreshQueueSheet(force: true);
+        _overlay?.ScrollSheetToTop();
+    }
+
     private (string Title, Control Body, Control? Trailing) BuildQueueSheetParts(AndroidRadioHost host)
     {
+        var intent = host.Audio.PlaybackIntent;
         var list = host.Audio.PlaybackQueue;
         var current = host.Audio.CurrentTrack;
         var currentIndex = host.Audio.PlaybackQueueIndex;
@@ -1242,14 +1252,21 @@ public sealed class RadioTabView : UserControl
             return (title, stack, clearBtn);
         }
 
-        // 超长歌单（如千首收藏）按当前在播曲目附近分批渲染，同时支持一键展开前序曲目
-        var windowStart = !_queueShowFromStart && currentIndex > 5 ? Math.Max(0, currentIndex - 3) : 0;
-        var windowEnd = Math.Min(list.Count, windowStart + _queueWindowSize);
+        // 手动翻页后也只保留一页控件，避免一次创建数千个带按钮的队列行。
+        var windowStart = QueueWindowStart(list.Count, currentIndex, _queuePageStart);
+        var windowEnd = Math.Min(list.Count, windowStart + QueuePageSize);
+        if (_queuePageStart != null && currentIndex >= 0)
+        {
+            var locate = new Button { Content = AppLanguage.T("回到正在播放", "Back to now playing") };
+            StyleSecondaryButton(locate, _palette);
+            locate.Click += (_, _) => ShowQueuePage(null);
+            stack.Children.Add(locate);
+        }
         if (windowStart > 0)
         {
             var earlierBtn = new Button
             {
-                Content = AppLanguage.T($"↑ 展开前面 {windowStart} 首", $"↑ Show {windowStart} earlier tracks"),
+                Content = AppLanguage.T($"↑ 上一页（前面还有 {windowStart} 首）", $"↑ Previous page ({windowStart} earlier)"),
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Center,
                 CornerRadius = new CornerRadius(14),
@@ -1260,12 +1277,7 @@ public sealed class RadioTabView : UserControl
                 BorderBrush = _palette.BrushGlassBorder,
                 BorderThickness = new Thickness(1)
             };
-            earlierBtn.Click += (_, _) =>
-            {
-                _queueShowFromStart = true;
-                _queueWindowSize = Math.Max(_queueWindowSize, currentIndex + 20);
-                RefreshQueueSheet(force: true);
-            };
+            earlierBtn.Click += (_, _) => ShowQueuePage(Math.Max(0, windowStart - QueuePageSize));
             stack.Children.Add(earlierBtn);
         }
 
@@ -1274,7 +1286,10 @@ public sealed class RadioTabView : UserControl
             var track = list[i];
             var isCurrent = currentIndex == i && (ReferenceEquals(current, track) ||
                 (current?.SourceId is { } currentId && currentId == track.SourceId));
-            stack.Children.Add(BuildQueueTrackRow(host, track, i, isCurrent, list));
+            var row = BuildQueueTrackRow(host, track, i, isCurrent, list, intent);
+            if (isCurrent && _queuePageStart == null)
+                row.Loaded += (_, _) => row.BringIntoView();
+            stack.Children.Add(row);
         }
 
         if (windowEnd < list.Count)
@@ -1282,7 +1297,7 @@ public sealed class RadioTabView : UserControl
             var remaining = list.Count - windowEnd;
             var moreBtn = new Button
             {
-                Content = AppLanguage.T($"展开更多（还有 {remaining} 首）", $"Show more ({remaining} left)"),
+                Content = AppLanguage.T($"下一页（还有 {remaining} 首）", $"Next page ({remaining} left)"),
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Center,
                 CornerRadius = new CornerRadius(14),
@@ -1293,11 +1308,7 @@ public sealed class RadioTabView : UserControl
                 BorderBrush = _palette.BrushGlassBorder,
                 BorderThickness = new Thickness(1)
             };
-            moreBtn.Click += (_, _) =>
-            {
-                _queueWindowSize += 40;
-                RefreshQueueSheet(force: true);
-            };
+            moreBtn.Click += (_, _) => ShowQueuePage(windowEnd);
             stack.Children.Add(moreBtn);
         }
 
@@ -1309,7 +1320,7 @@ public sealed class RadioTabView : UserControl
         Track track,
         int index,
         bool isCurrent,
-        IReadOnlyList<Track>? list)
+        IReadOnlyList<Track>? list, long intent = 0)
     {
         var titleBlock = new TextBlock
         {
@@ -1404,11 +1415,11 @@ public sealed class RadioTabView : UserControl
                 return b;
             }
             actions.Children.Add(MakeMiniBtn("↑", AppLanguage.T("上移", "Move up"),
-                () => host.MovePlaybackQueueItem(index, index - 1), enabled: index > 0 && index - 1 != currentIndex));
+                () => host.MovePlaybackQueueItem(index, index - 1, intent), enabled: index > 0 && index - 1 != currentIndex));
             actions.Children.Add(MakeMiniBtn("↓", AppLanguage.T("下移", "Move down"),
-                () => host.MovePlaybackQueueItem(index, index + 1), enabled: index < list.Count - 1));
+                () => host.MovePlaybackQueueItem(index, index + 1, intent), enabled: index < list.Count - 1));
             actions.Children.Add(MakeMiniBtn("×", AppLanguage.T("移除", "Remove"),
-                () => host.RemovePlaybackQueueItem(index)));
+                () => host.RemovePlaybackQueueItem(index, intent)));
             Grid.SetColumn(actions, 1);
             rowGrid.Children.Add(actions);
         }
@@ -1429,15 +1440,14 @@ public sealed class RadioTabView : UserControl
             {
                 if (MobileOverlayHost.IsFromButton(e))
                     return;
-                if (isCurrent && host.CanResumePlaybackSession)
+                if (isCurrent && host.Audio.PlaybackIntent == intent && host.CanResumePlaybackSession)
                 {
                     await host.PlayAsync();
                 }
                 else if (!isCurrent)
                 {
-                    var liveQueue = host.Audio.PlaybackQueue;
-                    if (capturedIndex < liveQueue.Count)
-                        host.Audio.StartPlaybackContext(liveQueue, capturedIndex);
+                    if (host.Audio.PlayQueueSelection(list, capturedIndex, intent))
+                        _queuePageStart = null;
                 }
                 RefreshQueueSheet();
             };

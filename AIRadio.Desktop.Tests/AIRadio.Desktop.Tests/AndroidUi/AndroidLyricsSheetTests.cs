@@ -169,6 +169,19 @@ public sealed class AndroidLyricsSheetTests
     }
 
     [AvaloniaFact]
+    public async Task NewSongDuringManualBrowse_ResumesCenteringImmediately()
+    {
+        using var f = new Fixture();
+        f.Sheet.Open(Lines(40), "First", "Singer");
+        await f.SettleAsync();
+        f.Drag(new Point(200, 500), new Point(200, 440));
+        f.Sheet.Update(Lines(40), "Second", "Singer");
+        f.Sheet.UpdatePosition(TimeSpan.FromSeconds(80));
+        await f.SettleAsync();
+        await f.WaitUntilAsync(() => f.DistanceFromViewportCentre(16) < 3);
+    }
+
+    [AvaloniaFact]
     public async Task Opening_BuildsOneRowPerLine_AndLightsTheRowForTheCurrentPosition()
     {
         using var f = new Fixture();
