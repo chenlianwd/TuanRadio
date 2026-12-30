@@ -747,12 +747,13 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         }
 
         _trackEndedSub = _audioService.TrackEnded
+            .Select(track => (Track: track, Interruption: (_audioService as AudioService)?.RadioAdvanceToken ?? default))
             .ObserveOn(RxApp.MainThreadScheduler)
-            .Subscribe(current =>
+            .Subscribe(ended =>
             {
-                if (current == null) return;
-                MarkPodcastEpisodeCompleted(current);
-                _ = HandleAutoRadioTrackEndedAsync(current);
+                if (ended.Track == null) return;
+                MarkPodcastEpisodeCompleted(ended.Track);
+                _ = HandleAutoRadioTrackEndedAsync(ended.Track, ended.Interruption);
             });
 
         _naturalTrackCompletedSub = (_audioService.NaturalTrackCompleted ?? Observable.Empty<Track?>())
@@ -2093,9 +2094,9 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         }
     }
 
-    private async System.Threading.Tasks.Task HandleAutoRadioTrackEndedAsync(Track current)
+    internal async Task HandleAutoRadioTrackEndedAsync(Track current, CancellationToken interruption)
     {
-        if (IsDisposed)
+        if (IsDisposed || interruption.IsCancellationRequested)
             return;
 
         if (_sleepTimerService.CheckAndConsumeEndOfTrack())
@@ -2106,9 +2107,11 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
 
         if (Interlocked.Exchange(ref _autoRadioAdvancing, 1) == 1) return;
         if (_audioService.RepeatMode != "radio") { _autoRadioAdvancing = 0; return; }
+        using var advance = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token, interruption);
+        var token = advance.Token;
         try
         {
-            await _advanceGate.WaitAsync(_lifetimeCts.Token);
+            await _advanceGate.WaitAsync(token);
             try
             {
                 // 等门期间手动 Next 可能已完成推进，本次自然结束续播作废
@@ -2118,19 +2121,19 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
                 // 换曲静默计数：在阶梯上游（推荐/轮换两档共用的入口）递增一次，
                 // 两档决策读到同一状态；开口的档位会经 MarkTransitionSpoken 清零
                 _transitionsSinceLastSpeech++;
-                await DjTtsInterop.StopTtsWithoutBlockingUiAsync(_audioService, _lifetimeCts.Token);
-                var success = await PlayWithFreshRecommendation(current);
-                if (!success && !IsDisposed)
-                    await PlayWithPlaylistRotation(current);
+                await DjTtsInterop.StopTtsWithoutBlockingUiAsync(_audioService, token);
+                var success = await PlayWithFreshRecommendation(current, token);
+                if (!success && !IsDisposed && !token.IsCancellationRequested)
+                    await PlayWithPlaylistRotation(current, token);
             }
             finally
             {
                 _advanceGate.Release();
             }
         }
-        catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested || IsDisposed)
+        catch (OperationCanceledException) when (token.IsCancellationRequested || IsDisposed)
         {
-            // 关闭时取消尚未完成的推荐、串场和播放切换。
+            // 手动接管或关闭时不再轮换歌单。
         }
         catch (Exception ex)
         {
@@ -2177,12 +2180,13 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     }
 
     private async System.Threading.Tasks.Task<bool> PlayWithFreshRecommendation(
-        Track? current)
+        Track? current, CancellationToken token)
     {
         if (IsDisposed)
             return false;
 
-        var recommended = await GetRecommendedTrackAsync(current, _lifetimeCts.Token);
+        var recommended = await GetRecommendedTrackAsync(current, token);
+        token.ThrowIfCancellationRequested();
         if (IsDisposed || recommended == null)
         {
             Log.Information("Fresh recommendation returned null, falling back to playlist rotation");
@@ -2191,7 +2195,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
 
         if (current != null && IsSameTrackIdentity(recommended, current))
         {
-            var retry = await GetRecommendedTrackAsync(current, _lifetimeCts.Token);
+            var retry = await GetRecommendedTrackAsync(current, token);
+            token.ThrowIfCancellationRequested();
             if (IsDisposed)
                 return false;
 
@@ -2215,15 +2220,17 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             sceneMode: CurrentSceneMode,
             transitionInterval: SettingsVM.DjTransitionInterval);
         DJScript? script = speak
-            ? await GenerateTrackIntroductionAsync(current, announceTarget, _lifetimeCts.Token)
+            ? await GenerateTrackIntroductionAsync(current, announceTarget, token)
             : null;
+        token.ThrowIfCancellationRequested();
         if (IsDisposed || _audioService.IsPlaying || !IsSameTrack(_audioService.CurrentTrack, current)) return false;
 
         if (script != null)
         {
             ChatVM.AddAssistantMessage(script.Text);
             DjVisualCue?.Invoke(script.Expression, script.Motion);
-            await SpeakDjTextAsync(script.Text);
+            await SpeakDjTextAsync(script.Text, token, stopOnCancellation: true);
+            token.ThrowIfCancellationRequested();
             MarkTransitionSpoken();
         }
 
@@ -2249,7 +2256,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
            ?? recommended;
 
     /// <summary>返回是否真的调用了 PlayTrack 开播（staleness 守卫拦下或列表失效时为 false，由上层兜底）。</summary>
-    private async System.Threading.Tasks.Task<bool> PlayWithPlaylistRotation(Track? current)
+    private async System.Threading.Tasks.Task<bool> PlayWithPlaylistRotation(Track? current, CancellationToken token)
     {
         if (IsDisposed)
             return false;
@@ -2279,15 +2286,17 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             sceneMode: CurrentSceneMode,
             transitionInterval: SettingsVM.DjTransitionInterval);
         DJScript? script = speak
-            ? await GenerateTrackIntroductionAsync(current, next, _lifetimeCts.Token)
+            ? await GenerateTrackIntroductionAsync(current, next, token)
             : null;
+        token.ThrowIfCancellationRequested();
         if (IsDisposed || _audioService.IsPlaying || !IsSameTrack(_audioService.CurrentTrack, current)) return false;
 
         if (script != null)
         {
             ChatVM.AddAssistantMessage(script.Text);
             DjVisualCue?.Invoke(script.Expression, script.Motion);
-            await SpeakDjTextAsync(script.Text);
+            await SpeakDjTextAsync(script.Text, token, stopOnCancellation: true);
+            token.ThrowIfCancellationRequested();
             MarkTransitionSpoken();
         }
 
@@ -2532,7 +2541,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         return cleaned.Trim();
     }
 
-    private async System.Threading.Tasks.Task SpeakDjTextAsync(string text, CancellationToken cancellationToken = default)
+    private async Task SpeakDjTextAsync(string text, CancellationToken cancellationToken = default,
+        bool stopOnCancellation = false)
     {
         if (IsDisposed || !_djService.TtsEnabled || string.IsNullOrWhiteSpace(text)) return;
 
@@ -2545,7 +2555,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             _ttsLock,
             text,
             () => IsDisposed,
-            linkedCts.Token);
+            linkedCts.Token, stopOnCancellation: stopOnCancellation);
     }
 
 

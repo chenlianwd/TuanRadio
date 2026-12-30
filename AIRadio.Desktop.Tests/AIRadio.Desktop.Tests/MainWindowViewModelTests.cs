@@ -163,9 +163,7 @@ public class MainWindowViewModelTests
             vm.PlaylistVM.AddExternalTrack(current);
             vm.PlaylistVM.AddExternalTrack(next);
 
-            var method = typeof(MainWindowViewModel).GetMethod("HandleAutoRadioTrackEndedAsync", BindingFlags.NonPublic | BindingFlags.Instance);
-            Assert.NotNull(method);
-            await (Task)method!.Invoke(vm, new object[] { current })!;
+            await vm.HandleAutoRadioTrackEndedAsync(current, default);
 
             audio.Verify(x => x.PlayAtIndex(It.IsAny<int>()), Times.Never);
             audio.Verify(x => x.PlayOneShot(It.IsAny<Track>(), It.IsAny<string?>()), Times.Never);
@@ -175,6 +173,48 @@ public class MainWindowViewModelTests
             vm.Dispose();
             RxApp.MainThreadScheduler = originalScheduler;
         }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task InterruptingTransitionStopsSpeechAndSkipsBothPlaybackPaths(bool useRecommendation)
+    {
+        var originalScheduler = RxApp.MainThreadScheduler;
+        RxApp.MainThreadScheduler = CurrentThreadScheduler.Instance;
+        try
+        {
+            var current = new Track { Id = "current", Title = "Current", FilePath = "current.mp3" };
+            var next = new Track { Id = "next", Title = "Next", FilePath = "next.mp3" };
+            var audio = CreateAudioMock([], () => current);
+            var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            audio.Setup(x => x.PlayTtsAudio(It.IsAny<byte[]>())).Callback(() =>
+            {
+                ((Subject<bool>)audio.Object.TtsStateChanged).OnNext(true);
+                started.TrySetResult();
+            });
+            var dj = new Mock<IDJService>();
+            dj.SetupGet(x => x.TtsEnabled).Returns(true);
+            dj.Setup(x => x.GenerateTrackIntroductionAsync(current, next)).ReturnsAsync(new DJScript { Text = "Intro" });
+            dj.Setup(x => x.GenerateSpeechAsync("Intro")).ReturnsAsync(new byte[] { 1, 2, 3, 4 });
+            var rec = new Mock<IRecommendationService>();
+            rec.Setup(x => x.GetNextTrackAsync(It.IsAny<RecommendationRequest>())).ReturnsAsync(useRecommendation ? next : null);
+            using var vm = new MainWindowViewModel(audio.Object, dj.Object, Mock.Of<ILLMService>(),
+                Mock.Of<ISecureStorage>(), Mock.Of<IMusicSearchService>(), Mock.Of<ISttService>(),
+                CreateTempPlaylistFile(), CreateTempSettingsFile(), recommendationService: rec.Object);
+            vm.SettingsVM.DjTransitionInterval = 1;
+            vm.PlaylistVM.AddExternalTrack(next);
+            using var interruption = new CancellationTokenSource();
+            var transition = vm.HandleAutoRadioTrackEndedAsync(current, interruption.Token);
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            audio.Invocations.Clear();
+            interruption.Cancel();
+            await transition.WaitAsync(TimeSpan.FromSeconds(3));
+            audio.Verify(x => x.StopTts(), Times.Once);
+            audio.Verify(x => x.PlayOneShot(It.IsAny<Track>(), It.IsAny<string?>()), Times.Never);
+            audio.Verify(x => x.PlayTrack(It.IsAny<Track>()), Times.Never);
+        }
+        finally { RxApp.MainThreadScheduler = originalScheduler; }
     }
 
     [Fact]

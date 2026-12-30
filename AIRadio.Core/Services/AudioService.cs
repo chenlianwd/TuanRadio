@@ -55,6 +55,7 @@ public partial class AudioService : IAudioService, IDisposable
     private readonly Subject<bool> _nextAdvancePendingSubject = new();
     private int _nextAdvancePending;
     private CancellationTokenSource? _activeNextCallbackCts;
+    private CancellationTokenSource? _radioAdvanceCts;
     private float _podcastPlaybackRate = 1.0f;
     private float _effectivePlaybackRate = 1.0f;
     private readonly AutomaticSkipGuard _automaticSkipGuard = new();
@@ -104,6 +105,7 @@ public partial class AudioService : IAudioService, IDisposable
     private int _playbackErrorRetryCount;
     // 恢复总预算截止时刻（TickCount64）；0 表示当前曲目尚未进入恢复流程
     private long _recoveryDeadlineMs;
+    private long _recoveryPositionMs;
     // 恢复后的播放开始时刻；稳定播放达到阈值后，下一次独立故障才获得新预算
     private long _recoveryPlaybackStartedAtMs;
     private int _playRequestId;
@@ -307,10 +309,10 @@ public partial class AudioService : IAudioService, IDisposable
             QueuePlayerVolume((int)(_userVolume * GetEffectiveVolumeRatio() * 100));
     }
 
-    private float GetEffectiveVolumeRatio()
+    private float GetEffectiveVolumeRatio(bool speechStarting = false)
     {
         var duck = _isVoiceCaptureActive ? VoiceCaptureDuckVolumeRatio :
-            IsTtsPlaybackActive && _speechMixMode != "pause" ? TtsDuckVolumeRatio : 1.0f;
+            (speechStarting || IsTtsPlaybackActive) && _speechMixMode != "pause" ? TtsDuckVolumeRatio : 1.0f;
         return duck * (_levelVolume ? _trackGain : 1) * _endingRatio;
     }
 
@@ -408,7 +410,8 @@ public partial class AudioService : IAudioService, IDisposable
                 else
                 {
                     _resumeAfterTts = false;
-                    QueuePlayerVolume((int)(_userVolume * GetEffectiveVolumeRatio() * 100));
+                    // 开始通知先于语音设备启动，此时 IsPlaying 还未更新。
+                    QueuePlayerVolume((int)(_userVolume * GetEffectiveVolumeRatio(speechStarting: true) * 100));
                 }
             }
             else
@@ -496,7 +499,9 @@ public partial class AudioService : IAudioService, IDisposable
                 return;
 
             _pendingPlayerVolume = Math.Clamp(volume, 0, 100);
-            if (!_volumeDrainRunning)
+            if (_volumeDrainRunning)
+                Monitor.Pulse(_volumeGate);
+            else
             {
                 _volumeDrainRunning = true;
                 shouldStartDrain = true;
@@ -520,6 +525,10 @@ public partial class AudioService : IAudioService, IDisposable
             int volume;
             lock (_volumeGate)
             {
+                // 淡入和压低音量会连续下发多次更新。短暂复用同一个后台线程，
+                // 空闲后退出，避免每个音量步进都创建一组线程和系统句柄。
+                if (!IsDisposed && _pendingPlayerVolume < 0)
+                    Monitor.Wait(_volumeGate, TimeSpan.FromSeconds(2));
                 if (IsDisposed || _pendingPlayerVolume < 0)
                 {
                     _pendingPlayerVolume = -1;
@@ -1237,6 +1246,7 @@ public partial class AudioService : IAudioService, IDisposable
         if (previous == mode)
             return;
 
+        InterruptRadioAdvance();
         Log.Information("Repeat mode changed: {Previous} -> {Mode}", previous, mode);
         lock (_contextGate)
         {
@@ -1269,6 +1279,7 @@ public partial class AudioService : IAudioService, IDisposable
     {
         if (IsDisposed)
             return;
+        InterruptRadioAdvance();
         InvalidateTrackSelection();
 
         ResetAutomaticSkipGuard();
@@ -1505,6 +1516,7 @@ public partial class AudioService : IAudioService, IDisposable
                 return null;
 
             selectionVersion = ++_trackSelectionVersion;
+            InterruptRadioAdvance();
             _playbackIntentVersion++;
             supersededNextCts = DetachActiveNextCallbackUnsafe();
         }
@@ -1525,6 +1537,29 @@ public partial class AudioService : IAudioService, IDisposable
     {
         lock (_playbackIntentGate)
             _trackSelectionVersion++;
+    }
+
+    // 手动 Next 也要等电台编排的互斥锁，必须在进入推荐回调之前打断旧串场。
+    internal CancellationToken RadioAdvanceToken
+    {
+        get
+        {
+            var token = LazyInitializer.EnsureInitialized(ref _radioAdvanceCts).Token;
+            return IsDisposed || _nextGate.CurrentCount == 0 ? new CancellationToken(true) : token;
+        }
+    }
+
+    private void InterruptRadioAdvance()
+    {
+        // 播放锁内不直接执行网络或语音的取消回调。
+        var pending = Interlocked.Exchange(ref _radioAdvanceCts, null);
+        if (pending != null) _ = CancelPlaybackWorkAsync(pending);
+    }
+
+    private static async Task CancelPlaybackWorkAsync(CancellationTokenSource pending)
+    {
+        try { await pending.CancelAsync().ConfigureAwait(false); }
+        catch (AggregateException ex) { Log.Warning(ex, "Playback cancellation callback failed"); }
     }
 
     internal bool IsRadioAdvanceCurrent(int generation)
@@ -1653,6 +1688,7 @@ public partial class AudioService : IAudioService, IDisposable
                 }
                 var insertAt = Math.Clamp(_playbackQueueIndex + 1, 0, _playbackQueue.Count);
                 _playbackQueue.Insert(insertAt, new PlaybackQueueEntry(track));
+                DiscardPreparation();
                 _playNextPendingCount++;
                 PlaybackQueueChanged?.Invoke();
             }
@@ -1916,7 +1952,7 @@ public partial class AudioService : IAudioService, IDisposable
             next = _playbackQueue[nextIndex].Track;
             Log.Debug("Advancing playback context '{Name}' to index {Index}", _playbackContextName, nextIndex);
         }
-        if (completedGeneration.HasValue) TakePreparation(next, completedGeneration.Value);
+        TakePreparation(next, completedGeneration ?? Volatile.Read(ref _playRequestId));
         PlayTrackInstance(next, isContextTrack: true);
         return true;
     }
@@ -2203,6 +2239,7 @@ public partial class AudioService : IAudioService, IDisposable
         }
 
         var requestId = Interlocked.Increment(ref _playRequestId);
+        InterruptRadioAdvance();
         DiscardPreparation();
         Interlocked.Exchange(ref _recoveryScheduled, 0);
         var saved = Volatile.Read(ref _sessionStart);
@@ -2220,6 +2257,7 @@ public partial class AudioService : IAudioService, IDisposable
             _playbackErrorRetryCount = 0;
             // 新曲目正常开播：清零上一首的恢复预算锚点
             Volatile.Write(ref _recoveryDeadlineMs, 0);
+            Volatile.Write(ref _recoveryPositionMs, 0);
             Volatile.Write(ref _recoveryPlaybackStartedAtMs, 0);
             _liveMetadataSubject.OnNext(null);
         }
@@ -2489,6 +2527,8 @@ public partial class AudioService : IAudioService, IDisposable
             return;
 
         Volatile.Write(ref _recoveryPlaybackStartedAtMs, 0);
+        // 直播显示的是本次连接时长，重连后从零计时，不能与上次连接比较。
+        Volatile.Write(ref _recoveryPositionMs, CurrentTrack?.IsLiveStream == true ? 0 : GetLastKnownPositionMs());
         var deadline = Environment.TickCount64 + (long)RecoveryTotalBudget.TotalMilliseconds;
         Interlocked.CompareExchange(ref _recoveryDeadlineMs, deadline, 0);
     }
@@ -2534,8 +2574,15 @@ public partial class AudioService : IAudioService, IDisposable
             return false;
         }
 
+        // 重开后可能只是重播了同一个损坏片段。只有越过故障点才恢复重试次数。
+        var failurePosition = Volatile.Read(ref _recoveryPositionMs);
+        if (failurePosition > 0 && GetLastKnownPositionMs() <= failurePosition) return false;
+        if (Interlocked.CompareExchange(ref _recoveryPlaybackStartedAtMs, 0, startedAt) != startedAt)
+            return false;
         Interlocked.Exchange(ref _recoveryDeadlineMs, 0);
-        Volatile.Write(ref _recoveryPlaybackStartedAtMs, 0);
+        // 新一次独立断流仍应先在当前源续播，不能沿用上一次的失败次数。
+        Interlocked.Exchange(ref _playbackErrorRetryCount, 0);
+        Interlocked.Exchange(ref _earlyEndRetryCount, 0);
         return true;
     }
 
@@ -2631,7 +2678,7 @@ public partial class AudioService : IAudioService, IDisposable
                     requestId == Volatile.Read(ref _playRequestId) &&
                     IsPlaylistEntryAt(index, track))
                 {
-                    if (isRetry && !string.IsNullOrEmpty(resolution.SourceId) && resolution.SourceId != track.SourceId)
+                    if (isRetry && ResetRecoveryPositionIfTimelineChanged(track, resolution))
                         resumeAfterWakeMs = null;
                     if (ApplyTrackUrlResolution(track, resolution))
                         Log.Debug("Refreshed URL before play for track {Track}", track.Title);
@@ -2826,18 +2873,23 @@ public partial class AudioService : IAudioService, IDisposable
                     return;
                 }
 
-                var sourceChanged = resolution != null &&
+                var sourceChanged = !string.IsNullOrWhiteSpace(resolution?.SourceId) &&
                     !string.Equals(previousSourceId, resolution.SourceId, StringComparison.Ordinal);
                 var urlChanged = resolution != null &&
                     !string.Equals(previousUrl, resolution.Url, StringComparison.Ordinal);
                 if (resolution != null && (sourceChanged || urlChanged))
                 {
-                    ApplyTrackUrlResolution(track, resolution);
-                    Log.Information(
-                        "Retrying {Track} with alternative source {SourceId}",
-                        track.Title,
-                        track.SourceId);
-                    PlayTrack(index, isRetry: true, skipUrlRefresh: true);
+                    lock (_playerOperationGate)
+                    {
+                        if (IsDisposed || requestId != Volatile.Read(ref _playRequestId) ||
+                            !IsPlaylistEntryAt(index, track)) return;
+                        // 同一录音仅轮换直链时保留断点。换版本或切到试听时不能套用旧时间轴。
+                        var resume = ResetRecoveryPositionIfTimelineChanged(track, resolution)
+                            ? null : RetryPosition(track, GetLastKnownPositionMs());
+                        ApplyTrackUrlResolution(track, resolution);
+                        Log.Information("Retrying {Track} with alternative source {SourceId}", track.Title, track.SourceId);
+                        PlayTrackCore(index, isRetry: true, skipUrlRefresh: true, resumeAfterWakeMs: resume);
+                    }
                     return;
                 }
 
@@ -2864,6 +2916,17 @@ public partial class AudioService : IAudioService, IDisposable
     private static bool IsRecentlyResolved(Track track)
         => track.ResolvedAtUtc is { } resolvedAt &&
            DateTimeOffset.UtcNow - resolvedAt <= FreshResolveSkipWindow;
+
+    private bool ResetRecoveryPositionIfTimelineChanged(Track track, TrackUrlResolution resolution)
+    {
+        if (track.IsPreviewStream == resolution.IsPreview &&
+            (string.IsNullOrWhiteSpace(resolution.SourceId) || resolution.SourceId == track.SourceId))
+            return false;
+
+        // 新时间轴不必越过旧故障点，仍须稳定播放才能重置重试预算。
+        Volatile.Write(ref _recoveryPositionMs, 0);
+        return true;
+    }
 
     private static bool ApplyTrackUrlResolution(Track track, TrackUrlResolution resolution)
     {
@@ -3052,7 +3115,6 @@ public partial class AudioService : IAudioService, IDisposable
 
     private void CancelPendingPlayback()
     {
-        DiscardPreparation();
         // 停止/换列表必须连在途电台推荐一并作废：NextAsync 回调完成后只校验意图版本，
         // 不校验 requestId（PlayTrackCore 入场会铸造新 requestId），不递增则停止后
         // 迟到的推荐仍会开播。切模式经 SetRepeatMode→ClearPlaybackContextCore 的
@@ -3061,6 +3123,8 @@ public partial class AudioService : IAudioService, IDisposable
         lock (_playbackIntentGate)
         {
             Interlocked.Increment(ref _playRequestId);
+            DiscardPreparation();
+            InterruptRadioAdvance();
             Volatile.Write(ref _recoveryScheduled, 0);
             _playbackIntentVersion++;
             _trackSelectionVersion++;
@@ -3157,6 +3221,7 @@ public partial class AudioService : IAudioService, IDisposable
                             requestId == Volatile.Read(ref _playRequestId) &&
                             IsPlaylistEntryAt(index, track))
                         {
+                            ResetRecoveryPositionIfTimelineChanged(track, resolution);
                             ApplyTrackUrlResolution(track, resolution);
                             ResetAutomaticSkipGuard();
                             recovered = true;
@@ -3214,11 +3279,19 @@ public partial class AudioService : IAudioService, IDisposable
         lock (_sessionBrokerGate)
         {
             if (IsDisposed) return;
-            if (_sessionBroker != null) _sessionBroker.SessionInvalidated -= OnSessionInvalidated;
+            if (_sessionBroker != null)
+            {
+                _sessionBroker.SessionInvalidated -= OnSessionInvalidated;
+                _sessionBroker.ProviderConfigurationChanged -= OnProviderConfigurationChanged;
+            }
             _sessionBroker = broker;
+            DiscardPreparation();
             broker.SessionInvalidated += OnSessionInvalidated;
+            broker.ProviderConfigurationChanged += OnProviderConfigurationChanged;
         }
     }
+
+    private void OnProviderConfigurationChanged(object? sender, EventArgs args) => DiscardPreparation();
 
     private void OnSessionInvalidated(string provider)
     {
@@ -3286,7 +3359,7 @@ public partial class AudioService : IAudioService, IDisposable
             _trackChangedSubject.OnNext(CurrentTrack);
     }
 
-    private void EmitPosition()
+    internal void EmitPosition()
     {
         if (Interlocked.Exchange(ref _positionCallbackActive, 1) != 0)
         {
@@ -3321,6 +3394,8 @@ public partial class AudioService : IAudioService, IDisposable
                 pos = track?.IsLiveStream == true
                     ? Math.Max(0, Environment.TickCount64 - _trackStartedAtMs)
                     : Math.Max(0, _engine.GetPositionMs());
+                // 唤醒或断流前引擎可能短暂拿不到进度。主动拖回开头由 Seek 同步清零。
+                if (pos == 0 && GetLastKnownPositionMs() > 0) return;
                 if ((Continuous || FadeEnding) && track is { IsLiveStream: false, IsPodcastEpisode: false, IsPreviewStream: false })
                 {
                     var duration = _engine.GetDurationMs();
@@ -3383,9 +3458,11 @@ public partial class AudioService : IAudioService, IDisposable
             if (_sessionBroker != null)
             {
                 _sessionBroker.SessionInvalidated -= OnSessionInvalidated;
+                _sessionBroker.ProviderConfigurationChanged -= OnProviderConfigurationChanged;
                 _sessionBroker = null;
             }
         }
+        lock (_volumeGate) Monitor.Pulse(_volumeGate);
         // 先切断所有会触碰原生播放器的入口。尤其是位置定时器必须在
         // WASAPI/LibVLC 释放前停止，否则关闭期间会不断堆积 get_Time 线程。
         CancelPendingPlayback();

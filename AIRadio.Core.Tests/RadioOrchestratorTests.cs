@@ -142,6 +142,8 @@ public class RadioOrchestratorTests
 
     private sealed class InstantTtsOutput : ITtsOutput
     {
+        public bool Hold { get; init; }
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public bool IsPlaying { get; private set; }
         public int StartCalls;
 
@@ -152,6 +154,8 @@ public class RadioOrchestratorTests
         {
             Interlocked.Increment(ref StartCalls);
             IsPlaying = true;
+            Started.TrySetResult();
+            if (Hold) return;
             _ = Task.Run(async () =>
             {
                 await Task.Delay(15);
@@ -298,6 +302,50 @@ public class RadioOrchestratorTests
         Assert.True(engine.PauseCalls >= 1);
     }
 
+    [Theory]
+    [InlineData("next")]
+    [InlineData("stop")]
+    [InlineData("select")]
+    [InlineData("mode")]
+    public async Task InterruptsActiveTransitionWithoutWaitingForSpeechToFinish(string action)
+    {
+        var engine = new StubPlaybackEngine();
+        var tts = new InstantTtsOutput { Hold = true };
+        using var audio = new AudioService(engine, tts);
+        using var timer = new SleepTimerService(audio, uiScheduler: ImmediateUiDispatcher.Instance.Scheduler);
+        var current = MakeTrack("Current");
+        var old = MakeTrack("Automatic");
+        var manual = MakeTrack("Manual");
+        var rec = new Mock<IRecommendationService>();
+        rec.SetupSequence(x => x.GetNextTrackAsync(It.IsAny<RecommendationRequest>()))
+            .ReturnsAsync(old).ReturnsAsync(manual);
+        var dj = new Mock<IDJService>();
+        dj.SetupGet(x => x.TtsEnabled).Returns(true);
+        dj.Setup(x => x.GenerateTrackIntroductionAsync(current, old)).ReturnsAsync(new DJScript { Text = "Intro" });
+        dj.Setup(x => x.GenerateSpeechAsync("Intro")).ReturnsAsync(new byte[] { 1, 2, 3, 4 });
+        using var host = new RadioOrchestrator(audio, dj.Object, rec.Object, timer,
+            uiDispatcher: ImmediateUiDispatcher.Instance) { TransitionInterval = 1 };
+        host.Start();
+        audio.PlayTrack(current);
+        var selected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var changed = audio.TrackChanged.Subscribe(t => { if (t == manual) selected.TrySetResult(); });
+        var advance = host.HandleAutoRadioTrackEndedAsync(current, Assert.Single(engine.Opened).Generation);
+        await tts.Started.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        switch (action)
+        {
+            case "next": audio.Next(); break;
+            case "stop": audio.Stop(); break;
+            case "select": audio.PlayTrack(manual); break;
+            case "mode": audio.SetRepeatMode("list"); break;
+        }
+        await advance.WaitAsync(TimeSpan.FromSeconds(3));
+        var changedTrack = action is "next" or "select";
+        if (changedTrack) await selected.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.False(tts.IsPlaying);
+        Assert.Same(changedTrack ? manual : current, audio.CurrentTrack);
+        rec.Verify(x => x.GetNextTrackAsync(It.IsAny<RecommendationRequest>()), Times.Exactly(action == "next" ? 2 : 1));
+    }
+
     [Fact]
     public async Task StopDuringRecommendation_DiscardsContinuationForTheSameTrack()
     {
@@ -324,8 +372,8 @@ public class RadioOrchestratorTests
 
         audio.Stop();
         Assert.Same(current, audio.CurrentTrack);
-        recommendation.SetResult(MakeTrack("Late recommendation"));
         await advance.WaitAsync(TimeSpan.FromSeconds(3));
+        recommendation.SetResult(MakeTrack("Late recommendation"));
 
         Assert.Single(engine.Opened);
         Assert.Same(current, audio.CurrentTrack);

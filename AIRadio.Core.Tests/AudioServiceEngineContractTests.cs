@@ -133,6 +133,95 @@ public class AudioServiceEngineContractTests
     }
 
     [Fact]
+    public async Task IndependentNetworkDropsEachGetASameSourceRetry()
+    {
+        var engine = new FakePlaybackEngine();
+        using var audio = new AudioService(engine, new FakeTtsOutput());
+        var track = MakeLocalTrack("weak", durationSec: 180);
+        track.FilePath = "https://example.invalid/stream";
+        audio.PlayTrack(track);
+        for (var i = 1; i <= 2; i++)
+        {
+            var generation = engine.OpenedRequests.Last().Generation;
+            engine.EmitPlaying(generation);
+            audio.Seek(TimeSpan.FromSeconds(30 * i));
+            if (i == 2)
+            {
+                audio.MarkRecoveryPlaybackStarted(1000);
+                Assert.True(audio.TryCompleteRecoveryAfterStablePlayback(4000));
+            }
+            engine.EmitError(generation);
+            Assert.True(await WaitUntilAsync(() => engine.OpenedRequests.Count == i + 1));
+            Assert.Equal(30000L * i - 500, engine.OpenedRequests.Last().ResumePositionMs);
+        }
+    }
+
+    [Fact]
+    public void RepeatedOutputResumeSignalsReopenOnlyOnceAndKeepPosition()
+    {
+        var engine = new FakePlaybackEngine();
+        var spectrum = new FakeSpectrumSource();
+        using var audio = new AudioService(engine, new FakeTtsOutput(), null, spectrum);
+        engine.OnOpened = request => engine.EmitPlaying(request.Generation);
+        audio.PlayTrack(MakeLocalTrack("background", durationSec: 180));
+        audio.Seek(TimeSpan.FromSeconds(45));
+        engine.PositionMs = 0; // 设备切换期间暂时读不到播放时钟。
+        audio.EmitPosition();
+        var first = spectrum.PrepareRecovery!();
+        var duplicate = spectrum.PrepareRecovery();
+        first!();
+        duplicate!();
+        Assert.Equal(2, engine.OpenedRequests.Count);
+        Assert.Equal(45000L, engine.OpenedRequests.Last().ResumePositionMs);
+        audio.Seek(TimeSpan.Zero);
+        spectrum.PrepareRecovery!()!();
+        Assert.Equal(0L, engine.OpenedRequests.Last().ResumePositionMs);
+    }
+
+    [Theory]
+    [InlineData("audius:demo", false, 39500L)]
+    [InlineData("jamendo:other", false, null)]
+    [InlineData("audius:demo", true, null)]
+    public async Task RetryKeepsPositionOnlyOnTheSameFullRecording(string id, bool preview, long? expected)
+    {
+        var engine = new FakePlaybackEngine();
+        using var audio = new AudioService(engine, new FakeTtsOutput());
+        var track = MakeLocalTrack("Drop", durationSec: 180);
+        track.FilePath = "https://example.invalid/demo";
+        track.SourceId = "audius:demo";
+        audio.SetFallbackTrackUrlResolver((_, _) => Task.FromResult<TrackUrlResolution?>(
+            new("https://example.invalid/backup", id, IsPreview: preview)));
+        audio.PlayTrack(track);
+        for (var i = 0; i < 2; i++)
+        {
+            var generation = engine.OpenedRequests.Last().Generation;
+            engine.EmitPlaying(generation);
+            audio.Seek(TimeSpan.FromSeconds(40));
+            if (i == 1)
+            {
+                audio.MarkRecoveryPlaybackStarted(1000);
+                Assert.False(audio.TryCompleteRecoveryAfterStablePlayback(4000));
+            }
+            engine.EmitError(generation);
+            Assert.True(await WaitUntilAsync(() => engine.OpenedRequests.Count == i + 2));
+        }
+        var last = engine.OpenedRequests.Last();
+        Assert.Equal("https://example.invalid/backup", last.Source);
+        Assert.Equal(expected, last.ResumePositionMs);
+        if (expected == null)
+        {
+            engine.EmitPlaying(last.Generation);
+            audio.Seek(TimeSpan.FromSeconds(5));
+            audio.MarkRecoveryPlaybackStarted(1000);
+            Assert.False(audio.TryCompleteRecoveryAfterStablePlayback(3999));
+            Assert.True(audio.TryCompleteRecoveryAfterStablePlayback(4000));
+            engine.EmitError(last.Generation);
+            Assert.True(await WaitUntilAsync(() => engine.OpenedRequests.Count == 4));
+            Assert.Equal(preview ? (long?)null : 4500L, engine.OpenedRequests.Last().ResumePositionMs);
+        }
+    }
+
+    [Fact]
     public void ResumeRecovery_ReopensAtCurrentPosition_UnlessPausedOrReplaced()
     {
         var engine = new FakePlaybackEngine();
@@ -173,6 +262,28 @@ public class AudioServiceEngineContractTests
         engine.EmitEndReached(reopened.Generation);
         Assert.True(await WaitUntilAsync(() => engine.OpenedRequests.Count >= 3));
         Assert.Same(next, audio.CurrentTrack);
+    }
+
+    [Fact]
+    public async Task LiveRecoveryDoesNotWaitForThePreviousConnectionDuration()
+    {
+        var engine = new FakePlaybackEngine();
+        using var audio = new AudioService(engine, new FakeTtsOutput());
+        audio.PlayTrack(new Track
+        {
+            Id = "live", Title = "LIVE", FilePath = "https://example.invalid/live",
+            SourceId = "radio-browser:live"
+        });
+        engine.EmitPlaying(engine.OpenedRequests.Last().Generation);
+        typeof(AudioService).GetField("_trackStartedAtMs",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .SetValue(audio, Environment.TickCount64 - 600_000);
+        audio.EmitPosition();
+        engine.EmitError(engine.OpenedRequests.Last().Generation);
+        Assert.True(await WaitUntilAsync(() => engine.OpenedRequests.Count == 2));
+        engine.EmitPlaying(engine.OpenedRequests.Last().Generation);
+        audio.MarkRecoveryPlaybackStarted(1000);
+        Assert.True(audio.TryCompleteRecoveryAfterStablePlayback(4000));
     }
 
     [Fact]
@@ -1066,6 +1177,22 @@ public class AudioServiceEngineContractTests
         await Task.Delay(300);
         Assert.Equal(1, interceptCount);
         Assert.Equal("Two", audio.CurrentTrack?.Title);
+    }
+
+    [Fact]
+    public async Task SpeechDucksMusicOnStartAndRestoresLatestVolumeAfterStop()
+    {
+        var engine = new FakePlaybackEngine();
+        var tts = new FakeTtsOutput();
+        using var audio = new AudioService(engine, tts) { Volume = 1f };
+        audio.SetSpeechMixMode("duck");
+        Assert.True(await WaitUntilAsync(() => engine.VolumeHistory.LastOrDefault() == 100));
+        audio.PlayTtsAudio([1, 2, 3, 4]);
+        Assert.True(await WaitUntilAsync(() => engine.VolumeHistory.LastOrDefault() == 35));
+        audio.Volume = 0.5f;
+        Assert.True(await WaitUntilAsync(() => engine.VolumeHistory.LastOrDefault() == 17));
+        audio.StopTts();
+        Assert.True(await WaitUntilAsync(() => engine.VolumeHistory.LastOrDefault() == 50));
     }
 
     [Fact]

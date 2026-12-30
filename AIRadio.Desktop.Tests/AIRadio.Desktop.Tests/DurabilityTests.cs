@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Reflection;
 using System.Reactive.Concurrency;
 using System.Reactive.Linq;
 using System.Reactive.Subjects;
@@ -60,11 +59,8 @@ public class DurabilityTests
         return audio;
     }
 
-    private static readonly MethodInfo AutoRadioMethod = typeof(MainWindowViewModel)
-        .GetMethod("HandleAutoRadioTrackEndedAsync", BindingFlags.NonPublic | BindingFlags.Instance)!;
-
     private static Task InvokeAutoRadioAsync(MainWindowViewModel vm, Track current)
-        => (Task)AutoRadioMethod.Invoke(vm, new object[] { current })!;
+        => vm.HandleAutoRadioTrackEndedAsync(current, default);
 
     private static (MainWindowViewModel Vm, Func<Track?> Current, Mock<IRecommendationService> Rec, IDisposable Life) CreateRadioVm()
     {
@@ -202,32 +198,42 @@ public class DurabilityTests
     }
 
     [Fact]
-    public async Task RealPlayback_FourSilenceTracks_AdvanceThroughAll()
+    public async Task RealPlayback_SilenceTracks_AdvanceThroughAll()
     {
-        // 真实 LibVLC 链路：加载 4 首静音短曲，自然结束逐首推进到末尾。
-        // 覆盖「连续播放」人工清单的可自动化部分（设备异常/睡眠唤醒仍需人工）
-        var dir = Path.GetDirectoryName(CreateTempFile("placeholder.json"))!;
-        var tracks = Enumerable.Range(0, 4)
-            .Select(i => Track.FromFile(WriteSilenceWav(Path.Combine(dir, $"silence-{i}.wav"), 500)))
-            .ToList();
-
-        var audio = DesktopTestBootstrap.CreateMediaPlayer();
+        // 默认保持四首短测。耐久复验用同一批素材反复切换，避免文件数随轮次增长。
+        var count = int.TryParse(Environment.GetEnvironmentVariable("TUANRADIO_SOAK_TRACKS"), out var n)
+            ? Math.Clamp(n, 4, 20000) : 4;
+        var measureRetained = Environment.GetEnvironmentVariable("TUANRADIO_SOAK_COLLECT") == "1";
+        var dir = Directory.CreateTempSubdirectory("tr-silence-");
         try
         {
+            var tracks = Enumerable.Range(0, 4)
+                .Select(i => Track.FromFile(WriteSilenceWav(Path.Combine(dir.FullName, $"silence-{i}.wav"), 500)))
+                .ToList();
+            using var audio = DesktopTestBootstrap.CreateMediaPlayer();
             var endCount = 0;
-            var nextIndex = 0;
             var allPlayed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            audio.TrackEnded.Subscribe(_ =>
+            using var ended = audio.TrackEnded.Subscribe(track =>
             {
-                if (Interlocked.Increment(ref endCount) >= 4)
-                {
-                    allPlayed.TrySetResult(true);
-                    return;
-                }
-                var index = Interlocked.Increment(ref nextIndex);
                 try
                 {
-                    audio.PlayAtIndex(index);
+                    var index = Interlocked.Increment(ref endCount);
+                    Assert.Same(tracks[(index - 1) % tracks.Count], track);
+                    if (index % 30 == 0)
+                    {
+                        // 仅诊断轮次显式回收。正常耐久测试保留运行时自身的回收节奏。
+                        var collect = measureRetained && index % 120 == 0;
+                        if (collect)
+                        {
+                            GC.Collect();
+                            GC.WaitForPendingFinalizers();
+                            GC.Collect();
+                        }
+                        using var process = System.Diagnostics.Process.GetCurrentProcess();
+                        Console.WriteLine($"ended={index} handles={process.HandleCount} private={process.PrivateMemorySize64} managed={GC.GetTotalMemory(false)} collected={collect}");
+                    }
+                    if (index >= count) allPlayed.TrySetResult(true);
+                    else audio.PlayAtIndex(index % tracks.Count);
                 }
                 catch (Exception ex)
                 {
@@ -238,12 +244,12 @@ public class DurabilityTests
             audio.LoadTracks(tracks);
             audio.PlayAtIndex(0);
 
-            await allPlayed.Task.WaitAsync(TimeSpan.FromSeconds(30));
-            Assert.Equal(4, endCount);
+            await allPlayed.Task.WaitAsync(TimeSpan.FromSeconds(26 + count * 2));
+            Assert.Equal(count, endCount);
         }
         finally
         {
-            audio.Dispose();
+            dir.Delete(true);
         }
     }
 

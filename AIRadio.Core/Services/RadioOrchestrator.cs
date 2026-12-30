@@ -186,7 +186,8 @@ public sealed class RadioOrchestrator : IDisposable
         string text,
         Func<bool> isDisposed,
         CancellationToken cancellationToken,
-        Action? onSpeechStarting = null)
+        Action? onSpeechStarting = null,
+        bool stopOnCancellation = false)
     {
         if (isDisposed() || !djService.TtsEnabled || string.IsNullOrWhiteSpace(text))
             return;
@@ -227,7 +228,7 @@ public sealed class RadioOrchestrator : IDisposable
                     }
                     catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested || isDisposed())
                     {
-                        if (onSpeechStarting != null && !isDisposed() && Volatile.Read(ref sawTtsPlaying) == 1)
+                        if ((stopOnCancellation || onSpeechStarting != null) && !isDisposed() && Volatile.Read(ref sawTtsPlaying) == 1)
                             audioService.StopTts();
                     }
                     catch (TimeoutException)
@@ -477,11 +478,17 @@ public sealed class RadioOrchestrator : IDisposable
     }
 
     private void OnRadioTrackEnded(Track track, int generation)
-        => _uiDispatcher.Post(() => _ = HandleAutoRadioTrackEndedAsync(track, generation));
-
-    internal async Task HandleAutoRadioTrackEndedAsync(Track current, int generation)
     {
-        if (IsDisposed || !_audioService.IsRadioAdvanceCurrent(generation))
+        var interruption = _audioService.RadioAdvanceToken;
+        _uiDispatcher.Post(() => _ = HandleAutoRadioTrackEndedAsync(track, generation, interruption));
+    }
+
+    internal async Task HandleAutoRadioTrackEndedAsync(Track current, int generation, CancellationToken? interruption = null)
+    {
+        using var advance = CancellationTokenSource.CreateLinkedTokenSource(
+            _lifetimeCts.Token, interruption ?? _audioService.RadioAdvanceToken);
+        var token = advance.Token;
+        if (token.IsCancellationRequested || IsDisposed || !_audioService.IsRadioAdvanceCurrent(generation))
             return;
 
         if (_sleepTimerService.CheckAndConsumeEndOfTrack())
@@ -501,17 +508,18 @@ public sealed class RadioOrchestrator : IDisposable
 
         try
         {
-            await _advanceGate.WaitAsync(_lifetimeCts.Token).ConfigureAwait(false);
+            await _advanceGate.WaitAsync(token).ConfigureAwait(false);
             try
             {
                 if (IsDisposed || !_audioService.IsRadioAdvanceCurrent(generation))
                     return;
 
                 _transitionsSinceLastSpeech++;
-                await DjTtsInterop.StopTtsWithoutBlockingUiAsync(_audioService, _lifetimeCts.Token).ConfigureAwait(false);
+                await DjTtsInterop.StopTtsWithoutBlockingUiAsync(_audioService, token).ConfigureAwait(false);
 
                 var request = BuildRecommendationRequest(current, null);
-                var next = await RequestRecommendedTrackAsync(request, _lifetimeCts.Token).ConfigureAwait(false);
+                var next = await RequestRecommendedTrackAsync(request, token).ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
                 if (next == null)
                     next = PickPlaylistRotationFallback(current);
 
@@ -528,18 +536,19 @@ public sealed class RadioOrchestrator : IDisposable
 
                 if (ShouldSpeakFor(stationOpening: false))
                 {
-                    var script = await GenerateTrackIntroductionAsync(current, next, _lifetimeCts.Token).ConfigureAwait(false);
+                    var script = await GenerateTrackIntroductionAsync(current, next, token).ConfigureAwait(false);
+                    token.ThrowIfCancellationRequested();
                     if (!string.IsNullOrWhiteSpace(script.Text) && !IsDisposed && _audioService.IsRadioAdvanceCurrent(generation))
                     {
                         MarkTransitionSpoken();
                         DjLineGenerated?.Invoke(script.Text);
                         await SpeakDjTextAsync(_audioService, _djService, _ttsLock, script.Text,
-                            () => IsDisposed || !_audioService.IsRadioAdvanceCurrent(generation), _lifetimeCts.Token)
+                            () => IsDisposed, token, stopOnCancellation: true)
                             .ConfigureAwait(false);
                     }
                 }
 
-                if (!IsDisposed && _audioService.TryAdvanceRadio(next, generation))
+                if (!token.IsCancellationRequested && !IsDisposed && _audioService.TryAdvanceRadio(next, generation))
                     TriggerPrefetchIfLow();
             }
             finally
@@ -547,7 +556,7 @@ public sealed class RadioOrchestrator : IDisposable
                 _advanceGate.Release();
             }
         }
-        catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested || IsDisposed)
+        catch (OperationCanceledException) when (token.IsCancellationRequested || IsDisposed)
         {
         }
         catch (Exception ex)

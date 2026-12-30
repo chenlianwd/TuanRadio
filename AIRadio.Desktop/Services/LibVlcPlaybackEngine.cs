@@ -20,6 +20,8 @@ public sealed class LibVlcPlaybackEngine : IPlaybackEngine
 
     private readonly LibVLC _libVLC;
     private readonly MediaPlayer _player;
+    private Media? _ownedMedia;
+    private Task _mediaInfoTask = Task.CompletedTask;
     private PluginMediaInput? _pluginInput;
     internal System.Net.Http.HttpClient? PluginClient { get; init; }
     private readonly CancellationTokenSource _lifetimeCts = new();
@@ -66,13 +68,9 @@ public sealed class LibVlcPlaybackEngine : IPlaybackEngine
             return;
 
         Media? newMedia = null;
-        Media? oldMedia = null;
         var mediaAssigned = false;
         try
         {
-            // getter 返回需调用方释放的新包装：立即逃逸到外层 oldMedia，使后续
-            // Stop/new Media 抛出时 finally 的延迟释放也能覆盖
-            oldMedia = _player.Media;
             // 先停止旧媒体再推进代次：旧媒体 Stop() 触发的 Stopped 回调仍携带旧代次，
             // 可被 AudioService 代次守卫精准丢弃，不污染新曲目状态。
             Stop();
@@ -134,10 +132,16 @@ public sealed class LibVlcPlaybackEngine : IPlaybackEngine
             Volatile.Write(ref _currentGeneration, request.Generation);
             _player.Media = newMedia;
             mediaAssigned = true;
+            // Media getter 会另建包装，释放它不会释放上次 new Media 持有的引用。
+            // 只在替换成功后交还旧实例，且须等异步轨道解析不再访问它。
+            if (_ownedMedia != null)
+                _ = DisposeMediaAfterDelayAsync(_ownedMedia, _mediaInfoTask, _lifetimeCts.Token);
+            _ownedMedia = newMedia;
+            _mediaInfoTask = Task.CompletedTask;
             _player.Play();
 
             if (request.CollectMediaInfo && !request.IsLiveStream && request.PluginOrigin == null)
-                _ = CollectTrackMediaInfoAsync(newMedia, request);
+                _mediaInfoTask = CollectTrackMediaInfoAsync(newMedia, request);
         }
         catch
         {
@@ -146,11 +150,6 @@ public sealed class LibVlcPlaybackEngine : IPlaybackEngine
                 try { newMedia?.Dispose(); } catch { }
             }
             throw;
-        }
-        finally
-        {
-            if (oldMedia != null)
-                _ = DisposeMediaAfterDelayAsync(oldMedia, _lifetimeCts.Token);
         }
     }
 
@@ -237,19 +236,17 @@ public sealed class LibVlcPlaybackEngine : IPlaybackEngine
         }
     }
 
-    private async Task DisposeMediaAfterDelayAsync(Media media, CancellationToken cancellationToken)
+    private static async Task DisposeMediaAfterDelayAsync(Media media, Task parsing, CancellationToken cancellationToken)
     {
         try
         {
             await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (IsDisposed)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
         }
-        finally
-        {
-            try { media.Dispose(); } catch { }
-        }
+        await parsing.ConfigureAwait(false);
+        try { media.Dispose(); } catch (Exception ex) { Log.Debug(ex, "Media release failed"); }
     }
 
     public void Dispose()
@@ -287,7 +284,9 @@ public sealed class LibVlcPlaybackEngine : IPlaybackEngine
 
             try
             {
-                _player.Media?.Dispose();
+                if (_ownedMedia != null)
+                    _ = DisposeMediaAfterDelayAsync(_ownedMedia, _mediaInfoTask, _lifetimeCts.Token);
+                _ownedMedia = null;
             }
             catch (Exception ex)
             {

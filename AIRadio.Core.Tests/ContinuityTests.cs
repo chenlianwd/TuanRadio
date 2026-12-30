@@ -198,10 +198,53 @@ public sealed class ContinuityTests
         Assert.Equal(39500L, resumed.ResumePositionMs);
     }
 
+    [Fact]
+    public async Task QueueInsertionCancelsPendingPreparationAndReusesTheNewTarget()
+    {
+        var engine = new Mock<IPlaybackEngine>();
+        var provider = new Mock<IMusicProvider>();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var old = new ProviderTrackRef("audius", "old");
+        provider.SetupGet(p => p.Descriptor).Returns(new MusicProviderDescriptor("audius", "Audius"));
+        provider.Setup(p => p.ResolveAsync(It.IsAny<ProviderTrackRef>(), It.IsAny<IReadOnlyDictionary<string, string>?>(),
+                It.IsAny<CancellationToken>()))
+            .Returns(async (ProviderTrackRef source, IReadOnlyDictionary<string, string>? _, CancellationToken token) =>
+            {
+                if (source == old)
+                {
+                    started.TrySetResult();
+                    try { await Task.Delay(Timeout.Infinite, token); }
+                    finally { cancelled.TrySetResult(); }
+                }
+                return MediaResolutionResult.Playable(new ResolvedMedia(source, new Uri("https://example.invalid/new")));
+            });
+        using var audio = new AudioService(engine.Object, Mock.Of<ITtsOutput>()) { Continuous = true };
+        audio.BindMusicSessions(new MusicSourceBroker(provider.Object)
+        {
+            MediaUriValidator = (_, _, _) => Task.FromResult(true)
+        });
+        var original = Song("old", "Artist", "Record").Online().ToTrack("");
+        var inserted = Song("new", "Artist", "Record").Online().ToTrack("");
+        audio.StartPlaybackContext([new Track { FilePath = "file.wav", Title = "First" }, original]);
+        var request = (PlaybackMediaRequest)engine.Invocations.Single(x => x.Method.Name == nameof(IPlaybackEngine.OpenAndPlay)).Arguments[0];
+        var pending = audio.PrepareNextAsync(request.Generation);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        audio.PlayNextInQueue(inserted);
+        await audio.PrepareNextAsync(request.Generation);
+        await Task.WhenAll(cancelled.Task, pending).WaitAsync(TimeSpan.FromSeconds(3));
+        audio.Next();
+        Assert.Same(inserted, audio.CurrentTrack);
+        Assert.Equal("https://example.invalid/new", inserted.FilePath);
+        Assert.Empty(original.FilePath);
+    }
+
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task PreparationDoesNotStartPlaybackAndRespectsSleepStop(bool stop)
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(false, true, true)]
+    public async Task PreparationDoesNotStartPlaybackAndRespectsSleepStop(bool stop, bool manual, bool toggleSource)
     {
         var engine = new Mock<IPlaybackEngine>();
         var provider = new Mock<IMusicProvider>();
@@ -216,10 +259,11 @@ public sealed class ContinuityTests
             if (!started.TrySetResult(r)) next.TrySetResult(r);
         });
         using var audio = new AudioService(engine.Object, Mock.Of<ITtsOutput>()) { Continuous = true };
-        audio.BindMusicSessions(new MusicSourceBroker(provider.Object)
+        var broker = new MusicSourceBroker(provider.Object)
         {
             MediaUriValidator = (_, uri, _) => Task.FromResult(uri.AbsoluteUri == "https://example.invalid/two")
-        });
+        };
+        audio.BindMusicSessions(broker);
         var end = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         audio.SetBeforeAutoAdvanceCallback(_ => { end.TrySetResult(); return stop; });
         var track = Song("two", "Other", "Record").Online().ToTrack("");
@@ -231,9 +275,21 @@ public sealed class ContinuityTests
             It.IsAny<CancellationToken>()), Times.Once);
         Assert.Empty(track.FilePath);
         Assert.False(next.Task.IsCompleted);
-        engine.Raise(e => e.EndReached += null, generation);
-        await end.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        if (toggleSource)
+        {
+            broker.ConfigureProviders([], ["audius"]);
+            broker.ConfigureProviders([], []);
+            audio.SetTrackUrlResolver((t, _) => Task.FromResult<TrackUrlResolution?>(
+                new("https://example.invalid/fresh", t.SourceId)));
+        }
+        if (manual) audio.Next();
+        else
+        {
+            engine.Raise(e => e.EndReached += null, generation);
+            await end.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        }
         if (stop) Assert.False(next.Task.IsCompleted);
-        else Assert.Equal("https://example.invalid/two", (await next.Task.WaitAsync(TimeSpan.FromSeconds(3))).Source);
+        else Assert.Equal(toggleSource ? "https://example.invalid/fresh" : "https://example.invalid/two",
+            (await next.Task.WaitAsync(TimeSpan.FromSeconds(3))).Source);
     }
 }
