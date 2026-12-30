@@ -133,6 +133,39 @@ public sealed class StationTasteTests
     }
 
     [Fact]
+    public async Task AutomaticProgramKeepsOneStudioRecordingButPreservesLiveAndOtherArtists()
+    {
+        var studio = Song("Dawn", "Alpha");
+        var edition = Song("Dawn (Official Audio)", "Alpha");
+        var live = Song("Dawn (Live)", "Alpha");
+        var other = new OnlineTrack { Id = "jamendo:other", Title = "Dawn", Artist = "Beta" };
+        _search.Setup(s => s.SearchAsync(It.IsAny<string>(), 8)).ReturnsAsync([studio, edition, live, other]);
+        var program = await _service.CreateProgramAsync(new RecommendationRequest { SkipLlm = true });
+        Assert.Equal(3, program.Tracks.Count);
+        foreach (var song in new[] { studio, live, other })
+            Assert.Single(program.Tracks, x => x.IsPlayable && x.Track.SourceId == song.Id);
+        _search.Verify(s => s.GetPlayUrlAsync(edition.Id), Times.Never);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FailedRecordingTriesAnotherSourceOnceAndLeavesOnlyOneEntry(bool backupWorks)
+    {
+        var primary = Song("Dawn", "Alpha");
+        var backup = new OnlineTrack { Id = "jamendo:backup", Title = "Dawn", Artist = "Alpha" };
+        _search.Setup(s => s.SearchAsync(It.IsAny<string>(), 8)).ReturnsAsync([primary, backup]);
+        _search.Setup(s => s.GetPlayUrlAsync(primary.Id)).ReturnsAsync("");
+        if (!backupWorks) _search.Setup(s => s.GetPlayUrlAsync(backup.Id)).ReturnsAsync("");
+        var program = await _service.CreateProgramAsync(new RecommendationRequest { SkipLlm = true });
+        var item = Assert.Single(program.Tracks);
+        Assert.Equal(backupWorks, item.IsPlayable);
+        Assert.Equal(backupWorks ? backup.Id : primary.Id, item.Track.SourceId);
+        _search.Verify(s => s.GetPlayUrlAsync(primary.Id), Times.Once);
+        _search.Verify(s => s.GetPlayUrlAsync(backup.Id), Times.Once);
+    }
+
+    [Fact]
     public async Task ExpiryDiscardsCurrentAndReadyPrefetchBeforeAutomaticPlayback()
     {
         var now = new DateTime(2026, 12, 29, 10, 0, 0);

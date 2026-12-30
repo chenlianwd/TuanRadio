@@ -315,6 +315,45 @@ public class DJServiceTests
     }
 
     [Fact]
+    public async Task RepeatedTransitionWithOnlyTheTitleChangedUsesALocalBridge()
+    {
+        _djService.Initialize(new DJProfile { Name = "Lumen", Language = "zh" });
+        var first = new Track { Title = "晨雾", Artist = "阿遥" };
+        var second = new Track { Title = "回程", Artist = "阿遥" };
+        _mockLlm.SetupSequence(m => m.ChatAsync(It.IsAny<string>(), It.IsAny<List<ChatMessage>>()))
+            .ReturnsAsync("把耳机戴好，让我们在音乐里慢慢出发，听听《晨雾》。[calm]")
+            .ReturnsAsync("把耳机戴好！让我们在音乐里慢慢出发，听听《回程》。[happy]");
+        await _djService.GenerateTrackIntroductionAsync(null, first);
+        var bridge = await _djService.GenerateTrackIntroductionAsync(first, second);
+        Assert.DoesNotContain("把耳机戴好", bridge.Text);
+        Assert.Contains("晨雾", bridge.Text);
+        Assert.Contains("回程", bridge.Text);
+        Assert.Contains("阿遥", bridge.Text);
+        _mockLlm.Verify(m => m.ChatAsync(It.IsAny<string>(), It.IsAny<List<ChatMessage>>()), Times.Exactly(2));
+    }
+
+    [Fact]
+    public void DailyTransitionsVaryAndUseOnlyAvailableTrackDetails()
+    {
+        var current = new Track { Title = "晨雾", Artist = "阿遥" };
+        var next = new Track { Title = "回程", Artist = "阿遥" };
+        foreach (var language in new[] { "zh", "en" })
+        {
+            var profile = new DJProfile { Language = language };
+            var lines = Enumerable.Range(0, 3).Select(i => DJService.BuildFallbackIntroduction(
+                profile, current, next, DateTime.UnixEpoch, null, variant: i, programTheme: "Weekends").Text).ToList();
+            Assert.Equal(3, lines.Distinct().Count());
+            Assert.All(lines, text =>
+            {
+                Assert.Contains("Weekends", text);
+                Assert.Contains("回程", text);
+                Assert.Contains("阿遥", text);
+            });
+            Assert.Equal(2, lines.Count(x => x.Contains("晨雾")));
+        }
+    }
+
+    [Fact]
     public async Task GenerateTrackIntroductionAsync_FallbackTemplateNotRecorded()
     {
         // 模板兜底不是 DJ 真实语气，进了记忆会让"避免重复"的基准失真（污染防复读基准）

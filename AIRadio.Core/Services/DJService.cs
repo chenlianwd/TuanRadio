@@ -45,6 +45,7 @@ public class DJService : IDJService
     /// <summary>DJ 现场发言短期记忆（最旧在前）：串场词与节目单开场白都是"上过广播的话"，统一入队
     /// 防复读并供聊天链认领；只收 LLM 成功生成的文本，fallback 模板不入队，防复读基准被污染。</summary>
     private readonly Queue<string> _recentOnAirLines = new();
+    private readonly Queue<string> _recentTransitionPatterns = new();
 
     /// <summary>听众最近一次聊天话题：聊天链与串场链的轻量桥接，串场可自然呼应而无需复读聊天历史。</summary>
     private string? _lastListenerTopic;
@@ -263,6 +264,7 @@ Response rules:
         {
             _memoryEpoch++;
             _recentOnAirLines.Clear();
+            _recentTransitionPatterns.Clear();
             _lastListenerTopic = null;
         }
     }
@@ -311,7 +313,9 @@ Response rules:
                 return BuildFallbackIntroduction(current, next, programTheme);
             }
 
-            // 只记 LLM 成功生成的串场：模板兜底不是 DJ 的真实语气，进了记忆会让"避免重复"的基准失真。
+            // 去掉曲名、歌手与标点后识别只替换歌名的套话，不额外发起模型请求。
+            var pattern = TransitionPattern(cleaned, current, next);
+            var repeated = false;
             // 代次守卫：LLM 生成窗口内角色被切换（Initialize 已清记忆）时，旧 DJ 的迟到串场不得入队；
             // 入队条目过 PromptHygiene（控制块/换行均在此剥除，与标题/话题同口径消毒）
             lock (_memoryGate)
@@ -319,8 +323,13 @@ Response rules:
                 if (epoch == _memoryEpoch)
                 {
                     var entry = PromptHygiene.StripControlMarkers(cleaned).Trim();
-                    if (!string.IsNullOrWhiteSpace(entry))
+                    repeated = _recentOnAirLines.Contains(entry) ||
+                        (pattern.Length >= 8 && _recentTransitionPatterns.Contains(pattern));
+                    if (!repeated && !string.IsNullOrWhiteSpace(entry))
                     {
+                        _recentTransitionPatterns.Enqueue(pattern);
+                        while (_recentTransitionPatterns.Count > RecentOnAirMemoryCount)
+                            _recentTransitionPatterns.Dequeue();
                         _recentOnAirLines.Enqueue(entry);
                         while (_recentOnAirLines.Count > RecentOnAirMemoryCount)
                             _recentOnAirLines.Dequeue();
@@ -328,6 +337,7 @@ Response rules:
                 }
             }
 
+            if (repeated) return BuildFallbackIntroduction(current, next, programTheme);
             return new DJScript
             {
                 Text = cleaned,
@@ -508,6 +518,12 @@ You must strictly follow these focus radio rules:
         }
 
         // 任务段（第一条要求随开台/串场分支变化：开台时不存在"上一首余韵"可呼应）
+        if (current != null && SameArtist(current, next) && sceneMode == RadioSceneMode.Default)
+        {
+            sb.AppendLine(isEn
+                ? "Both songs are by the same artist. Mention the artist once. Bridge the titles without inventing a story about the recording."
+                : "两首歌来自同一位歌手。歌手名只说一次，可以从两首歌的歌名自然过渡，别编造创作背景。");
+        }
         if (isEn)
         {
             if (theme != null && current == null)
@@ -657,6 +673,14 @@ Requirements:
         _ => taste.Hint()
     };
 
+    private static string TransitionPattern(string line, Track? current, Track next)
+    {
+        foreach (var field in new[] { current?.Title, current?.Artist, next.Title, next.Artist }
+                     .OfType<string>().Where(s => !string.IsNullOrWhiteSpace(s)).OrderByDescending(s => s.Length))
+            line = line.Replace(field.Trim(), "", StringComparison.OrdinalIgnoreCase);
+        return new string(line.Where(char.IsLetterOrDigit).ToArray()).ToUpperInvariant();
+    }
+
     private DJScript BuildFallbackIntroduction(Track? current, Track next, string? programTheme)
     {
         var variant = Interlocked.Increment(ref _fallbackVariantCounter);
@@ -740,10 +764,21 @@ Requirements:
 
         var text = current == null
             ? BuildOpeningIntroduction(djName, nextPhrase, timeBand, now, weather, isEn, variant, programTheme)
-            : BuildTransitionIntroduction(djName, nextPhrase, timeBand, current, weather, isEn, variant, stationTaste);
+            : BuildTransitionIntroduction(djName, nextPhrase, timeBand, current, next, weather, isEn, variant, stationTaste);
         if (current != null && CleanProgramTheme(programTheme) is { } theme)
-            text = isEn ? $"You're listening to {theme}. Here's {nextPhrase}."
-                : $"这里是「{theme}」，为你送上{nextPhrase}。";
+        {
+            var previous = PromptHygiene.StripControlMarkers(current.Title).Trim();
+            var move = string.IsNullOrEmpty(previous) ? 0 : (variant & int.MaxValue) % 3;
+            text = (isEn, move) switch
+            {
+                (true, 1) => $"That was \"{previous}\". Next on {theme}, {nextPhrase}.",
+                (true, 2) => $"From \"{previous}\" to {nextPhrase}, you're listening to {theme}.",
+                (true, _) => $"You're listening to {theme}. Here's {nextPhrase}.",
+                (false, 1) => $"刚才是《{previous}》。「{theme}」的下一首，{nextPhrase}。",
+                (false, 2) => $"从《{previous}》到{nextPhrase}，你正在听的是「{theme}」。",
+                _ => $"这里是「{theme}」，为你送上{nextPhrase}。"
+            };
+        }
 
         return new DJScript
         {
@@ -800,14 +835,20 @@ Requirements:
         };
     }
 
-    private static string FormatTrackPhrase(string title, string artist, bool isEn)
-    {
-        var hasArtist = !string.IsNullOrWhiteSpace(artist) &&
+    private static bool HasArtist(string artist) =>
+            !string.IsNullOrWhiteSpace(artist) &&
             !artist.Equals("未知", StringComparison.OrdinalIgnoreCase) &&
             !artist.Equals("未知艺术家", StringComparison.OrdinalIgnoreCase) &&
             !artist.Equals("Unknown", StringComparison.OrdinalIgnoreCase) &&
             !artist.Equals("Unknown artist", StringComparison.OrdinalIgnoreCase);
 
+    private static bool SameArtist(Track current, Track next) =>
+        !string.IsNullOrWhiteSpace(next.Artist) && HasArtist(next.Artist.Trim()) &&
+        string.Equals(current.Artist?.Trim(), next.Artist.Trim(), StringComparison.OrdinalIgnoreCase);
+
+    private static string FormatTrackPhrase(string title, string artist, bool isEn)
+    {
+        var hasArtist = HasArtist(artist);
         if (isEn)
             return hasArtist ? $"\"{title}\" by {artist}" : $"\"{title}\"";
         return hasArtist ? $"{artist}的《{title}》" : $"这首《{title}》";
@@ -886,13 +927,23 @@ Requirements:
     }
 
     private static string BuildTransitionIntroduction(
-        string djName, string nextPhrase, string timeBand, Track current, WeatherInfo? weather, bool isEn, int variant,
+        string djName, string nextPhrase, string timeBand, Track current, Track next, WeatherInfo? weather, bool isEn, int variant,
         StationTaste stationTaste = StationTaste.Default)
     {
         var prevTitle = PromptHygiene.StripControlMarkers(current.Title).Trim();
         var hasPrevTitle = !string.IsNullOrWhiteSpace(prevTitle);
         var mod = (variant & int.MaxValue) % 6;
         var tasteClause = BuildFallbackTasteClause(stationTaste, isEn, mod);
+        if (hasPrevTitle && SameArtist(current, next) && mod is 1 or 4)
+        {
+            if (isEn)
+                return mod == 1
+                    ? $"After \"{prevTitle}\", let's stay with the same artist for {nextPhrase}."
+                    : $"One more from the voice behind \"{prevTitle}\". Here's {nextPhrase}.";
+            return mod == 1
+                ? $"听完《{prevTitle}》，再听一首同一位歌手的作品，{nextPhrase}。"
+                : $"从《{prevTitle}》到{nextPhrase}，这次咱们不换歌手。";
+        }
 
         if (isEn)
         {
@@ -937,14 +988,14 @@ Requirements:
         }
         return mod switch
         {
-            0 => $"刚才那首《{prevTitle}》先告一段落，在这段{timeBand}时光里，接下来为你带来{nextPhrase}，一起听听这段情绪。{tasteClause}",
+            0 => $"刚才听到的是《{prevTitle}》。下一首，{nextPhrase}。{tasteClause}",
             1 => zhWeatherWord != null
                 ? $"伴着窗外的{zhWeatherWord}，听完了《{prevTitle}》，接下来让{nextPhrase}继续陪你。{tasteClause}"
                 : $"《{prevTitle}》的余韵还没散去，{timeBand}的电波里，继续为你送上{nextPhrase}。{tasteClause}",
-            2 => $"告别了《{prevTitle}》，{timeBand}的节奏刚刚好。接下来这首是{nextPhrase}。{tasteClause}",
-            3 => $"这里是 TuanRadio，我是{djName}。听过《{prevTitle}》之后，换上{nextPhrase}，希望你会喜欢。{tasteClause}",
-            4 => $"刚听完《{prevTitle}》，趁着{timeBand}的氛围，顺手把{nextPhrase}接上来。{tasteClause}",
-            _ => $"《{prevTitle}》播完了，接下来换个颜色，听听{nextPhrase}。{tasteClause}"
+            2 => $"《{prevTitle}》的尾音刚落，来听听{nextPhrase}的开头。",
+            3 => $"我是{djName}。接在《{prevTitle}》后面的，是{nextPhrase}。{tasteClause}",
+            4 => $"把《{prevTitle}》留在刚才。现在，听{nextPhrase}。",
+            _ => $"从《{prevTitle}》到{nextPhrase}，咱们接着听。"
         };
     }
 

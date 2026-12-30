@@ -294,6 +294,7 @@ public class RecommendationService : IRecommendationService
 
         var tracks = new List<RecommendedTrack>();
         var playableCount = 0;
+        var attemptedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var deferred = new List<(OnlineTrack Result, string Query)>();
         Track[] recent = [];
         if (LocalHistory != null && automatic)
@@ -352,7 +353,8 @@ public class RecommendationService : IRecommendationService
                     tracks.RemoveRange(start, failed.Count);
                     var pending = repeats.Count;
                     await AddBatchAsync(backups);
-                    if (tracks.Count == start && repeats.Count == pending) tracks.AddRange(failed);
+                    if (playableCount == before && tracks.Count == start && repeats.Count == pending)
+                        tracks.AddRange(failed);
                 }
             }
 
@@ -388,8 +390,13 @@ public class RecommendationService : IRecommendationService
                     if (artist == avoided) continue;
                     cancellationToken.ThrowIfCancellationRequested();
                     if (taste == StationTaste.Brighter && StationTasteRules.AvoidSadTitle(result.Title)) continue;
-                    if (!IsEligibleCandidate(result, query, tracks, excluded, allowPureInstrumental, filterAgitated))
+                    if (!IsEligibleCandidate(result, query, excluded, allowPureInstrumental, filterAgitated))
                         continue;
+
+                    var key = automatic ? RecordingKey(result.Title, result.Artist) : null;
+                    bool Matches(RecommendedTrack entry) => IsSameOnlineTrack(entry.Track, result) ||
+                        (key != null && key == RecordingKey(entry.Track.Title, entry.Track.Artist));
+                    if (tracks.Any(t => t.IsPlayable && Matches(t))) continue;
 
                     if (!refill && targetSize > 1 && repeat)
                     {
@@ -402,8 +409,11 @@ public class RecommendationService : IRecommendationService
                         continue;
                     }
 
+                    // 失败只排除已尝试的音源条目。同曲的其他音源仍有机会替换占位。
+                    if (!string.IsNullOrWhiteSpace(result.Id) && !attemptedIds.Add(result.Id)) continue;
                     attempted = true;
-                    if (await TryAddCandidateAsync(result, context, tracks, playableCount, cancellationToken))
+                    var placeholder = tracks.Find(t => !t.IsPlayable && Matches(t));
+                    if (await TryAddCandidateAsync(result, context, tracks, playableCount, placeholder, cancellationToken))
                     {
                         if (!familiar.Contains(artist)) discoveries++;
                         tracks[^1].SelectionBasis = artist == preferred ? "feedback" :
@@ -439,7 +449,7 @@ public class RecommendationService : IRecommendationService
     private static string ArtistKey(string? artist) =>
         string.IsNullOrWhiteSpace(artist) ? "" : MusicIdentity.NormalizeMusicText(artist);
 
-    // 只对自动推荐做软降权。不同音源附带的发行标记不影响匹配，现场、翻唱和混音仍保留。
+    // 自动推荐用同一录音标识做历史降权和节目内去重，保留现场、翻唱和混音等版本差异。
     private static string? RecordingKey(string title, string artist)
     {
         var singer = ArtistKey(artist);
@@ -477,12 +487,10 @@ public class RecommendationService : IRecommendationService
     private static bool IsEligibleCandidate(
         OnlineTrack result,
         string query,
-        IReadOnlyList<RecommendedTrack> tracks,
         IEnumerable<Track> excluded,
         bool allowPureInstrumental,
         bool filterAgitated)
         => !IsExcluded(result, excluded) &&
-           !tracks.Any(x => IsSameOnlineTrack(x.Track, result)) &&
            // 过滤伴奏/翻唱/电音DJ/加速版等非预期特殊版本
            !CandidateRanker.IsUnwantedVersion(result, query, allowPureInstrumental: allowPureInstrumental) &&
            !(filterAgitated && CandidateRanker.IsAgitatedVersion(result));
@@ -497,13 +505,14 @@ public class RecommendationService : IRecommendationService
         ListeningContext context,
         List<RecommendedTrack> tracks,
         int playableCount,
+        RecommendedTrack? placeholder,
         CancellationToken cancellationToken)
     {
         var track = await ResolvePlayableTrackAsync(result, cancellationToken);
         if (track == null)
         {
             // 占位展示上限（与 ProgramSize 恰同值但是独立约束，勿合并）
-            if (tracks.Count(x => !x.IsPlayable) >= 5)
+            if (placeholder != null || tracks.Count(x => !x.IsPlayable) >= 5)
                 return false;
 
             tracks.Add(new RecommendedTrack
@@ -518,6 +527,7 @@ public class RecommendationService : IRecommendationService
             return false;
         }
 
+        if (placeholder != null) tracks.Remove(placeholder);
         tracks.Add(new RecommendedTrack
         {
             Track = track,
