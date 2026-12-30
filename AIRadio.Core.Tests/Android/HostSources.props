@@ -4,6 +4,7 @@
     <_AndroidSource>$(MSBuildThisFileDirectory)../../AIRadio.Android</_AndroidSource>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="$(_AndroidSource)/Platform/PlaybackFocusState.cs" Link="Android/%(Filename)%(Extension)" />
     <Compile Include="$(_AndroidSource)/Platform/AndroidSettingsStore.cs" Link="Android/%(Filename)%(Extension)" />
     <Compile Include="$(_AndroidSource)/Platform/AndroidSpectrumStyles.cs" Link="Android/%(Filename)%(Extension)" />
     <Compile Include="$(_AndroidSource)/Platform/AndroidOnlineFavoritesStore.cs" Link="Android/%(Filename)%(Extension)" />

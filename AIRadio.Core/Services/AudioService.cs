@@ -3337,8 +3337,8 @@ public partial class AudioService : IAudioService, IDisposable
             var elapsed = (Environment.TickCount64 - _fadeStepStart) / 1000.0;
             var progress = Math.Clamp(elapsed / CrossfadeSeconds, 0.0, 1.0);
 
-            // TTS 播报或录音期间淡入不能把音量拉过 duck 电平，否则人声/录音被音乐盖住
-            var effectiveProgress = Math.Min(progress, GetEffectiveVolumeRatio());
+            // 按实际目标音量淡入，避免音量均衡或 DJ 压低让淡入提前结束。
+            var effectiveProgress = FadeInGain(progress, GetEffectiveVolumeRatio());
             QueuePlayerVolume((int)(_userVolume * effectiveProgress * 100));
             if (progress >= 1.0)
             {

@@ -76,6 +76,8 @@ public partial class AudioService
         if (!_isFading) QueuePlayerVolume((int)(_userVolume * GetEffectiveVolumeRatio() * 100));
     }
 
+    internal static double FadeInGain(double progress, float target) => progress * target;
+
     internal static float TailGain(long duration, long position) =>
         duration < 10000 || position <= 0 || position > duration ? 1 :
             Math.Clamp((duration - position) / 2000f, 0.04f, 1);
@@ -102,8 +104,14 @@ public partial class AudioService
         Track next;
         lock (_contextGate)
         {
-            if (_playbackQueueIndex < 0 || _playbackQueueIndex + 1 >= _playbackQueue.Count) return;
-            next = _playbackQueue[_playbackQueueIndex + 1].Track;
+            if (_playbackQueueIndex < 0 || _playbackQueueIndex >= _playbackQueue.Count) return;
+            var index = _playbackQueueIndex + 1;
+            if (index == _playbackQueue.Count)
+            {
+                if (_repeatMode != "list" || index == 1) return;
+                index = 0;
+            }
+            next = _playbackQueue[index].Track;
         }
         if (next.IsLiveStream || next.IsPodcastEpisode || next.IsPreviewStream ||
             !string.IsNullOrWhiteSpace(next.FilePath) || next.SourceId is not { } id ||

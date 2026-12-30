@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Reactive.Concurrency;
@@ -198,6 +199,69 @@ public class DurabilityTests
     }
 
     [Fact]
+    public async Task RealPlayback_TruncatedHttp_ResumesAtMissingByteAndEnds()
+    {
+        var dir = Directory.CreateTempSubdirectory("tr-disconnect-");
+        try
+        {
+            var path = WriteSilenceWav(Path.Combine(dir.FullName, "stream.wav"), 12000);
+            await using var server = new TuanRadio.Plugins.Example.ToneServer(
+                File.ReadAllBytes(path), cutAt: 44 + 6 * 16000);
+            using var engine = new LibVlcPlaybackEngine("--aout=dummy");
+            var minutes = int.TryParse(Environment.GetEnvironmentVariable("TUANRADIO_HTTP_SOAK_MINUTES"), out var n)
+                ? Math.Clamp(n, 0, 720) : 0;
+            var watch = Stopwatch.StartNew();
+            var active = TimeSpan.Zero;
+            var measureRetained = Environment.GetEnvironmentVariable("TUANRADIO_SOAK_COLLECT") == "1";
+            var timeout = TimeSpan.FromSeconds(45);
+            var index = 0;
+            do
+            {
+                var start = watch.Elapsed;
+                var before = Volatile.Read(ref server.ResumedTransfers);
+                var ended = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+                void End(int generation) => ended.TrySetResult(generation);
+                void Error(int generation) => ended.TrySetException(new IOException($"Playback failed for generation {generation}"));
+                engine.EndReached += End;
+                engine.EncounteredError += Error;
+                try
+                {
+                    engine.OpenAndPlay(new PlaybackMediaRequest(++index, "stream", "silence", server.Address,
+                        IsUrl: true, IsLiveStream: false, ResumePositionMs: null, Headers: null, CollectMediaInfo: false));
+                    Assert.Equal(index, await ended.Task.WaitAsync(timeout));
+                    Assert.True(Volatile.Read(ref server.ResumedTransfers) > before, "Missing HTTP range retry at byte 96044");
+                }
+                finally
+                {
+                    engine.EndReached -= End;
+                    engine.EncounteredError -= Error;
+                }
+                if (minutes > 0)
+                {
+                    // Windows 睡眠时等待计时器可暂停，墙钟仍前进。超出单曲时限的轮次单独记录。
+                    var elapsed = watch.Elapsed;
+                    if (elapsed - start <= timeout) active += elapsed - start;
+                    else Console.WriteLine($"excluded={index} interval={elapsed - start}");
+                    if (measureRetained && index % 6 == 0)
+                    {
+                        GC.Collect();
+                        GC.WaitForPendingFinalizers();
+                        GC.Collect();
+                        using var sample = Process.GetCurrentProcess();
+                        Console.WriteLine($"retained={index} handles={sample.HandleCount} private={sample.PrivateMemorySize64} managed={GC.GetTotalMemory(false)} committed={GC.GetGCMemoryInfo().TotalCommittedBytes}");
+                    }
+                    using var process = Process.GetCurrentProcess();
+                    Console.WriteLine($"http={index} elapsed={elapsed} resumes={server.ResumedTransfers} handles={process.HandleCount} private={process.PrivateMemorySize64} managed={GC.GetTotalMemory(false)} active={active}");
+                }
+            } while (active.TotalMinutes < minutes);
+        }
+        finally
+        {
+            dir.Delete(true);
+        }
+    }
+
+    [Fact]
     public async Task RealPlayback_SilenceTracks_AdvanceThroughAll()
     {
         // 默认保持四首短测。耐久复验用同一批素材反复切换，避免文件数随轮次增长。
@@ -210,7 +274,17 @@ public class DurabilityTests
             var tracks = Enumerable.Range(0, 4)
                 .Select(i => Track.FromFile(WriteSilenceWav(Path.Combine(dir.FullName, $"silence-{i}.wav"), 500)))
                 .ToList();
-            using var audio = DesktopTestBootstrap.CreateMediaPlayer();
+            // 只量曲终到下一次 Playing 的事件间隔，虚拟输出不代表扬声器的静音时长。
+            var engine = new LibVlcPlaybackEngine("--aout=dummy");
+            var gaps = new System.Collections.Concurrent.ConcurrentQueue<double>();
+            long previousEnd = 0;
+            engine.EndReached += _ => Interlocked.Exchange(ref previousEnd, Stopwatch.GetTimestamp());
+            engine.Playing += _ =>
+            {
+                var start = Interlocked.Exchange(ref previousEnd, 0);
+                if (start != 0) gaps.Enqueue(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+            };
+            using var audio = new AudioService(engine, new NullTtsOutput());
             var endCount = 0;
             var allPlayed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             using var ended = audio.TrackEnded.Subscribe(track =>
@@ -246,6 +320,10 @@ public class DurabilityTests
 
             await allPlayed.Task.WaitAsync(TimeSpan.FromSeconds(26 + count * 2));
             Assert.Equal(count, endCount);
+            var sorted = gaps.Order().ToArray();
+            Assert.Equal(count - 1, sorted.Length);
+            Console.WriteLine($"eventGapMs n={sorted.Length} p50={sorted[(sorted.Length - 1) / 2]:F1} " +
+                $"p95={sorted[(int)Math.Ceiling(sorted.Length * 0.95) - 1]:F1} max={sorted[^1]:F1}");
         }
         finally
         {

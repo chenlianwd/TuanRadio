@@ -39,9 +39,7 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
     private AudioFocusRequestClass? _focusRequest;
     private FocusListener? _focusListener;
     private bool _noisyRegistered;
-    private bool _suspendedForFocus;
-    private bool _duckedForFocus;
-    private float _targetVolume = 1.0f;
+    private readonly PlaybackFocusState _focus = new();
     private volatile bool _isBuffering;
     private int _currentGeneration;
     private string _currentTrackId = string.Empty;
@@ -87,15 +85,13 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
         if (spectrumInput is not null)
             builder.SetRenderersFactory(AndroidSpectrumTap.CreateRenderersFactory(_context, spectrumInput));
         _player = builder.Build() ?? throw new InvalidOperationException("Media3 failed to build ExoPlayer.");
+        _positionPollRunnable = new Java.Lang.Runnable(PollPositionOnMain);
         _player.AddListener(this);
 
         _noisyReceiver = new NoisyReceiver(this);
         using var filter = new IntentFilter(AudioManager.ActionAudioBecomingNoisy);
         ContextCompat.RegisterReceiver(_context, _noisyReceiver, filter, ContextCompat.ReceiverNotExported);
         _noisyRegistered = true;
-
-        _positionPollRunnable = new Java.Lang.Runnable(PollPositionOnMain);
-        _mainHandler.PostDelayed(_positionPollRunnable, 400);
     }
 
     private bool IsDisposed => Volatile.Read(ref _disposed) != 0;
@@ -121,14 +117,6 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
             Interlocked.Exchange(ref _cachedPositionMs, request.ResumePositionMs ?? 0);
             Interlocked.Exchange(ref _cachedDurationMs, 0);
             SetBuffering(true);
-
-            if (!RequestAudioFocusOnMain())
-            {
-                SetBuffering(false);
-                global::Android.Util.Log.Warn(LogTag, "Audio focus denied before OpenAndPlay");
-                EncounteredError?.Invoke(request.Generation);
-                return;
-            }
 
             try
             {
@@ -185,13 +173,26 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
                 if (request.ResumePositionMs is > 0)
                     _player.SeekTo(request.ResumePositionMs.Value);
 
+                // 先保留这次选曲和进度。系统拒绝焦点时不取流、不换源或跳歌，
+                // 等用户再次点播放，由 Play 重新申请焦点并准备当前媒体。
+                if (!RequestAudioFocusOnMain())
+                {
+                    _player.Pause();
+                    SetBuffering(false);
+                    global::Android.Util.Log.Warn(LogTag, "Audio focus denied; keeping selection paused");
+                    Paused?.Invoke(request.Generation);
+                    return;
+                }
+
                 _player.Prepare();
+                _focus.OnPlayRequested();
                 _player.Play();
                 SyncBufferingAfterPlay();
             }
             catch (Exception ex)
             {
                 SetBuffering(false);
+                AbandonAudioFocusOnMain();
                 global::Android.Util.Log.Warn(LogTag, $"OpenAndPlay failed: {ex.GetType().Name}");
                 EncounteredError?.Invoke(request.Generation);
             }
@@ -208,9 +209,6 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
             if (IsDisposed || _player.MediaItemCount == 0)
                 return;
 
-            _suspendedForFocus = false;
-            _duckedForFocus = false;
-            _player.Volume = _targetVolume;
             if (!RequestAudioFocusOnMain())
                 return;
 
@@ -219,6 +217,7 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
             else if (_player.PlaybackState == StateEnded)
                 _player.SeekToDefaultPosition();
 
+            _focus.OnPlayRequested();
             _player.Play();
             SyncBufferingAfterPlay();
         });
@@ -234,8 +233,6 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
             if (IsDisposed)
                 return;
 
-            _suspendedForFocus = false;
-            Unduck();
             // 缓冲中暂停不走 OnIsPlayingChanged（本来就还没出声），暂停要在这里报出去
             var wasBufferingToPlay = _player.PlayWhenReady && _player.PlaybackState == StateBuffering;
             SetBuffering(false);
@@ -256,8 +253,6 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
             if (IsDisposed)
                 return;
 
-            _suspendedForFocus = false;
-            Unduck();
             SetBuffering(false);
             _player.Stop();
             AbandonAudioFocusOnMain();
@@ -301,8 +296,8 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
         {
             if (IsDisposed)
                 return;
-            _targetVolume = gain;
-            _player.Volume = _duckedForFocus ? Math.Min(gain, 0.25f) : gain;
+            _focus.TargetVolume = gain;
+            _player.Volume = _focus.Volume;
         });
     }
 
@@ -314,9 +309,12 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
         if (IsDisposed)
             return;
 
+        // Media3 在主线程通知。暂停、缓冲和待机时无需定时唤醒读取进度。
+        _mainHandler.RemoveCallbacks(_positionPollRunnable);
         var gen = Volatile.Read(ref _currentGeneration);
         if (isPlaying)
         {
+            _mainHandler.PostDelayed(_positionPollRunnable, 400);
             SetBuffering(false);
             Playing?.Invoke(gen);
         }
@@ -381,15 +379,6 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
             SetBuffering(true);
     }
 
-    // 取消压低并把音量还回去：交出焦点之后系统不会再回调恢复
-    private void Unduck()
-    {
-        if (!_duckedForFocus)
-            return;
-        _duckedForFocus = false;
-        _player.Volume = _targetVolume;
-    }
-
     public void OnMediaMetadataChanged(MediaMetadata? mediaMetadata)
     {
         if (IsDisposed || !_currentIsLiveStream || mediaMetadata is null)
@@ -451,11 +440,9 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
 
         try
         {
-            if (_player.IsPlaying)
-            {
-                Interlocked.Exchange(ref _cachedPositionMs, Math.Max(0, _player.CurrentPosition));
-                Interlocked.Exchange(ref _cachedDurationMs, Math.Max(0, _player.Duration));
-            }
+            if (!_player.IsPlaying) return;
+            Interlocked.Exchange(ref _cachedPositionMs, Math.Max(0, _player.CurrentPosition));
+            Interlocked.Exchange(ref _cachedDurationMs, Math.Max(0, _player.Duration));
         }
         catch { }
 
@@ -497,6 +484,8 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
         if (_focusRequest is not { } req)
             return;
 
+        _focus.Reset();
+        _player.Volume = _focus.Volume;
         _focusRequest = null;
         _focusListener = null;
         try { _audioManager.AbandonAudioFocusRequest(req); } catch { }
@@ -511,9 +500,6 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
         switch (focus)
         {
             case AudioFocus.Loss:
-                _suspendedForFocus = false;
-                _duckedForFocus = false;
-                _player.Volume = _targetVolume;
                 SetBuffering(false);
                 _player.Pause();
                 AbandonAudioFocusOnMain();
@@ -521,7 +507,7 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
             case AudioFocus.LossTransient:
                 if (_player.PlayWhenReady)
                 {
-                    _suspendedForFocus = true;
+                    _focus.Suspend();
                     SetBuffering(false);
                     _player.Pause();
                 }
@@ -529,19 +515,15 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
             case AudioFocus.LossTransientCanDuck:
                 if (_player.PlayWhenReady)
                 {
-                    _duckedForFocus = true;
-                    _player.Volume = Math.Min(_targetVolume, 0.25f);
+                    _focus.Duck();
+                    _player.Volume = _focus.Volume;
                 }
                 break;
             case AudioFocus.Gain:
-                if (_duckedForFocus)
+                var resume = _focus.Gain();
+                _player.Volume = _focus.Volume;
+                if (resume)
                 {
-                    _duckedForFocus = false;
-                    _player.Volume = _targetVolume;
-                }
-                if (_suspendedForFocus)
-                {
-                    _suspendedForFocus = false;
                     _player.Play();
                     SyncBufferingAfterPlay();
                 }

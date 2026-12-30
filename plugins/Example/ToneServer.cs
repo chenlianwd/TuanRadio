@@ -15,8 +15,13 @@ internal sealed class ToneServer : IAsyncDisposable
     internal int Redirects;
     internal int Transfers;
 
-    internal ToneServer(byte[] wav)
+    // Optionally end a full GET early, leaving Content-Length intact to exercise HTTP recovery.
+    private readonly int? _cutAt;
+    internal int ResumedTransfers;
+
+    internal ToneServer(byte[] wav, int? cutAt = null)
     {
+        _cutAt = cutAt;
         _listener.Start();
         Address = $"http://127.0.0.1:{((IPEndPoint)_listener.LocalEndpoint).Port}{_root}/start.wav";
         _loop = ServeAsync(wav, _stop.Token);
@@ -77,7 +82,11 @@ internal sealed class ToneServer : IAsyncDisposable
         await Header($"{status}\r\nContent-Type: audio/wav\r\nAccept-Ranges: bytes\r\nContent-Length: {length}");
         if (fields[0] == "GET")
         {
+            if (_cutAt is int cut && from == 0 && length > cut)
+                length = cut;
             await stream.WriteAsync(wav.AsMemory(from, length), token).ConfigureAwait(false);
+            if (from == _cutAt && to == wav.Length - 1)
+                Interlocked.Increment(ref ResumedTransfers);
             if (length > 1) Interlocked.Increment(ref Transfers);
         }
     }

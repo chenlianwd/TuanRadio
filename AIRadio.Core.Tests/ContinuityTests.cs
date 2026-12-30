@@ -7,6 +7,19 @@ namespace AIRadio.Core.Tests;
 
 public sealed class ContinuityTests
 {
+    [Theory]
+    [InlineData(1f)]
+    [InlineData(0.5f)]
+    [InlineData(0.35f)]
+    [InlineData(0.12f)]
+    [InlineData(0f)]
+    public void FadeIn_ReachesAdjustedVolumeOnlyAtTheEnd(float target)
+    {
+        Assert.Equal(0d, AudioService.FadeInGain(0, target));
+        Assert.Equal(target / 2d, AudioService.FadeInGain(0.5, target));
+        Assert.Equal((double)target, AudioService.FadeInGain(1, target));
+    }
+
     private static LibrarySong Song(string id, string artist, string album) =>
         new("audius:" + id, id, artist, album, 180000, null, null, null);
 
@@ -244,7 +257,8 @@ public sealed class ContinuityTests
     [InlineData(true, false, false)]
     [InlineData(false, true, false)]
     [InlineData(false, true, true)]
-    public async Task PreparationDoesNotStartPlaybackAndRespectsSleepStop(bool stop, bool manual, bool toggleSource)
+    [InlineData(false, false, false, true)]
+    public async Task PreparationDoesNotStartPlaybackAndRespectsSleepStop(bool stop, bool manual, bool toggleSource, bool wrap = false)
     {
         var engine = new Mock<IPlaybackEngine>();
         var provider = new Mock<IMusicProvider>();
@@ -267,7 +281,9 @@ public sealed class ContinuityTests
         var end = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         audio.SetBeforeAutoAdvanceCallback(_ => { end.TrySetResult(); return stop; });
         var track = Song("two", "Other", "Record").Online().ToTrack("");
-        audio.StartPlaybackContext([new Track { Title = "First", FilePath = "first.wav" }, track]);
+        var first = new Track { Title = "First", FilePath = "first.wav" };
+        if (wrap) audio.SetRepeatMode("list");
+        audio.StartPlaybackContext(wrap ? [track, first] : [first, track], wrap ? 1 : 0);
         var generation = (await started.Task.WaitAsync(TimeSpan.FromSeconds(3))).Generation;
         await audio.PrepareNextAsync(generation);
         await audio.PrepareNextAsync(generation);
