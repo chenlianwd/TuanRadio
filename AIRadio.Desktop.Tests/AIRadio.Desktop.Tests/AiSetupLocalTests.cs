@@ -1024,7 +1024,8 @@ public class AiSetupLocalTests : IDisposable
 
         await vm.RemoveLocalRuntimeCommand.Execute().FirstAsync();
         Assert.True(vm.LocalRemoveArmed);
-        await WaitUntilAsync(() => !vm.LocalRemoveArmed);
+        // 定时回调先撤销确认状态，紧接着更新按钮。两者都完成后再模拟下一次点击。
+        await WaitUntilAsync(() => !vm.LocalRemoveArmed && vm.LocalRemoveButtonText == "删除…");
         Assert.Equal("删除…", vm.LocalRemoveButtonText);
 
         // 超时后的点击只算新一轮的武装

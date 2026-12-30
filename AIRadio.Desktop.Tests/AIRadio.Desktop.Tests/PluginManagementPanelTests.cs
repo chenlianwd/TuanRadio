@@ -822,6 +822,8 @@ public sealed class PluginManagementPanelTests
             Assert.Single(peerCard.GetVisualDescendants().OfType<TextBox>()).Text = peerPin;
             Click(FindIn(peerCard, "Confirm and enable"));
             await Wait(() => manager.Snapshot.Approvals.Any(a => a.Manifest.ProviderId == "plugin.peer"));
+            // 授权快照先在后台发布，界面线程随后才撤下编辑器。
+            await Wait(() => !CardFor(panel, "Peer ·").GetVisualDescendants().OfType<TextBox>().Any());
             Assert.Empty(panel.CaptureDrafts());
         }
         finally
