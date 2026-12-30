@@ -796,7 +796,7 @@ public partial class ChatViewModel : ViewModelBase, IDisposable
         var taste = _recommendationService is RecommendationService ? StationTasteRules.Parse(text) : null;
         var stationFeedback = _recommendationService is RecommendationService && RecommendationService.IsStationFeedback(text);
         var companionReply = StationCompanion.ReplyAsync(text, _djService.DjId, _listeningProfile, _audioService,
-            _recommendationService?.CurrentProgram);
+            () => _recommendationService is RecommendationService radio ? radio.RemainingProgram() : _recommendationService?.CurrentProgram);
         IsProcessing = true;
         RefreshStatus();
         // 上一轮 DJ 已承诺的播放动作不能随新消息静默丢弃：说"播放晴天"后在播报期间

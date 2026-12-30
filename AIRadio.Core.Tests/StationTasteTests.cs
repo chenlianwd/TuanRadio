@@ -204,6 +204,22 @@ public sealed class StationTasteTests
     }
 
     [Fact]
+    public async Task PreviewOfReadyProgramDoesNotConsumeNextSong()
+    {
+        var calls = 0;
+        _search.Setup(s => s.SearchAsync(It.IsAny<string>(), 8)).ReturnsAsync(() =>
+            new List<OnlineTrack> { Song($"Song{++calls}", "Alpha") });
+        var request = new RecommendationRequest { SkipLlm = true };
+        Assert.Equal("Song1", (await _service.GetOpeningTrackAsync(request, default))?.Title);
+        Assert.True(await _service.PrefetchNextProgramIfLowAsync(request));
+        var callsBeforePreview = calls;
+        Assert.Equal("Song2", _service.RemainingProgram()!.Tracks.First().Track.Title);
+        Assert.True(_service.HasPrefetchedProgram);
+        Assert.Equal("Song2", (await _service.GetOpeningTrackAsync(request, default))?.Title);
+        Assert.Equal(callsBeforePreview, calls);
+    }
+
+    [Fact]
     public async Task ChangingTasteDiscardsReadyPrefetchAndLatestPreferenceWins()
     {
         var request = new RecommendationRequest { SkipLlm = true };

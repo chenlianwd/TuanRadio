@@ -117,6 +117,37 @@ public class RecommendationService : IRecommendationService
     }
 
     public RadioProgram? CurrentProgram { get; private set; }
+    internal TimeSpan QueryTimeout { get; init; } = TimeSpan.FromSeconds(6);
+    internal Func<string>? ActiveDjId { get; init; }
+
+    internal RadioProgram? RemainingProgram()
+    {
+        var blacklist = GetBlacklistSnapshot();
+        lock (_stateGate)
+        {
+            GetActiveStationTasteUnsafe();
+            if (CurrentProgram is not { } program) return null;
+            bool Eligible(RecommendedTrack p) => p.IsPlayable &&
+                !IsDislikedUnsafe(p.Track, blacklist) && !IsExcluded(p.Track, _recentlyPlayed);
+            var remaining = program.Tracks.Where(p => Eligible(p) && !IsAlreadyReturnedUnsafe(p.Track)).ToList();
+            if (remaining.Count == 0)
+            {
+                // 与曲终提升预编排时使用同样的有效期。查看预告不能消耗下一期。
+                DropExpiredPrefetchUnsafe();
+                if (_prefetchedProgram is { } ready)
+                {
+                    program = ready;
+                    remaining = ready.Tracks.Where(Eligible).ToList();
+                }
+            }
+            return new RadioProgram
+            {
+                Title = program.Title,
+                Context = program.Context,
+                Tracks = remaining
+            };
+        }
+    }
     internal bool HasPrefetchedProgram
     {
         get
@@ -285,6 +316,18 @@ public class RecommendationService : IRecommendationService
                              string.Equals(context.Mood, "calm", StringComparison.OrdinalIgnoreCase) ||
                              string.Equals(context.Mood, "focus", StringComparison.OrdinalIgnoreCase);
         var profileSnapshot = GetUsableProfileSnapshot();
+        var downrank = automatic && profileSnapshot != null
+            ? profileSnapshot.AvoidArtists.Select(a => ArtistKey(a.Artist)).Where(a => a.Length > 0).ToHashSet()
+            : null;
+        var affinity = automatic && profileSnapshot != null
+            ? profileSnapshot.TopArtists.Select(a => ArtistKey(a.Artist)).Where(a => a.Length > 0).ToHashSet()
+            : null;
+        if (automatic && sceneMode == RadioSceneMode.Default && theme == null && preferred == null &&
+            ActiveDjId != null && (_profile as ListeningProfileService)?.RememberedArtist(ActiveDjId()) is { } saved)
+        {
+            var key = ArtistKey(saved);
+            if (key.Length > 0 && downrank?.Contains(key) != true) (affinity ??= new()).Add(key);
+        }
         var queries = await GenerateQueriesAsync(request, context, moodBias, sceneMode, profileSnapshot, currentTimeBand, taste, cancellationToken);
         if (theme != null && sceneMode == RadioSceneMode.Default)
             queries = queries.Prepend(theme).Distinct(StringComparer.OrdinalIgnoreCase).Take(3).ToList();
@@ -372,8 +415,10 @@ public class RecommendationService : IRecommendationService
                 });
                 var ranked = refill ? candidates : candidates.OrderBy(x => x.Repeat)
                   .ThenBy(x => preferred != null && x.Artist != preferred)
+                  .ThenBy(x => downrank?.Contains(x.Artist) == true)
                   .ThenBy(x => previousArtist.Length > 0 && x.Artist == previousArtist)
-                  .ThenBy(x => x.DuplicateArtist);
+                  .ThenBy(x => x.DuplicateArtist)
+                  .ThenByDescending(x => affinity?.Contains(x.Artist) == true);
                 var pool = ranked.ToList();
                 while (pool.Count > 0)
                 {
@@ -432,7 +477,7 @@ public class RecommendationService : IRecommendationService
             .ThenByDescending(x => x.Score)
             .Take(ProgramSize)
             .ToList();
-        if (automatic) SpaceArtists(tracks, ArtistKey(anchor?.Artist),
+        if (automatic) SpaceArtists(tracks, anchor,
             track => IsExcluded(track, recent) || IsRecent(track.Title, track.Artist));
 
         var program = new RadioProgram
@@ -461,15 +506,33 @@ public class RecommendationService : IRecommendationService
     }
 
     // 在已取流的曲目中穿插歌手。近期听过的回填曲仍排在新歌之后，不额外请求音源。
-    private static void SpaceArtists(List<RecommendedTrack> tracks, string previous, Func<Track, bool> isRecent)
+    private static string StyleKey(Track? track)
     {
+        if (track == null) return "";
+        if (track.ProviderMetadata.TryGetValue("genre", out var genre) && !string.IsNullOrWhiteSpace(genre))
+            return ArtistKey(genre);
+        // Only use explicit style labels. A shared mood or a provider name says nothing about genre.
+        var label = Regex.Match(track.Title, @"[（(【\[]\s*(爵士|jazz|摇滚|rock|lo[ -]?fi|民谣|folk|r&b|电子|edm|钢琴|piano)\s*[）)】\]]",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant).Groups[1].Value;
+        return ArtistKey(label);
+    }
+
+    internal static void SpaceArtists(List<RecommendedTrack> tracks, Track? anchor, Func<Track, bool> isRecent)
+    {
+        var previous = ArtistKey(anchor?.Artist);
+        var style = StyleKey(anchor);
         for (int i = 0; i < tracks.Count && tracks[i].IsPlayable; i++)
         {
-            if (previous.Length > 0 && ArtistKey(tracks[i].Track.Artist) == previous)
+            var repeatedArtist = previous.Length > 0 && ArtistKey(tracks[i].Track.Artist) == previous;
+            var repeatedStyle = style.Length > 0 && StyleKey(tracks[i].Track) == style;
+            if (repeatedArtist || repeatedStyle)
             {
                 var repeat = isRecent(tracks[i].Track);
-                var next = tracks.FindIndex(i + 1, t => t.IsPlayable && ArtistKey(t.Track.Artist) != previous &&
-                    (repeat || !isRecent(t.Track)));
+                bool Eligible(RecommendedTrack t) => t.IsPlayable &&
+                    (previous.Length == 0 || ArtistKey(t.Track.Artist) != previous) && (repeat || !isRecent(t.Track));
+                var next = repeatedStyle ? tracks.FindIndex(i + 1, t => Eligible(t) &&
+                    StyleKey(t.Track) is { Length: > 0 } other && other != style) : -1;
+                if (next < 0 && repeatedArtist) next = tracks.FindIndex(i + 1, Eligible);
                 if (next >= 0)
                 {
                     var pick = tracks[next];
@@ -479,6 +542,7 @@ public class RecommendationService : IRecommendationService
             }
             tracks[i].Score = ProgramScore(i);
             previous = ArtistKey(tracks[i].Track.Artist);
+            style = StyleKey(tracks[i].Track);
         }
     }
 
@@ -1134,7 +1198,10 @@ public class RecommendationService : IRecommendationService
                     最近已播放：{string.Join(", ", recentTracks)}
                     收藏参考：{favoritesText}{moodHint}{profileSection.Context}
                     """;
-            var response = await ChatAsync(prompt, cancellationToken);
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(QueryTimeout);
+            var response = await ChatAsync(prompt, deadline.Token).WaitAsync(deadline.Token);
+            cancellationToken.ThrowIfCancellationRequested();
             var queries = SanitizeSearchQueries(
                 response.Split(new[] { '\r', '\n', ',', '，', ';', '；' }, StringSplitOptions.RemoveEmptyEntries));
             return queries.Count > 0 ? queries : fallback;

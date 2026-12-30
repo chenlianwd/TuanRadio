@@ -46,7 +46,10 @@ internal static class StationCompanion
         var index = audio.PlaybackQueueIndex;
         if (audio.IsShuffled && queue.Count > 1)
             return T("随机播放中，下一首尚未确定。", "Shuffle is on. The next track is undecided.");
-        var titles = queue.Skip(Math.Max(0, index + 1)).Take(3).Select(t => t.Title).ToArray();
+        var upcoming = queue.Skip(Math.Max(0, index + 1));
+        if (audio.RepeatMode == "list" && index >= 0 && index < queue.Count)
+            upcoming = upcoming.Concat(queue.Take(index + 1));
+        var titles = upcoming.Take(3).Select(t => t.Title).ToArray();
         if (titles.Length > 0) return T("接下来播放 ", "Up next · ") + string.Join(" → ", titles);
         var candidates = program?.Tracks.Where(p => p.IsPlayable && !ReferenceEquals(p.Track, current)
                 && (current?.SourceId == null || p.Track.SourceId != current.SourceId))
@@ -57,11 +60,11 @@ internal static class StationCompanion
     }
 
     internal static async Task<string?> ReplyAsync(string text, string dj, IListeningProfileService? profile,
-        IAudioService audio, RadioProgram? program)
+        IAudioService audio, Func<RadioProgram?>? getProgram)
     {
         var local = profile as ListeningProfileService;
         var command = text.Trim().TrimEnd('。','！','!','?','？','.').ToLowerInvariant();
-        if (command is "节目预告" or "接下来播什么" or "what's up next" or "what’s up next") return Preview(audio, program);
+        if (command is "节目预告" or "接下来播什么" or "what's up next" or "what’s up next") return Preview(audio, getProgram?.Invoke());
         if (command is "今天聊什么" or "what shall we talk about") return Welcome(profile, dj, DateTime.Now);
         if (command is "你记得我喜欢谁吗" or "who did i ask you to remember")
             return local?.RememberedArtist(dj) is { } name

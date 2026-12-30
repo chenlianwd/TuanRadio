@@ -269,6 +269,8 @@ Response rules:
         }
     }
 
+    internal TimeSpan IntroductionTimeout { get; init; } = TimeSpan.FromSeconds(4);
+
     public Task<DJScript> GenerateTrackIntroductionAsync(Track? current, Track next)
         => GenerateTrackIntroductionAsync(current, next, CancellationToken.None);
 
@@ -298,10 +300,13 @@ Response rules:
             var prompt = BuildTransitionPrompt(
                 _profile, current, next, _clock(), _weatherSnapshot, BuildProfileContextBlock(includeImpression: false),
                 recentOnAirLines, listenerTopic, _sceneMode, GetActiveStationTaste(), programTheme);
-            var text = _llm is LLMService llm
-                ? await llm.ChatRawAsync(prompt, cancellationToken)
-                : await _llm.ChatAsync(prompt, new List<ChatMessage>())
-                    .WaitAsync(cancellationToken);
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(IntroductionTimeout);
+            var reply = _llm is LLMService llm
+                ? llm.ChatRawAsync(prompt, deadline.Token)
+                : _llm.ChatAsync(prompt, new List<ChatMessage>());
+            var text = await reply.WaitAsync(deadline.Token);
+            cancellationToken.ThrowIfCancellationRequested();
             var emotion = DetectEmotion(text);
             var cleaned = StripControlTags(text);
             // 模型受字数上限压力可能在歌名中间停笔，半句会原样进气泡和 TTS；
@@ -337,7 +342,8 @@ Response rules:
                 }
             }
 
-            if (repeated) return BuildFallbackIntroduction(current, next, programTheme);
+            if (repeated || epoch != Volatile.Read(ref _memoryEpoch))
+                return BuildFallbackIntroduction(current, next, programTheme);
             return new DJScript
             {
                 Text = cleaned,
@@ -934,6 +940,15 @@ Requirements:
         var hasPrevTitle = !string.IsNullOrWhiteSpace(prevTitle);
         var mod = (variant & int.MaxValue) % 6;
         var tasteClause = BuildFallbackTasteClause(stationTaste, isEn, mod);
+        if (hasPrevTitle && mod is 2 or 5 && SameArtist(current, next) &&
+            !string.IsNullOrWhiteSpace(current.Album) && current.Album is not ("未知专辑" or "Unknown album") &&
+            string.Equals(current.Album.Trim(), next.Album.Trim(), StringComparison.OrdinalIgnoreCase) &&
+            PromptHygiene.StripControlMarkers(next.Album).Trim() is { Length: > 0 and <= 48 } album)
+        {
+            return isEn
+                ? $"Let's stay with “{album}” a little longer. After “{prevTitle}”, here's {nextPhrase}."
+                : $"再听一首《{album}》里的歌。接着《{prevTitle}》，是{nextPhrase}。";
+        }
         if (hasPrevTitle && SameArtist(current, next) && mod is 1 or 4)
         {
             if (isEn)

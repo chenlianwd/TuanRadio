@@ -354,6 +354,7 @@ public partial class App : Application
                 sp.GetRequiredService<IMusicSearchService>(),
                 sp.GetRequiredService<IListeningProfileService>())
             {
+                ActiveDjId = () => sp.GetRequiredService<IDJService>().DjId,
                 LocalHistory = (sp.GetRequiredService<IAudioService>() as AudioService)?.RecentMusic
             });
         services.AddSingleton<IListeningProfileService>(sp =>

@@ -67,7 +67,7 @@ public sealed partial class AndroidRadioHost
             await _profileReady.WaitAsync(cancellationToken).ConfigureAwait(false);
             var djId = Dj.DjId;
             var djName = Dj.DjName;
-            if (await StationCompanion.ReplyAsync(trimmed, djId, ListeningProfile, Audio, Recommendation.CurrentProgram)
+            if (await StationCompanion.ReplyAsync(trimmed, djId, ListeningProfile, Audio, Recommendation.RemainingProgram)
                 .ConfigureAwait(false) is { } note)
             {
                 AddChatMessage(new ChatMessage

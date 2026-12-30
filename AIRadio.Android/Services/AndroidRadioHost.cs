@@ -221,6 +221,7 @@ public sealed partial class AndroidRadioHost : IDisposable, AIRadio.Android.UI.I
         Recommendation = new RecommendationService(Llm, MusicBroker, ListeningProfile)
         {
             LocalHistory = Audio.RecentMusic,
+            ActiveDjId = () => Dj.DjId,
             FavoriteArtistProvider = () => GetOnlineFavorites()
                 .Where(t => !t.Id.StartsWith("local:", StringComparison.OrdinalIgnoreCase) &&
                     (!t.Id.StartsWith("plugin.", StringComparison.OrdinalIgnoreCase) ||

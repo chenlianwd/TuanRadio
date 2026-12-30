@@ -14,12 +14,12 @@ internal sealed class LibraryWorkspace(IAppPaths paths, IAudioService audio, Rec
     Func<LibrarySong, Task> play, Func<Track, string, Task>? announceOpening = null)
 {
     internal ListeningLibrary Library { get; } = new(paths);
-    internal RadioProgram? Program => recommendation.CurrentProgram;
+    internal RadioProgram? Program => recommendation.RemainingProgram();
     internal Func<string>? DjId { get; init; }
     internal Music.LocalLibraryProvider? LocalLibrary { get; init; }
     internal Func<IEnumerable<Track>>? DeviceFavorites { get; init; }
     internal string Welcome() => recommendation.Welcome(DjId?.Invoke() ?? "");
-    internal string Preview() => StationCompanion.Preview(audio, recommendation.CurrentProgram);
+    internal string Preview() => StationCompanion.Preview(audio, Program);
     internal string WeeklyRecap() => recommendation.WeeklyRecap();
     internal async Task<LibraryList?> SceneAsync(string theme, CancellationToken token)
     {
