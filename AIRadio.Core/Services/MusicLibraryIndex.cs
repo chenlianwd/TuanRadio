@@ -11,6 +11,24 @@ internal sealed class MusicLibraryIndex
     private readonly LibraryList[] _lists;
     internal LibrarySong[] Songs { get; }
     internal bool IsFavorite(LibrarySong song) => _favorites.Contains(song.Id);
+    internal static string[] SearchTerms(string? query) =>
+        string.IsNullOrWhiteSpace(query) ? [] : query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+
+    internal static bool Matches(string[] terms, string title, string artist, string album, string? version = null)
+    {
+        foreach (var term in terms)
+            if (!title.Contains(term, StringComparison.OrdinalIgnoreCase) &&
+                !artist.Contains(term, StringComparison.OrdinalIgnoreCase) &&
+                !album.Contains(term, StringComparison.OrdinalIgnoreCase) &&
+                version?.Contains(term, StringComparison.OrdinalIgnoreCase) != true) return false;
+        return true;
+    }
+
+    internal LibrarySong[] Search(string? query, bool favoritesOnly)
+    {
+        var terms = SearchTerms(query);
+        return Songs.Where(s => (!favoritesOnly || IsFavorite(s)) && Matches(terms, s.Title, s.Artist, s.Album)).ToArray();
+    }
     internal static string Artist(LibrarySong song) => song.Artist.Trim().Normalize().ToUpperInvariant();
     internal static (string Artist, string Album) Album(LibrarySong song) =>
         (Artist(song), song.Album.Trim().Normalize().ToUpperInvariant());

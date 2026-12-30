@@ -58,6 +58,20 @@ public static class CandidateRanker
     public static bool HasAigcTag(string? text)
         => !string.IsNullOrWhiteSpace(text) && AigcRegex.IsMatch(text);
 
+    // 插件可能把版本单独放在元数据里。只在判别版本时使用，不改曲名和收藏身份。
+    private static string VersionText(OnlineTrack track) =>
+        track.ProviderMetadata.TryGetValue("version", out var version) && !string.IsNullOrWhiteSpace(version)
+            ? $"{track.Title} {track.Artist} ({version.Trim()})"
+            : $"{track.Title} {track.Artist}";
+
+    internal static bool ConflictsWithRecording(OnlineTrack candidate, OnlineTrack target)
+    {
+        var a = VersionText(candidate);
+        var b = VersionText(target);
+        return HasInstrumentalTag(a) != HasInstrumentalTag(b) || HasCoverTag(a) != HasCoverTag(b)
+            || HasRemixTag(a) != HasRemixTag(b);
+    }
+
     /// <summary>
     /// 判断候选歌曲是否属于非预期的特殊版本（伴奏/翻唱/电音DJ/加速等）。
     /// 若 referenceText（目标曲目名或搜索词）未主动包含对应标签，则视为非预期版本。
@@ -66,7 +80,7 @@ public static class CandidateRanker
     public static bool IsUnwantedVersion(OnlineTrack candidate, string? referenceText = null, bool allowPureInstrumental = false)
     {
         var target = referenceText ?? string.Empty;
-        var candText = $"{candidate.Title} {candidate.Artist}";
+        var candText = VersionText(candidate);
 
         if (allowPureInstrumental)
         {
@@ -120,8 +134,8 @@ public static class CandidateRanker
         var baseScore = (0.35 * titleScore) + (0.30 * artistScore) + (0.20 * durationScore) + (0.15 * sourceScore);
 
         // 5. 版本冲突负向约束惩罚
-        var targetFull = $"{target.Title} {target.Artist}";
-        var candFull = $"{candidate.Title} {candidate.Artist}";
+        var targetFull = VersionText(target);
+        var candFull = VersionText(candidate);
         var penalty = 0.0;
 
         if (!HasInstrumentalTag(targetFull) && HasInstrumentalTag(candFull))
@@ -155,7 +169,7 @@ public static class CandidateRanker
 
         var candTitle = candidate.Title ?? string.Empty;
         var candArtist = candidate.Artist ?? string.Empty;
-        var candFull = $"{candTitle} {candArtist}";
+        var candFull = VersionText(candidate);
 
         // 标题与查询词重合度
         var titleSim = ScoreTitle(candTitle, query);
@@ -240,7 +254,7 @@ public static class CandidateRanker
                 MusicIdentity.StripTitleDecorations(existing.Title ?? string.Empty),
                 existing.Artist,
                 titleClean,
-                track.Artist)))
+                track.Artist) && !ConflictsWithRecording(existing, track)))
             {
                 continue;
             }

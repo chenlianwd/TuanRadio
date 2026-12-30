@@ -252,10 +252,8 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
                     (scope, title, mode, offset) = back.Pop();
                     Draw();
                 }));
-            var filter = search.Text?.Trim() ?? "";
-            var songs = scope.Where(s => favorites.IsChecked != true || library.IsFavorite(s))
-                .Where(s => back.Count > 0 || filter.Length == 0 ||
-                    $"{s.Title} {s.Artist} {s.Album}".Contains(filter, StringComparison.OrdinalIgnoreCase)).ToArray();
+            var songs = back.Count == 0 ? library.Search(search.Text, favorites.IsChecked == true)
+                : favorites.IsChecked == true ? scope.Where(library.IsFavorite).ToArray() : scope;
             var prefix = title.Length == 0 ? "" : title + " · ";
             Status = T($"{prefix}本机收录 {songs.Length} 首", $"{prefix}{songs.Length} tracks on this device");
             if (songs.Length == 0)
@@ -272,7 +270,7 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
             {
                 var groups = songs.Where(s => mode == 1 ? !string.IsNullOrWhiteSpace(s.Artist) : !string.IsNullOrWhiteSpace(s.Album))
                     .GroupBy(s => mode == 1 ? (MusicLibraryIndex.Artist(s), "") : MusicLibraryIndex.Album(s))
-                    .OrderByDescending(g => g.Count()).ThenBy(g => g.Key.Item1).ToArray();
+                    .OrderByDescending(g => g.Count()).ThenBy(g => g.Key.Item1).ThenBy(g => g.Key.Item2).ToArray();
                 count = groups.Length;
                 if (count == 0) _result.Children.Add(Label(T("这些曲目缺少分组信息。", "No grouping metadata available.")));
                 foreach (var group in groups.Skip(offset).Take(size))

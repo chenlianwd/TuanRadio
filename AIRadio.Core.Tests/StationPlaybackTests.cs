@@ -110,4 +110,43 @@ public sealed class StationPlaybackTests
         audio.SetupGet(a => a.RepeatMode).Returns("list");
         Assert.Contains("Start → End", StationCompanion.Preview(audio.Object, null));
     }
+
+    [Theory]
+    [InlineData("Under Cover")]
+    [InlineData("Hey DJ")]
+    public void TitleEndingInOrdinaryWordsDoesNotBecomeAVersion(string title)
+    {
+        var track = new OnlineTrack { Title = title, Artist = "Singer" };
+        Assert.False(CandidateRanker.IsUnwantedVersion(track));
+        track.ProviderMetadata["version"] = "Original";
+        Assert.False(CandidateRanker.IsUnwantedVersion(track));
+        track.ProviderMetadata["version"] = "Cover";
+        Assert.True(CandidateRanker.IsUnwantedVersion(track));
+    }
+
+    [Theory]
+    [InlineData("伴奏")]
+    [InlineData("Cover")]
+    [InlineData("DJ Remix")]
+    public void SeparateVersionMetadataPreventsWrongFallbackAndDeduplication(string version)
+    {
+        var original = new OnlineTrack { Title = "Song", Artist = "Singer" };
+        var alternate = new OnlineTrack { Title = "Song", Artist = "Singer" };
+        alternate.ProviderMetadata["version"] = version;
+        Assert.True(CandidateRanker.IsUnwantedVersion(alternate));
+        Assert.True(CandidateRanker.ConflictsWithRecording(original, alternate));
+        Assert.True(CandidateRanker.ConflictsWithRecording(alternate, original));
+        Assert.Equal(2, CandidateRanker.DeduplicateTracks([original, alternate]).Count);
+    }
+
+    [Fact]
+    public void LibraryFilterCombinesArtistAlbumAndTitleInAnyOrder()
+    {
+        LibrarySong Song(string id) => new("audius:" + id, "Blue morning", "Duo", "Night", 10000, null, null, null);
+        var fav = Song("one");
+        var library = new MusicLibraryIndex(LibraryBundle.Empty with { Favorites = [fav] }, [Song("two")]);
+        Assert.Equal(fav, Assert.Single(library.Search(" NIGHT  morning duo ", true)));
+        Assert.Equal(2, library.Search("duo blue", false).Length);
+        Assert.Empty(library.Search("duo missing", false));
+    }
 }

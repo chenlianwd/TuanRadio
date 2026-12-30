@@ -619,6 +619,8 @@ internal sealed class MusicPluginPanel : StackPanel
             var trackListPanel = new StackPanel { Spacing = 2 };
             var navigation = Toolbar();
             var previousQuery = filter;
+            // 当前快照内翻组只访问可见行，保留原下标以便从筛选结果定位到完整队列。
+            List<int>? matches = null;
             if (items.Count > 0 || !string.IsNullOrEmpty(filter))
             {
                 filterBox = new TextBox
@@ -641,27 +643,32 @@ internal sealed class MusicPluginPanel : StackPanel
             {
                 trackListPanel.Children.Clear();
                 navigation.Children.Clear();
-                if (previousQuery != query) start = 0;
-                previousQuery = query;
-                var terms = string.IsNullOrWhiteSpace(query)
-                    ? Array.Empty<string>()
-                    : query.Trim().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-                int visible = 0;
-                for (int i = 0; i < items.Count; i++)
+                if (previousQuery != query)
                 {
-                    var index = i;
+                    start = 0;
+                    matches = null;
+                }
+                previousQuery = query;
+                var filtering = !string.IsNullOrWhiteSpace(query);
+                if (filtering && matches == null)
+                {
+                    var terms = MusicLibraryIndex.SearchTerms(query);
+                    matches = new();
+                    for (int i = 0; i < items.Count; i++)
+                    {
+                        var item = items[i];
+                        if (MusicLibraryIndex.Matches(terms, item.Title, item.Artist, item.Album,
+                            item.ProviderMetadata.GetValueOrDefault("version"))) matches.Add(i);
+                    }
+                }
+                var visible = matches?.Count ?? items.Count;
+                if (start >= visible) start = 0;
+                for (int i = start; i < Math.Min(visible, start + RowsPerView); i++)
+                {
+                    var index = matches?[i] ?? i;
                     var song = items[index];
                     var version = song.ProviderMetadata.TryGetValue("version", out var v) && !string.IsNullOrWhiteSpace(v)
                         ? v : null;
-                    if (terms.Length > 0 && !terms.All(term =>
-                        song.Title.Contains(term, StringComparison.OrdinalIgnoreCase) ||
-                        song.Artist.Contains(term, StringComparison.OrdinalIgnoreCase) ||
-                        song.Album.Contains(term, StringComparison.OrdinalIgnoreCase) ||
-                        (version != null && version.Contains(term, StringComparison.OrdinalIgnoreCase))))
-                        continue;
-
-                    visible++;
-                    if (visible <= start || visible > start + RowsPerView) continue;
                     var versionSuffix = version != null ? $" ({version})" : string.Empty;
                     var title = song.Title + versionSuffix + " · " + song.Artist;
                     if (!_plugin.Granted.HasFlag(Capability.Resolve))
@@ -710,7 +717,7 @@ internal sealed class MusicPluginPanel : StackPanel
                     navigation.Children.Add(new TextBlock { Text = $"{start + 1}–{Math.Min(visible, start + RowsPerView)} / {visible}" });
                 if (visible > start + RowsPerView)
                     AddTo(navigation, T("下一组", "Next group"), () => { start += RowsPerView; PopulateTrackRows(query); });
-                if (visible == 0 && terms.Length > 0)
+                if (visible == 0 && filtering)
                     trackListPanel.Children.Add(new TextBlock
                     {
                         Text = T("当前已加载曲目中无匹配项", "No matches in loaded tracks"),
@@ -719,7 +726,7 @@ internal sealed class MusicPluginPanel : StackPanel
                         FontSize = 12,
                         Margin = new Thickness(8, 4)
                     });
-                UpdateSummary(visible, terms.Length > 0);
+                UpdateSummary(visible, filtering);
             }
 
             PopulateTrackRows(filter);

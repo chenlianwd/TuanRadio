@@ -290,7 +290,10 @@ internal sealed class PluginManagementPanel : StackPanel
             return true;
         }
         _pending = preview;
-        _notice.Text = T("确认前不会安装或替换插件。", "Nothing is installed or replaced until you confirm.");
+        _notice.Text = preview.Current is { } installed
+            ? T($"更新 v{installed.Manifest.Version} → v{item.Manifest.Version}。确认后保留上一版，可在「更多」中恢复。",
+                $"Update v{installed.Manifest.Version} → v{item.Manifest.Version}. After confirmation, the previous version is available under More.")
+            : T("确认前不会安装或替换插件。", "Nothing is installed or replaced until you confirm.");
         _review.Children.Add(CreateCard(new(item, approval == null ? PluginStatus.Pairing : PluginStatus.NeedsConsent, available), approval, preview).View);
         return true;
     }

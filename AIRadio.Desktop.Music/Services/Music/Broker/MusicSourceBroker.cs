@@ -1187,6 +1187,8 @@ public partial class MusicSourceBroker : IMusicSourceBroker
                 : candidate.Title;
             if (!MusicIdentity.IsSameSongLoose(candidateTitle, candidate.Artist, targetTitle, target.Artist))
                 continue;
+            if (CandidateRanker.ConflictsWithRecording(candidate, target))
+                continue;
 
             var score = CandidateRanker.ScoreFallbackCandidate(candidate, target, SourcePolicy);
             if (score > bestScore)
