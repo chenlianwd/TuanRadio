@@ -1471,3 +1471,11 @@ SDK 10.0.404，命令照 CI，最终代码：
 临时文件按版本和 SHA-256 区分。只追加范围和总长符合预期的 206 响应，200 覆盖，异常范围或 416 从头重试一次。上限 512 MiB，整包校验通过后才交安装器。已测续传、重启、错误前缀和回退。隔离 Release 构建通过，锁文件未改。待真机验通知权限开关、退后台断网重试、安装授权往返及同签名升级。
 
 夜间验证（2026-12-29 夜，见[夜间报告](2026-12-29-zcode-report.md) §B5）：续传各分支与重复点击、版本变化、截断都有用例，散列为空在下载前已拦下。前台服务编不进测试工程，六条退出路径逐条静态核对：启动即结束仍先进前台再停、后台起服务被拒则无通知继续下载、`StartForeground` 失败降级、Android 14 类型权限已声明、Android 15 六小时超时走 `OnTimeout`、进程被杀不自动重启。真机上的通知与退出仍待验。
+
+## 45. 四个页签的无设备测试（2026-12-30）
+
+对话页签沿用现有接口。电台、发现、设置三个页签与核心库测试共用 [宿主源码清单](../../AIRadio.Core.Tests/Android/HostSources.props)和无设备宿主。桌面测试工程再用 [平台替身](../../AIRadio.Desktop.Tests/AIRadio.Desktop.Tests/AndroidUi/TabTestPlatform.cs) 提供系统交互入口，实际页签与宿主业务分部一起编译。未接入的操作不会触发真实设备、账号或网络请求。
+
+[新增用例](../../AIRadio.Desktop.Tests/AIRadio.Desktop.Tests/AndroidUi/AndroidTabTests.cs)覆盖电台缓冲与循环切换、带时间歌词和纯音乐的入口状态，发现页清空输入、空收藏、全部音源和选中音源停用，设置页模型与版本展示、检查更新失败、子页返回、重复挂载与解除订阅。各用例使用临时目录和独立 HTTP 替身。
+
+单独复验可执行 `dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests -c Release --filter FullyQualifiedName~AndroidUi`。真实触感、系统返回手势、文件授权、后台通知以及 Media3 播放仍需设备验收。
