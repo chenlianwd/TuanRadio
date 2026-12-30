@@ -16,6 +16,7 @@ namespace AIRadio.Android.Services;
 public sealed partial class AndroidRadioHost
 {
     private readonly SemaphoreSlim _updateGate = new(1, 1);
+    private readonly object _updateStateLock = new();
     private long _lastUpdateCheckMs;
     private int _updateCheckState; // 0 = 还没查过，1 = 查成了，2 = 没查成，3 = 正在查
 
@@ -139,9 +140,12 @@ public sealed partial class AndroidRadioHost
                     Volatile.Write(ref _lastUpdateCheckMs, Environment.TickCount64);
                     // 换了一个版本在等：上一个版本的下载进展作废。正在下载的那一份不打断，下完自己作废——
                     // 这时把按钮露出来，点了却没有反应（下载还占着）
-                    if (!SamePackage(PendingUpdate, info) && _installGate.CurrentCount == 1)
-                        Volatile.Write(ref _installState, (int)AndroidUpdateInstallState.None);
-                    PendingUpdate = info.LatestVersion is null ? null : info;
+                    lock (_updateStateLock)
+                    {
+                        if (!SamePackage(PendingUpdate, info) && UpdateInstallState != AndroidUpdateInstallState.Downloading)
+                            Volatile.Write(ref _installState, (int)AndroidUpdateInstallState.None);
+                        PendingUpdate = info.LatestVersion is null ? null : info;
+                    }
                     // 用不上的安装包顺手清掉（已经装上的那一版、或又出了更新的版本），缓存目录里不留几十兆
                     CleanUpdatePackages(info.LatestVersion);
                 }
@@ -265,8 +269,14 @@ public sealed partial class AndroidRadioHost
             if (hash is null)
             {
                 // 清单里没有这个包那一行：不是下载坏了，重下没用，带去发布页
-                Volatile.Write(ref _installState, (int)AndroidUpdateInstallState.ChecksumUnavailable);
-                AppendLog("Update checksum is missing from the release");
+                bool current;
+                lock (_updateStateLock)
+                {
+                    current = SamePackage(update, PendingUpdate);
+                    Volatile.Write(ref _installState, (int)(current
+                        ? AndroidUpdateInstallState.ChecksumUnavailable : AndroidUpdateInstallState.None));
+                }
+                if (current) AppendLog("Update checksum is missing from the release");
                 NotifyUpdated();
                 return;
             }

@@ -250,6 +250,8 @@ public partial class SettingsViewModel
             // 自动检查跟着调度走，关掉开关时释放请求闸门。
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token, autoCheckToken);
             var result = await _appUpdate.CheckForUpdatesAsync(linked.Token);
+            // 即使底层忽略取消并返回成功，关掉自动检查后也不再保存或展示这次结果。
+            linked.Token.ThrowIfCancellationRequested();
 
             // 释放后才到达的结果不再落任何状态
             if (Volatile.Read(ref _disposed) != 0)

@@ -720,7 +720,7 @@ public sealed class UpdateSharedStateTests : IDisposable
     }
 
     [Fact]
-    public async Task SwitchingOffWhileAnAutomaticRequestIsInFlight_NoFurtherScheduling()
+    public async Task SwitchingOffWhileAnAutomaticRequestIsInFlight_IgnoresLateSuccessAndStopsScheduling()
     {
         var service = new FakeUpdateService();
         var gate = new TaskCompletionSource<AppUpdateCheckResult>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -735,6 +735,13 @@ public sealed class UpdateSharedStateTests : IDisposable
 
         vm.AutoCheckUpdates = false;
         gate.SetResult(Installed("1.7.0"));
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (vm.UpdateState == UpdateNoticeState.Checking && DateTime.UtcNow < deadline)
+            await Task.Delay(10);
+        Assert.Equal(UpdateNoticeState.NotChecked, vm.UpdateState);
+        Assert.Null(vm.LastUpdateCheckSuccessUtc);
+        Assert.False(File.Exists(RecordPath));
+        Assert.True(CanExecute(vm.CheckForUpdatesCommand));
         Assert.False(time.TryNextEvent(Shortly, out _));
 
         vm.AutoCheckUpdates = true;

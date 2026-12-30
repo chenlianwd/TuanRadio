@@ -796,6 +796,50 @@ public sealed class AndroidRadioHostInstallTests : IDisposable
         Assert.Equal(AndroidUpdateInstallState.ChecksumUnavailable, host.UpdateInstallState);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task MissingChecksumForSupersededPackage_DoesNotRedirectNewUpdateToReleasePage(bool switchBeforeReply)
+    {
+        const string sums = "https://github.com/o/r/releases/download/android-v1.0.0/SHA256SUMS.txt";
+        _handler.On(AndroidUpdateCheck.ReleasesApiUrl, _ => ScriptedHandler.Json($$"""
+            [{"tag_name":"android-v1.0.0","assets":[{"name":"app.apk","browser_download_url":"{{ApkUrl}}"},
+              {"name":"SHA256SUMS.txt","browser_download_url":"{{sums}}"}]}]
+            """));
+        var pending = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _handler.On(sums, (_, token) => pending.Task.WaitAsync(token));
+        using var host = await ReadyHostAsync(new FakeInstaller());
+        var install = host.InstallUpdateAsync();
+        Assert.Contains(_handler.Requests, r => r.RequestUri?.AbsoluteUri == sums);
+        ServeRelease("1.1.0");
+        Task? recheck = null;
+        if (switchBeforeReply)
+            await host.CheckForUpdateAsync(force: true);
+        else
+        {
+            // 缺少校验的状态刚发出，安装锁尚未释放时，另一轮检查已经发现新版。
+            host.StateUpdated += OnMissingChecksum;
+            void OnMissingChecksum()
+            {
+                if (host.UpdateInstallState != AndroidUpdateInstallState.ChecksumUnavailable) return;
+                host.StateUpdated -= OnMissingChecksum;
+                recheck = host.CheckForUpdateAsync(force: true);
+            }
+        }
+        pending.SetResult(ScriptedHandler.Text($"{Digest}  other.apk"));
+        await install;
+        if (!switchBeforeReply)
+        {
+            Assert.NotNull(recheck);
+            await recheck;
+        }
+
+        Assert.Equal("1.1.0", host.PendingUpdate?.LatestVersion);
+        Assert.Equal(AndroidUpdateInstallState.None, host.UpdateInstallState);
+        Assert.False(host.UpdateGoesToReleasePage);
+        Assert.Equal(0, DownloadRequests());
+    }
+
     private sealed class FakeInstaller : IAndroidUpdateInstaller
     {
         public bool CanInstall { get; set; } = true;
