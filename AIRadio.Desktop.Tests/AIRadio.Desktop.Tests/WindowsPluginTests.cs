@@ -36,14 +36,17 @@ public sealed class WindowsPluginTests : IDisposable
         }
     }
 
+    // 包着平台：记下第一个插件的管道，以及两份插件实际被拉起的先后
     private sealed class Capture(WindowsPluginPlatform platform) : IPluginPlatform
     {
         public WindowsPluginPipe? First;
         public string? FirstId;
+        public readonly List<string> Opened = [];
         public event Action? Changed { add { } remove { } }
         public PluginScan Scan() => platform.Scan();
         public async Task<IMusicChannel> OpenAsync(VerifiedPlugin item, Action lost, CancellationToken lifetime)
         {
+            Opened.Add(item.Manifest.ProviderId);
             var channel = await platform.OpenAsync(item, lost, lifetime);
             if (item.Manifest.ProviderId == FirstId) First = (WindowsPluginPipe)channel;
             return channel;
@@ -52,7 +55,13 @@ public sealed class WindowsPluginTests : IDisposable
     }
 
     [DualFact]
-    public async Task TwoProcessesKeepIndependentAccountsAcrossFailureAndRevocation()
+    public Task TwoProcessesKeepIndependentAccountsAcrossFailureAndRevocation() => RunDualAsync(reverse: false);
+
+    // 反序：第二个插件的进程先起来，隔离、断线与撤销的结果不变
+    [DualFact]
+    public Task TwoProcessesKeepIndependentAccountsAcrossFailureAndRevocation_WhenTheSecondStartsFirst() => RunDualAsync(reverse: true);
+
+    private async Task RunDualAsync(bool reverse)
     {
         using var platform = new WindowsPluginPlatform(_root);
         var capture = new Capture(platform);
@@ -75,7 +84,9 @@ public sealed class WindowsPluginTests : IDisposable
             a, Environment.GetEnvironmentVariable("TUANRADIO_DUAL_PIN_A")!,
             b, Environment.GetEnvironmentVariable("TUANRADIO_DUAL_PIN_B")!,
             () => Assert.ThrowsAsync<InvalidDataException>(() =>
-                capture.First!.ExchangeAsync([], default)), timeout.Token);
+                capture.First!.ExchangeAsync([], default)), timeout.Token, secondFirst: reverse);
+        // 反序那一轮要真的是第二个先起来，否则这一轮没测到要测的
+        if (reverse) Assert.Equal(b.Manifest.ProviderId, capture.Opened[0]);
     }
 
     internal static MemoryStream Package(bool tamper, bool extra)
@@ -258,6 +269,51 @@ public sealed class WindowsPluginTests : IDisposable
         Assert.Empty(platform.Scan().Items);
     }
 
+    // Another process holding the installed package without sharing delete: the swap cannot happen, and the
+    // package, its approval and the on-disk state all stay exactly as they were
+    [Fact]
+    public async Task AFailedReplacementKeepsTheInstalledPackageAndItsApproval()
+    {
+        using var rsa = RSA.Create(2048);
+        var req = new CertificateRequest("CN=Swap", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        using var cert = req.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddDays(1));
+        MemoryStream Make(int version)
+        {
+            var stream = new MemoryStream();
+            WritePackage(stream, cert, rsa, version);
+            return stream;
+        }
+        using var platform = new WindowsPluginPlatform(_root);
+        using var one = Make(1);
+        await platform.ImportAsync(one, default);
+        var original = Assert.Single(platform.Scan().Items);
+        using var manager = new PluginManager(new MusicSourceBroker(), Path.Combine(_root, "state.json"), platform);
+        Assert.True(await manager.RefreshAsync());
+        Assert.True(await manager.PairAsync(original, original.SignerSha256, Capability.Search));
+        var path = Directory.GetFiles(_root, "*.trplugin").Single();
+        var installed = File.ReadAllBytes(path);
+
+        using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            using var two = Make(2);
+            Assert.False(await manager.ImportAsync(two));
+            Assert.Equal(installed, File.ReadAllBytes(path));
+            Assert.Empty(Directory.GetFiles(_root, "*.previous"));
+            Assert.Empty(Directory.GetFiles(_root, "*.tmp"));
+            var listing = Assert.Single(manager.Snapshot.Listings);
+            Assert.Equal(original, listing.Plugin);
+            var approval = Assert.Single(manager.Snapshot.Approvals);
+            Assert.Equal(original.Manifest.Version, approval.Manifest.Version);
+            Assert.Equal(Capability.Search, approval.Selected);
+        }
+
+        // Once the other handle is gone the same update goes through
+        using var again = Make(2);
+        Assert.True(await manager.ImportAsync(again));
+        Assert.NotEqual(installed, File.ReadAllBytes(path));
+        Assert.Single(Directory.GetFiles(_root, "*.previous"));
+    }
+
     public sealed class ProbeFactAttribute : FactAttribute
     {
         public ProbeFactAttribute()
@@ -292,6 +348,47 @@ public sealed class WindowsPluginTests : IDisposable
         registry.Forget(binding.ProviderId);
         Assert.True(provider.IsSuspended);
         await pipe!.Exit.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    // Starting and stopping the supervised process repeatedly must give back the pipe, the job and the process
+    // every time: each exit is observed and the handle count settles back to where it was after warm-up.
+    // HandleCount is read from a fresh Process each time (a cached instance keeps reporting its first value), and
+    // the reading follows a GC: Process.WaitForExitAsync leaves one wait registration per call to its finalizer.
+    [ProbeFact]
+    public async Task RepeatedStartsReleaseThePipeTheJobAndTheProcess()
+    {
+        using var platform = new WindowsPluginPlatform(_root);
+        await using var input = File.OpenRead(Environment.GetEnvironmentVariable("TUANRADIO_TEST_PLUGIN")!);
+        await platform.ImportAsync(input, default);
+        var plugin = Assert.Single(platform.Scan().Items);
+        async Task Round()
+        {
+            using var lifetime = new CancellationTokenSource();
+            var pipe = Assert.IsType<WindowsPluginPipe>(await platform.OpenAsync(plugin, () => { }, lifetime.Token));
+            var hello = MusicProtocol.Encode(new Request(MusicProtocol.Version, Guid.NewGuid(), 1, 2000, Operation.Hello));
+            Assert.True(MusicProtocol.ReadReply(await pipe.ExchangeAsync(hello, default), MusicProtocol.ReadRequest(hello)).Status == Status.Ok);
+            lifetime.Cancel();
+            await pipe.Exit.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        async Task<int> Settled()
+        {
+            GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
+            var lowest = int.MaxValue;
+            foreach (var _ in Enumerable.Range(0, 4))
+            {
+                await Task.Delay(150);
+                using var self = System.Diagnostics.Process.GetCurrentProcess();
+                lowest = Math.Min(lowest, self.HandleCount);
+            }
+            return lowest;
+        }
+        await Round();
+        await Round();
+        foreach (var _ in Enumerable.Range(0, 8)) await Round();
+        var early = await Settled();
+        foreach (var _ in Enumerable.Range(0, 24)) await Round();
+        var late = await Settled();
+        Assert.True(late - early <= 4, $"Handle count grew from {early} to {late} after warm-up.");
     }
 
     [Fact]

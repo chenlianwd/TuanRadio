@@ -9,7 +9,7 @@ internal static class DualProbe
 {
     internal static async Task RunAsync(PluginManager manager, MusicSourceBroker broker,
         VerifiedPlugin first, string pinA, VerifiedPlugin second, string pinB,
-        Func<Task> interruptFirst, CancellationToken token)
+        Func<Task> interruptFirst, CancellationToken token, bool secondFirst = false)
     {
         var a = first.Manifest.ProviderId;
         var b = second.Manifest.ProviderId;
@@ -47,8 +47,10 @@ internal static class DualProbe
         var firstScope = baseScope | (first.Manifest.Requested & (Capability.Lyrics | Capability.Artwork));
         var secondScope = (second.Manifest.MediaHost == "offline.invalid" ? baseScope | Capability.Resolve : baseScope)
             | (second.Manifest.Requested & (Capability.Lyrics | Capability.Artwork));
-        Require(a != b && await manager.PairAsync(first, pinA, firstScope) &&
-            await manager.PairAsync(second, pinB, secondScope), "Pairing");
+        // Pairing order decides which plugin is started first; the caller can ask for the second one first
+        Require(a != b && (secondFirst
+            ? await manager.PairAsync(second, pinB, secondScope) && await manager.PairAsync(first, pinA, firstScope)
+            : await manager.PairAsync(first, pinA, firstScope) && await manager.PairAsync(second, pinB, secondScope)), "Pairing");
         var left = await Wait(a);
         var right = await Wait(b);
         var leftDemo = (await left.SearchAsync("demo", 1, token)).Single();

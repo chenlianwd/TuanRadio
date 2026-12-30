@@ -886,6 +886,45 @@ public class AudioServiceEngineContractTests
         Assert.Equal(1, calls);
     }
 
+    // 单曲循环、地址始终解析不出来：尝试必须有界，不能变成请求风暴，也不能开着媒体
+    [Fact]
+    public async Task RepeatOne_WhenResolutionKeepsFailing_EndsAfterBoundedAttempts()
+    {
+        var engine = new FakePlaybackEngine();
+        using var audio = new AudioService(engine, new FakeTtsOutput());
+        var calls = 0;
+        audio.SetTrackUrlResolver((_, _) => { Interlocked.Increment(ref calls); return Task.FromResult<TrackUrlResolution?>(null); });
+        audio.SetRepeatMode("one");
+        var track = MakeSessionTrack("audius:1", "");
+        audio.StartPlaybackContext([track], contextName: "One");
+        await Task.Delay(3000);
+        var early = Volatile.Read(ref calls);
+        await Task.Delay(3000);
+        Assert.Equal(early, Volatile.Read(ref calls));
+        Assert.InRange(early, 1, 3);
+        Assert.Empty(engine.OpenedRequests);
+        Assert.False(audio.IsPlaying);
+    }
+
+    // 整个队列都没有地址、都解析不出来：列表循环下走完一轮就停，不来回重试
+    [Fact]
+    public async Task ListRepeat_WhenTheWholeQueueCannotBeResolved_EndsAfterOnePass()
+    {
+        var engine = new FakePlaybackEngine();
+        using var audio = new AudioService(engine, new FakeTtsOutput());
+        var calls = 0;
+        audio.SetTrackUrlResolver((_, _) => { Interlocked.Increment(ref calls); return Task.FromResult<TrackUrlResolution?>(null); });
+        audio.SetRepeatMode("list");
+        audio.StartPlaybackContext([MakeSessionTrack("audius:1", ""), MakeSessionTrack("audius:2", "")], contextName: "All");
+        await Task.Delay(3000);
+        var early = Volatile.Read(ref calls);
+        await Task.Delay(3000);
+        Assert.Equal(early, Volatile.Read(ref calls));
+        Assert.InRange(early, 2, 6);
+        Assert.Empty(engine.OpenedRequests);
+        Assert.False(audio.IsPlaying);
+    }
+
     [Fact]
     public void DocumentTrack_UsesCurrentAuthorizationBeforeOpening()
     {
@@ -959,6 +998,34 @@ public class AudioServiceEngineContractTests
         Assert.Contains("Current Live Song", liveMeta);
         Assert.Single(mediaInfos);
         Assert.Equal(validInfo, mediaInfos[0]);
+    }
+
+    // 手动切歌与自然结束撞在一起：队列只推进一次。两种到达顺序都要停在 Track2，不能跳到 Track3
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ManualNextRacingNaturalEnd_AdvancesTheQueueExactlyOnce(bool endFirst)
+    {
+        var engine = new FakePlaybackEngine();
+        using var audio = new AudioService(engine, new FakeTtsOutput());
+        var tracks = new[] { MakeLocalTrack("Track1", durationSec: 30), MakeLocalTrack("Track2", durationSec: 30), MakeLocalTrack("Track3", durationSec: 30) };
+        audio.LoadTracks(tracks, selectFirst: false);
+        audio.SetRepeatMode("none");
+
+        audio.PlayAtIndex(0);
+        var gen1 = engine.OpenedRequests.Last().Generation;
+        engine.EmitPlaying(gen1);
+        if (endFirst) engine.EmitEndReached(gen1);
+        audio.Next();
+        if (!endFirst) engine.EmitEndReached(gen1);
+
+        // 自然结束的自动推进有 100ms 延迟，等它过期再核对
+        await Task.Delay(400);
+        Assert.Equal("Track2", audio.CurrentTrack?.Title);
+        Assert.Equal(2, engine.OpenedRequests.Count);
+        engine.EmitPlaying(engine.OpenedRequests.Last().Generation);
+        Assert.Equal("Track2", audio.CurrentTrack?.Title);
+        Assert.True(audio.IsPlaying);
     }
 
     [Fact]

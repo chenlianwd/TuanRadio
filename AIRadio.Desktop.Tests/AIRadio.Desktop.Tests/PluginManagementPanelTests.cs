@@ -1143,6 +1143,13 @@ public sealed class PluginManagementPanelTests
             Assert.False(ignored.Handled);
             Assert.True(Has("Agree and install"));
 
+            // 一次拖多个放下也不接手：卡片照旧在
+            var multiple = Drag(DragDrop.DropEvent, package, package);
+            heading.RaiseEvent(multiple);
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(multiple.Handled);
+            Assert.True(Has("Agree and install"));
+
             // 坏包放上来：如实报无法导入，上一张等着确认的卡片撤掉，不留临时文件
             var broken = Path.Combine(folder.FullName, "Broken.trplugin");
             await File.WriteAllBytesAsync(broken, [1, 2, 3]);
@@ -1160,6 +1167,51 @@ public sealed class PluginManagementPanelTests
             manager?.Dispose();
             folder.Delete(true);
             AppLanguage.Apply(lang);
+        }
+    }
+
+    // Closing the dialog that hosts the panel must let the panel go: nothing static may keep it alive.
+    // Checked with a weak reference after a GC rather than handle counts, which cannot see managed subscriptions.
+    [AvaloniaFact]
+    public async Task AClosedPanelIsCollectable_NothingKeepsItAliveAfterTheDialogCloses()
+    {
+        var folder = Directory.CreateTempSubdirectory("plugin-panel-gc-");
+        var root = Path.Combine(folder.FullName, "plugins");
+        var manager = (PluginManager?)null;
+        try
+        {
+            using var platform = new WindowsPluginPlatform(root);
+            await using var package = WindowsPluginTests.Package(false, false);
+            await platform.ImportAsync(package, default);
+            var plugin = Assert.Single(platform.Scan().Items);
+            manager = new PluginManager(new MusicSourceBroker(), Path.Combine(folder.FullName, "state.json"), platform);
+            Assert.True(await manager.RefreshAsync());
+            Assert.True(await manager.PairAsync(plugin, plugin.SignerSha256, Capability.Search));
+            await Task.Delay(100);
+            Dispatcher.UIThread.RunJobs();
+
+            var weak = new List<WeakReference>();
+            foreach (var _ in Enumerable.Range(0, 4))
+            {
+                var panel = new PluginManagementPanel(manager);
+                var window = new Window { Content = new ScrollViewer { Content = panel }, Width = 360, Height = 640 };
+                window.Show();
+                Dispatcher.UIThread.RunJobs();
+                Dispatcher.UIThread.RunJobs();
+                weak.Add(new WeakReference(panel));
+                window.Close();
+            }
+            Dispatcher.UIThread.RunJobs();
+            GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
+            await Task.Delay(200);
+            GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
+            Assert.All(weak, reference => Assert.False(reference.IsAlive));
+        }
+        finally
+        {
+            manager?.Dispose();
+            GC.Collect(); GC.WaitForPendingFinalizers();
+            try { folder.Delete(true); } catch (IOException) { }
         }
     }
 }
