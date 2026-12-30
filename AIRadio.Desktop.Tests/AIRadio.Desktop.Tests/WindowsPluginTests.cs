@@ -27,6 +27,55 @@ public sealed class WindowsPluginTests : IDisposable
             { Manifest = manifest with { ProviderId = "plugin.two" } }));
     }
 
+    // 仅在临时目录中验包和替换，不启动插件，不读取用户配对或登录数据。
+    [Fact]
+    public async Task SignedUpgradeSurvivesRescanAndRestoresOriginalPackage()
+    {
+        var oldPath = Environment.GetEnvironmentVariable("TUANRADIO_UPGRADE_FROM");
+        var newPath = Environment.GetEnvironmentVariable("TUANRADIO_UPGRADE_TO");
+        if (oldPath == null && newPath == null)
+        {
+            using var rsa = RSA.Create(2048);
+            var request = new CertificateRequest("CN=Rescan", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+            using var cert = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddDays(1));
+            string Fixture(int version)
+            {
+                var path = Path.Combine(_root, $"{version}.bin");
+                using var data = new MemoryStream();
+                WritePackage(data, cert, rsa, version);
+                File.WriteAllBytes(path, data.ToArray());
+                return path;
+            }
+            oldPath = Fixture(1);
+            newPath = Fixture(2);
+        }
+        Assert.NotNull(oldPath);
+        Assert.NotNull(newPath);
+        var original = WindowsPluginPlatform.Verify(oldPath);
+        var update = WindowsPluginPlatform.Verify(newPath);
+        Assert.True(update.Version > original.Version);
+        Assert.Equal(WindowsPluginContainer.ProfileName(original), WindowsPluginContainer.ProfileName(update));
+        using (var platform = new WindowsPluginPlatform(_root))
+        {
+            await using var first = File.OpenRead(oldPath);
+            await platform.ImportAsync(first, default);
+            await using var second = File.OpenRead(newPath);
+            await platform.ImportAsync(second, default);
+        }
+        using var reopened = new WindowsPluginPlatform(_root);
+        var scan = reopened.Scan();
+        Assert.Equal(0, scan.Rejected);
+        Assert.Equal(update, Assert.Single(scan.Items));
+        Assert.Equal(original, scan.Backups![original.Manifest.ProviderId]);
+        await using var downgrade = File.OpenRead(oldPath);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => reopened.ImportAsync(downgrade, default));
+        reopened.Restore(update, original);
+        var restored = reopened.Scan();
+        Assert.Equal(original, Assert.Single(restored.Items));
+        Assert.Empty(restored.Backups!);
+        Assert.Empty(Directory.GetFiles(_root, "*.tmp"));
+    }
+
     public sealed class DualFactAttribute : FactAttribute
     {
         public DualFactAttribute()

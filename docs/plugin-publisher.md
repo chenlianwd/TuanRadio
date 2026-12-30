@@ -28,6 +28,25 @@
 
 如果新包无法连接，先核对宿主绑定、发布者和授权，记录错误信息。密钥暂不可读时先解锁设备并重新连接，避免因清除数据而失去可恢复的会话。旧版本能否回退取决于平台、版本限制与原包是否保留，不能保证回退会恢复登录。
 
+## Windows 原包升级复验
+
+在 PowerShell 中把下列示例路径换成同一插件的两个已核对签名的包。测试在临时目录中执行，验证升级、重新扫描、拒绝降级和恢复备份。不会启动插件或访问已有登录。两个变量都未设置时使用临时生成的样例包。
+
+```powershell
+& {
+    $before = $env:TUANRADIO_UPGRADE_FROM
+    $after = $env:TUANRADIO_UPGRADE_TO
+    try {
+        $env:TUANRADIO_UPGRADE_FROM = 'D:\Packages\old.trplugin'
+        $env:TUANRADIO_UPGRADE_TO = 'D:\Packages\new.trplugin'
+        dotnet test AIRadio.Desktop.Tests/AIRadio.Desktop.Tests -c Release --filter FullyQualifiedName~SignedUpgradeSurvivesRescanAndRestoresOriginalPackage
+    } finally {
+        $env:TUANRADIO_UPGRADE_FROM = $before
+        $env:TUANRADIO_UPGRADE_TO = $after
+    }
+}
+```
+
 ## 备份
 
 本机的 `.tuanradio/plugin-publisher` 目录包含两个加密的 PFX、由当前 Windows 账号保护的口令和本地配置。不要上传、提交或分享。仅复制此目录无法保证在另一台电脑恢复。将下面的示例路径替换为可信离线介质中的新目录，交互输入独立的长密码，另行保存密码。
