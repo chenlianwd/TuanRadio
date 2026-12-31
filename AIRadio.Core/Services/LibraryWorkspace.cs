@@ -20,6 +20,42 @@ internal sealed class LibraryWorkspace(IAppPaths paths, IAudioService audio, Rec
     internal Func<IEnumerable<Track>>? DeviceFavorites { get; init; }
     internal string Welcome() => recommendation.Welcome(DjId?.Invoke() ?? "");
     internal string Preview() => StationCompanion.Preview(audio, Program);
+    internal string CurrentDj => DjId?.Invoke() ?? "";
+    internal string[] Artists(string dj) => recommendation.LocalProfile?.RememberedArtists(dj) ?? [];
+    internal async Task<bool> EditArtistAsync(string dj, string? previous, string? value)
+    {
+        if (dj != CurrentDj || recommendation.LocalProfile is not { } profile ||
+            !profile.UpdateArtist(dj, previous, value)) return false;
+        return await profile.TryFlushAsync(CancellationToken.None);
+    }
+
+    internal async Task<int> RefreshDraftAsync(ProgramDraft draft, CancellationToken token)
+    {
+        if (draft.AvailableSlots == 0) return 0;
+        var dj = CurrentDj;
+        var current = audio.CurrentTrack;
+        var excluded = draft.Items.Select(p => p.Track).ToList();
+        if (current != null) excluded.Add(current);
+        var program = await recommendation.BuildAlternativesAsync(new RecommendationRequest
+        {
+            UserIntentKey = RecommendationIntentKeys.ContinueStation,
+            CurrentTrack = current,
+            ExcludedTracks = excluded,
+            Playlist = Queue,
+            Favorites = DeviceFavorites?.Invoke().Take(50).ToArray() ?? []
+        }, draft.AvailableSlots, token);
+        token.ThrowIfCancellationRequested();
+        if (CurrentDj != dj) throw new LibraryChangedException();
+        return draft.Replace(program);
+    }
+
+    internal bool PlayDraft(ProgramDraft draft)
+    {
+        if (draft.Items.Count == 0 || draft.Items.Any(p => !p.IsPlayable)) return false;
+        audio.StartPlaybackContext(draft.Items.Select(p => p.Track).ToArray(),
+            contextName: AppLanguage.T("自选节目", "My program"));
+        return true;
+    }
     internal string WeeklyRecap() => recommendation.WeeklyRecap();
     internal async Task<LibraryList?> SceneAsync(string theme, CancellationToken token)
     {

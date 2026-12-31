@@ -79,7 +79,7 @@ public class RecommendationService : IRecommendationService
 
     // 节目单容量与单搜索词入单上限：单个搜索词（往往锚当前在播歌手）最多占 2 席，
     // 其余候选顺延；全部词消费完仍不满时再全局回填
-    private const int ProgramSize = 5;
+    internal const int ProgramSize = 5;
     private const int PerQueryLimit = 2;
     // 低水位预编排门槛：剩余可用候选 ≤ 1（播到倒数第二首或最后一首）即提前在后台编排下一组，
     // 避免切到末尾时才现场等待 LLM + 音源搜索
@@ -118,7 +118,11 @@ public class RecommendationService : IRecommendationService
 
     public RadioProgram? CurrentProgram { get; private set; }
     internal TimeSpan QueryTimeout { get; init; } = TimeSpan.FromSeconds(6);
+    private long _queryRetryAt;
+    private sealed record RecentQueries(string Key, DateTime SavedAt, string[] Values);
+    private RecentQueries? _recentQueries;
     internal Func<string>? ActiveDjId { get; init; }
+    internal ListeningProfileService? LocalProfile => _profile as ListeningProfileService;
 
     internal RadioProgram? RemainingProgram()
     {
@@ -256,6 +260,9 @@ public class RecommendationService : IRecommendationService
 
     internal string Welcome(string dj) => StationCompanion.Welcome(_profile, dj, _clock());
 
+    internal Task<RadioProgram> BuildAlternativesAsync(RecommendationRequest request, int count, CancellationToken token)
+        => BuildProgramSnapshotAsync(request, null, token, count);
+
     internal Task<RadioProgram> BuildSceneAsync(string theme, CancellationToken token) =>
         BuildProgramSnapshotAsync(new RecommendationRequest { UserIntentKey = RecommendationIntentKeys.ContinueStation },
             null, token, theme: theme);
@@ -323,12 +330,14 @@ public class RecommendationService : IRecommendationService
             ? profileSnapshot.TopArtists.Select(a => ArtistKey(a.Artist)).Where(a => a.Length > 0).ToHashSet()
             : null;
         if (automatic && sceneMode == RadioSceneMode.Default && theme == null && preferred == null &&
-            ActiveDjId != null && (_profile as ListeningProfileService)?.RememberedArtist(ActiveDjId()) is { } saved)
+            ActiveDjId != null && LocalProfile?.RememberedArtists(ActiveDjId()) is { Length: > 0 } saved)
         {
-            var key = ArtistKey(saved);
-            if (key.Length > 0 && downrank?.Contains(key) != true) (affinity ??= new()).Add(key);
+            foreach (var key in saved.Select(ArtistKey))
+                if (key.Length > 0 && downrank?.Contains(key) != true) (affinity ??= new()).Add(key);
         }
-        var queries = await GenerateQueriesAsync(request, context, moodBias, sceneMode, profileSnapshot, currentTimeBand, taste, cancellationToken);
+        var reuseQueries = automatic && additionalExcluded == null && request.ExcludedTracks.Count == 0 &&
+            scheduled == null && theme == null;
+        var queries = await GenerateQueriesAsync(request, context, moodBias, sceneMode, profileSnapshot, currentTimeBand, taste, reuseQueries, cancellationToken);
         if (theme != null && sceneMode == RadioSceneMode.Default)
             queries = queries.Prepend(theme).Distinct(StringComparer.OrdinalIgnoreCase).Take(3).ToList();
         var excluded = BuildExcludedTracks(request);
@@ -1137,6 +1146,7 @@ public class RecommendationService : IRecommendationService
         ListenerProfileSnapshot? profileSnapshot,
         string currentTimeBand,
         StationTaste taste,
+        bool reuseQueries,
         CancellationToken cancellationToken)
     {
         var recentHistory = BuildRecentHistory(request);
@@ -1144,7 +1154,9 @@ public class RecommendationService : IRecommendationService
         if (taste != StationTaste.Default)
             fallback = fallback.Prepend(taste.Query()).Distinct(StringComparer.OrdinalIgnoreCase).Take(3).ToList();
         // 上游 LLM 已故障降级或未配置时直接走本地兜底关键词，避免二次超时或把提示文案当搜索词发给音源
-        if (request.SkipLlm || (_llm is LLMService llmService && !llmService.IsConfigured()))
+        cancellationToken.ThrowIfCancellationRequested();
+        if (request.SkipLlm || (_llm is LLMService llmService && !llmService.IsConfigured()) ||
+            Environment.TickCount64 < Interlocked.Read(ref _queryRetryAt))
             return fallback;
         try
         {
@@ -1198,17 +1210,39 @@ public class RecommendationService : IRecommendationService
                     最近已播放：{string.Join(", ", recentTracks)}
                     收藏参考：{favoritesText}{moodHint}{profileSection.Context}
                     """;
+            // 缓存仅保留一组检索词，不保留完整提示词、凭据或临时播放地址。
+            string? key = null;
+            if (reuseQueries)
+            {
+                var config = _llm is LLMService service ? System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(service.CurrentConfig) : 0;
+                key = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+                    System.Text.Encoding.UTF8.GetBytes($"{config}\n{ActiveDjId?.Invoke()}\n{prompt}")));
+                if (Volatile.Read(ref _recentQueries) is { } cached && cached.Key == key)
+                {
+                    var age = _clock() - cached.SavedAt;
+                    if (age >= TimeSpan.Zero && age < TimeSpan.FromSeconds(45))
+                        return cached.Values.ToList();
+                }
+            }
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             deadline.CancelAfter(QueryTimeout);
             var response = await ChatAsync(prompt, deadline.Token).WaitAsync(deadline.Token);
             cancellationToken.ThrowIfCancellationRequested();
             var queries = SanitizeSearchQueries(
                 response.Split(new[] { '\r', '\n', ',', '，', ';', '；' }, StringSplitOptions.RemoveEmptyEntries));
+            if (key != null && queries.Count > 0)
+                Volatile.Write(ref _recentQueries, new RecentQueries(key, _clock(), queries.ToArray()));
             return queries.Count > 0 ? queries : fallback;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or TimeoutException)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Interlocked.Exchange(ref _queryRetryAt, Environment.TickCount64 + 30000);
+            return fallback;
         }
         catch (Exception ex)
         {

@@ -270,6 +270,7 @@ Response rules:
     }
 
     internal TimeSpan IntroductionTimeout { get; init; } = TimeSpan.FromSeconds(4);
+    private long _introRetryAt;
 
     public Task<DJScript> GenerateTrackIntroductionAsync(Track? current, Track next)
         => GenerateTrackIntroductionAsync(current, next, CancellationToken.None);
@@ -282,7 +283,9 @@ Response rules:
     {
         // 未配置时 ChatRawAsync 会抛 LlmApiException：前置检查拦截，直接回退模板串场，
         // 不把"请先配置 AI 服务"当台词播报（同 GenerateSongStoryAsync 的口径）
-        if (_llm is LLMService llmService && !llmService.IsConfigured())
+        cancellationToken.ThrowIfCancellationRequested();
+        if (Environment.TickCount64 < Interlocked.Read(ref _introRetryAt) ||
+            _llm is LLMService llmService && !llmService.IsConfigured())
             return BuildFallbackIntroduction(current, next, programTheme);
 
         try
@@ -329,7 +332,8 @@ Response rules:
                 {
                     var entry = PromptHygiene.StripControlMarkers(cleaned).Trim();
                     repeated = _recentOnAirLines.Contains(entry) ||
-                        (pattern.Length >= 8 && _recentTransitionPatterns.Contains(pattern));
+                        (pattern.Length >= 8 && _recentTransitionPatterns.Contains(pattern)) ||
+                        (pattern.Length >= 14 && _recentTransitionPatterns.Any(p => p.StartsWith(pattern[..14], StringComparison.Ordinal)));
                     if (!repeated && !string.IsNullOrWhiteSpace(entry))
                     {
                         _recentTransitionPatterns.Enqueue(pattern);
@@ -355,6 +359,12 @@ Response rules:
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or TimeoutException)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Interlocked.Exchange(ref _introRetryAt, Environment.TickCount64 + 30000);
+            return BuildFallbackIntroduction(current, next, programTheme);
         }
         catch (Exception ex)
         {
@@ -462,7 +472,7 @@ Response rules:
                 ? "Your own recent transitions are listed below. Do NOT reuse their openings, imagery, or phrasing — find a fresh angle:"
                 : "你最近几次串场已经说过下面这些话，不要重复它们的开场、意象或句式，换一个全新的切入角度：");
             foreach (var line in recentOnAirLines)
-                sb.AppendLine($"- {line}");
+                sb.AppendLine($"- {(line.Length > 120 ? line[..120] : line)}");
             sb.AppendLine();
         }
 
@@ -526,6 +536,10 @@ You must strictly follow these focus radio rules:
         // 任务段（第一条要求随开台/串场分支变化：开台时不存在"上一首余韵"可呼应）
         if (current != null && SameArtist(current, next) && sceneMode == RadioSceneMode.Default)
         {
+            if (SharedAlbum(current, next) is { } album)
+                sb.AppendLine(isEn
+                    ? $"Both tracks are on “{album}”. You can link them by album without guessing the track order."
+                    : $"两首歌都收录在《{album}》。可以用专辑名衔接，不要猜测曲序。");
             sb.AppendLine(isEn
                 ? "Both songs are by the same artist. Mention the artist once. Bridge the titles without inventing a story about the recording."
                 : "两首歌来自同一位歌手。歌手名只说一次，可以从两首歌的歌名自然过渡，别编造创作背景。");
@@ -852,6 +866,16 @@ Requirements:
         !string.IsNullOrWhiteSpace(next.Artist) && HasArtist(next.Artist.Trim()) &&
         string.Equals(current.Artist?.Trim(), next.Artist.Trim(), StringComparison.OrdinalIgnoreCase);
 
+    private static string? SharedAlbum(Track current, Track next)
+    {
+        if (string.IsNullOrWhiteSpace(next.Album) ||
+            !string.Equals(current.Album?.Trim(), next.Album.Trim(), StringComparison.OrdinalIgnoreCase)) return null;
+        var album = PromptHygiene.StripControlMarkers(next.Album).Trim();
+        return album.Length is > 0 and <= 48 && album != "未知专辑" &&
+            !album.Equals("Unknown album", StringComparison.OrdinalIgnoreCase) &&
+            !album.Equals("Unknown", StringComparison.OrdinalIgnoreCase) ? album : null;
+    }
+
     private static string FormatTrackPhrase(string title, string artist, bool isEn)
     {
         var hasArtist = HasArtist(artist);
@@ -940,11 +964,11 @@ Requirements:
         var hasPrevTitle = !string.IsNullOrWhiteSpace(prevTitle);
         var mod = (variant & int.MaxValue) % 6;
         var tasteClause = BuildFallbackTasteClause(stationTaste, isEn, mod);
-        if (hasPrevTitle && mod is 2 or 5 && SameArtist(current, next) &&
-            !string.IsNullOrWhiteSpace(current.Album) && current.Album is not ("未知专辑" or "Unknown album") &&
-            string.Equals(current.Album.Trim(), next.Album.Trim(), StringComparison.OrdinalIgnoreCase) &&
-            PromptHygiene.StripControlMarkers(next.Album).Trim() is { Length: > 0 and <= 48 } album)
+        if (hasPrevTitle && mod is 2 or 5 && SameArtist(current, next) && SharedAlbum(current, next) is { } album)
         {
+            if (mod == 5) return isEn
+                ? $"From the same album, “{album}”, here's {nextPhrase}."
+                : $"还是这张《{album}》，这次听听{nextPhrase}。";
             return isEn
                 ? $"Let's stay with “{album}” a little longer. After “{prevTitle}”, here's {nextPhrase}."
                 : $"再听一首《{album}》里的歌。接着《{prevTitle}》，是{nextPhrase}。";

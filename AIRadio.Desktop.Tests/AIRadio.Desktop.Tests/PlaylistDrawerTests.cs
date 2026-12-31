@@ -27,6 +27,64 @@ namespace AIRadio.Desktop.Tests;
 public class PlaylistDrawerTests
 {
     [AvaloniaFact]
+    public async Task DraftAndArtistEditorsStayLocalUntilPlayAndKeepLockedSlots()
+    {
+        var language = AppLanguage.Current;
+        var dir = Directory.CreateTempSubdirectory();
+        var window = new Window();
+        try
+        {
+            AppLanguage.Apply("en");
+            var paths = new FixedAppPaths(dir.FullName);
+            var model = Mock.Of<ILLMService>();
+            using var profile = new ListeningProfileService(model, paths);
+            await profile.LoadAsync(default);
+            Assert.True(profile.RememberArtist("a", "Singer One"));
+            var audio = new Mock<IAudioService>();
+            audio.SetupGet(a => a.PlaybackQueue).Returns(Array.Empty<Track>());
+            var music = new Mock<IMusicSearchService>();
+            music.Setup(m => m.SearchAsync(It.IsAny<string>(), 8)).ReturnsAsync(
+                new[] { "A", "B", "C" }.Select(n => new OnlineTrack
+                    { Id = "audius:" + n, Artist = n, Title = "Song " + n, Source = "audius" }).ToList());
+            music.Setup(m => m.GetPlayUrlAsync(It.IsAny<string>())).ReturnsAsync("https://example.invalid/audio");
+            var station = new RecommendationService(model, music.Object, profile);
+            var program = await station.CreateProgramAsync(new() { SkipLlm = true });
+            Assert.Equal(3, program.Tracks.Count);
+            var workspace = new LibraryWorkspace(paths, audio.Object, station, () => Task.FromResult(LibraryBundle.Empty),
+                (_, _) => Task.CompletedTask, _ => Task.CompletedTask) { DjId = () => "a" };
+            using var panel = new ListeningPanel(workspace);
+            window.Content = panel;
+            window.Show();
+            void Tap(string label, int at = 0)
+            {
+                Dispatcher.UIThread.RunJobs();
+                var button = panel.GetVisualDescendants().OfType<Button>().Where(b => Equals(b.Content, label)).ElementAt(at);
+                button.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            }
+            Tap("Queue & picks");
+            Tap("DJ memory");
+            Tap("Edit");
+            Assert.Equal("Singer One", panel.GetVisualDescendants().OfType<TextBox>().Single().Text);
+            Tap("Back");
+            Tap("Plan a program");
+            Tap("Lock", 1);
+            Tap("Move down");
+            audio.Verify(a => a.StartPlaybackContext(It.IsAny<System.Collections.Generic.IEnumerable<Track>>(),
+                It.IsAny<int>(), It.IsAny<bool>(), It.IsAny<string>()), Times.Never);
+            Tap("Play and replace queue");
+            var order = program.Tracks.Select(p => p.Track).Reverse().ToArray();
+            audio.Verify(a => a.StartPlaybackContext(It.Is<System.Collections.Generic.IEnumerable<Track>>(t => t.SequenceEqual(order)),
+                0, false, "My program"), Times.Once);
+        }
+        finally
+        {
+            window.Close();
+            AppLanguage.Apply(language);
+            dir.Delete(true);
+        }
+    }
+
+    [AvaloniaFact]
     public void Transfer_OffersDistinctPrivateInterfacesInPreferredOrder()
     {
         using var vm = ChatAreaMicButtonTests.CreateViewModel(out _);

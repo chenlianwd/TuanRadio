@@ -336,8 +336,10 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
             _page.Children.Add(Label(T("本次运行有效。连续播放会提前向音源请求下一首地址。响度均衡只降低带增益标签的较响曲目。",
                 "Applies until exit. Continuous playback requests the next URL early. Leveling attenuates louder tracks with gain tags.")));
         }
-        _page.Children.Add(Label(T("对主播说「记住我喜欢这位歌手」「忘掉我指定的歌手」或「节目预告」。每位主播在本机记住一位歌手。",
-            "Try “remember this artist”, “forget my artist” or “what’s up next”. Each DJ remembers one artist locally.")));
+        _page.Children.Add(Label(T("对主播说「记住我喜欢这位歌手」或「节目预告」。说「忘掉我指定的歌手」会清空这位主播记住的所有歌手。",
+            "Try “remember this artist” or “what’s up next”. “Forget my artist” clears all artists saved for this DJ.")));
+        _page.Children.Add(Row(Action(T("主播记忆", "DJ memory"), ArtistPage),
+            Action(T("编排节目单", "Plan a program"), ProgramPage)));
         _page.Children.Add(Label(T("保存接力后，在备份与同步中发送歌单。接收端打开已保存的接力歌单继续播放。仅包含当前及后续可迁移在线歌曲。",
             "Save a handoff, then send playlists in Backup & sync. Open the saved list on the other device to resume. Only portable online tracks are included.")));
         _page.Children.Add(Row(Run(T("保存接力", "Save handoff"), async _ =>
@@ -351,6 +353,93 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
         if (_workspace.Program is { } program)
             foreach (var pick in program.Tracks.Where(t => t.IsPlayable))
                 _page.Children.Add(Label($"{pick.Track.Title} · {pick.Track.Artist}\n{pick.Reason}"));
+    }
+
+    private void ArtistPage()
+    {
+        Reset();
+        var dj = _workspace.CurrentDj;
+        var names = _workspace.Artists(dj);
+        _page.Children.Add(Label(T($"当前主播已记住 {names.Length}/8 位歌手。只保存在本机，需开启收听和聊天学习。对话里说「忘掉我指定的歌手」会清空这一页。",
+            $"This DJ remembers {names.Length}/8 artists locally. Enable listening and chat learning. “Forget my artist” clears this list.")));
+        string? previous = null;
+        var input = new TextBox { MaxLength = 80 };
+        SetCaption(input, T("输入歌手名", "Artist name"));
+        var mode = Label(T("新增歌手", "Add artist"));
+        _page.Children.Add(mode);
+        _page.Children.Add(input);
+        async Task Save(string? old, string? replacement)
+        {
+            var ok = await _workspace.EditArtistAsync(dj, old, replacement);
+            if (_disposed) return;
+            if (ok) ArtistPage();
+            Status = ok ? T("主播记忆已保存。", "DJ memory saved.")
+                : T("未能确认保存。请检查学习开关、歌手名和数量，或重新打开本页。",
+                    "Save not confirmed. Check learning settings, name and limit, or reopen this page.");
+        }
+        _page.Children.Add(Row(Run(T("保存", "Save"), _ => Save(previous, input.Text?.Trim() ?? "")),
+            Action(T("取消编辑", "Cancel edit"), ArtistPage), Action(T("返回", "Back"), QueuePage)));
+        foreach (var name in names)
+        {
+            _page.Children.Add(Label(name));
+            _page.Children.Add(Row(Action(T("编辑", "Edit"), () =>
+            {
+                previous = name;
+                input.Text = name;
+                SetCaption(mode, T($"编辑 · {name}", $"Editing · {name}"));
+                input.Focus();
+                input.BringIntoView();
+            }), Run(T("删除", "Remove"), _ => Save(name, null))));
+        }
+    }
+
+    private void ProgramPage()
+    {
+        Reset();
+        var draft = new ProgramDraft(_workspace.Program);
+        _page.Children.Add(Label(T("锁定的歌曲保留原位置。换一批时若新歌不足，会保留部分旧歌。仅在点播放时替换队列，离开此页会丢弃草稿。",
+            "Locked tracks keep their slots. Short batches keep some old picks. Play replaces the queue. Leaving discards this draft.")));
+        async Task Refresh(CancellationToken ct)
+        {
+            var count = await _workspace.RefreshDraftAsync(draft, ct);
+            ct.ThrowIfCancellationRequested();
+            Draw();
+            Status = count == 0 ? T("没有新的可播歌曲，原节目单已保留。", "No new playable tracks. Draft unchanged.")
+                : T($"已更新 {count} 首。", $"Updated {count} tracks.");
+        }
+        void Play()
+        {
+            if (_workspace.PlayDraft(draft)) QueuePage();
+            else Status = T("歌曲已不可用，请检查音源后重新编排。", "Tracks unavailable. Check sources and plan again.");
+        }
+        void Draw()
+        {
+            _result.Children.Clear();
+            var refresh = Run(T("换一批", "New picks"), Refresh);
+            var play = Action(T("播放并替换队列", "Play and replace queue"), Play);
+            play.IsEnabled = draft.Items.Count > 0;
+            refresh.IsEnabled = draft.AvailableSlots > 0;
+            _result.Children.Add(Row(refresh, play, Action(T("返回", "Back"), QueuePage)));
+            if (draft.Items.Count == 0)
+                _result.Children.Add(Label(T("点「换一批」生成节目单。", "Select New picks to get started.")));
+            for (var i = 0; i < draft.Items.Count; i++)
+            {
+                var index = i;
+                var song = draft.Items[i].Track;
+                var locked = draft.IsLocked(i);
+                _result.Children.Add(Label($"{i + 1}. {song.Title} · {song.Artist}"));
+                var row = Row(Action(locked ? T("解锁", "Unlock") : T("锁定", "Lock"), () => { draft.Toggle(index); Draw(); }));
+                if (!locked)
+                {
+                    if (Enumerable.Range(0, i).Any(n => !draft.IsLocked(n)))
+                        row.Children.Add(Action(T("上移", "Move up"), () => { draft.Move(index, -1); Draw(); }));
+                    if (Enumerable.Range(i + 1, draft.Items.Count - i - 1).Any(n => !draft.IsLocked(n)))
+                        row.Children.Add(Action(T("下移", "Move down"), () => { draft.Move(index, 1); Draw(); }));
+                }
+                _result.Children.Add(row);
+            }
+        }
+        Draw();
     }
 
     private void Edit(List<LibrarySong> songs)

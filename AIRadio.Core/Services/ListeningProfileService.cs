@@ -71,27 +71,41 @@ public sealed class ListeningProfileService : IListeningProfileService, IDisposa
     private ListenerImpressionData? _impression;
     private bool _enabled = true;
     private bool _chatLearningEnabled = true;
-    private Dictionary<string, string> _djArtists = new(StringComparer.Ordinal);
+    internal const int ArtistLimit = 8;
+    private readonly Dictionary<string, string[]> _djArtists = new(StringComparer.Ordinal);
 
-    internal string? RememberedArtist(string dj)
+    internal string? RememberedArtist(string dj) => RememberedArtists(dj).FirstOrDefault();
+
+    internal string[] RememberedArtists(string dj)
     {
         lock (_gate)
             return !string.IsNullOrWhiteSpace(dj) && CanIngestLocked() && _chatLearningEnabled
-                ? _djArtists.GetValueOrDefault(dj) : null;
+                ? _djArtists.GetValueOrDefault(dj)?.ToArray() ?? [] : [];
     }
 
     internal bool RememberArtist(string dj, string? artist)
+        => UpdateArtist(dj, null, artist);
+
+    internal bool UpdateArtist(string dj, string? previous, string? artist)
     {
         lock (_gate)
         {
             if (!_loaded || _futureFormatSkipped || _disposed != 0 || string.IsNullOrWhiteSpace(dj)) return false;
-            if (artist == null) _djArtists.Remove(dj);
-            else
+            var artists = _djArtists.GetValueOrDefault(dj)?.ToList() ?? [];
+            if (previous != null && !artists.Remove(previous)) return false;
+            if (artist == null && previous == null) artists.Clear();
+            if (artist != null)
             {
                 if (!CanIngestLocked() || !_chatLearningEnabled || !ValidMemory(dj, artist) ||
                     (_djArtists.Count >= 64 && !_djArtists.ContainsKey(dj))) return false;
-                _djArtists[dj] = artist.Trim();
+                var trimmed = artist.Trim();
+                artists.RemoveAll(a => string.Equals(a, trimmed, StringComparison.OrdinalIgnoreCase));
+                if (artists.Count >= ArtistLimit) return false;
+                artists.Insert(0, trimmed);
             }
+            if (artists.Count == 0) _djArtists.Remove(dj);
+            else
+                _djArtists[dj] = artists.ToArray();
             _dirty = true;
             ScheduleSave();
             return true;
@@ -449,8 +463,13 @@ public sealed class ListeningProfileService : IListeningProfileService, IDisposa
                 _digest = data.Digest;
                 _digestFailureCount = data.Digest?.ConsecutiveFailures ?? 0;
                 _pendingChats = data.PendingChats ?? new List<ChatWindowEntry>();
-                _djArtists = (data.DjArtists ?? new()).Where(p => ValidMemory(p.Key, p.Value))
-                    .Take(64).ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
+                _djArtists.Clear();
+                foreach (var (dj, first) in (data.DjArtists ?? new()).Where(p => ValidMemory(p.Key, p.Value)).Take(64))
+                {
+                    var others = data.AdditionalDjArtists?.GetValueOrDefault(dj) ?? [];
+                    _djArtists[dj] = others.Prepend(first).Where(a => ValidMemory(dj, a))
+                        .Select(a => a.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).Take(ArtistLimit).ToArray();
+                }
                 _impression = data.Impression;
                 _impressionFailureCount = data.Impression?.ConsecutiveFailures ?? 0;
                 _dirty = false;
@@ -1185,7 +1204,9 @@ public sealed class ListeningProfileService : IListeningProfileService, IDisposa
                 Events = _events.ToList(),
                 Digest = _digest,
                 PendingChats = _pendingChats.ToList(),
-                DjArtists = _djArtists.Count == 0 ? null : new(_djArtists),
+                DjArtists = _djArtists.Count == 0 ? null : _djArtists.ToDictionary(p => p.Key, p => p.Value[0]),
+                AdditionalDjArtists = !_djArtists.Values.Any(a => a.Length > 1) ? null :
+                    _djArtists.Where(p => p.Value.Length > 1).ToDictionary(p => p.Key, p => p.Value[1..]),
                 Impression = _impression,
             };
         }
@@ -1477,6 +1498,8 @@ public sealed class ListeningProfileService : IListeningProfileService, IDisposa
     {
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public Dictionary<string, string>? DjArtists { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public Dictionary<string, string[]>? AdditionalDjArtists { get; set; }
         public int Version { get; set; } = CurrentVersion;
         public long TotalEventsIngested { get; set; }
         public List<ListeningEventData> Events { get; set; } = new();

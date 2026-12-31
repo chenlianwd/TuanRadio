@@ -6,6 +6,137 @@ namespace AIRadio.Core.Tests;
 
 public sealed class StationPlaybackTests
 {
+    [Fact]
+    public async Task ArtistListPersistsAndEditsOnlyTheSelectedDj()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        try
+        {
+            ListeningProfileService Open() => new(Mock.Of<ILLMService>(), new FixedAppPaths(dir.FullName));
+            using (var first = Open())
+            {
+                await first.LoadAsync(default);
+                Assert.True(first.RememberArtist("a", "One"));
+                Assert.True(first.RememberArtist("b", "Other"));
+                Assert.True(await first.TryFlushAsync(default));
+            }
+            using (var second = Open())
+            {
+                await second.LoadAsync(default);
+                Assert.Equal(["One"], second.RememberedArtists("a"));
+                Assert.True(second.RememberArtist("a", "Two"));
+                Assert.True(second.RememberArtist("a", "ONE"));
+                Assert.True(second.UpdateArtist("a", "Two", "Three"));
+                Assert.False(second.UpdateArtist("a", "Two", "Stale"));
+                Assert.False(second.UpdateArtist("a", "Three", "bad\nname"));
+                Assert.Equal(["Three", "ONE"], second.RememberedArtists("a"));
+                Assert.True(await second.TryFlushAsync(default));
+            }
+            using var third = Open();
+            await third.LoadAsync(default);
+            Assert.Equal(["Three", "ONE"], third.RememberedArtists("a"));
+            Assert.True(third.UpdateArtist("a", "Three", null));
+            Assert.Equal(["ONE"], third.RememberedArtists("a"));
+            for (var i = 1; i < 8; i++) Assert.True(third.RememberArtist("a", $"Singer{i}"));
+            Assert.False(third.RememberArtist("a", "Over limit"));
+            Assert.True(third.RememberArtist("a", null));
+            Assert.Empty(third.RememberedArtists("a"));
+            Assert.Equal(["Other"], third.RememberedArtists("b"));
+        }
+        finally { dir.Delete(true); }
+    }
+
+    [Fact]
+    public void DraftKeepsLockedSlotsAndDoesNotModifySource()
+    {
+        RadioProgram Picks(params string[] names) => new()
+        {
+            Tracks = names.Select(n => new RecommendedTrack { Track = new Track { Title = n }, IsPlayable = true }).ToList()
+        };
+        var source = Picks("A", "B", "C");
+        var draft = new ProgramDraft(source);
+        draft.Toggle(1);
+        Assert.False(draft.Move(1, 1));
+        Assert.True(draft.Move(0, 1));
+        Assert.Equal(["C", "B", "A"], draft.Items.Select(p => p.Track.Title));
+        Assert.Equal(1, draft.Replace(Picks("D")));
+        Assert.Equal(["D", "B", "A"], draft.Items.Select(p => p.Track.Title));
+        Assert.Equal(["A", "B", "C"], source.Tracks.Select(p => p.Track.Title));
+        Assert.Equal(4, draft.Replace(Picks("E", "F", "G", "H", "I")));
+        Assert.Equal(["E", "B", "F", "G", "H"], draft.Items.Select(p => p.Track.Title));
+        foreach (var i in new[] { 0, 2, 3, 4 }) draft.Toggle(i);
+        Assert.Equal(0, draft.AvailableSlots);
+        Assert.Equal(0, draft.Replace(Picks("Z")));
+    }
+
+    [Fact]
+    public async Task DraftRefreshSkipsQueueCurrentAndLockedTracksWithoutStartingPlayback()
+    {
+        static Track Song(string artist) => new() { SourceId = "audius:" + artist, Title = "Song " + artist, Artist = artist };
+        var audio = new Mock<IAudioService>();
+        audio.SetupGet(a => a.PlaybackQueue).Returns([Song("B")]);
+        audio.SetupGet(a => a.CurrentTrack).Returns(Song("C"));
+        var model = SlowModel();
+        var station = new RecommendationService(model, Catalog("A", "B", "C", "D", "E"))
+            { QueryTimeout = TimeSpan.FromMilliseconds(25) };
+        var workspace = new LibraryWorkspace(new FixedAppPaths(Path.GetTempPath()), audio.Object, station,
+            () => throw new InvalidOperationException(), (_, _) => throw new InvalidOperationException(),
+            _ => throw new InvalidOperationException());
+        var draft = new ProgramDraft(new RadioProgram
+            { Tracks = [new RecommendedTrack { Track = Song("A"), IsPlayable = true }] });
+        draft.Toggle(0);
+        Assert.Equal(2, await workspace.RefreshDraftAsync(draft, default));
+        Assert.Equal("A", draft.Items[0].Track.Artist);
+        Assert.Equal(["D", "E"], draft.Items.Skip(1).Select(p => p.Track.Artist).Order());
+        Assert.Equal(0, await workspace.RefreshDraftAsync(draft, default));
+        Mock.Get(model).Verify(m => m.ChatAsync(It.IsAny<string>(), It.IsAny<List<ChatMessage>>()), Times.Once);
+        Assert.Null(station.CurrentProgram);
+        audio.Verify(a => a.StartPlaybackContext(It.IsAny<IEnumerable<Track>>(), It.IsAny<int>(),
+            It.IsAny<bool>(), It.IsAny<string>()), Times.Never);
+        Assert.True(workspace.PlayDraft(draft));
+        audio.Verify(a => a.StartPlaybackContext(It.Is<IEnumerable<Track>>(tracks =>
+            tracks.SequenceEqual(draft.Items.Select(p => p.Track))), 0, false, It.IsAny<string>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task AutomaticQueriesReuseOnlyMatchingDjAndPrompt()
+    {
+        var dj = "a";
+        var now = new DateTime(2026, 12, 31, 12, 0, 0);
+        var model = new Mock<ILLMService>();
+        model.Setup(m => m.ChatAsync(It.IsAny<string>(), It.IsAny<List<ChatMessage>>())).ReturnsAsync("Singer Signal");
+        var station = new RecommendationService(model.Object, Catalog("Singer"), profile: null, clock: () => now)
+            { ActiveDjId = () => dj };
+        var request = new RecommendationRequest { UserIntentKey = RecommendationIntentKeys.ContinueStation };
+        await station.CreateProgramAsync(request);
+        now = now.AddSeconds(44);
+        await station.CreateProgramAsync(request);
+        model.Verify(m => m.ChatAsync(It.IsAny<string>(), It.IsAny<List<ChatMessage>>()), Times.Once);
+        now = now.AddSeconds(1);
+        await station.CreateProgramAsync(request);
+        now = now.AddSeconds(-1);
+        await station.CreateProgramAsync(request);
+        model.Verify(m => m.ChatAsync(It.IsAny<string>(), It.IsAny<List<ChatMessage>>()), Times.Exactly(3));
+        dj = "b";
+        await station.CreateProgramAsync(request);
+        await station.CreateProgramAsync(new() { UserIntent = "Something else" });
+        model.Verify(m => m.ChatAsync(It.IsAny<string>(), It.IsAny<List<ChatMessage>>()), Times.Exactly(5));
+    }
+
+    [Fact]
+    public async Task IntroductionTimeoutSkipsNextModelAttemptButHonorsCancellation()
+    {
+        var model = SlowModel();
+        var dj = new DJService(model) { IntroductionTimeout = TimeSpan.FromMilliseconds(25) };
+        var first = new Track { Title = "Morning", Artist = "Singer", Album = "First record" };
+        var next = new Track { Title = "Evening", Artist = "Singer", Album = "First record" };
+        await dj.GenerateTrackIntroductionAsync(null, first);
+        Assert.Contains("First record", (await dj.GenerateTrackIntroductionAsync(first, next)).Text);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            dj.GenerateTrackIntroductionAsync(first, next, new CancellationToken(true)));
+        Mock.Get(model).Verify(m => m.ChatAsync(It.IsAny<string>(), It.IsAny<List<ChatMessage>>()), Times.Once);
+    }
+
     private static ILLMService SlowModel()
     {
         var model = new Mock<ILLMService>();

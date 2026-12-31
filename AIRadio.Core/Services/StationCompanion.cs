@@ -67,8 +67,8 @@ internal static class StationCompanion
         if (command is "节目预告" or "接下来播什么" or "what's up next" or "what’s up next") return Preview(audio, getProgram?.Invoke());
         if (command is "今天聊什么" or "what shall we talk about") return Welcome(profile, dj, DateTime.Now);
         if (command is "你记得我喜欢谁吗" or "who did i ask you to remember")
-            return local?.RememberedArtist(dj) is { } name
-                ? T($"你让我记住了{name}。", $"You asked me to remember {name}.")
+            return local?.RememberedArtists(dj) is { Length: > 0 } names
+                ? T($"你让我记住了{string.Join("、", names)}。", $"You asked me to remember {string.Join(", ", names)}.")
                 : T("我还没有记下你指定的歌手。", "No artist saved for this DJ.");
         string? artist = null;
         if (command is "记住我喜欢这位歌手" or "remember this artist")
@@ -79,12 +79,12 @@ internal static class StationCompanion
         }
         else if (command is not ("忘掉我指定的歌手" or "forget my artist")) return null;
         if (local == null || !local.RememberArtist(dj, artist))
-            return T("无法更新，请检查学习开关及歌手信息。", "Check learning settings and artist details.");
+            return T("无法更新，请检查学习开关、歌手信息或是否已记满 8 位。", "Check learning settings, artist details or the 8-artist limit.");
         // Explicit changes must survive process termination as soon as the acknowledgement appears.
         if (!await local.TryFlushAsync(CancellationToken.None).ConfigureAwait(false) || local.RememberedArtist(dj) != artist)
             return T("未能确认本机记忆已保存，请重试。", "Could not confirm the change was saved. Please retry.");
         return artist == null
-            ? T("已清除这位主播记下的歌手。", "Cleared this DJ’s saved artist.")
+            ? T("已清除这位主播记下的所有歌手。", "Cleared this DJ’s saved artists.")
             : T("这位主播已在本机记住当前歌手。", "This DJ saved the current artist on this device.");
     }
 }
