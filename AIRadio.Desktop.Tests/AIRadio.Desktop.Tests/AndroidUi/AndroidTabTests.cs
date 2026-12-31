@@ -136,10 +136,19 @@ public sealed class AndroidTabTests
         f.Host.SetEngineBuffering(true);
         tab.Refresh();
         Assert.Same(play, f.Button("正在缓冲"));
+        var spinner = Assert.IsType<DispatcherTimer>(typeof(RadioTabView).GetField("_spinnerTimer",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(tab));
+        Assert.True(spinner.IsEnabled);
+        tab.SetForegroundActive(false);
+        Assert.False(spinner.IsEnabled);
+        // Switching tabs without a playback event does not trigger a fresh render.
+        tab.SetForegroundActive(true);
+        Assert.True(spinner.IsEnabled);
         f.Host.SetEngineBuffering(false);
         f.Host.CurrentLyrics = new LyricResult { Lines = [new LyricLine(TimeSpan.Zero, "第一行")] };
         tab.Refresh();
         Assert.Same(play, f.Button("播放"));
+        Assert.False(spinner.IsEnabled);
         Assert.True(f.Button("整页歌词").IsEnabled);
         f.Host.CurrentLyrics = new LyricResult { IsInstrumental = true };
         tab.Refresh();

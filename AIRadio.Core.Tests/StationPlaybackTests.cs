@@ -168,6 +168,59 @@ public sealed class StationPlaybackTests
     }
 
     [Fact]
+    public async Task AutomaticProgramsAvoidDuplicateRecordingsAndAdjacentArtistsAcrossCatalogOrders()
+    {
+        var rows = new[] { ("One", "A"), ("One (Official Audio)", "A"), ("Two", "A"),
+            ("Three", "B"), ("Four", "C"), ("Five", "D") };
+        for (var offset = 0; offset < rows.Length; offset++)
+        {
+            var results = rows.Select((r, i) => new OnlineTrack
+            {
+                Id = $"audius:{i}", Source = "audius", Title = r.Item1, Artist = r.Item2
+            }).ToList();
+            var catalog = Mock.Get(Catalog());
+            catalog.Setup(s => s.SearchAsync(It.IsAny<string>(), 8))
+                .ReturnsAsync(results.Skip(offset).Concat(results.Take(offset)).ToList());
+            var station = new RecommendationService(SlowModel(), catalog.Object);
+            var program = await station.CreateProgramAsync(new()
+            {
+                SkipLlm = true, CurrentTrack = new() { Artist = "A", Title = "Before" }
+            });
+            var tracks = program.Tracks.Where(p => p.IsPlayable).Select(p => p.Track).ToArray();
+            Assert.Equal(5, tracks.Length);
+            Assert.Single(tracks, t => t.Title.StartsWith("One", StringComparison.Ordinal));
+            Assert.Equal(4, tracks.Select(t => t.Artist).Distinct().Count());
+            var artists = tracks.Select(t => t.Artist).Prepend("A").ToArray();
+            Assert.DoesNotContain(artists.Zip(artists.Skip(1)), pair => pair.First == pair.Second);
+        }
+    }
+
+    [Fact]
+    public async Task AutomaticQueryBurstUsesOneCallAndTimeoutDoesNotSuppressIntroductions()
+    {
+        var model = new Mock<ILLMService>();
+        model.SetupSequence(m => m.ChatAsync(It.IsAny<string>(), It.IsAny<List<ChatMessage>>()))
+            .ReturnsAsync("Signal singer")
+            .ThrowsAsync(new TimeoutException())
+            .ReturnsAsync("Here comes the next track.");
+        var now = new DateTime(2026, 12, 31, 15, 0, 0);
+        var station = new RecommendationService(model.Object, Catalog("A", "B"), profile: null, clock: () => now);
+        async Task Burst()
+        {
+            for (int i = 0; i < 10; i++)
+                Assert.Contains((await station.CreateProgramAsync(new())).Tracks, track => track.IsPlayable);
+        }
+        await Burst();
+        model.Verify(m => m.ChatAsync(It.IsAny<string>(), It.IsAny<List<ChatMessage>>()), Times.Once);
+        now = now.AddSeconds(45);
+        await Burst();
+        model.Verify(m => m.ChatAsync(It.IsAny<string>(), It.IsAny<List<ChatMessage>>()), Times.Exactly(2));
+        var dj = new DJService(model.Object);
+        await dj.GenerateTrackIntroductionAsync(null, new Track { Artist = "A", Title = "Signal" });
+        model.Verify(m => m.ChatAsync(It.IsAny<string>(), It.IsAny<List<ChatMessage>>()), Times.Exactly(3));
+    }
+
+    [Fact]
     public async Task AutomaticQueriesReuseOnlyMatchingDjAndPrompt()
     {
         var dj = "a";

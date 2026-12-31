@@ -85,7 +85,7 @@ public class PlaylistDrawerTests
     }
 
     [AvaloniaFact]
-    public void Transfer_OffersDistinctPrivateInterfacesInPreferredOrder()
+    public async Task Transfer_OffersDistinctPrivateInterfacesInPreferredOrder()
     {
         using var vm = ChatAreaMicButtonTests.CreateViewModel(out _);
         var language = AppLanguage.Current;
@@ -107,6 +107,11 @@ public class PlaylistDrawerTests
             AppLanguage.Apply("zh");
             panel.ApplyLanguage();
             Assert.Equal("192.168.70.61", picker.SelectedItem);
+            var code = Assert.Single(panel.GetVisualDescendants().OfType<TextBox>());
+            code.Text = "expired";
+            await panel.CompleteTransferAsync(Task.FromException<LibraryBundle?>(
+                new System.Text.Json.JsonException("private")), CancellationToken.None);
+            Assert.True(string.IsNullOrEmpty(code.Text));
         }
         finally { window.Close(); AppLanguage.Apply(language); }
     }
@@ -140,6 +145,10 @@ public class PlaylistDrawerTests
             Assert.Contains("拒绝连接", status.Text);
             await panel.CompleteTransferAsync(Task.FromException<LibraryBundle?>(new System.Security.Authentication.AuthenticationException()), CancellationToken.None);
             Assert.Contains("配对验证失败", status.Text);
+            await panel.CompleteTransferAsync(Task.FromException<LibraryBundle?>(
+                new System.Text.Json.JsonException("private")), CancellationToken.None);
+            Assert.Contains("同步内容无效", status.Text);
+            Assert.DoesNotContain("private", status.Text);
             await panel.CompleteTransferAsync(expired, cancelled);
             Assert.Equal("已取消。", status.Text);
             var song = new LibrarySong("audius:demo", "Demo", "Artist", "", 1234, null, null, null);

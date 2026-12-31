@@ -249,6 +249,30 @@ public sealed class ListeningUpgradeTests : IDisposable
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
+    public async Task TransferRejectsMatchingDirectionsAndAllowsFreshPairing(bool bothSend)
+    {
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var data = LibraryBundle.Empty with { Preferences = new(true, false) };
+        var outgoing = bothSend ? data : null;
+        var ip = System.Net.IPAddress.Loopback;
+        var invite = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var server = LibraryTransfer.ListenAsync(ip, outgoing, invite.SetResult, stop.Token);
+        var client = LibraryTransfer.JoinAsync(await invite.Task.WaitAsync(stop.Token), outgoing, stop.Token);
+        await Assert.ThrowsAsync<InvalidDataException>(() => server);
+        await Assert.ThrowsAsync<InvalidDataException>(() => client);
+
+        var retry = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        server = LibraryTransfer.ListenAsync(ip, data, retry.SetResult, stop.Token);
+        var code = await retry.Task.WaitAsync(stop.Token);
+        Assert.NotEqual(await invite.Task, code);
+        var received = await LibraryTransfer.JoinAsync(code, null, stop.Token);
+        Assert.Null(await server);
+        Assert.Equal(data.Preferences, received?.Preferences);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public async Task TransferIsBidirectionalAndRequiresPreview(bool send)
     {
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));

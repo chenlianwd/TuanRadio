@@ -421,14 +421,28 @@ public sealed class WindowsPluginTests : IDisposable
         await using var input = File.OpenRead(Environment.GetEnvironmentVariable("TUANRADIO_TEST_PLUGIN")!);
         await platform.ImportAsync(input, default);
         var plugin = Assert.Single(platform.Scan().Items);
+        var round = 0;
         async Task Round()
         {
-            using var lifetime = new CancellationTokenSource();
-            var pipe = Assert.IsType<WindowsPluginPipe>(await platform.OpenAsync(plugin, () => { }, lifetime.Token));
-            var hello = MusicProtocol.Encode(new Request(MusicProtocol.Version, Guid.NewGuid(), 1, 2000, Operation.Hello));
-            Assert.True(MusicProtocol.ReadReply(await pipe.ExchangeAsync(hello, default), MusicProtocol.ReadRequest(hello)).Status == Status.Ok);
-            lifetime.Cancel();
-            await pipe.Exit.WaitAsync(TimeSpan.FromSeconds(10));
+            var fail = ++round % 2 == 0;
+            var disconnects = 0;
+            using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            var pipe = Assert.IsType<WindowsPluginPipe>(await platform.OpenAsync(plugin,
+                () => Interlocked.Increment(ref disconnects), lifetime.Token));
+            try
+            {
+                var hello = MusicProtocol.Encode(new Request(MusicProtocol.Version, Guid.NewGuid(), 1, 2000, Operation.Hello));
+                var reply = MusicProtocol.ReadReply(await pipe.ExchangeAsync(hello, lifetime.Token), MusicProtocol.ReadRequest(hello));
+                Assert.True(reply.Status == Status.Ok, $"Round {round}: {reply.Status}");
+                if (fail)
+                    await Assert.ThrowsAsync<InvalidDataException>(() => pipe.ExchangeAsync([], lifetime.Token));
+            }
+            finally
+            {
+                lifetime.Cancel();
+                await pipe.Exit.WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            Assert.True(disconnects == (fail ? 1 : 0), $"Round {round}: {disconnects} disconnect notifications");
         }
         async Task<int> Settled()
         {

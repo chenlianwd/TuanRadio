@@ -674,9 +674,8 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
         LibraryBundle? incoming;
         try { incoming = await pending; }
         catch (Exception ex) when (ex is OperationCanceledException or SocketException or IOException or InvalidDataException
-            or System.Security.Authentication.AuthenticationException)
+            or System.Text.Json.JsonException or System.Security.Authentication.AuthenticationException)
         {
-            _invite.Text = "";
             var cause = ex is IOException { InnerException: SocketException socket } ? socket : ex;
             Status = ct.IsCancellationRequested ? T("已取消。", "Cancelled.") : cause switch
             {
@@ -694,13 +693,13 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
                         "Address unavailable. Reopen Daily & sync and choose a connected adapter."),
                 System.Security.Authentication.AuthenticationException =>
                     T("配对验证失败。请核对目标设备并使用新配对码。", "Pairing failed. Check the other device and use a new code."),
-                InvalidDataException =>
+                InvalidDataException or System.Text.Json.JsonException =>
                     T("同步内容无效，请核对发送和接收方向及所选资料。", "Invalid transfer. Check the direction and selected data."),
                 _ => T("连接中断。请检查两端网络与防火墙权限后重新配对。", "Connection interrupted. Check network and firewall permissions, then pair again.")
             };
             return;
         }
-        _invite.Text = "";
+        finally { _invite.Text = ""; }
         if (incoming != null) await Preview(incoming);
         else Status = T("已送达，请在另一台设备预览并确认。", "Delivered. Review on the other device.");
     }

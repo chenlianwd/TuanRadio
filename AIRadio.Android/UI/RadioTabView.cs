@@ -470,6 +470,7 @@ public sealed class RadioTabView : UserControl
         {
             _spinnerRotate.Angle = (_spinnerRotate.Angle + 8) % 360;
         });
+        _spinnerTimer.Stop();
         var playPauseContent = new Grid
         {
             Width = 30,
@@ -687,10 +688,13 @@ public sealed class RadioTabView : UserControl
         SyncStageActive();
         _djAvatar.SetForegroundActive(active);
         SyncWinterSleigh();
-        if (!active && _spinnerTimer.IsEnabled)
-            _spinnerTimer.Stop();
+        SyncSpinner();
         if (resumed && _host is { } host) RefreshSleepTimer(host);
     }
+
+    // Returning to this tab need not trigger Refresh when playback state hasn't changed.
+    private void SyncSpinner() =>
+        _spinnerTimer.IsEnabled = _isForeground && _host != null && _loadingSpinner.IsVisible;
 
     private void SyncStageActive()
         => _stage.SetForegroundActive(_isForeground && !_lyricsSheet.IsOpen);
@@ -860,15 +864,7 @@ public sealed class RadioTabView : UserControl
         var showSpinner = isBusy && !host.Audio.IsPlaying;
         _playPauseIcon.IsVisible = !showSpinner;
         _loadingSpinner.IsVisible = showSpinner;
-        if (showSpinner && _isForeground)
-        {
-            if (!_spinnerTimer.IsEnabled)
-                _spinnerTimer.Start();
-        }
-        else if (_spinnerTimer.IsEnabled)
-        {
-            _spinnerTimer.Stop();
-        }
+        SyncSpinner();
         _playPauseIcon.Data = host.Audio.IsPlaying ? PauseGeometry : PlayGeometry;
         _playPauseIcon.Margin = host.Audio.IsPlaying ? new Thickness(0) : new Thickness(3, 0, 0, 0);
         _playPauseButton.Opacity = 1.0;
