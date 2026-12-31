@@ -42,6 +42,13 @@ public sealed class LyricsSheetView : UserControl
         MaxLines = 1
     };
     private readonly Button _closeButton;
+    private readonly Button _follow = new()
+    {
+        IsVisible = false, HorizontalAlignment = HorizontalAlignment.Center,
+        VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 6),
+        CornerRadius = new CornerRadius(20), Padding = new Thickness(16, 9), FontSize = 13
+    };
+    private bool _foreground = true;
     private readonly PathIcon _closeIcon;
     private readonly ScrollViewer _scroll = new()
     {
@@ -125,7 +132,12 @@ public sealed class LyricsSheetView : UserControl
         };
         // 与左侧向下收起箭头一致：向下滑标题栏收起整页歌词
         header.GestureRecognizers.Add(new StageSwipeGestureRecognizer(
-            _ => { },
+            direction =>
+            {
+                if (!_open || !_foreground) return;
+                if (direction < 0) NextRequested?.Invoke();
+                else PreviousRequested?.Invoke();
+            },
             direction =>
             {
                 if (direction > 0)
@@ -162,10 +174,16 @@ public sealed class LyricsSheetView : UserControl
         };
 
         _scrollAnimTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(16), DispatcherPriority.Render, OnScrollAnimTick);
+        _scrollAnimTimer.Stop();
+        _follow.Click += (_, _) =>
+        {
+            ResumeFollowing();
+            CenterActive(animate: true);
+        };
 
         var scrollHost = new Grid
         {
-            Children = { _scroll, _topFade, _bottomFade }
+            Children = { _scroll, _topFade, _bottomFade, _follow }
         };
 
         // 底部紧凑播控栏
@@ -268,6 +286,7 @@ public sealed class LyricsSheetView : UserControl
 
         StyleSecondaryIcon(_prevBtn, palette);
         StyleSecondaryIcon(_nextBtn, palette);
+        StyleSecondaryIcon(_follow, palette);
         _playPauseBtn.Background = palette.BrushAccentGlass;
         _playPauseBtn.Foreground = palette.BrushAccentFg;
         _playPauseIcon.Foreground = palette.BrushAccentFg;
@@ -289,6 +308,7 @@ public sealed class LyricsSheetView : UserControl
 
     internal void ApplyLanguage()
     {
+        _follow.Content = AppLanguage.T("回到当前行", "Follow lyrics");
         AutomationProperties.SetName(_closeButton, AppLanguage.T("收起歌词", "Collapse lyrics"));
         AutomationProperties.SetName(_prevBtn, AppLanguage.T("上一首", "Previous track"));
         AutomationProperties.SetName(_nextBtn, AppLanguage.T("下一首", "Next track"));
@@ -304,7 +324,7 @@ public sealed class LyricsSheetView : UserControl
     /// <summary>展开这一页。</summary>
     public void Open(LyricResult lyrics, string title, string artist)
     {
-        _manualScrollHoldUntilMs = 0;
+        ResumeFollowing();
         if (!_open)
         {
             _open = true;
@@ -334,7 +354,20 @@ public sealed class LyricsSheetView : UserControl
         _scrollAnimTimer.Stop();
         _open = false;
         IsVisible = false;
+        _lyrics = null;
+        _pendingCenter = false;
+        _activeIndex = -1;
+        _lines.Children.Clear();
+        _lineBlocks.Clear();
         CloseRequested?.Invoke();
+    }
+
+    internal void SetForegroundActive(bool active)
+    {
+        if (_foreground == active) return;
+        _foreground = active;
+        if (!active) _scrollAnimTimer.Stop();
+        else if (_open) CenterActive(animate: false);
     }
 
     /// <summary>位置更新：该亮的行换人了就换过来；用户手动浏览期间暂不抢回滚动。</summary>
@@ -346,7 +379,7 @@ public sealed class LyricsSheetView : UserControl
         var index = LyricsSheetLayout.ActiveIndex(_lyrics.Lines, position);
         if (_manualScrollHoldUntilMs != 0 && Environment.TickCount64 >= _manualScrollHoldUntilMs)
         {
-            _manualScrollHoldUntilMs = 0;
+            ResumeFollowing();
             if (index == _activeIndex) CenterActive(animate: true);
         }
         if (index == _activeIndex)
@@ -359,12 +392,19 @@ public sealed class LyricsSheetView : UserControl
     {
         _scrollAnimTimer.Stop();
         _manualScrollHoldUntilMs = Environment.TickCount64 + ManualScrollPauseMs;
+        _follow.IsVisible = _activeIndex >= 0;
+    }
+
+    private void ResumeFollowing()
+    {
+        _manualScrollHoldUntilMs = 0;
+        _follow.IsVisible = false;
     }
 
     private void Rebuild(LyricResult lyrics)
     {
         _scrollAnimTimer.Stop();
-        _manualScrollHoldUntilMs = 0;
+        ResumeFollowing();
         _pendingCenter = false;
         _scroll.Offset = default;
         _lyrics = lyrics;
@@ -389,7 +429,7 @@ public sealed class LyricsSheetView : UserControl
             // 用点按而不是按下：手指落在一行上拖动列表时不该触发跳转
             block.Tapped += (_, _) =>
             {
-                _manualScrollHoldUntilMs = 0;
+                ResumeFollowing();
                 SeekRequested?.Invoke(time);
             };
             StyleLine(block, active: false);
@@ -417,7 +457,7 @@ public sealed class LyricsSheetView : UserControl
 
     private void CenterActive(bool animate)
     {
-        if (!_open || _activeIndex < 0 || _activeIndex >= _lineBlocks.Count)
+        if (!_foreground || !_open || _activeIndex < 0 || _activeIndex >= _lineBlocks.Count)
             return;
         if (Environment.TickCount64 < _manualScrollHoldUntilMs)
             return;

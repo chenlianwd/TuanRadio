@@ -60,7 +60,8 @@ public sealed class RadioShellView : UserControl
     private readonly TextBlock _aiStatusBadge;
 
     private readonly RadioTabView _radioTab = new();
-    private readonly ChatTabView _chatTab = new();
+    private ChatTabView? _chatTab;
+    private int _refreshQueued;
     private DiscoverTabView? _discoverTab;
     private SettingsTabView? _settingsTab;
     private readonly Control?[] _tabs;
@@ -123,9 +124,8 @@ public sealed class RadioShellView : UserControl
 
     public RadioShellView()
     {
-        _tabs = [_radioTab, _chatTab, null, null];
+        _tabs = [_radioTab, null, null, null];
         _radioTab.SetOverlay(_overlay);
-        _chatTab.SetOverlay(_overlay);
         _overlay.OpenStateChanged += NotifyCanHandleBack;
         _radioTab.OpenFreeAiSetupRequested += () =>
         {
@@ -248,7 +248,6 @@ public sealed class RadioShellView : UserControl
 
         // 主内容区
         _contentHost.Children.Add(_radioTab);
-        _contentHost.Children.Add(_chatTab);
 
         // 跨页签悬浮玻璃迷你播控条（全矢量图标）
         _miniNotePath = new PathIcon
@@ -739,7 +738,7 @@ public sealed class RadioShellView : UserControl
         _host.SettingsUpdated += OnHostSettingsUpdated;
 
         _radioTab.Attach(host);
-        _chatTab.Attach(host);
+        _chatTab?.Attach(host);
         _discoverTab?.Attach(host);
         _settingsTab?.Attach(host);
 
@@ -772,7 +771,7 @@ public sealed class RadioShellView : UserControl
         _miniJump.Reset();
         _overlay.CloseSheet();
         _radioTab.Detach();
-        _chatTab.Detach();
+        _chatTab?.Detach();
         _discoverTab?.Detach();
         _settingsTab?.Detach();
     }
@@ -786,6 +785,7 @@ public sealed class RadioShellView : UserControl
 
     internal void SetForegroundActive(bool active)
     {
+        var resumed = active && !_isForeground;
         _isForeground = active;
         if (!active)
         {
@@ -795,11 +795,12 @@ public sealed class RadioShellView : UserControl
         else
         {
             UpdateLensGeometry(snapImmediately: true);
-            RefreshVisiblePosition();
         }
         _radioTab.SetForegroundActive(_isForeground && _activeTab == 0);
-        _chatTab.SetForegroundActive(_isForeground && _activeTab == 1);
+        _chatTab?.SetForegroundActive(_isForeground && _activeTab == 1);
         _settingsTab?.SetForegroundActive(_isForeground && _activeTab == 3);
+        if (resumed) RefreshAll();
+        if (active) RefreshVisiblePosition();
     }
 
     internal void SetKeyboardInset(double bottomDip, bool visible)
@@ -819,7 +820,7 @@ public sealed class RadioShellView : UserControl
             _overlay.SetKeyboardInset(clamped);
             UpdateMiniPlayer();
             if (visible && _activeTab == 1)
-                _chatTab.ScrollToLatest();
+                _chatTab?.ScrollToLatest();
         });
     }
 
@@ -845,6 +846,16 @@ public sealed class RadioShellView : UserControl
 
     private void EnsureTab(int index)
     {
+        if (index == 1 && _chatTab is null)
+        {
+            _chatTab = new ChatTabView();
+            _chatTab.SetOverlay(_overlay);
+            _chatTab.ApplyTheme(_palette);
+            _chatTab.ApplyLanguage();
+            if (_host is { } host) _chatTab.Attach(host);
+            _tabs[1] = _chatTab;
+            _contentHost.Children.Add(_chatTab);
+        }
         if (index == 2 && _discoverTab is null)
         {
             _discoverTab = new DiscoverTabView();
@@ -887,7 +898,7 @@ public sealed class RadioShellView : UserControl
             if (_tabs[i] is { } tab) tab.IsVisible = i == _activeTab;
 
         _radioTab.SetForegroundActive(_isForeground && _activeTab == 0);
-        _chatTab.SetForegroundActive(_isForeground && _activeTab == 1);
+        _chatTab?.SetForegroundActive(_isForeground && _activeTab == 1);
         _settingsTab?.SetForegroundActive(_isForeground && _activeTab == 3);
         if (_host is not null && _tabDirty[_activeTab])
             RefreshTab(_activeTab);
@@ -900,7 +911,15 @@ public sealed class RadioShellView : UserControl
         NotifyCanHandleBack();
     }
 
-    private void OnHostStateUpdated() => Dispatcher.UIThread.Post(RefreshAll);
+    private void OnHostStateUpdated()
+    {
+        if (!_isForeground || Interlocked.Exchange(ref _refreshQueued, 1) != 0) return;
+        Dispatcher.UIThread.Post(() =>
+        {
+            Interlocked.Exchange(ref _refreshQueued, 0);
+            if (_isForeground) RefreshAll();
+        });
+    }
     private void OnHostPositionUpdated()
     {
         if (_isForeground) Dispatcher.UIThread.Post(RefreshVisiblePosition);
@@ -919,8 +938,21 @@ public sealed class RadioShellView : UserControl
         _miniJump.SetPosition(host.Audio.CurrentPosition,
             host.Audio.CurrentTrack is { IsLiveStream: false } ? host.Audio.Duration : TimeSpan.Zero);
     }
-    private void OnHostLyricsUpdated() => Dispatcher.UIThread.Post(() => _radioTab.RefreshLyrics());
-    private void OnHostChatUpdated() => Dispatcher.UIThread.Post(() => _chatTab.Refresh());
+    private void OnHostLyricsUpdated() => RefreshWhenVisible(0);
+    private void OnHostChatUpdated() => RefreshWhenVisible(1);
+
+    private void RefreshWhenVisible(int tab)
+    {
+        // 后台事件由回前台时的 RefreshAll 从宿主补齐。
+        if (!_isForeground) return;
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!_isForeground || _host is null) return;
+            if (_activeTab != tab) _tabDirty[tab] = true;
+            else if (tab == 0) _radioTab.RefreshLyrics();
+            else _chatTab?.Refresh();
+        });
+    }
     private void OnHostSettingsUpdated() => Dispatcher.UIThread.Post(() =>
     {
         ApplyLanguage();
@@ -948,7 +980,7 @@ public sealed class RadioShellView : UserControl
             AutomationProperties.SetName(_navSlots[i], navLabels[i]);
         }
         _radioTab.ApplyLanguage();
-        _chatTab.ApplyLanguage();
+        _chatTab?.ApplyLanguage();
         _discoverTab?.ApplyLanguage();
         _settingsTab?.ApplyLanguage();
     }
@@ -1008,7 +1040,7 @@ public sealed class RadioShellView : UserControl
         _navLensHighlight.Background = palette.BrushGlassLensHighlight;
 
         _radioTab.ApplyTheme(palette);
-        _chatTab.ApplyTheme(palette);
+        _chatTab?.ApplyTheme(palette);
         _discoverTab?.ApplyTheme(palette);
         _settingsTab?.ApplyTheme(palette);
         _overlay.ApplyTheme(palette);
@@ -1060,7 +1092,7 @@ public sealed class RadioShellView : UserControl
         switch (index)
         {
             case 0: _radioTab.Refresh(); break;
-            case 1: _chatTab.Refresh(); break;
+            case 1: _chatTab?.Refresh(); break;
             case 2: _discoverTab?.Refresh(); break;
             case 3: _settingsTab?.Refresh(); break;
         }

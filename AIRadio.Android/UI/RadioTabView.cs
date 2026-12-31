@@ -562,7 +562,7 @@ public sealed class RadioTabView : UserControl
         _drawerModesLabel = new TextBlock { FontSize = 11, FontWeight = FontWeight.Medium };
         _labels.Register(() => _drawerModesLabel.Text = AppLanguage.T("场景与定时", "Scene & sleep timer"));
         _sceneButton = MakeChipButton(() => AppLanguage.T("场景：日常", "Scene: Daily"), CycleSceneMode);
-        _sleepButton = MakeChipButton(() => AppLanguage.T("定时：关", "Sleep timer: off"), CycleSleepTimer);
+        _sleepButton = MakeChipButton(() => AppLanguage.T("定时：关", "Sleep timer: off"), ShowSleepTimer);
         var modeWrap = new WrapPanel
         {
             Orientation = Orientation.Horizontal,
@@ -657,7 +657,9 @@ public sealed class RadioTabView : UserControl
 
     public void Attach(AndroidRadioHost host)
     {
+        if (_host != null) _host.SleepTimer.PropertyChanged -= OnSleepTimerChanged;
         _host = host;
+        host.SleepTimer.PropertyChanged += OnSleepTimerChanged;
         _stage.SetSpectrumSource(host.Spectrum);
         Refresh();
     }
@@ -667,6 +669,7 @@ public sealed class RadioTabView : UserControl
         _seekGesture.Cancel();
         _foregroundVersion++;
         _spinnerTimer.Stop();
+        if (_host != null) _host.SleepTimer.PropertyChanged -= OnSleepTimerChanged;
         _host = null;
         _lastTrackKey = null;
         _lyricsSheet.Close();
@@ -675,15 +678,18 @@ public sealed class RadioTabView : UserControl
 
     public void SetForegroundActive(bool active)
     {
+        var resumed = active && !_isForeground;
         if (_isForeground && !active)
             _foregroundVersion++;
         if (!active) _seekGesture.Cancel();
         _isForeground = active;
+        _lyricsSheet.SetForegroundActive(active);
         SyncStageActive();
         _djAvatar.SetForegroundActive(active);
         SyncWinterSleigh();
         if (!active && _spinnerTimer.IsEnabled)
             _spinnerTimer.Stop();
+        if (resumed && _host is { } host) RefreshSleepTimer(host);
     }
 
     private void SyncStageActive()
@@ -881,14 +887,7 @@ public sealed class RadioTabView : UserControl
             RadioSceneMode.Sleep => AppLanguage.T("场景：伴眠", "Scene: Sleep"),
             _ => AppLanguage.T("场景：日常", "Scene: Daily")
         };
-        _sleepButton.Content = host.SleepTimer.Mode switch
-        {
-            SleepTimerMode.Duration => AppLanguage.T(
-                $"定时：{Math.Ceiling(host.SleepTimer.RemainingTime.TotalMinutes)}分",
-                $"Sleep timer: {Math.Ceiling(host.SleepTimer.RemainingTime.TotalMinutes)} min"),
-            SleepTimerMode.EndOfTrack => AppLanguage.T("定时：播完停", "Sleep timer: end of track"),
-            _ => AppLanguage.T("定时：关", "Sleep timer: off")
-        };
+        RefreshSleepTimer(host);
         var shuffleText = host.Audio.IsShuffled
             ? AppLanguage.T("随机播放", "Shuffle: on")
             : AppLanguage.T("顺序播放", "Shuffle: off");
@@ -1255,12 +1254,26 @@ public sealed class RadioTabView : UserControl
         // 手动翻页后也只保留一页控件，避免一次创建数千个带按钮的队列行。
         var windowStart = QueueWindowStart(list.Count, currentIndex, _queuePageStart);
         var windowEnd = Math.Min(list.Count, windowStart + QueuePageSize);
-        if (_queuePageStart != null && currentIndex >= 0)
+        if (list.Count > QueuePageSize)
         {
-            var locate = new Button { Content = AppLanguage.T("回到正在播放", "Back to now playing") };
-            StyleSecondaryButton(locate, _palette);
-            locate.Click += (_, _) => ShowQueuePage(null);
-            stack.Children.Add(locate);
+            var nav = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Center };
+            void Jump(string label, int? start)
+            {
+                var button = new Button { Content = label, Margin = new Thickness(3) };
+                StyleSecondaryButton(button, _palette);
+                button.Click += (_, _) => ShowQueuePage(start);
+                nav.Children.Add(button);
+            }
+            if (windowStart > 0) Jump(AppLanguage.T("首页", "First"), 0);
+            if (_queuePageStart != null && currentIndex >= 0)
+                Jump(AppLanguage.T("回到正在播放", "Back to now playing"), null);
+            if (windowEnd < list.Count) Jump(AppLanguage.T("末页", "Last"), list.Count - 1);
+            stack.Children.Add(new TextBlock
+            {
+                Text = $"{windowStart + 1}–{windowEnd} / {list.Count}",
+                HorizontalAlignment = HorizontalAlignment.Center, Foreground = _palette.BrushTextSecondary
+            });
+            stack.Children.Add(nav);
         }
         if (windowStart > 0)
         {
@@ -1529,20 +1542,52 @@ public sealed class RadioTabView : UserControl
         Refresh();
     }
 
-    private void CycleSleepTimer()
+    private void OnSleepTimerChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
-        if (_host is not { } host)
+        if (!_isForeground || sender is not SleepTimerService timer) return;
+        if (e.PropertyName != nameof(timer.Mode) &&
+            !(e.PropertyName == nameof(timer.RemainingTime) && timer.RemainingTime.Ticks % TimeSpan.TicksPerMinute == 0))
             return;
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!_isForeground || _host is not { } host || host.SleepTimer != timer) return;
+            RefreshSleepTimer(host);
+            UpdateHeaderIconStyles();
+        });
+    }
 
-        if (host.SleepTimer.Mode == SleepTimerMode.Disabled)
-            host.SleepTimer.StartDurationTimer(TimeSpan.FromMinutes(15));
-        else if (host.SleepTimer.Mode == SleepTimerMode.Duration && host.SleepTimer.RemainingTime <= TimeSpan.FromMinutes(16))
-            host.SleepTimer.StartDurationTimer(TimeSpan.FromMinutes(30));
-        else if (host.SleepTimer.Mode == SleepTimerMode.Duration)
-            host.SleepTimer.StartEndOfTrackTimer();
-        else
-            host.SleepTimer.CancelTimer();
-        Refresh();
+    private void RefreshSleepTimer(AndroidRadioHost host)
+    {
+        var minutes = Math.Ceiling(host.SleepTimer.RemainingTime.TotalMinutes);
+        _sleepButton.Content = host.SleepTimer.Mode switch
+        {
+            SleepTimerMode.Duration => AppLanguage.T($"定时：{minutes}分", $"Sleep timer: {minutes} min"),
+            SleepTimerMode.EndOfTrack => AppLanguage.T("定时：播完停", "Sleep timer: end of track"),
+            _ => AppLanguage.T("定时：关", "Sleep timer: off")
+        };
+    }
+
+    private void ShowSleepTimer()
+    {
+        if (_host is not { } host || _overlay is null) return;
+        var timer = host.SleepTimer;
+        var actions = new List<SheetAction>();
+        void Add(string label, bool selected, Action apply) =>
+            actions.Add(new SheetAction(selected ? "✓ " + label : label, () =>
+            {
+                if (_host != host) return;
+                apply();
+                Refresh();
+            }, IsPrimary: selected));
+        Add(AppLanguage.T("关闭定时", "Turn off timer"), timer.Mode == SleepTimerMode.Disabled, timer.CancelTimer);
+        foreach (var minutes in new[] { 15, 30, 45, 60, 90 })
+            Add(AppLanguage.T($"{minutes} 分钟", $"{minutes} min"),
+                timer.Mode == SleepTimerMode.Duration && timer.TargetDuration == TimeSpan.FromMinutes(minutes),
+                () => timer.StartDurationTimer(TimeSpan.FromMinutes(minutes)));
+        if (host.Audio.CurrentTrack?.IsLiveStream != true)
+            Add(AppLanguage.T("播完当前曲目后停止", "Stop after this track"),
+                timer.Mode == SleepTimerMode.EndOfTrack, timer.StartEndOfTrackTimer);
+        _overlay.ShowActions(AppLanguage.T("睡眠定时", "Sleep timer"), _sleepButton.Content as string, actions);
     }
 
     private void ToggleShuffle()

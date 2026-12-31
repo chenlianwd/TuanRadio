@@ -262,6 +262,46 @@ public sealed class AndroidLyricsSheetTests
 
         Assert.Equal(8, f.ActiveRow);
         Assert.Equal(offset, f.Scroll.Offset);
+        var follow = f.Sheet.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "回到当前行"));
+        Assert.True(follow.IsEffectivelyVisible);
+        f.Tap(f.CentreOf(follow));
+        await f.WaitUntilAsync(() => f.DistanceFromViewportCentre(8) < 3);
+        Assert.False(follow.IsVisible);
+        Assert.Empty(f.Seeks);
+    }
+
+    [AvaloniaFact]
+    public async Task HeaderSwipesSkipOnceEvenWhenTheLastMoveArrivesOnRelease()
+    {
+        using var f = new Fixture();
+        f.Sheet.Open(Lines(40), "Title", "Artist");
+        await f.SettleAsync();
+        f.Drag(new Point(240, 30), new Point(130, 30));
+        Assert.Equal(1, f.NextAsked);
+        f.Window.MouseDown(new Point(130, 30), MouseButton.Left);
+        f.Window.MouseMove(new Point(150, 30));
+        f.Window.MouseUp(new Point(230, 30), MouseButton.Left);
+        Dispatcher.UIThread.RunJobs();
+        Assert.Equal(1, f.PreviousAsked);
+        Assert.True(f.Sheet.IsOpen);
+        Assert.Empty(f.Seeks);
+    }
+
+    [AvaloniaFact]
+    public async Task BackgroundDoesNotScrollAndResumeCentersTheLatestLine()
+    {
+        using var f = new Fixture();
+        f.Sheet.Open(Lines(40), "Title", "Artist");
+        f.Sheet.UpdatePosition(TimeSpan.FromSeconds(5));
+        await f.SettleAsync();
+        f.Sheet.SetForegroundActive(false);
+        var offset = f.Scroll.Offset;
+        f.Sheet.UpdatePosition(TimeSpan.FromSeconds(100));
+        await f.SettleAsync();
+        Assert.Equal(offset, f.Scroll.Offset);
+        f.Sheet.SetForegroundActive(true);
+        await f.SettleAsync();
+        Assert.True(f.DistanceFromViewportCentre(20) < 3);
     }
 
     [AvaloniaFact]
@@ -361,12 +401,12 @@ public sealed class AndroidLyricsSheetTests
         Assert.Equal("夜曲", f.Title.Text);
         Assert.Null(f.ActiveRow);
 
-        // 收着的时候换歌：什么都不动
+        // 收起就释放旧行，隐藏期间换歌不会创建新行。
         f.Sheet.Close();
         f.Sheet.Update(Lines(30), "稻香", "周杰伦");
         await f.SettleAsync();
         Assert.False(f.Sheet.IsOpen);
-        Assert.Equal(3, f.Rows.Count);
+        Assert.Empty(f.Rows);
     }
 
     [AvaloniaFact]

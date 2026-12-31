@@ -87,14 +87,29 @@ internal sealed class StageSwipeGestureRecognizer : GestureRecognizer
         if (result != SwipeMoveResult.Swiped)
             return;
 
-        if (_detector.Axis == SwipeAxis.Vertical)
-            _onVertical?.Invoke(_detector.Direction);
-        else
-            _onSwiped(_detector.Direction);
+        NotifySwipe(_detector.Axis, _detector.Direction);
+    }
+
+    private void NotifySwipe(SwipeAxis axis, int direction)
+    {
+        if (axis == SwipeAxis.Vertical) _onVertical?.Invoke(direction);
+        else _onSwiped(direction);
     }
 
     protected override void PointerReleased(PointerReleasedEventArgs e)
     {
+        if (e.Pointer != _tracking || _detector is null) return;
+        // 快速滑动可能直到抬手才越过切歌距离。已触发过的手势不会重复触发。
+        var last = e.GetPosition(null);
+        if (_detector.Move(last.X, last.Y) == SwipeMoveResult.Swiped)
+        {
+            var axis = _detector.Axis;
+            var direction = _detector.Direction;
+            End(e.Pointer);
+            e.Handled = true;
+            NotifySwipe(axis, direction);
+            return;
+        }
         var shouldTap = false;
         if (e.Pointer == _tracking && _onTapped is not null && !_movedPastTap && _detector is { Swiped: false, Direction: 0 })
         {

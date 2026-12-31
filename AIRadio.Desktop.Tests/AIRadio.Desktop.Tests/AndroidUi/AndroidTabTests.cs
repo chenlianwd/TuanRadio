@@ -71,6 +71,54 @@ public sealed class AndroidTabTests
     }
 
     [AvaloniaFact]
+    public async Task Radio_TimerOffersDesktopPresetsAndQueueCanJumpToBothEnds()
+    {
+        using var f = new Fixture();
+        await f.Host.Ready;
+        var tab = new RadioTabView();
+        var overlay = new MobileOverlayHost();
+        tab.SetOverlay(overlay);
+        f.Show(new UserControl { Content = new Grid { Children = { tab, overlay } } });
+        tab.ApplyLanguage();
+        tab.ApplyTheme(AndroidThemePalette.Resolve(true, "blue"));
+        tab.Attach(f.Host);
+        Dispatcher.UIThread.RunJobs();
+        Fixture.Click(f.Button("调台与 DJ 互动"));
+        Fixture.Click(f.Button("定时：关"));
+        foreach (var minutes in new[] { 15, 30, 45, 60, 90 })
+            Assert.True(f.Button($"{minutes} 分钟").IsEnabled);
+        Fixture.Click(f.Button("45 分钟"));
+        Assert.Equal(TimeSpan.FromMinutes(45), f.Host.SleepTimer.TargetDuration);
+        Fixture.Click(f.Button("定时：45分"));
+        Assert.True(f.Button("✓ 45 分钟").IsEnabled);
+        Fixture.Click(f.Button("播完当前曲目后停止"));
+        Assert.Equal(SleepTimerMode.EndOfTrack, f.Host.SleepTimer.Mode);
+        Fixture.Click(f.Button("定时：播完停"));
+        Fixture.Click(f.Button("关闭定时"));
+        Assert.Equal(SleepTimerMode.Disabled, f.Host.SleepTimer.Mode);
+        tab.SetForegroundActive(false);
+        f.Host.SleepTimer.StartDurationTimer(TimeSpan.FromMinutes(60));
+        Dispatcher.UIThread.RunJobs();
+        Assert.True(f.Button("定时：关").IsEnabled);
+        tab.SetForegroundActive(true);
+        Assert.True(f.Button("定时：60分").IsEnabled);
+        f.Host.SleepTimer.CancelTimer();
+        Dispatcher.UIThread.RunJobs();
+        Assert.True(f.Button("定时：关").IsEnabled);
+        for (var i = 1; i <= 85; i++)
+            f.Host.Audio.AddToQueue(new() { Title = $"Song {i}", Artist = "Test" });
+        tab.Refresh();
+        Fixture.Click(f.Button("播放队列"));
+        Assert.True(f.Has("1–40 / 85"));
+        Fixture.Click(f.Button("末页"));
+        Assert.True(f.Has("81–85 / 85"));
+        Fixture.Click(f.Button("首页"));
+        Assert.True(f.Has("1–40 / 85"));
+        overlay.CloseSheet();
+        tab.Detach();
+    }
+
+    [AvaloniaFact]
     public async Task Radio_ReflectsBufferingAndLyrics_AndCyclesRepeat()
     {
         using var f = new Fixture();
