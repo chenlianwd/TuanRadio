@@ -221,10 +221,14 @@ public sealed class ListeningProfileService : IListeningProfileService, IDisposa
                 .Select(e => e.Artist).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var previous = _events.Count(e => e.Type == ListeningEventType.Played && e.Time >= start.AddDays(-7) && e.Time < start);
             var first = artists.Count(a => !earlier.Contains(a.Key));
+            var days = plays.Select(e => e.Time.Date).Distinct().Count();
+            var peak = plays.GroupBy(e => e.Time.Date).OrderByDescending(g => g.Count()).ThenByDescending(g => g.Key).First();
+            var activity = AppLanguage.T($"收听 {days} 天，{peak.Key:MM/dd} 播放最多（{peak.Count()} 次）。",
+                $"Listening days: {days}. Busiest day: {peak.Key:MMM d} · {peak.Count()}.");
             var top = string.Join(" · ", artists.Take(3).Select(a => $"{a.Key} × {a.Count()}"));
             var completed = week.Where(e => e.Type == ListeningEventType.Completed).ToArray();
             var minutes = completed.Sum(e => long.TryParse(e.Detail, out var seconds) && seconds is > 0 and <= 86400 ? seconds : 0L) / 60;
-            return AppLanguage.T($"最近七天播放 {plays.Length} 次，前七天 {previous} 次。完整播放 {completed.Length} 首，已知曲长合计 {minutes} 分钟。\n听过 {artists.Length} 位歌手，其中 {first} 位在本机保留的记录中首次出现。\n{top}",
+            return activity + "\n" + AppLanguage.T($"最近七天播放 {plays.Length} 次，前七天 {previous} 次。完整播放 {completed.Length} 首，已知曲长合计 {minutes} 分钟。\n听过 {artists.Length} 位歌手，其中 {first} 位在本机保留的记录中首次出现。\n{top}",
                 $"Last seven days: {plays.Length} plays, previous seven: {previous}. {completed.Length} finished tracks, {minutes} min of known durations.\n{artists.Length} artists, {first} new to retained history.\n{top}");
         }
     }

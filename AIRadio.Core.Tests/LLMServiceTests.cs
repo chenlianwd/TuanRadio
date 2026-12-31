@@ -33,6 +33,24 @@ public class LLMServiceTests
     }
 
     [Fact]
+    public async Task ChatAsync_CallerCancellationIsCountedOnceAndSeparatelyFromFailure()
+    {
+        using var cancellation = new CancellationTokenSource();
+        using var client = CreateMockHttpClient("{}", _ =>
+        {
+            cancellation.Cancel();
+            cancellation.Token.ThrowIfCancellationRequested();
+        });
+        var service = new LLMService(client);
+        service.Configure(new LLMConfig { Provider = "local", BaseUrl = "http://localhost:11434/v1", Model = "demo" });
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.ChatAsync("hello", [], cancellation.Token));
+        Assert.Equal(1, service.SessionUsage.Completed);
+        Assert.Equal(1, service.SessionUsage.Cancelled);
+        Assert.Equal(0, service.SessionUsage.Failed);
+    }
+
+    [Fact]
     public async Task ChatAsync_AllowsLocalModelWithoutApiKey()
     {
         var responseJson = @"{
@@ -54,6 +72,9 @@ public class LLMServiceTests
         var result = await service.ChatAsync("你好", new List<ChatMessage>());
 
         Assert.Equal("本地模型回复", result);
+        Assert.Equal(1, service.SessionUsage.Completed);
+        Assert.Equal(0, service.SessionUsage.Failed);
+        Assert.Equal(0, service.SessionUsage.Cancelled);
     }
 
     [Theory]
@@ -153,6 +174,9 @@ public class LLMServiceTests
                 () => service.ChatAsync("hello", new List<ChatMessage>()));
 
             Assert.Contains("空回复", ex.Failure.Title);
+            Assert.Equal(1, service.SessionUsage.Completed);
+            Assert.Equal(1, service.SessionUsage.Failed);
+            Assert.Equal(0, service.SessionUsage.Cancelled);
         }
         finally
         {

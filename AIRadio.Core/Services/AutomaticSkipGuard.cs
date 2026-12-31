@@ -15,6 +15,7 @@ internal sealed class AutomaticSkipGuard
     private readonly object _gate = new();
     private readonly Queue<string> _recentFailures = new();
     private int _consecutiveFailures;
+    internal bool IsBlocked { get { lock (_gate) return _consecutiveFailures >= FailureLimit; } }
 
     public PlaybackRecoveryNotice Record(string trackTitle, string reason)
     {

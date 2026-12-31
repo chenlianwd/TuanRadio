@@ -38,6 +38,7 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
     private readonly string[] _addresses;
     private Avalonia.Controls.ComboBox? _network;
     private CancellationTokenSource? _active;
+    private bool _showingDiagnostics;
     private bool _disposed;
 
     internal ListeningPanel(LibraryWorkspace workspace, IReadOnlyList<string>? addresses = null)
@@ -62,7 +63,8 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
         Children.Add(Row(Action(T("每日节目", "Daily radio"), DailyPage),
             Action(T("备份与同步", "Backup & sync"), TransferPage),
             Action(T("队列与推荐", "Queue & picks"), QueuePage),
-            Run(T("浏览曲库", "Explore library"), Explore), _cancel));
+            Run(T("浏览曲库", "Explore library"), Explore),
+            Action(T("播放诊断", "Playback diagnostics"), DiagnosticsPage), _cancel));
         Children.Add(_status);
         Children.Add(_page);
         Children.Add(_preview);
@@ -107,6 +109,13 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
 
     internal void ApplyLanguage()
     {
+        // 音源配置和播放失败提示由服务按当前语言生成，切换语言时重新读取本机快照。
+        if (_showingDiagnostics && !_disposed)
+        {
+            var status = _status.Tag;
+            DiagnosticsPage();
+            if (status is Caption message) Status = message;
+        }
         foreach (var control in this.GetLogicalDescendants().OfType<Control>().ToArray())
             if (control.Tag is Caption caption) SetCaption(control, caption);
     }
@@ -182,6 +191,7 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
 
     private void Reset()
     {
+        _showingDiagnostics = false;
         _network = null;
         _invite.Text = "";
         _page.Children.Clear();
@@ -326,6 +336,81 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
         Draw();
     }
 
+    private void DiagnosticsPage()
+    {
+        Reset();
+        _showingDiagnostics = true;
+        var actions = Row(Action(T("刷新状态", "Refresh status"), DiagnosticsPage));
+        _page.Children.Add(actions);
+        if (_workspace.Player is { } player)
+        {
+            var intent = player.PlaybackIntent;
+            if (player.CurrentTrack is { } track && player.CanRetryStoppedTrack)
+            {
+                _page.Children.Add(Label(T($"连续播放失败，已停止自动切歌 · {track.Title}",
+                    $"Auto-skip stopped after repeated failures · {track.Title}")));
+                if (track.Playability is Models.TrackPlayability.Limited or Models.TrackPlayability.Failed)
+                    _page.Children.Add(Label(Services.Music.PluginPlaybackFeedback.Message(track.PlaybackFailure)));
+                else
+                    _page.Children.Add(Label(T("请检查网络、音频输出和音源状态，再重试。",
+                        "Check your connection, audio output and sources before retrying.")));
+                actions.Children.Add(Action(T("重试当前曲目", "Retry current track"), () =>
+                {
+                    var started = player.RetryStoppedTrack(track, intent);
+                    DiagnosticsPage();
+                    Status = started ? T("已请求重试。", "Retry requested.")
+                        : T("播放状态已变化，请重新确认。", "Playback changed. Check the current track.");
+                }));
+            }
+        }
+        _page.Children.Add(Label(T("各音源最近 20 次请求 · 只读本机记录。正常响应也可能包含登录或版权限制。",
+            "Last 20 requests per source, from local records. Valid responses can include access restrictions.")));
+        var sources = _workspace.Health;
+        if (sources.Count == 0)
+            _page.Children.Add(Label(T("暂无已注册的音源，请检查音源和插件设置。",
+                "No registered sources. Check source and plugin settings.")));
+        foreach (var s in sources)
+        {
+            var seconds = Math.Ceiling(s.CircuitRemaining.TotalSeconds);
+            var state = !s.Enabled ? T("已停用", "Disabled")
+                : s.ConfigurationHint is { } hint ? T(hint, hint)
+                : seconds > 0 ? T($"暂缓请求，约 {seconds} 秒后可重试", $"Paused, retry in about {seconds}s")
+                : s.RecentRequestCount == 0 ? T("暂无请求", "No requests yet")
+                : s.ConsecutiveTransportFailures > 0 ? T($"连续通信失败 {s.ConsecutiveTransportFailures} 次",
+                    $"{s.ConsecutiveTransportFailures} consecutive connection failures")
+                : s.LastResolutionSuccessUtc is { } last
+                    ? T($"上次解析成功 {last.ToLocalTime():MM/dd HH:mm}", $"Last resolved {last.ToLocalTime():MM/dd HH:mm}")
+                    : T("收到响应，暂无成功解析记录", "Response received, no successful resolution yet");
+            var ratio = s.RecentRequestCount > 0 ? $" · {s.RecentSuccessCount}/{s.RecentRequestCount}" : "";
+            _page.Children.Add(Label(T($"{s.SourceName} · {state.Zh}{ratio}", $"{s.SourceName} · {state.En}{ratio}")));
+        }
+        if (_workspace.ModelUsage is { } u)
+        {
+            var mean = u.Completed == 0 ? "—" : $"{u.TotalMs / u.Completed} ms";
+            _page.Children.Add(Label(T($"本次运行的模型调用 · 已结束 {u.Completed} 次，失败 {u.Failed} 次，取消或提前超时 {u.Cancelled} 次，平均耗时 {mean}。",
+                $"Model calls this session · {u.Completed} finished, {u.Failed} failed, {u.Cancelled} cancelled or cut short. Mean duration {mean}.")));
+        }
+    }
+
+    private void DiscoveryPage()
+    {
+        Reset();
+        var (percent, until) = _workspace.Discovery;
+        _page.Children.Add(Label(percent == null ? T("新歌手占比 · 自动", "Unfamiliar artists · Automatic")
+            : T($"新歌手目标 {percent}% · 至 {until:MM/dd HH:mm}", $"Unfamiliar artists {percent}% · until {until:MM/dd HH:mm}")));
+        _page.Children.Add(Label(T("仅影响普通电台的后续自动推荐，持续 4 小时。候选不足时灵活补齐，不改变当前队列。",
+            "Applies to upcoming automatic picks in normal radio for 4 hours, subject to availability. Your queue stays intact.")));
+        Button Option(int? value, Caption name)
+        {
+            var button = Action(name, () => { _workspace.ChooseDiscovery(value); DiscoveryPage(); });
+            button.IsEnabled = value != percent;
+            return button;
+        }
+        _page.Children.Add(Row(Option(25, T("熟悉为主 25%", "Familiar 25%")),
+            Option(50, T("均衡 50%", "Balanced 50%")), Option(75, T("多探索 75%", "Explore 75%")),
+            Option(null, T("自动", "Automatic")), Action(T("返回", "Back"), QueuePage)));
+    }
+
     private void QueuePage()
     {
         Reset();
@@ -345,7 +430,8 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
         }
         _page.Children.Add(Label(T("对主播说「记住我喜欢这位歌手」或「节目预告」。说「忘掉我指定的歌手」会清空这位主播记住的所有歌手。",
             "Try “remember this artist” or “what’s up next”. “Forget my artist” clears all artists saved for this DJ.")));
-        _page.Children.Add(Row(Action(T("主播记忆", "DJ memory"), ArtistPage),
+        _page.Children.Add(Row(Action(T("推荐偏好", "Recommendation preferences"), DiscoveryPage),
+            Action(T("主播记忆", "DJ memory"), ArtistPage),
             Action(T("编排节目单", "Plan a program"), ProgramPage)));
         _page.Children.Add(Label(T("保存接力后，在备份与同步中发送歌单。接收端打开已保存的接力歌单继续播放。仅包含当前及后续可迁移在线歌曲。",
             "Save a handoff, then send playlists in Backup & sync. Open the saved list on the other device to resume. Only portable online tracks are included.")));
@@ -435,6 +521,8 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
                 var song = draft.Items[i].Track;
                 var locked = draft.IsLocked(i);
                 _result.Children.Add(Label($"{i + 1}. {song.Title} · {song.Artist}"));
+                if (!string.IsNullOrWhiteSpace(draft.Items[i].Reason))
+                    _result.Children.Add(Label(draft.Items[i].Reason));
                 var row = Row(Action(locked ? T("解锁", "Unlock") : T("锁定", "Lock"), () => { draft.Toggle(index); Draw(); }));
                 if (!locked)
                 {
@@ -497,6 +585,15 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
             if (songs.Count > 0) _workspace.PlayList(new(AppLanguage.T("队列副本", "Queue copy"), songs.ToArray()));
         }), Action(T("按编号去重", "Deduplicate"), () => Replace(songs.DistinctBy(s => s.Id)))));
         _result.Children.Add(Row(Action(T("全选", "All"), () => { selected.UnionWith(Enumerable.Range(0, songs.Count)); Draw(); }),
+            Action(T("选中重复项", "Select duplicates"), () =>
+            {
+                selected.Clear();
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                for (var i = 0; i < songs.Count; i++)
+                    if (!seen.Add(songs[i].Id)) selected.Add(i);
+                offset = selected.Count == 0 ? 0 : selected.Min() / 20 * 20;
+                Draw();
+            }),
             Action(T("取消全选", "None"), () => { selected.Clear(); Draw(); }),
             Action(T("置顶所选", "Move to top"), () => Replace(Picks().Concat(songs.Where((_, i) => !selected.Contains(i))))),
             Action(T("移除所选", "Exclude"), () => Replace(songs.Where((_, i) => !selected.Contains(i)))),

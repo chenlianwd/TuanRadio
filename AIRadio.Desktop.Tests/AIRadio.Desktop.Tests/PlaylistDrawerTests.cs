@@ -27,6 +27,68 @@ namespace AIRadio.Desktop.Tests;
 public class PlaylistDrawerTests
 {
     [AvaloniaFact]
+    public void DiagnosticsAndDiscoveryAreLocalAndDuplicateSelectionKeepsFirstCopy()
+    {
+        var language = AppLanguage.Current;
+        var window = new Window();
+        var dir = Directory.CreateTempSubdirectory();
+        try
+        {
+            AppLanguage.Apply("en");
+            var audio = new Mock<IAudioService>();
+            Track Song(int id) => new() { SourceId = $"audius:{id}", Title = $"Song {id}", Artist = "Test" };
+            var queue = Enumerable.Range(1, 20).Select(Song).Append(Song(1)).ToArray();
+            audio.SetupGet(a => a.PlaybackQueue).Returns(queue);
+            var broker = new Mock<AIRadio.Desktop.Services.Music.IMusicSourceBroker>();
+            broker.Setup(b => b.GetHealthSnapshots()).Returns(() =>
+                [new SourceHealthSnapshot("Local demo", null, null, 5, 2, 3, TimeSpan.FromSeconds(12)),
+                 new SourceHealthSnapshot("Server", null, null, 0, 0, 0, TimeSpan.Zero) { ConfigurationHint = AppLanguage.T("尚未配置", "Setup needed") },
+                 new SourceHealthSnapshot("Offline", null, null, 0, 0, 0, TimeSpan.Zero) { Enabled = false, ConfigurationHint = "Setup needed" }]);
+            var station = new RecommendationService(Mock.Of<ILLMService>(), broker.Object);
+            var workspace = new LibraryWorkspace(new FixedAppPaths(dir.FullName), audio.Object, station,
+                () => Task.FromResult(LibraryBundle.Empty), (_, _) => Task.CompletedTask, _ => Task.CompletedTask);
+            using var panel = new ListeningPanel(workspace);
+            window.Content = panel;
+            window.Show();
+            void Tap(string title)
+            {
+                Dispatcher.UIThread.RunJobs();
+                var button = panel.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, title));
+                button.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            }
+            Tap("Playback diagnostics");
+            Tap("Refresh status");
+            Assert.Contains(panel.GetVisualDescendants().OfType<TextBlock>(), b => b.Text?.Contains("Local demo · Paused, retry in about 12s · 2/5") == true);
+            Assert.Contains(panel.GetVisualDescendants().OfType<TextBlock>(), b => b.Text == "Server · Setup needed");
+            Assert.Contains(panel.GetVisualDescendants().OfType<TextBlock>(), b => b.Text == "Offline · Disabled");
+            AppLanguage.Apply("zh");
+            panel.ApplyLanguage();
+            Dispatcher.UIThread.RunJobs();
+            Assert.Contains(panel.GetVisualDescendants().OfType<TextBlock>(), b => b.Text == "Server · 尚未配置");
+            AppLanguage.Apply("en");
+            panel.ApplyLanguage();
+            broker.Verify(b => b.GetHealthSnapshots(), Times.Exactly(4));
+            broker.VerifyNoOtherCalls();
+            Tap("Queue & picks");
+            Tap("Recommendation preferences");
+            Tap("Explore 75%");
+            Assert.Equal(75, station.Discovery.Percent);
+            Tap("Automatic");
+            Assert.Null(station.Discovery.Percent);
+            Tap("Back");
+            Tap("Edit queue copy");
+            Tap("Select duplicates");
+            Dispatcher.UIThread.RunJobs();
+            var duplicate = Assert.Single(panel.GetVisualDescendants().OfType<CheckBox>(), b => b.IsChecked == true);
+            Assert.StartsWith("21.", duplicate.Content?.ToString());
+            Tap("Exclude");
+            Assert.Equal(21, workspace.Queue.Length);
+            Assert.Contains(panel.GetVisualDescendants().OfType<TextBlock>(), b => b.Text == "0 / 20 selected");
+        }
+        finally { window.Close(); AppLanguage.Apply(language); dir.Delete(true); }
+    }
+
+    [AvaloniaFact]
     public async Task DraftAndArtistEditorsStayLocalUntilPlayAndKeepLockedSlots()
     {
         var language = AppLanguage.Current;

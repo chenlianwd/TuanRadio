@@ -13,7 +13,11 @@ public sealed record SourceHealthSnapshot(
     int RecentRequestCount,
     int RecentSuccessCount,
     int ConsecutiveTransportFailures,
-    TimeSpan CircuitRemaining);
+    TimeSpan CircuitRemaining)
+{
+    public bool Enabled { get; init; } = true;
+    public string? ConfigurationHint { get; init; }
+}
 
 /// <summary>只对传输/协议故障熔断；正常空结果和曲目权益限制不能惩罚整个音源。</summary>
 internal sealed class SourceHealthRegistry

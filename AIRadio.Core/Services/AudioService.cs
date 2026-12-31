@@ -895,6 +895,7 @@ public partial class AudioService : IAudioService, IDisposable
             return;
 
         CancelPendingPlayback();
+        ResetAutomaticSkipGuard();
         ClearPlaybackContext();
         lock (_playlistGate)
         {
@@ -913,6 +914,7 @@ public partial class AudioService : IAudioService, IDisposable
             return;
 
         CancelPendingPlayback();
+        ResetAutomaticSkipGuard();
         ClearPlaybackContext();
         var tracks = new List<Track>();
         foreach (var path in filePaths)
@@ -990,6 +992,7 @@ public partial class AudioService : IAudioService, IDisposable
         if (shouldStop)
         {
             Stop();
+            ResetAutomaticSkipGuard();
             NotifyTrackChanged();
         }
     }
@@ -1000,6 +1003,7 @@ public partial class AudioService : IAudioService, IDisposable
             return;
 
         Stop();
+        ResetAutomaticSkipGuard();
         ClearPlaybackContext();
         lock (_playlistGate)
         {
@@ -1046,6 +1050,20 @@ public partial class AudioService : IAudioService, IDisposable
             // 引用恢复当前索引：槽位数学在瞬态曲交错时易错，IndexOf 按引用精确回写
             if (current != null)
                 _currentIndex = _playlist.IndexOf(current);
+        }
+    }
+
+    internal bool CanRetryStoppedTrack => !IsDisposed && _currentState == PlaybackState.Stopped &&
+        _automaticSkipGuard.IsBlocked && CurrentTrack != null;
+
+    internal bool RetryStoppedTrack(Track expected, long intent)
+    {
+        lock (_playbackIntentGate)
+        {
+            if (intent != _playbackIntentVersion || !CanRetryStoppedTrack ||
+                !ReferenceEquals(CurrentTrack, expected)) return false;
+            Play();
+            return true;
         }
     }
 

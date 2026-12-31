@@ -49,6 +49,24 @@ public sealed class StationTasteTests
         Assert.Equal(expected, StationTasteRules.Parse(text));
 
     [Fact]
+    public void DiscoveryExpiresAfterFourHoursAndResetLeavesTasteAlone()
+    {
+        var now = new DateTime(2026, 12, 31, 23, 0, 0);
+        var station = new RecommendationService(_llm.Object, _search.Object, profile: null, clock: () => now);
+        station.AdjustStation(StationTaste.Classics);
+        station.StationFeedback("多探索新歌手", null);
+        Assert.Equal(75, station.Discovery.Percent);
+        Assert.Equal(now.AddHours(4), station.Discovery.Until);
+        station.SetDiscovery(null);
+        Assert.Null(station.Discovery.Percent);
+        Assert.Equal(StationTaste.Classics, station.CurrentStationTaste);
+        station.StationFeedback("均衡探索", null);
+        now = now.AddHours(4);
+        Assert.Null(station.Discovery.Percent);
+        Assert.Null(station.Discovery.Until);
+    }
+
+    [Fact]
     public async Task FeedbackChangesRankingWithoutChangingManualSelection()
     {
         var request = new RecommendationRequest { SkipLlm = true, Favorites = [new() { Artist = "Beta" }] };

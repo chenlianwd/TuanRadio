@@ -64,6 +64,7 @@ public sealed class MusicProviderPreferencesTests
         Assert.Equal(1, slow.SearchCalls);
 
         broker.ConfigureProviders(["slow"], ["slow"]);
+        Assert.False(Assert.Single(broker.GetHealthSnapshots(), s => s.SourceName == slow.Descriptor.DisplayName).Enabled);
         Assert.Empty((await broker.SearchSlowWithReportAsync("song", 5, CancellationToken.None)).Tracks);
         Assert.Equal(1, slow.SearchCalls);
     }

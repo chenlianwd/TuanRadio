@@ -421,6 +421,56 @@ public class AudioServiceEngineContractTests
         Assert.Equal(0, slowCalls);
     }
 
+    [Theory]
+    [InlineData("retry")]
+    [InlineData("replace")]
+    [InlineData("remove")]
+    [InlineData("clear")]
+    [InlineData("files")]
+    public async Task RetryStoppedTrackOnlyAppliesToTheFailedQueue(string action)
+    {
+        var engine = new FakePlaybackEngine();
+        using var audio = new AudioService(engine, new FakeTtsOutput());
+        var calls = 0;
+        var retried = new TaskCompletionSource<Track>(TaskCreationOptions.RunContinuationsAsynchronously);
+        audio.SetTrackUrlResolver((track, _) =>
+        {
+            if (Interlocked.Increment(ref calls) > 3) retried.TrySetResult(track);
+            return Task.FromResult<TrackUrlResolution?>(null);
+        });
+        var tracks = Enumerable.Range(1, 3).Select(i => new Track
+            { SourceId = $"audius:{i}", Title = $"Song {i}", Artist = "Artist" }).ToArray();
+        audio.SetRepeatMode("list");
+        audio.StartPlaybackContext(tracks, contextName: "Test queue");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        while (!audio.CanRetryStoppedTrack) await Task.Delay(20, timeout.Token);
+        var intent = audio.PlaybackIntent;
+        Assert.Same(tracks[2], audio.CurrentTrack);
+        Assert.False(audio.RetryStoppedTrack(tracks[0], intent));
+        Assert.False(audio.RetryStoppedTrack(tracks[2], intent - 1));
+        if (action != "retry")
+        {
+            var replacement = new Track { SourceId = "audius:4", Title = "Replacement" };
+            switch (action)
+            {
+                case "replace": audio.LoadTracks([replacement]); break;
+                case "remove": audio.RemoveTrack(tracks[2]); audio.AddTracks([replacement]); break;
+                case "clear": audio.ClearPlaylist(); audio.AddTracks([replacement]); break;
+                case "files": audio.LoadFiles([]); audio.AddTracks([replacement]); break;
+            }
+            Assert.NotNull(audio.CurrentTrack);
+            Assert.False(audio.CanRetryStoppedTrack);
+            Assert.False(audio.RetryStoppedTrack(tracks[2], intent));
+            return;
+        }
+        Assert.True(audio.RetryStoppedTrack(tracks[2], intent));
+        Assert.False(audio.RetryStoppedTrack(tracks[2], intent));
+        Assert.Same(tracks[2], await retried.Task.WaitAsync(timeout.Token));
+        Assert.Equal(tracks, audio.PlaybackQueue);
+        Assert.Equal("Test queue", audio.PlaybackContextName);
+        audio.Stop();
+    }
+
     [Fact]
     public void PluginTrack_MissingGrantMustReResolveEvenWhenUrlLooksFresh()
     {

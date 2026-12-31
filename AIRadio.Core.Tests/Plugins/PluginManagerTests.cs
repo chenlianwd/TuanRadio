@@ -229,15 +229,19 @@ public sealed class PluginManagerTests : IDisposable
         await manager.RefreshAsync();
         await manager.PairAsync(Item, Pin, Capability.Search | Capability.Resolve);
 
-        // 1. Timeout exhaustion stops at 3 attempts; manual retry recovers.
+        // Timeout exhaustion allows one foreground attempt but no new retry loop.
         await Until(() => manager.Snapshot.Listings.Single() is { Status: PluginStatus.Ready, Attempts: 3, Failure: PluginFailure.Timeout });
         Assert.Equal(3, platform.Starts[Id]);
         await manager.RefreshAsync();
         Assert.Equal(3, platform.Starts[Id]);
+        await manager.RefreshOnResumeAsync();
+        await Until(() => manager.Snapshot.Listings.Single() is { Status: PluginStatus.Ready, Attempts: 4 });
+        await manager.RefreshOnResumeAsync();
+        Assert.Equal(4, platform.Starts[Id]);
         mode = "ok";
         await manager.RetryAsync(Id);
         await Until(() => broker.Plugins.Count == 1);
-        Assert.Equal(4, platform.Starts[Id]);
+        Assert.Equal(5, platform.Starts[Id]);
 
         // 2. Three consecutive process exits exhaust auto-retries with Disconnected failure; manual retry recovers.
         for (int i = 0; i < 3; i++)
@@ -252,7 +256,7 @@ public sealed class PluginManagerTests : IDisposable
         Assert.Empty(broker.Plugins);
         var startsAtExhaust = platform.Starts[Id];
         await manager.RefreshOnResumeAsync();
-        Assert.Equal(startsAtExhaust, platform.Starts[Id]); // Only Transport failure gets foreground resume retry.
+        Assert.Equal(startsAtExhaust, platform.Starts[Id]); // Do not restart a crash loop.
         await manager.RetryAsync(Id);
         await Until(() => broker.Plugins.Count == 1);
 

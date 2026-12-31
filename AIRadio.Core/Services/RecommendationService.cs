@@ -14,6 +14,34 @@ public class RecommendationService : IRecommendationService
     private readonly ILLMService _llm;
     private readonly IMusicSearchService _musicSearch;
     internal Music.IMusicSourceBroker? RematchBroker => _musicSearch as Music.IMusicSourceBroker;
+    internal LLMService.Usage? ModelUsage => (_llm as LLMService)?.SessionUsage;
+
+    internal (int? Percent, DateTime? Until) Discovery
+    {
+        get
+        {
+            lock (_stateGate)
+            {
+                GetActiveStationTasteUnsafe();
+                return (_discovery, _discoveryUntil);
+            }
+        }
+    }
+
+    internal void SetDiscovery(int? percent)
+    {
+        if (percent is not (null or 25 or 50 or 75)) throw new ArgumentOutOfRangeException(nameof(percent));
+        CancellationTokenSource? stale;
+        lock (_stateGate)
+        {
+            GetActiveStationTasteUnsafe();
+            _discovery = percent;
+            _discoveryUntil = percent == null ? null : _clock() + StationTasteRules.DefaultTtl;
+            CurrentProgram = null;
+            stale = InvalidatePrefetchUnsafe();
+        }
+        CancelQuietly(stale);
+    }
     private readonly IListeningProfileService? _profile;
     private readonly Func<DateTime> _clock;
     internal RecentMusicHistory? LocalHistory { get; init; }
@@ -45,34 +73,28 @@ public class RecommendationService : IRecommendationService
             "均衡探索" or "balanced discovery" => 50,
             _ => (int?)null
         };
+        if (ratio != null)
+        {
+            SetDiscovery(ratio);
+            return AppLanguage.T($"接下来 4 小时，新歌手目标占比为 {ratio}%，候选不足时灵活补齐。",
+                $"For 4 hours, aim for {ratio}% unfamiliar artists when available.");
+        }
         var artist = ArtistKey(current?.Artist);
-        if (ratio == null && (artist.Length == 0 || current!.IsPodcastEpisode || current.IsLiveStream))
+        if (artist.Length == 0 || current!.IsPodcastEpisode || current.IsLiveStream)
             return AppLanguage.T("请先播放有歌手信息的歌曲。", "Play a song with an artist first.");
         CancellationTokenSource? stale;
         var avoid = command is "最近别推荐这个歌手" or "skip this artist";
         lock (_stateGate)
         {
             GetActiveStationTasteUnsafe();
-            var until = _clock() + StationTasteRules.DefaultTtl;
-            if (ratio != null)
-            {
-                _discovery = ratio;
-                _discoveryUntil = until;
-            }
-            else
-            {
-                _avoidArtist = avoid ? artist : null;
-                _preferArtist = avoid ? null : artist;
-                _artistUntil = until;
-            }
+            _avoidArtist = avoid ? artist : null;
+            _preferArtist = avoid ? null : artist;
+            _artistUntil = _clock() + StationTasteRules.DefaultTtl;
             CurrentProgram = null;
             stale = InvalidatePrefetchUnsafe();
         }
         CancelQuietly(stale);
-        return ratio != null
-            ? AppLanguage.T($"接下来 4 小时，新歌手目标占比为 {ratio}%，候选不足时灵活补齐。",
-                $"For 4 hours, aim for {ratio}% unfamiliar artists when available.")
-            : avoid ? AppLanguage.T("接下来 4 小时自动推荐会避开这位歌手。", "I'll skip this artist for 4 hours.")
+        return avoid ? AppLanguage.T("接下来 4 小时自动推荐会避开这位歌手。", "I'll skip this artist for 4 hours.")
                     : AppLanguage.T("接下来 4 小时优先从这位歌手的作品中选歌。", "I'll favor this artist for 4 hours.");
     }
     private RadioSceneMode _sceneMode = RadioSceneMode.Default;

@@ -544,7 +544,10 @@ internal sealed class PluginManagementPanel : StackPanel
                     : T("插件无法启动或绑定，请检查安装。", "Cannot start or bind. Check installation.")
             }, muted: true));
         if (!offerLaunch && entry.Attempts >= 3 && entry.Status == PluginStatus.Ready)
-            box.Children.Add(Label(_openAppInfo != null && entry.Failure == PluginFailure.Transport
+            box.Children.Add(Label(_openAppInfo != null && entry.Failure == PluginFailure.Timeout && entry.Attempts == 3
+                ? T("下次回到电台时会再尝试一次，也可手动重新连接。",
+                    "One more attempt on return. You can also reconnect manually.")
+                : _openAppInfo != null && entry.Failure == PluginFailure.Transport
                 ? T("打开插件后返回电台会重试一次，也可手动重新连接。",
                     "Open the companion and return here to retry once, or reconnect manually.")
                 : T("自动重试已停止，可手动重新连接。", "Automatic retries stopped. Reconnect manually."), muted: true));

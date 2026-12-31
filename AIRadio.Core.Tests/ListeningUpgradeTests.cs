@@ -55,6 +55,7 @@ public sealed class ListeningUpgradeTests : IDisposable
         profile.RecordEvent(new() { Type = ListeningEventType.Played, Time = now.AddDays(-7), Artist = "Old" });
         profile.RecordEvent(new() { Type = ListeningEventType.Played, Time = now.AddDays(-6), Artist = "Recent" });
         Assert.Contains("Recent × 1", profile.WeeklyRecap());
+        Assert.Contains(AppLanguage.T("收听 1 天", "Listening days: 1"), profile.WeeklyRecap());
         Assert.DoesNotContain("Old", profile.WeeklyRecap());
         profile.Enabled = false;
         Assert.DoesNotContain("Recent", profile.WeeklyRecap());

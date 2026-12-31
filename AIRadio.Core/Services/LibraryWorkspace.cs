@@ -67,6 +67,10 @@ internal sealed class LibraryWorkspace(IAppPaths paths, IAudioService audio, Rec
     }
     internal Track[] Queue => audio.PlaybackQueue.ToArray();
     internal AudioService? Player => audio as AudioService;
+    internal LLMService.Usage? ModelUsage => recommendation.ModelUsage;
+    internal IReadOnlyList<SourceHealthSnapshot> Health => recommendation.RematchBroker?.GetHealthSnapshots() ?? [];
+    internal (int? Percent, DateTime? Until) Discovery => recommendation.Discovery;
+    internal void ChooseDiscovery(int? percent) => recommendation.SetDiscovery(percent);
     internal async Task<MusicLibraryIndex> BrowseMusicAsync(CancellationToken token)
     {
         var data = await MergeSnapshotAsync();

@@ -333,7 +333,38 @@ public class LLMService : ILLMService
         return messages;
     }
 
+    // Count logical completions, including all internal retries. Never retain prompt or response text.
+    internal readonly record struct Usage(long Completed, long Failed, long Cancelled, long TotalMs);
+    private readonly object _usageGate = new();
+    private Usage _usage;
+    internal Usage SessionUsage { get { lock (_usageGate) return _usage; } }
+
     private async Task<string> CallChatCompletionAsync(
+        List<LlmMessagePayload> messages, CancellationToken cancellationToken)
+    {
+        var start = System.Diagnostics.Stopwatch.GetTimestamp();
+        bool succeeded = false, cancelled = false;
+        try
+        {
+            var result = await CompleteAsync(messages, cancellationToken);
+            succeeded = true;
+            return result;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            cancelled = true;
+            throw;
+        }
+        finally
+        {
+            var elapsed = (long)System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            lock (_usageGate)
+                _usage = new(_usage.Completed + 1, _usage.Failed + (succeeded || cancelled ? 0 : 1),
+                    _usage.Cancelled + (cancelled ? 1 : 0), _usage.TotalMs + elapsed);
+        }
+    }
+
+    private async Task<string> CompleteAsync(
         List<LlmMessagePayload> messages,
         CancellationToken cancellationToken)
     {

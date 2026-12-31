@@ -95,7 +95,12 @@ public partial class MusicSourceBroker : IMusicSourceBroker
     public string Name => "多平台聚合";
 
     public IReadOnlyList<SourceHealthSnapshot> GetHealthSnapshots()
-        => _providers.Select(provider => _healthRegistry.Snapshot(provider.Descriptor.Id) with { SourceName = provider.Descriptor.DisplayName }).ToArray();
+        => _providers.Select(provider => _healthRegistry.Snapshot(provider.Descriptor.Id) with
+        {
+            SourceName = provider.Descriptor.DisplayName,
+            ConfigurationHint = GetUnconfiguredDiagnosticReason(provider),
+            Enabled = IsProviderEnabled(provider.Descriptor.Id)
+        }).ToArray();
 
     public IReadOnlyList<MusicProviderDescriptor> GetProviderDescriptors()
         => _providers.Select(provider => provider.Descriptor).ToArray();

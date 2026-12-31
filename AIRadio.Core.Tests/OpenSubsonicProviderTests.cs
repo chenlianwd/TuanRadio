@@ -26,7 +26,11 @@ public sealed class OpenSubsonicProviderTests
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body) };
         }));
         var provider = new OpenSubsonicProvider(storage, http);
+        var broker = new MusicSourceBroker(provider);
+        Assert.NotNull(Assert.Single(broker.GetHealthSnapshots()).ConfigurationHint);
+        Assert.Empty(requests);
         await provider.ConnectAsync("http://127.0.0.1:4533/navidrome", "alice", "secret");
+        Assert.Null(Assert.Single(broker.GetHealthSnapshots()).ConfigurationHint);
         Assert.True(provider.IsConfigured);
         Assert.Contains("secret", storage.Value);
         Assert.DoesNotContain("secret", requests[0].OriginalString);

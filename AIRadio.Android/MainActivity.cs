@@ -31,6 +31,8 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
     private AppBackPressedCallback? _backCallback;
     private App? _subscribedApp;
     private AndroidRadioHost? _nightModeHost;
+    private static int _starts;
+    private static long _lastStopped;
 
     protected override void OnCreate(Bundle? savedInstanceState)
     {
@@ -107,6 +109,10 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
         base.OnStart();
 
         var host = AndroidRadioHost.GetOrCreate(this);
+        var start = System.Threading.Interlocked.Increment(ref _starts);
+        var stopped = System.Threading.Interlocked.Exchange(ref _lastStopped, 0);
+        Serilog.Log.Information("Activity started pid={Pid} start={Start} backgroundMs={BackgroundMs}",
+            System.Environment.ProcessId, start, stopped == 0 ? -1L : SystemClock.ElapsedRealtime() - stopped);
         // 系统语言变化会重建 Activity：回到前台时重新解析界面语言
         host.RefreshLanguage();
         host.PlatformBridge.AttachActivity(this);
@@ -154,6 +160,9 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
 
     protected override void OnStop()
     {
+        System.Threading.Interlocked.Exchange(ref _lastStopped, SystemClock.ElapsedRealtime());
+        Serilog.Log.Information("Activity stopped pid={Pid} finishing={Finishing} changingConfig={ChangingConfig}",
+            System.Environment.ProcessId, IsFinishing, IsChangingConfigurations);
         var host = AndroidRadioHost.GetOrCreate(this);
         host.CheckpointPlaybackSession();
         (Avalonia.Application.Current as App)?.SetForegroundActive(false);
