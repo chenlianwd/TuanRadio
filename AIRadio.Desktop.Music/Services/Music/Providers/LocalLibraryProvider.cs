@@ -324,16 +324,38 @@ public sealed class LocalLibraryProvider : IMusicProvider
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (limit <= 0) return Task.FromResult(new List<OnlineTrack>());
-        var terms = keyword.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        var results = Volatile.Read(ref _entries).Values
-            .Where(entry => terms.All(term =>
-                entry.Title.Contains(term, StringComparison.OrdinalIgnoreCase) ||
-                entry.Artist.Contains(term, StringComparison.OrdinalIgnoreCase) ||
-                entry.Album.Contains(term, StringComparison.OrdinalIgnoreCase)))
-            .OrderByDescending(entry => entry.Title.Contains(keyword, StringComparison.OrdinalIgnoreCase))
-            .Skip(offset)
-            .Take(limit)
-            .Select(ToOnlineTrack).ToList();
+        keyword = keyword.Trim();
+        var terms = keyword.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        var entries = Volatile.Read(ref _entries);
+        var results = new List<OnlineTrack>();
+        // Stable title-first paging without sorting or materializing every match.
+        var skip = Math.Max(0, offset);
+        var secondary = new List<LocalLibraryEntry>();
+        var needed = (long)skip + limit;
+        foreach (var entry in entries.Values)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (entry.Title.Contains(keyword, StringComparison.OrdinalIgnoreCase))
+            {
+                if (skip > 0) skip--;
+                else results.Add(ToOnlineTrack(entry));
+                if (results.Count == limit) break;
+                continue;
+            }
+            if (secondary.Count >= needed) continue;
+            var match = true;
+            foreach (var term in terms)
+            {
+                if (entry.Title.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                    entry.Artist.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                    entry.Album.Contains(term, StringComparison.OrdinalIgnoreCase)) continue;
+                match = false;
+                break;
+            }
+            if (match) secondary.Add(entry);
+        }
+        if (results.Count < limit)
+            results.AddRange(secondary.Skip(skip).Take(limit - results.Count).Select(ToOnlineTrack));
         return Task.FromResult(results);
     }
 

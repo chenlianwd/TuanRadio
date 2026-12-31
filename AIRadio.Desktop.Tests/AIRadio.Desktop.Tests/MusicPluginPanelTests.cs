@@ -526,6 +526,15 @@ public sealed class MusicPluginPanelTests
             Assert.Equal(100, Buttons().Count(b => (b.Content as TextBlock)?.Text?.StartsWith("▶ ") == true));
             Click("Next group");
             Assert.Equal(50, Buttons().Count(b => (b.Content as TextBlock)?.Text?.StartsWith("▶ ") == true));
+            Click("← Playlists");
+            var reads = channel.Calls;
+            Click("List 1");
+            Assert.Equal(reads, channel.Calls);
+            Assert.Equal(50, Buttons().Count(b => (b.Content as TextBlock)?.Text?.StartsWith("▶ ") == true));
+            channel.LibraryStatus = Status.Unavailable;
+            Click("Refresh");
+            Assert.Equal(50, Buttons().Count(b => (b.Content as TextBlock)?.Text?.StartsWith("▶ ") == true));
+            channel.LibraryStatus = Status.Ok;
             Click("▶ Track 150 · Artist");
             audio.Verify(a => a.StartPlaybackContext(It.Is<IEnumerable<Track>>(t => t.Count() == 150),
                 149, false, "List 1"), Times.Once);
@@ -635,6 +644,17 @@ public sealed class MusicPluginPanelTests
             Click("← Playlists");
             var reads = channel.Calls;
             Click("List 1");
+            Assert.Equal(reads, channel.Calls);
+            var restoredFilter = Assert.Single(panel.GetVisualDescendants().OfType<TextBox>());
+            Assert.Equal("Song 3", restoredFilter.Text);
+            restoredFilter.Text = "Song 30";
+            Dispatcher.UIThread.RunJobs();
+            Assert.DoesNotContain(panel.GetVisualDescendants().OfType<Button>(),
+                b => (b.Content as TextBlock)?.Text == "▶ Song 3 · Artist");
+            restoredFilter.Text = "Song";
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(3, panel.GetVisualDescendants().OfType<Button>().Count(b =>
+                (b.Content as TextBlock)?.Text?.StartsWith("▶ ", StringComparison.Ordinal) == true));
             Assert.Equal(reads, channel.Calls);
             Assert.Contains(panel.GetVisualDescendants().OfType<Button>(),
                 b => (b.Content as TextBlock)?.Text == "▶ Song 3 · Artist");

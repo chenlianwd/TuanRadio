@@ -207,6 +207,8 @@ public class CandidateRankerTests
 
     [Theory]
     [InlineData("晴天 (音乐节现场)", true)]
+    [InlineData("歌名（Live 2026）", true)]
+    [InlineData("City (Liverpool)", false)]
     [InlineData("晴天 音乐节版", true)]
     [InlineData("音乐节", false)]
     [InlineData("我们的音乐节", false)]

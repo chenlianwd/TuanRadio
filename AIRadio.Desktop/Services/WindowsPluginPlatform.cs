@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
@@ -15,6 +16,8 @@ namespace AIRadio.Desktop.Services;
 internal sealed class WindowsPluginPlatform(string folder) : IPluginPlatform, IPluginImporter, IPluginRecovery
 {
     private const int MaxPackage = 128 * 1024 * 1024;
+    // A scan can run between closing the writer and opening the preview, or during replacement.
+    private static readonly ConcurrentDictionary<string, byte> ActiveStaging = new(StringComparer.OrdinalIgnoreCase);
     private readonly string _root = Path.GetFullPath(folder);
     private FileSystemWatcher? _watcher;
     public event Action? Changed;
@@ -113,10 +116,13 @@ internal sealed class WindowsPluginPlatform(string folder) : IPluginPlatform, IP
         Watch();
         SweepAbandonedStaging();
         var temp = Path.Combine(_root, Guid.NewGuid().ToString("N") + ".tmp");
+        if (!ActiveStaging.TryAdd(temp, 0)) throw new IOException();
+        var created = false;
         try
         {
             await using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, true))
             {
+                created = true;
                 var buffer = new byte[65536];
                 int count;
                 while ((count = await package.ReadAsync(buffer, token).ConfigureAwait(false)) != 0)
@@ -134,17 +140,31 @@ internal sealed class WindowsPluginPlatform(string folder) : IPluginPlatform, IP
                 throw new UnauthorizedAccessException("Unexpected replacement");
             return new Preview(_root, temp, path, plugin, old);
         }
-        catch { File.Delete(temp); throw; }
+        catch
+        {
+            if (created) ReleaseStaging(temp);
+            else ActiveStaging.TryRemove(temp, out _);
+            throw;
+        }
     }
 
-    // A preview cut short by the app exiting leaves its .tmp behind. Every staging file nobody holds open is
-    // removed on the next scan or import; a preview still waiting for the user keeps a handle on its own file.
+    private static void ReleaseStaging(string temp)
+    {
+        try { File.Delete(temp); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        finally { ActiveStaging.TryRemove(temp, out _); }
+    }
+
+    // Only our own GUID-named staging files are eligible for cleanup.
     private void SweepAbandonedStaging()
     {
         foreach (var path in Directory.EnumerateFiles(_root, "*.tmp"))
         {
+            if (!Guid.TryParseExact(Path.GetFileNameWithoutExtension(path), "N", out _) ||
+                ActiveStaging.ContainsKey(path)) continue;
             try
             {
+                if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) continue;
                 using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None)) { }
                 File.Delete(path);
             }
@@ -182,8 +202,7 @@ internal sealed class WindowsPluginPlatform(string folder) : IPluginPlatform, IP
         public void Dispose()
         {
             _hold.Dispose();
-            try { File.Delete(temp); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            ReleaseStaging(temp);
         }
     }
 

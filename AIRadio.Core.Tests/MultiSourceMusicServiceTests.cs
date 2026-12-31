@@ -555,6 +555,53 @@ public class MultiSourceMusicServiceTests
     }
 
     [Fact]
+    public async Task AlternativeRejectsBareLiveSuffixForStudioTrack()
+    {
+        var service = CreateServiceWithCandidates(out var track,
+            Candidate("multi:show", "测试歌曲 Live", 240000));
+        Assert.Null(await service.GetAlternativePlayUrlAsync(track, CancellationToken.None));
+        Assert.Equal("origin:123", track.Id);
+    }
+
+    [Theory]
+    [InlineData("测试歌曲 Live", "现场版")]
+    [InlineData("测试歌曲（Live）", "Live")]
+    [InlineData("测试歌曲 (Acoustic)", "不插电")]
+    public async Task AlternativeMatchesExplicitVersionAcrossTitleAndMetadata(string title, string version)
+    {
+        var service = CreateServiceWithCandidates(out var track,
+            Candidate("multi:version", title, 240000));
+        track.ProviderMetadata["version"] = version;
+        Assert.NotNull(await service.GetAlternativePlayUrlAsync(track, CancellationToken.None));
+        Assert.Equal("multi:version", track.Id);
+    }
+
+    [Fact]
+    public async Task AlternativeKeepsExplicitVersionEvenWhenTheStudioDurationIsCloser()
+    {
+        var live = Candidate("multi:show", "测试歌曲", 244000);
+        live.ProviderMetadata["version"] = "Live at Hall";
+        var service = CreateServiceWithCandidates(out var track,
+            Candidate("multi:studio", "测试歌曲", 240000), live);
+        track.ProviderMetadata["version"] = "现场版";
+        Assert.NotNull(await service.GetAlternativePlayUrlAsync(track, CancellationToken.None));
+        Assert.Equal("multi:show", track.Id);
+    }
+
+    [Theory]
+    [InlineData("Live")]
+    [InlineData("Acoustic Version")]
+    [InlineData("不插电")]
+    public async Task AlternativeDoesNotSwitchStudioToAnotherArrangement(string version)
+    {
+        var other = Candidate("multi:other", "测试歌曲", 240000);
+        other.ProviderMetadata["version"] = version;
+        var service = CreateServiceWithCandidates(out var track, other);
+        Assert.Null(await service.GetAlternativePlayUrlAsync(track, CancellationToken.None));
+        Assert.Equal("origin:123", track.Id);
+    }
+
+    [Fact]
     public async Task GetAlternativePlayUrlAsync_PicksCandidateClosestInDuration()
     {
         // 同遍（精确宽松匹配）三个候选：330s(0.625)、245s(0.979)、缺时长(-1) → 取 245s

@@ -260,6 +260,7 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
                 }));
             var songs = back.Count == 0 ? library.Search(search.Text, favorites.IsChecked == true)
                 : favorites.IsChecked == true ? scope.Where(library.IsFavorite).ToArray() : scope;
+            if (offset >= songs.Length) offset = 0;
             var prefix = title.Length == 0 ? "" : title + " · ";
             Status = T($"{prefix}本机收录 {songs.Length} 首", $"{prefix}{songs.Length} tracks on this device");
             if (songs.Length == 0)
@@ -278,12 +279,18 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
                     .GroupBy(s => mode == 1 ? (MusicLibraryIndex.Artist(s), "") : MusicLibraryIndex.Album(s))
                     .OrderByDescending(g => g.Count()).ThenBy(g => g.Key.Item1).ThenBy(g => g.Key.Item2).ToArray();
                 count = groups.Length;
+                if (offset >= count) offset = 0;
                 if (count == 0) _result.Children.Add(Label(T("这些曲目缺少分组信息。", "No grouping metadata available.")));
                 foreach (var group in groups.Skip(offset).Take(size))
                 {
                     var first = group.First();
                     var heading = mode == 1 ? first.Artist : $"{first.Album} · {first.Artist}";
-                    _result.Children.Add(Action($"{heading} · {group.Count()}", () => Open(group.ToArray(), heading)));
+                    _result.Children.Add(Action($"{heading} · {group.Count()}", () =>
+                    {
+                        var all = library.Search(search.Text, false);
+                        Open(all.Where(s => mode == 1 ? MusicLibraryIndex.Artist(s) == group.Key.Item1
+                            : MusicLibraryIndex.Album(s) == group.Key).ToArray(), heading);
+                    }));
                 }
             }
             else foreach (var song in songs.Skip(offset).Take(size))
@@ -315,7 +322,7 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
         _page.Children.Add(Label(T("相似歌曲按同歌手、同专辑和共同歌单排序。可将收藏分类另存为歌单。",
             "Related tracks share artists, albums or playlists. Save groups of favorites as playlists.")));
         search.TextChanged += (_, _) => { if (_page.Children.Contains(search)) Home(mode); };
-        favorites.IsCheckedChanged += (_, _) => Home(mode);
+        favorites.IsCheckedChanged += (_, _) => { offset = 0; Draw(); };
         Draw();
     }
 

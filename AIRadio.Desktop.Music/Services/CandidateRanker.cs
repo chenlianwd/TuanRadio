@@ -31,7 +31,11 @@ public static class CandidateRanker
         RegexOptions.Compiled);
 
     private static readonly Regex LiveRegex = new(
-        @"(?i)(?:现场版?|演唱会版?|音乐节(?:现场|版)|[(\[【]\s*live[^)\]】]*[)\]】]|[\s\-_/]+live$)",
+        @"(?i)(?:现场版?|演唱会版?|音乐节(?:现场|版)|[（(\[【]\s*live(?![a-z])[^）)\]】]*[）)\]】]|[-–—]\s*live\b|[\s\-_/]+live$)",
+        RegexOptions.Compiled);
+
+    private static readonly Regex AcousticRegex = new(
+        @"(?i)(?:不插电|原声吉他版|[（(\[【]\s*(?:acoustic|unplugged)(?![a-z])[^）)\]】]*[）)\]】]|[-–—]\s*(?:acoustic|unplugged)\b)",
         RegexOptions.Compiled);
 
     // AI 生成/翻奏艺人（实机观测"优聚AIGC漫音"等账号批量产同名曲冒充原唱）：
@@ -70,6 +74,30 @@ public static class CandidateRanker
         var b = VersionText(target);
         return HasInstrumentalTag(a) != HasInstrumentalTag(b) || HasCoverTag(a) != HasCoverTag(b)
             || HasRemixTag(a) != HasRemixTag(b);
+    }
+
+    // 只用于换源的第二轮标题比对，原始版本标签仍须单独核对。
+    private static readonly Regex ArrangementSuffix = new(
+        @"(?i)\s*(?:[(\[【]\s*(?:acoustic|unplugged|不插电)(?:\s*version|版)?\s*[)\]】]|[-–—]\s*(?:acoustic|unplugged)(?:\s*version)?)\s*$",
+        RegexOptions.Compiled);
+
+    internal static string PlaybackTitle(string title)
+    {
+        var clean = MusicIdentity.StripTitleDecorations(title.Replace('（', '(').Replace('）', ')'));
+        return ArrangementSuffix.Replace(clean, "").Trim();
+    }
+
+    // 搜索列表仍可合并同名结果，自动换源则保留明确的演出和编曲版本。
+    internal static bool ConflictsWithPlaybackVersion(OnlineTrack candidate, OnlineTrack target)
+    {
+        // 末尾的裸 Live 需要保留字符串边界，不能在歌名后拼接歌手或版本字段。
+        static bool HasLabel(OnlineTrack track, Regex pattern) =>
+            pattern.IsMatch(track.Title.Trim()) ||
+            (track.ProviderMetadata.TryGetValue("version", out var version) &&
+                !string.IsNullOrWhiteSpace(version) && pattern.IsMatch($"({version.Trim()})"));
+        return ConflictsWithRecording(candidate, target) ||
+            HasLabel(candidate, LiveRegex) != HasLabel(target, LiveRegex) ||
+            HasLabel(candidate, AcousticRegex) != HasLabel(target, AcousticRegex);
     }
 
     /// <summary>

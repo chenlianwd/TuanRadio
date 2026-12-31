@@ -215,6 +215,17 @@ public sealed class WindowsPluginTests : IDisposable
     }
 
     [Fact]
+    public async Task ScanPreservesUnrelatedTemporaryFiles()
+    {
+        Directory.CreateDirectory(_root);
+        var other = Path.Combine(_root, "notes.tmp");
+        await File.WriteAllTextAsync(other, "keep");
+        using var platform = new WindowsPluginPlatform(_root);
+        platform.Scan();
+        Assert.Equal("keep", await File.ReadAllTextAsync(other));
+    }
+
+    [Fact]
     public async Task AStagingPackageLeftByAKilledPreviewIsSwept_ButNotOneStillWaitingForTheUser()
     {
         var abandoned = Path.Combine(_root, Guid.NewGuid().ToString("N") + ".tmp");

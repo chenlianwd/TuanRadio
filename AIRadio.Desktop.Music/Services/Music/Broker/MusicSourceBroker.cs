@@ -1175,7 +1175,7 @@ public partial class MusicSourceBroker : IMusicSourceBroker
         bool stripDecorations)
     {
         var targetTitle = stripDecorations
-            ? MusicIdentity.StripTitleDecorations(target.Title)
+            ? CandidateRanker.PlaybackTitle(target.Title)
             : target.Title;
 
         OnlineTrack? best = null;
@@ -1183,11 +1183,11 @@ public partial class MusicSourceBroker : IMusicSourceBroker
         foreach (var candidate in candidates)
         {
             var candidateTitle = stripDecorations
-                ? MusicIdentity.StripTitleDecorations(candidate.Title)
+                ? CandidateRanker.PlaybackTitle(candidate.Title)
                 : candidate.Title;
             if (!MusicIdentity.IsSameSongLoose(candidateTitle, candidate.Artist, targetTitle, target.Artist))
                 continue;
-            if (CandidateRanker.ConflictsWithRecording(candidate, target))
+            if (CandidateRanker.ConflictsWithPlaybackVersion(candidate, target))
                 continue;
 
             var score = CandidateRanker.ScoreFallbackCandidate(candidate, target, SourcePolicy);

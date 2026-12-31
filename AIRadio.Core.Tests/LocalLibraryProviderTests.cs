@@ -16,6 +16,33 @@ namespace AIRadio.Desktop.Tests;
 public sealed class LocalLibraryProviderTests
 {
     [Fact]
+    public async Task SearchPagesKeepTitleMatchesFirstAcrossArtistAndAlbumHits()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        try
+        {
+            const string folder = "content://documents.example/tree/music";
+            var access = new DocumentAccess(new(folder + "/1", "First", "Lake", "Blue", 1000))
+            {
+                More = [
+                    new(folder + "/2", "Lake Two", "A", "Blue", 1000),
+                    new(folder + "/3", "Third", "B", "Lake", 1000),
+                    new(folder + "/4", "Lake Four", "C", "Blue", 1000)]
+            };
+            var provider = new LocalLibraryProvider(Path.Combine(dir.FullName, "index.json"), access);
+            Assert.Equal(4, await provider.SetDocumentFolderAsync(folder));
+            async Task<string[]> Page(int offset) => (await provider.SearchPageAsync("Lake", offset, 2, default))
+                .Select(t => t.Title).ToArray();
+            Assert.Equal(["Lake Two", "Lake Four"], await Page(0));
+            Assert.Equal(["Lake Four", "First"], await Page(1));
+            Assert.Equal(["First", "Third"], await Page(2));
+            Assert.Empty(await Page(int.MaxValue));
+            Assert.Equal("First", Assert.Single(await provider.SearchAsync("Blue\tLake First", 20, default)).Title);
+        }
+        finally { dir.Delete(true); }
+    }
+
+    [Fact]
     public async Task DocumentFolder_ReloadKeepsIdAndUri_RevocationInvalidatesPlayback()
     {
         var root = Path.Combine(Path.GetTempPath(), "airadio-saf-" + Guid.NewGuid().ToString("N"));
@@ -76,9 +103,10 @@ public sealed class LocalLibraryProviderTests
     {
         public bool Available { get; set; } = true;
         public LocalLibraryDocument Document { get; set; } = document;
+        public LocalLibraryDocument[] More { get; init; } = [];
 
         public IEnumerable<LocalLibraryDocument> Scan(string folder, CancellationToken cancellationToken)
-            => Available ? [Document] : throw new UnauthorizedAccessException();
+            => Available ? [Document, .. More] : throw new UnauthorizedAccessException();
 
         public string? GetIdentity(string uri)
         {

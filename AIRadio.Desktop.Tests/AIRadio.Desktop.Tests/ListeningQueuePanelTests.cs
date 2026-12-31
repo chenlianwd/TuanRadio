@@ -72,6 +72,15 @@ public sealed class ListeningQueuePanelTests
             Dispatcher.UIThread.RunJobs();
             Click("First · Ada · 1");
             Assert.Single(Buttons("Related"));
+            panel.GetVisualDescendants().OfType<CheckBox>().Single().IsChecked = false;
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(2, Buttons("Related").Count());
+            Assert.Single(Buttons("← Back"));
+            panel.GetVisualDescendants().OfType<CheckBox>().Single().IsChecked = true;
+            Dispatcher.UIThread.RunJobs();
+            Assert.Single(Buttons("Related"));
+            Click("← Back");
+            Assert.Single(Buttons("First · Ada · 1"));
             audio.Verify(a => a.StartPlaybackContext(It.IsAny<IEnumerable<Track>>(), 0, false, It.IsAny<string>()), Times.Never);
         }
         finally

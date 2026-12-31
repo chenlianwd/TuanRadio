@@ -144,7 +144,11 @@ internal sealed class MusicPluginPanel : StackPanel
         private readonly StackPanel _actions = new() { Spacing = 6 };
         private CancellationTokenSource? _active;
         private PluginPlaylistContinuation? _continuation;
-        private sealed record Snapshot(string Id, long Generation, List<OnlineTrack> Items, string? Next, long Saved);
+        private sealed record Snapshot(string Id, long Generation, List<OnlineTrack> Items, string? Next, long Saved)
+        {
+            internal string? Filter { get; set; }
+            internal int Start { get; set; }
+        }
         private Snapshot? _lastList;
         private const int RowsPerView = 100;
         internal Task PendingContinuation => _continuation?.PendingLoad ?? Task.CompletedTask;
@@ -501,9 +505,14 @@ internal sealed class MusicPluginPanel : StackPanel
                 cached.Generation == generation && !_plugin.IsSuspended)
             {
                 var age = Environment.TickCount64 - cached.Saved;
+                if (age < 300_000 && filter == null)
+                {
+                    filter = cached.Filter;
+                    start = cached.Start;
+                }
                 if (age < 60_000)
                 {
-                    RenderTracks(list, cached.Items, cached.Next, generation, filter);
+                    RenderTracks(list, cached.Items, cached.Next, generation, filter, start: start);
                     return;
                 }
                 if (age < 300_000)
@@ -543,7 +552,11 @@ internal sealed class MusicPluginPanel : StackPanel
                 ex is PluginLibraryException { Reason: Status.Unavailable } or TimeoutException or OperationCanceledException)
             {
                 if (cursor != null && accumulated != null)
+                {
+                    if (items.Count > accumulated.Count)
+                        _lastList = new(list.Id, generation, items, cursor, Environment.TickCount64);
                     RenderTracks(list, items, cursor, generation, filter, retry: true, start: start);
+                }
                 else if (_lastList is { } saved && saved.Id == list.Id && saved.Generation == generation &&
                          Environment.TickCount64 - saved.Saved < 300_000)
                 {
@@ -602,7 +615,8 @@ internal sealed class MusicPluginPanel : StackPanel
                 var savedOffset = scroller?.Offset ?? default;
                 var savedFilter = filterBox?.Text;
                 _ = RunAsync(generation,
-                    ct => TracksAsync(list, null, ct, forceRefresh: true, filter: savedFilter, scroller: scroller, scrollOffset: savedOffset),
+                    ct => TracksAsync(list, null, ct, forceRefresh: true, filter: savedFilter, scroller: scroller,
+                        scrollOffset: savedOffset, start: start),
                     onCancel: () => RestoreCurrentView(scroller, savedOffset, savedFilter));
             });
             if (nextCursor != null)
@@ -611,7 +625,7 @@ internal sealed class MusicPluginPanel : StackPanel
                     var scroller = FindScrollViewer();
                     var offset = scroller?.Offset ?? default;
                     var query = filterBox?.Text;
-                    _ = RunAsync(generation, ct => TracksAsync(list, nextCursor, ct, items, filter: query, scan: true),
+                    _ = RunAsync(generation, ct => TracksAsync(list, nextCursor, ct, items, filter: query, scan: true, start: start),
                         () => RestoreCurrentView(scroller, offset, query));
                 });
             _actions.Children.Add(bar);
@@ -643,7 +657,10 @@ internal sealed class MusicPluginPanel : StackPanel
             {
                 trackListPanel.Children.Clear();
                 navigation.Children.Clear();
-                if (previousQuery != query)
+                var narrow = matches != null && !string.IsNullOrWhiteSpace(previousQuery) &&
+                    query?.StartsWith(previousQuery, StringComparison.OrdinalIgnoreCase) == true;
+                var candidates = narrow ? matches : null;
+                if (!string.Equals(previousQuery ?? "", query ?? "", StringComparison.Ordinal))
                 {
                     start = 0;
                     matches = null;
@@ -654,8 +671,9 @@ internal sealed class MusicPluginPanel : StackPanel
                 {
                     var terms = MusicLibraryIndex.SearchTerms(query);
                     matches = new();
-                    for (int i = 0; i < items.Count; i++)
+                    for (int row = 0; row < (candidates?.Count ?? items.Count); row++)
                     {
+                        var i = candidates?[row] ?? row;
                         var item = items[i];
                         if (MusicLibraryIndex.Matches(terms, item.Title, item.Artist, item.Album,
                             item.ProviderMetadata.GetValueOrDefault("version"))) matches.Add(i);
@@ -663,6 +681,11 @@ internal sealed class MusicPluginPanel : StackPanel
                 }
                 var visible = matches?.Count ?? items.Count;
                 if (start >= visible) start = 0;
+                if (_lastList is { } saved && ReferenceEquals(saved.Items, items) && saved.Generation == generation)
+                {
+                    saved.Filter = query;
+                    saved.Start = start;
+                }
                 for (int i = start; i < Math.Min(visible, start + RowsPerView); i++)
                 {
                     var index = matches?[i] ?? i;
