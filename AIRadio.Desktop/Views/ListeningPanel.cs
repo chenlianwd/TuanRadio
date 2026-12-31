@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 using AIRadio.Desktop.Services;
@@ -562,7 +563,10 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
             return;
         }
         var outgoing = send ? await ExportAsync() : null;
-        Status = T("等待另一台设备…取消即撤销本次配对。", "Waiting for peer. Cancel to revoke.");
+        Status = OperatingSystem.IsWindows()
+            ? T($"等待手机连接 {address}，配对码三分钟有效。请在手机上选择相反的发送或接收方向。",
+                $"Waiting for phone on {address}. Code expires in three minutes. Choose the opposite direction on the phone.")
+            : T("正在连接电脑，最多等待 30 秒…", "Connecting to the PC, up to 30 seconds…");
         var pending = OperatingSystem.IsWindows()
             ? LibraryTransfer.ListenAsync(IPAddress.Parse(address!), outgoing, code => _invite.Text = code, ct)
             : LibraryTransfer.JoinAsync(_invite.Text ?? "", outgoing, ct);
@@ -573,13 +577,31 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
     {
         LibraryBundle? incoming;
         try { incoming = await pending; }
-        catch (Exception ex) when (ex is OperationCanceledException or System.Net.Sockets.SocketException
-            { SocketErrorCode: System.Net.Sockets.SocketError.TimedOut })
+        catch (Exception ex) when (ex is OperationCanceledException or SocketException or IOException or InvalidDataException
+            or System.Security.Authentication.AuthenticationException)
         {
-            Status = ct.IsCancellationRequested
-                ? T("已取消。", "Cancelled.")
-                : T("同步超时。请确认两台设备在同一局域网，检查防火墙后用新配对码重试。",
-                    "Sync timed out. Check that both devices are on the same network, check the firewall and retry with a new code.");
+            _invite.Text = "";
+            var cause = ex is IOException { InnerException: SocketException socket } ? socket : ex;
+            Status = ct.IsCancellationRequested ? T("已取消。", "Cancelled.") : cause switch
+            {
+                OperationCanceledException or SocketException { SocketErrorCode: SocketError.TimedOut } =>
+                    T("同步超时。请确认两台设备在同一局域网，检查防火墙后用新配对码重试。",
+                        "Sync timed out. Check that both devices are on the same network, check the firewall and retry with a new code."),
+                SocketException { SocketErrorCode: SocketError.HostUnreachable or SocketError.NetworkUnreachable or SocketError.NetworkDown } =>
+                    T("无法到达电脑。请确认两端连接同一局域网，检查访客网络或设备隔离，并在电脑上选择对应的网卡重新配对。",
+                        "PC unreachable. Check the local network, guest Wi-Fi or client isolation. Choose the matching PC adapter and pair again."),
+                SocketException { SocketErrorCode: SocketError.ConnectionRefused } =>
+                    T("电脑拒绝连接。请在电脑上重新点发送或接收，保持等待页面打开，再使用新配对码。",
+                        "Connection refused. Restart Send or Receive on the PC, leave it open and use a new code."),
+                SocketException { SocketErrorCode: SocketError.AddressNotAvailable or SocketError.AddressAlreadyInUse } =>
+                    T("当前地址不可用。请重新打开「每日与同步」，选择已连接的网卡。",
+                        "Address unavailable. Reopen Daily & sync and choose a connected adapter."),
+                System.Security.Authentication.AuthenticationException =>
+                    T("配对验证失败。请核对目标设备并使用新配对码。", "Pairing failed. Check the other device and use a new code."),
+                InvalidDataException =>
+                    T("同步内容无效，请核对发送和接收方向及所选资料。", "Invalid transfer. Check the direction and selected data."),
+                _ => T("连接中断。请检查两端网络与防火墙权限后重新配对。", "Connection interrupted. Check network and firewall permissions, then pair again.")
+            };
             return;
         }
         _invite.Text = "";

@@ -9,6 +9,7 @@ internal sealed class PlaybackFocusState
     public float Volume => _ducked ? Math.Min(TargetVolume, 0.25f) : TargetVolume;
 
     public void Duck() => _ducked = true;
+    internal static bool NeedsPauseNotification(bool playWhenReady, bool buffering) => playWhenReady && buffering;
     public void Suspend() => _suspended = true;
 
     public void OnPlayRequested() => _suspended = false;

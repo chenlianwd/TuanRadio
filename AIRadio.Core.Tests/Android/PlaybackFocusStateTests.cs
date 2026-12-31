@@ -5,6 +5,14 @@ namespace AIRadio.Core.Tests.Android;
 public sealed class PlaybackFocusStateTests
 {
     [Theory]
+    [InlineData(true, true, true)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, false, false)]
+    public void FocusLossOnlySynthesizesPauseForPendingPlayback(bool requested, bool buffering, bool notify)
+        => Assert.Equal(notify, PlaybackFocusState.NeedsPauseNotification(requested, buffering));
+
+    [Theory]
     [InlineData(0f, 0f)]
     [InlineData(0.12f, 0.12f)]
     [InlineData(0.8f, 0.25f)]

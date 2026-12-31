@@ -233,14 +233,22 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
             if (IsDisposed)
                 return;
 
-            // 缓冲中暂停不走 OnIsPlayingChanged（本来就还没出声），暂停要在这里报出去
-            var wasBufferingToPlay = _player.PlayWhenReady && _player.PlaybackState == StateBuffering;
-            SetBuffering(false);
-            _player.Pause();
-            AbandonAudioFocusOnMain();
-            if (wasBufferingToPlay)
-                Paused?.Invoke(Volatile.Read(ref _currentGeneration));
+            PauseOnMain(releaseFocus: true);
         });
+    }
+
+    private void PauseOnMain(bool releaseFocus)
+    {
+        // 在缓冲阶段还没出声，Media3 不会发出 IsPlaying 从真到假的通知。
+        var notify = PlaybackFocusState.NeedsPauseNotification(_player.PlayWhenReady,
+            _player.PlaybackState == StateBuffering);
+        var generation = Volatile.Read(ref _currentGeneration);
+        if (_player.IsPlaying)
+            Interlocked.Exchange(ref _cachedPositionMs, Math.Max(0, _player.CurrentPosition));
+        SetBuffering(false);
+        _player.Pause();
+        if (releaseFocus) AbandonAudioFocusOnMain();
+        if (notify) Paused?.Invoke(generation);
     }
 
     public void Stop()
@@ -314,7 +322,7 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
         var gen = Volatile.Read(ref _currentGeneration);
         if (isPlaying)
         {
-            _mainHandler.PostDelayed(_positionPollRunnable, 400);
+            PollPositionOnMain();
             SetBuffering(false);
             Playing?.Invoke(gen);
         }
@@ -500,16 +508,13 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
         switch (focus)
         {
             case AudioFocus.Loss:
-                SetBuffering(false);
-                _player.Pause();
-                AbandonAudioFocusOnMain();
+                PauseOnMain(releaseFocus: true);
                 break;
             case AudioFocus.LossTransient:
                 if (_player.PlayWhenReady)
                 {
                     _focus.Suspend();
-                    SetBuffering(false);
-                    _player.Pause();
+                    PauseOnMain(releaseFocus: false);
                 }
                 break;
             case AudioFocus.LossTransientCanDuck:

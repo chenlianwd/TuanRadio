@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Linq;
 using System.Reactive.Concurrency;
 using System.Reactive.Subjects;
@@ -72,6 +73,15 @@ public class PlaylistDrawerTests
             var timeout = new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.TimedOut);
             await panel.CompleteTransferAsync(Task.FromException<LibraryBundle?>(timeout), CancellationToken.None);
             Assert.Contains("同步超时", status.Text);
+            var unreachable = new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.HostUnreachable);
+            await panel.CompleteTransferAsync(Task.FromException<LibraryBundle?>(new IOException("private", unreachable)), CancellationToken.None);
+            Assert.Contains("设备隔离", status.Text);
+            Assert.DoesNotContain("private", status.Text);
+            var refused = new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.ConnectionRefused);
+            await panel.CompleteTransferAsync(Task.FromException<LibraryBundle?>(refused), CancellationToken.None);
+            Assert.Contains("拒绝连接", status.Text);
+            await panel.CompleteTransferAsync(Task.FromException<LibraryBundle?>(new System.Security.Authentication.AuthenticationException()), CancellationToken.None);
+            Assert.Contains("配对验证失败", status.Text);
             await panel.CompleteTransferAsync(expired, cancelled);
             Assert.Equal("已取消。", status.Text);
             var song = new LibrarySong("audius:demo", "Demo", "Artist", "", 1234, null, null, null);
