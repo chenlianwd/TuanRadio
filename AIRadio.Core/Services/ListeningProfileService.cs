@@ -876,6 +876,34 @@ public sealed class ListeningProfileService : IListeningProfileService, IDisposa
         return title + "|" + MusicIdentity.NormalizeMusicText(track.Artist);
     }
 
+    // 仅供本地排序，不改变发给模型的画像门槛。重复播放同一首只取最后一次结果。
+    internal Dictionary<string, int> RecentArtistWeights()
+    {
+        lock (_gate)
+        {
+            var weights = new Dictionary<string, int>(StringComparer.Ordinal);
+            if (!CanIngestLocked()) return weights;
+            var now = _clock();
+            var seen = new HashSet<(string Artist, string Title, bool Like)>();
+            for (int i = _events.Count - 1; i >= 0 && seen.Count < 20; i--)
+            {
+                var e = _events[i];
+                if (e.Time > now || now - e.Time > TimeSpan.FromDays(1) ||
+                    e.Type is not (ListeningEventType.Like or ListeningEventType.Completed or ListeningEventType.Skipped))
+                    continue;
+                var artist = MusicIdentity.NormalizeMusicText(e.Artist);
+                var title = MusicIdentity.NormalizeMusicText(e.Title);
+                if (artist.Length == 0 || title.Length == 0 || !seen.Add((artist, title, e.Type == ListeningEventType.Like)))
+                    continue;
+                weights[artist] = weights.GetValueOrDefault(artist) +
+                    (e.Type == ListeningEventType.Like ? 2 : e.Type == ListeningEventType.Completed ? 1 : -1);
+            }
+            foreach (var key in weights.Keys.ToArray())
+                weights[key] = weights[key] == -1 ? 0 : Math.Clamp(weights[key], -2, 3);
+            return weights;
+        }
+    }
+
     private ListenerProfileSnapshot BuildSnapshotLocked(DateTime now)
     {
         if (!_loaded || _futureFormatSkipped)

@@ -7,6 +7,75 @@ namespace AIRadio.Core.Tests;
 public sealed class StationPlaybackTests
 {
     [Fact]
+    public async Task RecentListeningRanksLocallyBeforeProfileThresholdAndExpires()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        try
+        {
+            var now = new DateTime(2026, 12, 31, 9, 0, 0);
+            using var profile = new ListeningProfileService(SlowModel(), new FixedAppPaths(dir.FullName), () => now);
+            await profile.LoadAsync(default);
+            var station = new RecommendationService(SlowModel(), Catalog("A", "B", "C", "D"), profile);
+            void Record(string artist, string title, ListeningEventType type) =>
+                profile.RecordEvent(new() { Artist = artist, Title = title, Type = type });
+            async Task<string> Order(string intent = "", bool favorite = false) =>
+                string.Concat((await station.CreateProgramAsync(new()
+                {
+                    SkipLlm = true, UserIntent = intent,
+                    Favorites = favorite ? [new Track { Artist = "B", Title = "Saved" }] : []
+                })).Tracks.Select(t => t.Track.Artist));
+            Record("A", "First", ListeningEventType.Skipped);
+            Record("A", "First", ListeningEventType.Skipped);
+            Assert.Equal("ABCD", await Order());
+            Record("A", "Second", ListeningEventType.Skipped);
+            Record("C", "Third", ListeningEventType.Completed);
+            Record("D", "Fourth", ListeningEventType.Like);
+            Assert.False(profile.GetSnapshot().MeetsInjectionThreshold);
+            Assert.Equal("DCBA", await Order());
+            Assert.Equal("ABCD", await Order("explicit request"));
+            profile.Enabled = false;
+            Assert.Equal("ABCD", await Order(favorite: true));
+            profile.Enabled = true;
+            now = now.AddHours(25);
+            Assert.Equal("ABCD", await Order());
+            Assert.Equal("BACD", await Order(favorite: true));
+        }
+        finally { dir.Delete(true); }
+    }
+
+    [Fact]
+    public void SpacingLooksAheadToAvoidStrandingTheSameArtistAtTheEnd()
+    {
+        var picks = new[] { "A", "B", "C", "C", "C" }.Select(a =>
+            new RecommendedTrack { IsPlayable = true, Track = new() { Artist = a, Title = a } }).ToList();
+        RecommendationService.SpaceArtists(picks, null, _ => false);
+        Assert.Equal("CACBC", string.Concat(picks.Select(p => p.Track.Artist)));
+        picks[0].Track.Title = "A (爵士)";
+        picks[1].Track.Title = "B (Jazz)";
+        picks[2].Track.Title = "C (Rock)";
+        var three = picks.Take(3).ToList();
+        three[2].Track.Artist = "D";
+        RecommendationService.SpaceArtists(three, null, _ => false);
+        Assert.Equal("CDA", string.Concat(three.Select(p => p.Track.Artist)));
+    }
+
+    [Theory]
+    [InlineData("zh")]
+    [InlineData("en")]
+    public void MatchingTitlesDoNotImplyACover(string language)
+    {
+        var current = new Track { Title = "Echo", Artist = "Ada" };
+        var next = new Track { Title = "Echo", Artist = "Bert" };
+        var text = DJService.BuildFallbackIntroduction(new DJProfile { Language = language },
+            current, next, DateTime.Today, null, 0).Text;
+        Assert.Contains("Ada", text);
+        Assert.Contains("Bert", text);
+        Assert.Equal(2, text.Split("Echo").Length);
+        Assert.DoesNotContain("翻唱", text);
+        Assert.DoesNotContain("cover", text);
+    }
+
+    [Fact]
     public async Task ArtistListPersistsAndEditsOnlyTheSelectedDj()
     {
         var dir = Directory.CreateTempSubdirectory();

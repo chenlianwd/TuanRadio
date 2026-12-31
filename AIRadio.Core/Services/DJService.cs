@@ -544,6 +544,10 @@ You must strictly follow these focus radio rules:
                 ? "Both songs are by the same artist. Mention the artist once. Bridge the titles without inventing a story about the recording."
                 : "两首歌来自同一位歌手。歌手名只说一次，可以从两首歌的歌名自然过渡，别编造创作背景。");
         }
+        if (current != null && sceneMode == RadioSceneMode.Default && SameTitleDifferentArtist(current, next))
+            sb.AppendLine(isEn
+                ? "The titles match but the artists differ. Say the title once. Do not assume a cover or a shared composition."
+                : "两首歌同名，歌手不同。歌名只说一次，不要推断是翻唱或同一首作品。");
         if (isEn)
         {
             if (theme != null && current == null)
@@ -866,6 +870,17 @@ Requirements:
         !string.IsNullOrWhiteSpace(next.Artist) && HasArtist(next.Artist.Trim()) &&
         string.Equals(current.Artist?.Trim(), next.Artist.Trim(), StringComparison.OrdinalIgnoreCase);
 
+    private static bool SameTitleDifferentArtist(Track current, Track next)
+    {
+        var title = current.Title?.Trim();
+        return !string.IsNullOrEmpty(title) && title != "未知歌曲" &&
+            !title.Equals("Unknown", StringComparison.OrdinalIgnoreCase) &&
+            !title.Equals("Unknown title", StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(title, next.Title?.Trim(), StringComparison.OrdinalIgnoreCase) &&
+            HasArtist(current.Artist?.Trim() ?? "") && HasArtist(next.Artist?.Trim() ?? "") &&
+            !SameArtist(current, next);
+    }
+
     private static string? SharedAlbum(Track current, Track next)
     {
         if (string.IsNullOrWhiteSpace(next.Album) ||
@@ -964,6 +979,13 @@ Requirements:
         var hasPrevTitle = !string.IsNullOrWhiteSpace(prevTitle);
         var mod = (variant & int.MaxValue) % 6;
         var tasteClause = BuildFallbackTasteClause(stationTaste, isEn, mod);
+        if (hasPrevTitle && SameTitleDifferentArtist(current, next))
+        {
+            var previousArtist = PromptHygiene.StripControlMarkers(current.Artist).Trim();
+            return isEn
+                ? $"We just heard {previousArtist}. The title stays the same. Here's {nextPhrase}."
+                : $"刚才听到的是{previousArtist}。接下来歌名没变，换成{nextPhrase}。";
+        }
         if (hasPrevTitle && mod is 2 or 5 && SameArtist(current, next) && SharedAlbum(current, next) is { } album)
         {
             if (mod == 5) return isEn
