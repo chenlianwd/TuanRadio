@@ -2051,7 +2051,11 @@ public partial class AudioService : IAudioService, IDisposable
             }
         }
         lock (_playerOperationGate)
-            PlayTrackCore(index, resumeAfterWakeMs: resumeMs);
+        {
+            // 选曲与切歌可能复用曲库里的同一实例。只有原地续播或重试才沿用待恢复的位置。
+            Volatile.Write(ref _sessionStart, null);
+            PlayTrackCore(index, handoffPositionMs: resumeMs);
+        }
     }
 
     private bool IsCurrentPlaybackIntent(long intentVersion)
@@ -2262,7 +2266,8 @@ public partial class AudioService : IAudioService, IDisposable
         };
     }
 
-    private void PlayTrackCore(int index, bool isRetry = false, bool skipUrlRefresh = false, long? resumeAfterWakeMs = null)
+    private void PlayTrackCore(int index, bool isRetry = false, bool skipUrlRefresh = false,
+        long? resumeAfterWakeMs = null, long? handoffPositionMs = null)
     {
         Track track;
         lock (_playlistGate)
@@ -2277,6 +2282,9 @@ public partial class AudioService : IAudioService, IDisposable
         InterruptRadioAdvance();
         DiscardPreparation();
         Interlocked.Exchange(ref _recoveryScheduled, 0);
+        // 接力与重启续播共用起播保护。绑定实际播放的曲目，首次取流失败时保留位置等待重试。
+        if (handoffPositionMs is long position)
+            Volatile.Write(ref _sessionStart, new SessionStart(track, position));
         var saved = Volatile.Read(ref _sessionStart);
         if (saved is not null && !ReferenceEquals(saved.Track, track))
         {
@@ -2713,7 +2721,7 @@ public partial class AudioService : IAudioService, IDisposable
                     requestId == Volatile.Read(ref _playRequestId) &&
                     IsPlaylistEntryAt(index, track))
                 {
-                    if (isRetry && ResetRecoveryPositionIfTimelineChanged(track, resolution))
+                    if (ResetRecoveryPositionIfTimelineChanged(track, resolution))
                         resumeAfterWakeMs = null;
                     if (ApplyTrackUrlResolution(track, resolution))
                         Log.Debug("Refreshed URL before play for track {Track}", track.Title);
@@ -2960,6 +2968,9 @@ public partial class AudioService : IAudioService, IDisposable
 
         // 新时间轴不必越过旧故障点，仍须稳定播放才能重置重试预算。
         Volatile.Write(ref _recoveryPositionMs, 0);
+        // 首次起播前换源或切换试听版本时，保留失败保护，但不能沿用旧时间轴的断点。
+        if (Volatile.Read(ref _sessionStart) is { } saved && ReferenceEquals(saved.Track, track))
+            Interlocked.CompareExchange(ref _sessionStart, saved with { PositionMs = 0 }, saved);
         return true;
     }
 

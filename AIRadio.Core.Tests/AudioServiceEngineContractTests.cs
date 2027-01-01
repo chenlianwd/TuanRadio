@@ -564,6 +564,85 @@ public class AudioServiceEngineContractTests
     }
 
     [Fact]
+    public async Task Handoff_FirstResolutionFailureKeepsPositionUntilRetryStarts()
+    {
+        var engine = new FakePlaybackEngine();
+        using var audio = new AudioService(engine, new FakeTtsOutput());
+        var tracks = new[] { MakeSessionTrack("audius:1", ""), MakeSessionTrack("audius:2", "") };
+        var unavailable = new TaskCompletionSource<Track>(TaskCreationOptions.RunContinuationsAsynchronously);
+        audio.RestoredPlaybackUnavailable += track => unavailable.TrySetResult(track);
+        audio.SetTrackUrlResolver((_, _) => Task.FromResult<TrackUrlResolution?>(null));
+        audio.ResumeHandoff(tracks, 12500, "Handoff");
+
+        Assert.Same(tracks[0], await unavailable.Task.WaitAsync(TimeSpan.FromSeconds(4)));
+        Assert.Equal(0, audio.PlaybackQueueIndex);
+        Assert.Equal(tracks, audio.PlaybackQueue);
+        Assert.Equal(12500L, audio.CapturePlaybackSession().PositionMs);
+        audio.SetTrackUrlResolver((t, _) => Task.FromResult<TrackUrlResolution?>(
+            new("https://example.invalid/stream", t.SourceId)));
+        audio.Play();
+        var request = Assert.Single(engine.OpenedRequests);
+        Assert.Equal(12500L, request.ResumePositionMs);
+        engine.EmitPlaying(request.Generation);
+        Assert.False(audio.HasRestoredPlayback);
+    }
+
+    [Theory]
+    [InlineData("audius:1", false, 12500L)]
+    [InlineData("audius:2", false, 0L)]
+    [InlineData("audius:1", true, 0L)]
+    public void Handoff_FirstResolutionOnlyResumesOnSameTimeline(string sourceId, bool preview, long expected)
+    {
+        var engine = new FakePlaybackEngine();
+        using var audio = new AudioService(engine, new FakeTtsOutput());
+        audio.SetTrackUrlResolver((_, _) => Task.FromResult<TrackUrlResolution?>(
+            new("https://example.invalid/stream", sourceId, IsPreview: preview)));
+        audio.ResumeHandoff([MakeSessionTrack("audius:1", "")], 12500, "Handoff");
+
+        Assert.Equal(expected, Assert.Single(engine.OpenedRequests).ResumePositionMs);
+        Assert.Equal(expected, audio.CapturePlaybackSession().PositionMs);
+        Assert.True(audio.HasRestoredPlayback);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Handoff_SelectingDuplicateQueueEntryStartsFromBeginning(bool select)
+    {
+        var engine = new FakePlaybackEngine();
+        using var audio = new AudioService(engine, new FakeTtsOutput());
+        audio.AddTracks([MakeSessionTrack("audius:1")]);
+        audio.ResumeHandoff([MakeSessionTrack("audius:1"), MakeSessionTrack("audius:1")], 12500, "Handoff");
+        if (select)
+            Assert.True(audio.PlayQueueSelection(audio.PlaybackQueue, 1, audio.PlaybackIntent));
+        else
+            audio.Next();
+
+        Assert.Equal(1, audio.PlaybackQueueIndex);
+        Assert.Null(engine.OpenedRequests.Last().ResumePositionMs);
+        Assert.False(audio.HasRestoredPlayback);
+    }
+
+    [Fact]
+    public async Task NewQueueWithSameFirstTrackDoesNotInheritPendingResume()
+    {
+        using var original = new AudioService(new FakePlaybackEngine(), new FakeTtsOutput());
+        original.StartPlaybackContext([MakeSessionTrack("audius:1"), MakeSessionTrack("audius:2")]);
+        var engine = new FakePlaybackEngine();
+        using var audio = new AudioService(engine, new FakeTtsOutput());
+        Assert.True(audio.TryRestorePlaybackSession(original.CapturePlaybackSession() with { PositionMs = 12500 }));
+        var opened = new TaskCompletionSource<PlaybackMediaRequest>(TaskCreationOptions.RunContinuationsAsynchronously);
+        engine.OnOpened = request => opened.TrySetResult(request);
+        audio.SetTrackUrlResolver((track, _) => Task.FromResult<TrackUrlResolution?>(
+            track.SourceId == "audius:1" ? null : new("https://example.invalid/second", track.SourceId)));
+        audio.StartPlaybackContext([MakeSessionTrack("audius:1", ""), MakeSessionTrack("audius:2", "")]);
+        var next = await opened.Task.WaitAsync(TimeSpan.FromSeconds(4));
+        Assert.Equal(1, audio.PlaybackQueueIndex);
+        Assert.Null(next.ResumePositionMs);
+        Assert.False(audio.HasRestoredPlayback);
+    }
+
+    [Fact]
     public async Task PlaybackSession_WhenCurrentSourceIsMissing_KeepsPositionAndQueueForRetry()
     {
         using var original = new AudioService(new FakePlaybackEngine(), new FakeTtsOutput());
