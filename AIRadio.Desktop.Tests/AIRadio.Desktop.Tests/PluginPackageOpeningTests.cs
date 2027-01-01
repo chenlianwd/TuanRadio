@@ -6,13 +6,14 @@ using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using Microsoft.Win32;
 using Moq;
 using Xunit;
 
 namespace AIRadio.Desktop.Tests;
 
 // 双击 .trplugin 文件：系统再启动一个本程序并带路径。这里盖住「参数里取包」「交给已在运行的实例」
-// 「送到我的音乐平台里只审查不安装」三段；写注册表的登记部分不碰真实系统，留给实机验收。
+// 「送到我的音乐平台里只审查不安装」三段；卸载测试使用临时键，不修改系统文件关联。
 public sealed class PluginPackageOpeningTests
 {
     [Theory]
@@ -22,6 +23,39 @@ public sealed class PluginPackageOpeningTests
     [InlineData("Other.Handler", false)]
     public void RegistrationPreservesOtherHandlers(string? owner, bool allowed) =>
         Assert.Equal(allowed, PluginFileAssociation.CanRegisterDefault(owner));
+
+    [Theory]
+    [InlineData("TuanRadio.PluginPackage", false, false, false)]
+    [InlineData("tuanradio.pluginpackage", true, false, true)]
+    [InlineData("TuanRadio.PluginPackage", false, true, true)]
+    [InlineData("Other.Handler", false, false, true)]
+    [InlineData(null, false, false, true)]
+    public void UnregisterRemovesOnlyOurEmptyAssociation(string? owner, bool extraValue, bool child, bool keep)
+    {
+        var path = $@"Software\TuanRadioTests-{Guid.NewGuid():N}";
+        try
+        {
+            using var classes = Registry.CurrentUser.CreateSubKey(path, true, RegistryOptions.Volatile);
+            using (var ext = classes.CreateSubKey(PluginFileAssociation.Extension, true, RegistryOptions.Volatile))
+            {
+                if (owner != null) ext.SetValue("", owner);
+                if (extraValue) ext.SetValue("Content Type", "test");
+                if (child) ext.CreateSubKey("OpenWithProgids", true, RegistryOptions.Volatile).Dispose();
+            }
+            PluginFileAssociation.RemoveAssociation(classes);
+            PluginFileAssociation.RemoveAssociation(classes);
+            using var result = classes.OpenSubKey(PluginFileAssociation.Extension);
+            Assert.Equal(keep, result != null);
+            if (result == null) return;
+            Assert.Equal(owner == "Other.Handler" ? owner : null, result.GetValue(""));
+            if (extraValue) Assert.Equal("test", result.GetValue("Content Type"));
+            if (child) Assert.Contains("OpenWithProgids", result.GetSubKeyNames());
+        }
+        finally
+        {
+            Registry.CurrentUser.DeleteSubKeyTree(path, throwOnMissingSubKey: false);
+        }
+    }
 
     [Fact]
     public void MultipleRequestsBeforeStartupAreDeliveredOnce()

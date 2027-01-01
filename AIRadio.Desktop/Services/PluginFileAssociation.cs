@@ -27,10 +27,11 @@ internal static class PluginFileAssociation
             icon.SetValue("", $"\"{exePath}\",0");
         using (var command = progId.CreateSubKey(@"shell\open\command", writable: true))
             command.SetValue("", Command(exePath));
-        using var extension = classes.CreateSubKey(Extension, writable: true);
         // 当前用户没有登记时也尊重机器级关联。
         using var effective = Registry.ClassesRoot.OpenSubKey(Extension);
-        if (CanRegisterDefault(extension.GetValue("")) && CanRegisterDefault(effective?.GetValue("")))
+        if (!CanRegisterDefault(effective?.GetValue(""))) return;
+        using var extension = classes.CreateSubKey(Extension, writable: true);
+        if (CanRegisterDefault(extension.GetValue("")))
             extension.SetValue("", ProgId);
     }
 
@@ -38,8 +39,22 @@ internal static class PluginFileAssociation
     internal static void Unregister()
     {
         Registry.CurrentUser.DeleteSubKeyTree($@"{Classes}\{ProgId}", throwOnMissingSubKey: false);
-        using var extension = Registry.CurrentUser.OpenSubKey($@"{Classes}\{Extension}", writable: true);
-        if (extension?.GetValue("") is string owner && owner.Equals(ProgId, System.StringComparison.OrdinalIgnoreCase))
+        using var classes = Registry.CurrentUser.OpenSubKey(Classes, writable: true);
+        if (classes != null) RemoveAssociation(classes);
+    }
+
+    internal static void RemoveAssociation(RegistryKey classes)
+    {
+        using (var extension = classes.OpenSubKey(Extension, writable: true))
+        {
+            if (extension?.GetValue("") is not string owner ||
+                !owner.Equals(ProgId, System.StringComparison.OrdinalIgnoreCase)) return;
             extension.DeleteValue("", throwOnMissingValue: false);
+            if (extension.ValueCount != 0 || extension.SubKeyCount != 0) return;
+        }
+
+        // 仅清空壳。若另一个应用同时添加了子项，保留该项，不影响卸载。
+        try { classes.DeleteSubKey(Extension, throwOnMissingSubKey: false); }
+        catch (System.InvalidOperationException) { }
     }
 }
