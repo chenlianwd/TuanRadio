@@ -19,6 +19,52 @@ public sealed class StationTasteTests
     }
 
     [Theory]
+    [InlineData(25, 1)]
+    [InlineData(50, 3)]
+    [InlineData(75, 4)]
+    public async Task DiscoveryQuotaSurvivesCatalogRotation(int percent, int expectedNew)
+    {
+        var songs = Enumerable.Range(1, 8).Select(i => Song($"Song {i}", $"Artist {i}")).ToArray();
+        for (var offset = 0; offset < songs.Length; offset++)
+        {
+            var results = songs.Skip(offset).Concat(songs.Take(offset)).ToList();
+            _search.Setup(s => s.SearchAsync(It.IsAny<string>(), 8)).ReturnsAsync(results);
+            var station = new RecommendationService(_llm.Object, _search.Object);
+            station.SetDiscovery(percent);
+            var program = await station.CreateProgramAsync(new()
+            {
+                SkipLlm = true,
+                Favorites = songs.Take(4).Select(s => new Track { Artist = s.Artist }).ToList()
+            });
+            var picks = program.Tracks.Where(p => p.IsPlayable).ToArray();
+            Assert.Equal(5, picks.Length);
+            Assert.Equal(5, picks.Select(p => p.Track.Title).Distinct().Count());
+            Assert.Equal(expectedNew, picks.Count(p => p.SelectionBasis == "discovery"));
+            Assert.Equal(5 - expectedNew, picks.Count(p => p.SelectionBasis == "familiar"));
+        }
+    }
+
+    [Fact]
+    public async Task FailedPrimaryIsReplacedByTheSameRecordingFromAnotherSourceOnce()
+    {
+        var attempts = 0;
+        var primary = Song("Signal", "Singer");
+        var backup = new OnlineTrack { Id = "jamendo:42", Source = "jamendo", Title = "Signal", Artist = "Singer" };
+        primary.DjAlternatives = _ =>
+        {
+            attempts++;
+            return Task.FromResult(new List<OnlineTrack> { backup, backup });
+        };
+        _search.Setup(s => s.SearchAsync(It.IsAny<string>(), 8)).ReturnsAsync([primary]);
+        _search.Setup(s => s.GetPlayUrlAsync(primary.Id)).ReturnsAsync((string?)null);
+        var pick = Assert.Single((await _service.CreateProgramAsync(new() { SkipLlm = true })).Tracks);
+        Assert.True(pick.IsPlayable);
+        Assert.Equal(backup.Id, pick.Track.SourceId);
+        Assert.Equal(1, attempts);
+        _search.Verify(s => s.GetPlayUrlAsync(backup.Id), Times.Once);
+    }
+
+    [Theory]
     [InlineData("播放《多来点老歌》")]
     [InlineData("播放《换点轻松的》")]
     [InlineData("不要多放点老歌")]

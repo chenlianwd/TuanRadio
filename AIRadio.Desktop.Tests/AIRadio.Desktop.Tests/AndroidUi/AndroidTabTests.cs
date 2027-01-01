@@ -19,11 +19,12 @@ public sealed class AndroidTabTests
         private readonly DirectoryInfo _dir = Directory.CreateTempSubdirectory("radio-tabs-");
         private readonly HttpClient _client = new(new OfflineHandler());
         private readonly string _language = AppLanguage.Current;
-        private readonly Window _window = new() { Width = 410, Height = 820 };
+        private readonly Window _window = new() { Height = 820 };
         internal readonly AndroidRadioHost Host;
 
-        internal Fixture()
+        internal Fixture(int width = 410)
         {
+            _window.Width = width;
             Host = new(new FixedAppPaths(_dir.FullName), Mock.Of<ISecureStorage>(), _client);
             Host.DjMock.SetupGet(x => x.DjName).Returns("Lumen");
             Avalonia.Application.Current!.Styles.Add(_theme);
@@ -158,6 +159,45 @@ public sealed class AndroidTabTests
         Assert.True(f.Button("循环：列表循环").IsEnabled);
         tab.Detach();
         tab.Refresh();
+    }
+
+    [AvaloniaTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Discover_NarrowDailyPanelKeepsPreferenceWhenChangingLanguage(bool dark)
+    {
+        using var f = new Fixture(320);
+        await f.Host.Ready;
+        await f.Host.OnlineFavoritesReady;
+        var tab = new DiscoverTabView();
+        f.Show(tab);
+        tab.ApplyLanguage();
+        tab.ApplyTheme(AndroidThemePalette.Resolve(dark, "blue"));
+        tab.Attach(f.Host);
+        try
+        {
+            Dispatcher.UIThread.RunJobs();
+            Fixture.Click(f.Button("每日与同步"));
+            Fixture.Click(f.Button("队列与推荐"));
+            Fixture.Click(f.Button("推荐偏好"));
+            Fixture.Click(f.Button("多探索 75%"));
+            AppLanguage.Apply("en");
+            tab.ApplyLanguage();
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(f.Button("Explore 75%").IsEnabled);
+            Fixture.Click(f.Button("Playback diagnostics"));
+            Fixture.Click(f.Button("Refresh status"));
+            AppLanguage.Apply("zh");
+            tab.ApplyLanguage();
+            Dispatcher.UIThread.RunJobs();
+            Fixture.Click(f.Button("刷新状态"));
+            Fixture.Click(f.Button("队列与推荐"));
+            Fixture.Click(f.Button("推荐偏好"));
+            Assert.False(f.Button("多探索 75%").IsEnabled);
+            Fixture.Click(f.Button("自动"));
+            Assert.True(f.Button("多探索 75%").IsEnabled);
+        }
+        finally { tab.Detach(); }
     }
 
     [AvaloniaFact]

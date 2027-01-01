@@ -26,17 +26,28 @@ namespace AIRadio.Desktop.Tests;
 // 惯例（headless 下未渲染窗口无法可靠投递指针输入，行为由 PlaylistViewModelTests 覆盖）。
 public class PlaylistDrawerTests
 {
-    [AvaloniaFact]
-    public void DiagnosticsAndDiscoveryAreLocalAndDuplicateSelectionKeepsFirstCopy()
+    [AvaloniaTheory]
+    [InlineData(320, true)]
+    [InlineData(360, false)]
+    [InlineData(760, true)]
+    [InlineData(760, false)]
+    public void DiagnosticsAndDiscoveryAreLocalAndDuplicateSelectionKeepsFirstCopy(int width, bool dark)
     {
         var language = AppLanguage.Current;
-        var window = new Window();
+        var theme = new FluentTheme();
+        var window = new Window
+        {
+            Width = width, Height = 640,
+            RequestedThemeVariant = dark ? Avalonia.Styling.ThemeVariant.Dark : Avalonia.Styling.ThemeVariant.Light
+        };
         var dir = Directory.CreateTempSubdirectory();
         try
         {
+            Application.Current!.Styles.Add(theme);
             AppLanguage.Apply("en");
             var audio = new Mock<IAudioService>();
-            Track Song(int id) => new() { SourceId = $"audius:{id}", Title = $"Song {id}", Artist = "Test" };
+            Track Song(int id) => new() { SourceId = $"audius:{id}", Title = id == 1
+                ? string.Concat(Enumerable.Repeat("特别现场录音 Long live recording ", 5)) : $"Song {id}", Artist = "Test" };
             var queue = Enumerable.Range(1, 20).Select(Song).Append(Song(1)).ToArray();
             audio.SetupGet(a => a.PlaybackQueue).Returns(queue);
             var broker = new Mock<AIRadio.Desktop.Services.Music.IMusicSourceBroker>();
@@ -48,11 +59,22 @@ public class PlaylistDrawerTests
             var workspace = new LibraryWorkspace(new FixedAppPaths(dir.FullName), audio.Object, station,
                 () => Task.FromResult(LibraryBundle.Empty), (_, _) => Task.CompletedTask, _ => Task.CompletedTask);
             using var panel = new ListeningPanel(workspace);
-            window.Content = panel;
+            window.Content = new ScrollViewer { Content = panel, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };
             window.Show();
-            void Tap(string title)
+            void CheckLayout()
             {
                 Dispatcher.UIThread.RunJobs();
+                window.UpdateLayout();
+                Assert.InRange(panel.Bounds.Width, 1, width);
+                foreach (var button in panel.GetVisualDescendants().OfType<Button>().Where(b => b.IsEffectivelyVisible))
+                {
+                    var left = button.TranslatePoint(default, panel)!.Value.X;
+                    Assert.InRange(left + button.Bounds.Width, 1, panel.Bounds.Width + 1);
+                }
+            }
+            void Tap(string title)
+            {
+                CheckLayout();
                 var button = panel.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, title));
                 button.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             }
@@ -63,7 +85,7 @@ public class PlaylistDrawerTests
             Assert.Contains(panel.GetVisualDescendants().OfType<TextBlock>(), b => b.Text == "Offline · Disabled");
             AppLanguage.Apply("zh");
             panel.ApplyLanguage();
-            Dispatcher.UIThread.RunJobs();
+            CheckLayout();
             Assert.Contains(panel.GetVisualDescendants().OfType<TextBlock>(), b => b.Text == "Server · 尚未配置");
             AppLanguage.Apply("en");
             panel.ApplyLanguage();
@@ -81,11 +103,14 @@ public class PlaylistDrawerTests
             Dispatcher.UIThread.RunJobs();
             var duplicate = Assert.Single(panel.GetVisualDescendants().OfType<CheckBox>(), b => b.IsChecked == true);
             Assert.StartsWith("21.", duplicate.Content?.ToString());
+            CheckLayout();
+            var title = Assert.Single(duplicate.GetVisualDescendants().OfType<TextBlock>(), t => t.Text?.StartsWith("21.") == true);
+            Assert.True(title.TextLayout.TextLines.Count > 1);
             Tap("Exclude");
             Assert.Equal(21, workspace.Queue.Length);
             Assert.Contains(panel.GetVisualDescendants().OfType<TextBlock>(), b => b.Text == "0 / 20 selected");
         }
-        finally { window.Close(); AppLanguage.Apply(language); dir.Delete(true); }
+        finally { window.Close(); Application.Current!.Styles.Remove(theme); AppLanguage.Apply(language); dir.Delete(true); }
     }
 
     [AvaloniaFact]
