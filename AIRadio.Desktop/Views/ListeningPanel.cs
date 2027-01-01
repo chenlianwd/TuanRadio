@@ -777,8 +777,8 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
             Status = ct.IsCancellationRequested ? T("已取消。", "Cancelled.") : cause switch
             {
                 OperationCanceledException or SocketException { SocketErrorCode: SocketError.TimedOut } =>
-                    T("同步超时。请确认两台设备在同一局域网，检查防火墙后用新配对码重试。",
-                        "Sync timed out. Check that both devices are on the same network, check the firewall and retry with a new code."),
+                    T("同步超时。同名 Wi-Fi 也可能分属不同子网。请确认两端在同一局域网且可互访，检查防火墙，再在电脑上重新发送或接收，用新配对码重试。",
+                        "Sync timed out. The same Wi-Fi name can cover different subnets. Check that the devices can reach each other and check the firewall. Restart Send or Receive on the PC and retry with a new code."),
                 SocketException { SocketErrorCode: SocketError.HostUnreachable or SocketError.NetworkUnreachable or SocketError.NetworkDown } =>
                     T("无法到达电脑。请确认两端连接同一局域网，检查访客网络或设备隔离，并在电脑上选择对应的网卡重新配对。",
                         "PC unreachable. Check the local network, guest Wi-Fi or client isolation. Choose the matching PC adapter and pair again."),

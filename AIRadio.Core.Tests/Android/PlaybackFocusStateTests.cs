@@ -49,6 +49,80 @@ public sealed class PlaybackFocusStateTests
     }
 
     [Fact]
+    public void CallWithoutFocusCallback_ResumesOnlyOnce()
+    {
+        var focus = new PlaybackFocusState();
+        Assert.False(focus.EndCall());
+        focus.SuspendForCall();
+        focus.SuspendForCall();
+        Assert.True(focus.EndCall());
+        Assert.False(focus.EndCall());
+        Assert.False(focus.Gain());
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void CallAndFocusLoss_WaitForBothToClear(bool callFirst, bool gainFirst)
+    {
+        var focus = new PlaybackFocusState();
+        if (callFirst) focus.SuspendForCall();
+        focus.Suspend();
+        if (!callFirst) focus.SuspendForCall();
+
+        Assert.False(gainFirst ? focus.Gain() : focus.EndCall());
+        Assert.True(focus.PendingResume);
+        Assert.True(gainFirst ? focus.EndCall() : focus.Gain());
+        Assert.False(focus.PendingResume);
+    }
+
+    [Fact]
+    public void GainBeforeCallNotification_DefersResumeUntilNormalMode()
+    {
+        var focus = new PlaybackFocusState();
+        focus.Suspend();
+        Assert.False(focus.Gain(callActive: true));
+        Assert.True(focus.PendingResume);
+        focus.SuspendForCall();
+        Assert.True(focus.EndCall());
+        Assert.False(focus.EndCall());
+    }
+
+    [Fact]
+    public void StaleCallEndDuringAnotherCall_KeepsResumePending()
+    {
+        var focus = new PlaybackFocusState();
+        focus.SuspendForCall();
+        Assert.False(focus.EndCall(callActive: true));
+        Assert.True(focus.PendingResume);
+        Assert.True(focus.EndCall());
+    }
+
+    [Fact]
+    public void GainDuringCall_DoesNotRestartManuallyPausedPlayback()
+    {
+        var focus = new PlaybackFocusState();
+        focus.Suspend();
+        focus.Reset();
+        Assert.False(focus.Gain(callActive: true));
+        Assert.False(focus.EndCall());
+    }
+
+    [Fact]
+    public void PauseOrDisconnectDuringCall_CancelsResume()
+    {
+        var focus = new PlaybackFocusState();
+        focus.SuspendForCall();
+        focus.Suspend();
+        focus.Reset();
+        Assert.False(focus.PendingResume);
+        Assert.False(focus.Gain());
+        Assert.False(focus.EndCall());
+    }
+
+    [Fact]
     public void TransientLoss_ResumesOnlyOnce()
     {
         var focus = new PlaybackFocusState();

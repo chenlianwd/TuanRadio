@@ -217,12 +217,15 @@ public class PlaylistDrawerTests
             var expired = Task.FromCanceled<LibraryBundle?>(cancelled);
             await panel.CompleteTransferAsync(expired, CancellationToken.None);
             Assert.Contains("new code", status.Text);
+            Assert.Contains("different subnets", status.Text);
             AppLanguage.Apply("zh");
             panel.ApplyLanguage();
             Assert.Contains("同一局域网", status.Text);
             var timeout = new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.TimedOut);
             await panel.CompleteTransferAsync(Task.FromException<LibraryBundle?>(timeout), CancellationToken.None);
             Assert.Contains("同步超时", status.Text);
+            Assert.Contains("不同子网", status.Text);
+            Assert.Contains("新配对码", status.Text);
             var unreachable = new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.HostUnreachable);
             await panel.CompleteTransferAsync(Task.FromException<LibraryBundle?>(new IOException("private", unreachable)), CancellationToken.None);
             Assert.Contains("设备隔离", status.Text);

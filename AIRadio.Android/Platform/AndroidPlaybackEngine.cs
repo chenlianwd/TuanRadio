@@ -38,6 +38,7 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
 
     private AudioFocusRequestClass? _focusRequest;
     private FocusListener? _focusListener;
+    private readonly CallModeListener? _callModeListener;
     private bool _noisyRegistered;
     private readonly PlaybackFocusState _focus = new();
     private volatile bool _isBuffering;
@@ -92,6 +93,20 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
         using var filter = new IntentFilter(AudioManager.ActionAudioBecomingNoisy);
         ContextCompat.RegisterReceiver(_context, _noisyReceiver, filter, ContextCompat.ReceiverNotExported);
         _noisyRegistered = true;
+        if (OperatingSystem.IsAndroidVersionAtLeast(31))
+        {
+            // 部分系统切入通话模式时会记下失焦，却不向播放器分发回调。
+            try
+            {
+                var listener = new CallModeListener(this);
+                _audioManager.AddOnModeChangedListener(_context.MainExecutor!, listener);
+                _callModeListener = listener;
+            }
+            catch (Java.Lang.RuntimeException ex)
+            {
+                global::Android.Util.Log.Warn(LogTag, $"Call mode listener unavailable: {ex.GetType().Name}");
+            }
+        }
     }
 
     private bool IsDisposed => Volatile.Read(ref _disposed) != 0;
@@ -458,8 +473,16 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
             _mainHandler.PostDelayed(_positionPollRunnable, 400);
     }
 
+    private bool IsCallActive => _callModeListener != null &&
+        _audioManager.Mode is Mode.InCall or Mode.InCommunication;
+
     private bool RequestAudioFocusOnMain()
     {
+        if (IsCallActive)
+        {
+            AbandonAudioFocusOnMain();
+            return false;
+        }
         if (_focusRequest is not null)
             return true;
 
@@ -500,6 +523,26 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
         req.Dispose();
     }
 
+    private void OnCallModeChanged(int mode)
+    {
+        if (IsDisposed || _focusRequest is null)
+            return;
+
+        if ((Mode)mode is Mode.InCall or Mode.InCommunication)
+        {
+            if (_player.PlayWhenReady || _focus.PendingResume)
+                _focus.SuspendForCall();
+            if (_player.PlayWhenReady)
+                PauseOnMain(releaseFocus: false);
+        }
+        // 回调在主线程排队期间，系统可能已进入下一次通话。
+        else if ((Mode)mode == Mode.Normal && _focus.PendingResume && _focus.EndCall(IsCallActive))
+        {
+            _player.Play();
+            SyncBufferingAfterPlay();
+        }
+    }
+
     private void OnAudioFocusChanged(FocusListener listener, AudioFocus focus)
     {
         if (IsDisposed || !ReferenceEquals(listener, _focusListener))
@@ -511,11 +554,10 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
                 PauseOnMain(releaseFocus: true);
                 break;
             case AudioFocus.LossTransient:
-                if (_player.PlayWhenReady)
-                {
+                if (_player.PlayWhenReady || _focus.PendingResume)
                     _focus.Suspend();
+                if (_player.PlayWhenReady)
                     PauseOnMain(releaseFocus: false);
-                }
                 break;
             case AudioFocus.LossTransientCanDuck:
                 if (_player.PlayWhenReady)
@@ -525,7 +567,7 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
                 }
                 break;
             case AudioFocus.Gain:
-                var resume = _focus.Gain();
+                var resume = _focus.Gain(IsCallActive);
                 _player.Volume = _focus.Volume;
                 if (resume)
                 {
@@ -617,6 +659,10 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
             {
                 _mainHandler.RemoveCallbacks(_positionPollRunnable);
                 _player.RemoveListener(this);
+                if (OperatingSystem.IsAndroidVersionAtLeast(31) && _callModeListener != null)
+                {
+                    try { _audioManager.RemoveOnModeChangedListener(_callModeListener); } catch { }
+                }
                 if (_noisyRegistered)
                 {
                     _noisyRegistered = false;
@@ -633,6 +679,12 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
         }
 
         base.Dispose(disposing);
+    }
+
+    private sealed class CallModeListener(AndroidPlaybackEngine owner)
+        : Java.Lang.Object, AudioManager.IOnModeChangedListener
+    {
+        public void OnModeChanged(int mode) => owner.OnCallModeChanged(mode);
     }
 
     private sealed class FocusListener(AndroidPlaybackEngine owner)
