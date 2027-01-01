@@ -21,5 +21,6 @@
     <Compile Include="../../../../AIRadio.Android/Platform/AndroidPlaybackEngine.cs;../../../../AIRadio.Android/Platform/AndroidSpectrumTap.cs;../../../../AIRadio.Android/Platform/AndroidCheckedMediaDataSource.cs" />
     <Compile Include="../../Probe.cs;../../DualProbe.cs;../../ToneServer.cs;../Peer.cs" />
     <Compile Include="../../../../AIRadio.Android/Platform/AndroidPluginPlatform.cs" />
+    <Compile Include="../../../../AIRadio.Android/Platform/PlaybackFocusState.cs" />
   </ItemGroup>
 </Project>
