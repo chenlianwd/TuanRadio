@@ -104,6 +104,26 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
         }
     }
 
+    [System.Runtime.Versioning.SupportedOSPlatform("android30.0")]
+    private static void LogPreviousExit()
+    {
+        try
+        {
+            var app = global::Android.App.Application.Context;
+            if (app.GetSystemService(ActivityService) is not ActivityManager manager) return;
+            var exits = manager.GetHistoricalProcessExitReasons(null, 0, 8);
+            var previous = exits?.Where(x => x.ProcessName == app.PackageName)
+                .MaxBy(x => x.Timestamp);
+            if (previous != null)
+                Serilog.Log.Information("Last main process exit pid={Pid} reason={Reason} status={Status} timestampMs={Timestamp}",
+                    previous.Pid, previous.Reason, previous.Status, previous.Timestamp);
+        }
+        catch (Exception ex)
+        {
+            Serilog.Log.Warning("Process exit history unavailable ({ErrorType})", ex.GetType().Name);
+        }
+    }
+
     protected override void OnStart()
     {
         base.OnStart();
@@ -113,6 +133,9 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
         var stopped = System.Threading.Interlocked.Exchange(ref _lastStopped, 0);
         Serilog.Log.Information("Activity started pid={Pid} start={Start} backgroundMs={BackgroundMs}",
             System.Environment.ProcessId, start, stopped == 0 ? -1L : SystemClock.ElapsedRealtime() - stopped);
+        if (start == 1 && OperatingSystem.IsAndroidVersionAtLeast(30))
+            _ = Task.Run(LogPreviousExit);
+
         // 系统语言变化会重建 Activity：回到前台时重新解析界面语言
         host.RefreshLanguage();
         host.PlatformBridge.AttachActivity(this);

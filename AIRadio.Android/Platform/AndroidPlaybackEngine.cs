@@ -33,6 +33,7 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
     private readonly IExoPlayer _player;
     private readonly NoisyReceiver _noisyReceiver;
     private readonly Java.Lang.Runnable _positionPollRunnable;
+    private readonly Java.Lang.Runnable _callCheck;
     private readonly HttpClient _publicMediaClient = AndroidCheckedMediaDataSource.CreateClient(allowPrivateNetwork: false);
     private readonly HttpClient _customRadioClient = AndroidCheckedMediaDataSource.CreateClient(allowPrivateNetwork: true);
 
@@ -86,6 +87,7 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
         if (spectrumInput is not null)
             builder.SetRenderersFactory(AndroidSpectrumTap.CreateRenderersFactory(_context, spectrumInput));
         _player = builder.Build() ?? throw new InvalidOperationException("Media3 failed to build ExoPlayer.");
+        _callCheck = new Java.Lang.Runnable(CheckCallOnMain);
         _positionPollRunnable = new Java.Lang.Runnable(PollPositionOnMain);
         _player.AddListener(this);
 
@@ -456,6 +458,17 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
         }
     }
 
+    private bool _foreground;
+
+    internal void SetForegroundActive(bool active)
+    {
+        if (IsDisposed || active == _foreground) return;
+        _foreground = active;
+        if (!active || !_player.IsPlaying) return;
+        _mainHandler.RemoveCallbacks(_positionPollRunnable);
+        PollPositionOnMain();
+    }
+
     private void PollPositionOnMain()
     {
         if (IsDisposed)
@@ -470,15 +483,35 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
         catch { }
 
         if (!IsDisposed)
-            _mainHandler.PostDelayed(_positionPollRunnable, 400);
+            _mainHandler.PostDelayed(_positionPollRunnable, _foreground ? 400 : 1000);
     }
 
-    private bool IsCallActive => _callModeListener != null &&
-        _audioManager.Mode is Mode.InCall or Mode.InCommunication;
+    private Mode? ReadMode()
+    {
+        try { return _audioManager.Mode; }
+        catch (Java.Lang.RuntimeException) { return null; }
+    }
+
+    private bool? IsCallActive => ReadMode() switch
+    {
+        Mode.Normal => false,
+        Mode.InCall or Mode.InCommunication => true,
+        _ => null
+    };
+
+    // 老系统没有模式监听器，部分设备也会漏发模式或焦点回调。
+    private void CheckCallOnMain()
+    {
+        if (IsDisposed || _focusRequest == null) return;
+        if (ReadMode() is { } mode && (mode is Mode.InCall or Mode.InCommunication || _focus.WaitingForCallEnd))
+            OnCallModeChanged((int)mode);
+        if (!IsDisposed && _focusRequest != null)
+            _mainHandler.PostDelayed(_callCheck, 2000);
+    }
 
     private bool RequestAudioFocusOnMain()
     {
-        if (IsCallActive)
+        if (IsCallActive == true)
         {
             AbandonAudioFocusOnMain();
             return false;
@@ -507,6 +540,7 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
 
         _focusRequest = req;
         _focusListener = listener;
+        _mainHandler.PostDelayed(_callCheck, 2000);
         return true;
     }
 
@@ -515,6 +549,7 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
         if (_focusRequest is not { } req)
             return;
 
+        _mainHandler.RemoveCallbacks(_callCheck);
         _focus.Reset();
         _player.Volume = _focus.Volume;
         _focusRequest = null;
@@ -672,6 +707,7 @@ public sealed class AndroidPlaybackEngine : Java.Lang.Object, IPlaybackEngine, I
                 try { _player.Stop(); } catch { }
                 try { _player.Release(); } catch { }
                 _player.Dispose();
+                _callCheck.Dispose();
                 _positionPollRunnable.Dispose();
                 _noisyReceiver.Dispose();
                 _mainHandler.Dispose();

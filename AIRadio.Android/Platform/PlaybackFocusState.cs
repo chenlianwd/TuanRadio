@@ -11,24 +11,26 @@ internal sealed class PlaybackFocusState
 
     public void Duck() => _ducked = true;
     internal static bool NeedsPauseNotification(bool playWhenReady, bool buffering) => playWhenReady && buffering;
+    public bool WaitingForCallEnd => _callSuspended;
     public bool PendingResume => _suspended || _callSuspended;
     public void Suspend() => _suspended = true;
     public void SuspendForCall() => _callSuspended = true;
 
     public void OnPlayRequested() => _suspended = _callSuspended = false;
 
-    public bool EndCall(bool callActive = false)
+    public bool EndCall(bool? callActive = false)
     {
-        if (callActive) return false;
+        if (callActive != false) return false;
         var resume = _callSuspended && !_suspended;
         _callSuspended = false;
         return resume;
     }
 
-    public bool Gain(bool callActive = false)
+    public bool Gain(bool? callActive = false)
     {
         // 焦点恢复可能先于通话模式通知。只有原本等待恢复的播放才需要延后。
-        if (callActive && _suspended)
+        // 读取失败或模式仍在切换时，等下一次确认已恢复正常再续播。
+        if (callActive != false && _suspended)
             _callSuspended = true;
         var resume = _suspended && !_callSuspended;
         _ducked = false;

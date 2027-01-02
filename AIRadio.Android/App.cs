@@ -70,6 +70,7 @@ public sealed class App : Avalonia.Application
 
     internal void SetForegroundActive(bool active)
     {
+        _pendingHost?.PlaybackEngine.SetForegroundActive(active);
         _view?.SetForegroundActive(active);
     }
 

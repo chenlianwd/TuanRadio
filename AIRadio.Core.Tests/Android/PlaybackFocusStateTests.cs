@@ -5,6 +5,36 @@ namespace AIRadio.Core.Tests.Android;
 public sealed class PlaybackFocusStateTests
 {
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void UnknownModeDefersAutomaticResumeUntilNormalUnlessUserPaused(bool manualPause)
+    {
+        var focus = new PlaybackFocusState();
+        focus.Suspend();
+        Assert.False(focus.Gain(callActive: null));
+        Assert.True(focus.WaitingForCallEnd);
+        Assert.False(focus.EndCall(callActive: null));
+        if (manualPause) focus.Reset();
+        Assert.Equal(!manualPause, focus.EndCall(callActive: false));
+        Assert.False(focus.EndCall());
+    }
+
+    [Fact]
+    public void CallWatchStopsOnManualPauseAndDoesNotOverrideFocusLoss()
+    {
+        var focus = new PlaybackFocusState();
+        focus.SuspendForCall();
+        focus.Suspend();
+        Assert.True(focus.WaitingForCallEnd);
+        Assert.False(focus.EndCall());
+        Assert.False(focus.WaitingForCallEnd);
+        Assert.True(focus.PendingResume);
+        focus.Reset();
+        Assert.False(focus.Gain());
+        Assert.False(focus.EndCall());
+    }
+
+    [Theory]
     [InlineData(true, true, true)]
     [InlineData(false, true, false)]
     [InlineData(true, false, false)]
