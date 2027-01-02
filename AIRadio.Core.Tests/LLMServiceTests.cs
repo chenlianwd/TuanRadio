@@ -14,6 +14,25 @@ namespace AIRadio.Desktop.Tests;
 
 public class LLMServiceTests
 {
+    [Fact]
+    public void UsageOnlyAddsValidCountsAndExplicitDollarAmounts()
+    {
+        var service = new LLMService(CreateMockHttpClient("{}"));
+        using var data = System.Text.Json.JsonDocument.Parse("""
+            [
+              {"usage":{"prompt_tokens":12,"completion_tokens":4,"cost":7}},
+              {"usage":{"input_tokens":8,"output_tokens":2,"cost_usd":0.003}},
+              {"usage":{"input_tokens":3,"output_tokens":0,"cost":0.002,"currency":"USD"}},
+              {"usage":{"input_tokens":1,"output_tokens":2,"cost":0.5,"currency":"\uD800"}},
+              {"usage":{"input_tokens":-1,"output_tokens":2}},
+              {"usage":{"input_tokens":2,"output_tokens":"?"}},
+              {"usage":null}, {}
+            ]
+            """);
+        foreach (var item in data.RootElement.EnumerateArray()) service.RecordUsage(item);
+        Assert.Equal(new LLMService.Usage(0, 0, 0, 0, 4, 24, 8, 0.005m, 2), service.SessionUsage);
+    }
+
     private static HttpClient CreateMockHttpClient(string responseJson, Action<HttpRequestMessage>? onRequest = null)
     {
         var handler = new Mock<HttpMessageHandler>();
@@ -58,7 +77,8 @@ public class LLMServiceTests
                 ""message"": {
                     ""content"": ""本地模型回复""
                 }
-            }]
+            }],
+            ""usage"": {""prompt_tokens"": 15, ""completion_tokens"": 6}
         }";
         var service = new LLMService(CreateMockHttpClient(responseJson));
         service.Configure(new LLMConfig
@@ -72,6 +92,8 @@ public class LLMServiceTests
         var result = await service.ChatAsync("你好", new List<ChatMessage>());
 
         Assert.Equal("本地模型回复", result);
+        Assert.Equal(15, service.SessionUsage.InputTokens);
+        Assert.Equal(6, service.SessionUsage.OutputTokens);
         Assert.Equal(1, service.SessionUsage.Completed);
         Assert.Equal(0, service.SessionUsage.Failed);
         Assert.Equal(0, service.SessionUsage.Cancelled);

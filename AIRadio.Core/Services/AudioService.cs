@@ -110,6 +110,10 @@ public partial class AudioService : IAudioService, IDisposable
     private long _recoveryPlaybackStartedAtMs;
     private int _playRequestId;
     private int _recoveryScheduled;
+    internal sealed record RetrySnapshot(int Generation, bool ChangedSource, long? ResumeMs);
+    private RetrySnapshot? _lastRetry;
+    internal RetrySnapshot? LastRetry => Volatile.Read(ref _lastRetry) is { } retry &&
+        retry.Generation == Volatile.Read(ref _playRequestId) && CurrentTrack != null ? retry : null;
     private int _disposed;
     private readonly Random _rng = new();
     private PlaybackState _currentState = PlaybackState.Stopped;
@@ -2232,11 +2236,11 @@ public partial class AudioService : IAudioService, IDisposable
         return -1;
     }
 
-    private void PlayTrack(int index, bool isRetry = false, bool skipUrlRefresh = false)
+    private void PlayTrack(int index, bool isRetry = false, bool skipUrlRefresh = false, bool? changedSource = null)
     {
         lock (_playerOperationGate)
         {
-            PlayTrackCore(index, isRetry, skipUrlRefresh);
+            PlayTrackCore(index, isRetry, skipUrlRefresh, changedSource: changedSource);
         }
     }
 
@@ -2267,7 +2271,7 @@ public partial class AudioService : IAudioService, IDisposable
     }
 
     private void PlayTrackCore(int index, bool isRetry = false, bool skipUrlRefresh = false,
-        long? resumeAfterWakeMs = null, long? handoffPositionMs = null)
+        long? resumeAfterWakeMs = null, long? handoffPositionMs = null, bool? changedSource = null)
     {
         Track track;
         lock (_playlistGate)
@@ -2352,7 +2356,7 @@ public partial class AudioService : IAudioService, IDisposable
                         TryPlayerOperation(() => _engine.Stop());
                     SetState(PlaybackState.Stopped);
                     NotifyTrackChanged();
-                    _ = RefreshAndPlayTrackCoreAsync(index, track, requestId, isRetry, resumeAfterWakeMs);
+                    _ = RefreshAndPlayTrackCoreAsync(index, track, requestId, isRetry, resumeAfterWakeMs, changedSource);
                     return;
                 }
                 // For online tracks with an existing URL, refresh the URL in the background
@@ -2421,6 +2425,9 @@ public partial class AudioService : IAudioService, IDisposable
             }
             _endingRatio = 1;
             _trackGain = GainFor(track);
+            // 刷新直链会创建新请求。只记录最终交给引擎的代次和断点，包括播客书签。
+            Volatile.Write(ref _lastRetry, changedSource is bool changed
+                ? new RetrySnapshot(requestId, changed, request.ResumePositionMs) : null);
             if (!TryPlayerOperation(() => _engine.OpenAndPlay(request)))
             {
                 return;
@@ -2705,7 +2712,8 @@ public partial class AudioService : IAudioService, IDisposable
         Track track,
         int requestId,
         bool isRetry,
-        long? resumeAfterWakeMs)
+        long? resumeAfterWakeMs,
+        bool? changedSource = null)
     {
         try
         {
@@ -2721,11 +2729,14 @@ public partial class AudioService : IAudioService, IDisposable
                     requestId == Volatile.Read(ref _playRequestId) &&
                     IsPlaylistEntryAt(index, track))
                 {
+                    if (changedSource.HasValue && ChangesSource(track, resolution))
+                        changedSource = true;
                     if (ResetRecoveryPositionIfTimelineChanged(track, resolution))
                         resumeAfterWakeMs = null;
                     if (ApplyTrackUrlResolution(track, resolution))
                         Log.Debug("Refreshed URL before play for track {Track}", track.Title);
-                    PlayTrackCore(index, isRetry, skipUrlRefresh: true, resumeAfterWakeMs: resumeAfterWakeMs);
+                    PlayTrackCore(index, isRetry, skipUrlRefresh: true, resumeAfterWakeMs: resumeAfterWakeMs,
+                        changedSource: changedSource);
                     return;
                 }
             }
@@ -2853,7 +2864,7 @@ public partial class AudioService : IAudioService, IDisposable
                 {
                     if (IsDisposed || requestId != Volatile.Read(ref _playRequestId) ||
                         retryTrack == null || !IsPlaylistEntryAt(index, retryTrack)) return;
-                    PlayTrackCore(index, isRetry: true, resumeAfterWakeMs: resume);
+                    PlayTrackCore(index, isRetry: true, resumeAfterWakeMs: resume, changedSource: false);
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -2931,7 +2942,7 @@ public partial class AudioService : IAudioService, IDisposable
                             ? null : RetryPosition(track, GetLastKnownPositionMs());
                         ApplyTrackUrlResolution(track, resolution);
                         Log.Information("Retrying {Track} with alternative source {SourceId}", track.Title, track.SourceId);
-                        PlayTrackCore(index, isRetry: true, skipUrlRefresh: true, resumeAfterWakeMs: resume);
+                        PlayTrackCore(index, isRetry: true, skipUrlRefresh: true, resumeAfterWakeMs: resume, changedSource: sourceChanged);
                     }
                     return;
                 }
@@ -2960,10 +2971,12 @@ public partial class AudioService : IAudioService, IDisposable
         => track.ResolvedAtUtc is { } resolvedAt &&
            DateTimeOffset.UtcNow - resolvedAt <= FreshResolveSkipWindow;
 
+    private static bool ChangesSource(Track track, TrackUrlResolution resolution)
+        => !string.IsNullOrWhiteSpace(resolution.SourceId) && resolution.SourceId != track.SourceId;
+
     private bool ResetRecoveryPositionIfTimelineChanged(Track track, TrackUrlResolution resolution)
     {
-        if (track.IsPreviewStream == resolution.IsPreview &&
-            (string.IsNullOrWhiteSpace(resolution.SourceId) || resolution.SourceId == track.SourceId))
+        if (track.IsPreviewStream == resolution.IsPreview && !ChangesSource(track, resolution))
             return false;
 
         // 新时间轴不必越过旧故障点，仍须稳定播放才能重置重试预算。
@@ -3267,6 +3280,7 @@ public partial class AudioService : IAudioService, IDisposable
                             requestId == Volatile.Read(ref _playRequestId) &&
                             IsPlaylistEntryAt(index, track))
                         {
+                            var changedSource = ChangesSource(track, resolution);
                             ResetRecoveryPositionIfTimelineChanged(track, resolution);
                             ApplyTrackUrlResolution(track, resolution);
                             ResetAutomaticSkipGuard();
@@ -3275,7 +3289,7 @@ public partial class AudioService : IAudioService, IDisposable
                                 "Slow background recovery resolved {Track} via {SourceId}",
                                 track.Title,
                                 track.SourceId);
-                            PlayTrack(index, isRetry: true, skipUrlRefresh: true);
+                            PlayTrack(index, isRetry: true, skipUrlRefresh: true, changedSource: changedSource);
                         }
                     }
 

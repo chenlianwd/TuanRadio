@@ -67,6 +67,7 @@ internal sealed class LibraryWorkspace(IAppPaths paths, IAudioService audio, Rec
     }
     internal Track[] Queue => audio.PlaybackQueue.ToArray();
     internal AudioService? Player => audio as AudioService;
+    internal RecommendationService.SelectionStats Selection => recommendation.SessionSelection;
     internal LLMService.Usage? ModelUsage => recommendation.ModelUsage;
     internal IReadOnlyList<SourceHealthSnapshot> Health => recommendation.RematchBroker?.GetHealthSnapshots() ?? [];
     internal (int? Percent, DateTime? Until) Discovery => recommendation.Discovery;

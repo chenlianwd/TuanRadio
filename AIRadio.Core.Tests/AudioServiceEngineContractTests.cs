@@ -153,7 +153,10 @@ public class AudioServiceEngineContractTests
             engine.EmitError(generation);
             Assert.True(await WaitUntilAsync(() => engine.OpenedRequests.Count == i + 1));
             Assert.Equal(30000L * i - 500, engine.OpenedRequests.Last().ResumePositionMs);
+            Assert.Equal(new AudioService.RetrySnapshot(engine.OpenedRequests.Last().Generation, false, 30000L * i - 500), audio.LastRetry);
         }
+        audio.PlayTrack(MakeLocalTrack("next"));
+        Assert.Null(audio.LastRetry);
     }
 
     [Fact]
@@ -176,6 +179,30 @@ public class AudioServiceEngineContractTests
         audio.Seek(TimeSpan.Zero);
         spectrum.PrepareRecovery!()!();
         Assert.Equal(0L, engine.OpenedRequests.Last().ResumePositionMs);
+    }
+
+    [Theory]
+    [InlineData("audius:demo", false, 39500L)]
+    [InlineData("jamendo:other", false, null)]
+    [InlineData("audius:demo", true, null)]
+    public async Task RetryDiagnosticsFollowTheRefreshedRequest(string id, bool preview, long? position)
+    {
+        var engine = new FakePlaybackEngine();
+        using var audio = new AudioService(engine, new FakeTtsOutput());
+        var track = MakeSessionTrack("audius:demo", "https://example.invalid/original");
+        track.ResolvedAtUtc = DateTimeOffset.UtcNow;
+        audio.SetTrackUrlResolver((_, _) => Task.FromResult<TrackUrlResolution?>(
+            new("https://example.invalid/refreshed", id, IsPreview: preview)));
+        audio.PlayTrack(track);
+        var first = Assert.Single(engine.OpenedRequests);
+        engine.EmitPlaying(first.Generation);
+        audio.Seek(TimeSpan.FromSeconds(40));
+        engine.EmitError(first.Generation);
+        Assert.True(await WaitUntilAsync(() => engine.OpenedRequests.Count == 2));
+        var retry = engine.OpenedRequests.Last();
+        Assert.Equal("https://example.invalid/refreshed", retry.Source);
+        Assert.Equal(position, retry.ResumePositionMs);
+        Assert.Equal(new AudioService.RetrySnapshot(retry.Generation, id != "audius:demo", position), audio.LastRetry);
     }
 
     [Theory]
@@ -208,6 +235,7 @@ public class AudioServiceEngineContractTests
         var last = engine.OpenedRequests.Last();
         Assert.Equal("https://example.invalid/backup", last.Source);
         Assert.Equal(expected, last.ResumePositionMs);
+        Assert.Equal(new AudioService.RetrySnapshot(last.Generation, id != "audius:demo", expected), audio.LastRetry);
         if (expected == null)
         {
             engine.EmitPlaying(last.Generation);
@@ -219,6 +247,22 @@ public class AudioServiceEngineContractTests
             Assert.True(await WaitUntilAsync(() => engine.OpenedRequests.Count == 4));
             Assert.Equal(preview ? (long?)null : 4500L, engine.OpenedRequests.Last().ResumePositionMs);
         }
+    }
+
+    [Fact]
+    public async Task SlowResolutionRecordsTheNewSourceOnlyAfterOpening()
+    {
+        var engine = new FakePlaybackEngine();
+        using var audio = new AudioService(engine, new FakeTtsOutput());
+        var pending = new TaskCompletionSource<TrackUrlResolution?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        audio.SetTrackUrlResolver((_, _) => Task.FromResult<TrackUrlResolution?>(null));
+        audio.SetSlowFallbackTrackUrlResolver((_, _) => pending.Task);
+        audio.PlayTrack(MakeSessionTrack("audius:demo", ""));
+        Assert.Null(audio.LastRetry);
+        pending.SetResult(new("https://example.invalid/backup", "jamendo:other"));
+        Assert.True(await WaitUntilAsync(() => engine.OpenedRequests.Count == 1));
+        var opened = Assert.Single(engine.OpenedRequests);
+        Assert.Equal(new AudioService.RetrySnapshot(opened.Generation, true, null), audio.LastRetry);
     }
 
     [Fact]
@@ -378,6 +422,7 @@ public class AudioServiceEngineContractTests
         Assert.Equal(3, engine.OpenedRequests.Count);
         Assert.Equal("https://music.example/fresh.mp3", freshOpen.Source);
         Assert.Equal(75000, freshOpen.ResumePositionMs);
+        Assert.Equal(new AudioService.RetrySnapshot(freshOpen.Generation, false, 75000), audio.LastRetry);
         Assert.Equal(1, resolveCalls);
     }
 

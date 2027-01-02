@@ -334,7 +334,41 @@ public class LLMService : ILLMService
     }
 
     // Count logical completions, including all internal retries. Never retain prompt or response text.
-    internal readonly record struct Usage(long Completed, long Failed, long Cancelled, long TotalMs);
+    internal readonly record struct Usage(long Completed, long Failed, long Cancelled, long TotalMs,
+        long Reported = 0, long InputTokens = 0, long OutputTokens = 0, decimal CostUsd = 0, long Priced = 0);
+
+    // 仅累计服务端明确返回的用量。缺少币种时不将 cost 推断为美元。
+    internal void RecordUsage(JsonElement root)
+    {
+        if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("usage", out var usage) ||
+            usage.ValueKind != JsonValueKind.Object) return;
+
+        long? Count(string key) => usage.TryGetProperty(key, out var n) && n.ValueKind == JsonValueKind.Number &&
+            n.TryGetInt32(out var value) && value >= 0 ? value : null;
+        var input = Count("prompt_tokens") ?? Count("input_tokens");
+        var output = Count("completion_tokens") ?? Count("output_tokens");
+        if (input == null || output == null) return;
+        static bool IsUsd(JsonElement currency)
+        {
+            if (currency.ValueKind != JsonValueKind.String) return false;
+            // 不完整的 Unicode 转义可能在读取字符串时才报错。可选费用字段不能中断正常回复。
+            try { return string.Equals(currency.GetString(), "USD", StringComparison.OrdinalIgnoreCase); }
+            catch (InvalidOperationException) { return false; }
+        }
+
+        decimal? usd = null;
+        if (usage.TryGetProperty("cost_usd", out var price) ||
+            (usage.TryGetProperty("currency", out var currency) && IsUsd(currency) &&
+             usage.TryGetProperty("cost", out price)))
+        {
+            if (price.ValueKind == JsonValueKind.Number && price.TryGetDecimal(out var amount) && amount is >= 0 and <= 1_000_000)
+                usd = amount;
+        }
+        lock (_usageGate)
+            _usage = _usage with { Reported = _usage.Reported + 1, InputTokens = _usage.InputTokens + input.Value,
+                OutputTokens = _usage.OutputTokens + output.Value, CostUsd = _usage.CostUsd + (usd ?? 0),
+                Priced = _usage.Priced + (usd.HasValue ? 1 : 0) };
+    }
     private readonly object _usageGate = new();
     private Usage _usage;
     internal Usage SessionUsage { get { lock (_usageGate) return _usage; } }
@@ -359,8 +393,8 @@ public class LLMService : ILLMService
         {
             var elapsed = (long)System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             lock (_usageGate)
-                _usage = new(_usage.Completed + 1, _usage.Failed + (succeeded || cancelled ? 0 : 1),
-                    _usage.Cancelled + (cancelled ? 1 : 0), _usage.TotalMs + elapsed);
+                _usage = _usage with { Completed = _usage.Completed + 1, Failed = _usage.Failed + (succeeded || cancelled ? 0 : 1),
+                    Cancelled = _usage.Cancelled + (cancelled ? 1 : 0), TotalMs = _usage.TotalMs + elapsed };
         }
     }
 
@@ -447,6 +481,7 @@ public class LLMService : ILLMService
 
             using var doc = JsonDocument.Parse(responseJson);
             var root = doc.RootElement;
+            RecordUsage(root);
 
             // OpenAI format: choices[0].message.content
             if (root.TryGetProperty("choices", out var choices) && choices.GetArrayLength() > 0 &&
@@ -545,6 +580,7 @@ public class LLMService : ILLMService
 
             using var doc = JsonDocument.Parse(responseJson);
             var root = doc.RootElement;
+            RecordUsage(root);
 
             // Anthropic 可能先返回 thinking 块，正文不一定是 content[0]。
             if (root.TryGetProperty("content", out var contentElement))

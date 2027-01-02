@@ -345,6 +345,13 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
         if (_workspace.Player is { } player)
         {
             var intent = player.PlaybackIntent;
+            if (player.LastRetry is { } retry)
+            {
+                var at = retry.ResumeMs is long ms ? $"{ms / 3600000}:{ms / 60000 % 60:00}:{ms / 1000 % 60:00}" : null;
+                _page.Children.Add(Label(T(
+                    $"当前曲目最近一次重试 · {(retry.ChangedSource ? "切换音源" : "同源重连")} · {(at == null ? "未指定断点" : $"请求从 {at} 继续")}",
+                    $"Last retry for this track · {(retry.ChangedSource ? "changed source" : "same source")} · {(at == null ? "no resume point" : $"requested resume at {at}")}")));
+            }
             if (player.CurrentTrack is { } track && player.CanRetryStoppedTrack)
             {
                 _page.Children.Add(Label(T($"连续播放失败，已停止自动切歌 · {track.Title}",
@@ -384,11 +391,27 @@ internal sealed class ListeningPanel : StackPanel, IDisposable
             var ratio = s.RecentRequestCount > 0 ? $" · {s.RecentSuccessCount}/{s.RecentRequestCount}" : "";
             _page.Children.Add(Label(T($"{s.SourceName} · {state.Zh}{ratio}", $"{s.SourceName} · {state.En}{ratio}")));
         }
+        var picks = _workspace.Selection;
+        if (picks.Programs > 0)
+        {
+            var repeated = picks.Playable == 0 ? "—" : $"{(double)picks.Repeats / picks.Playable:P0}";
+            var hit = picks.WithPreference == 0 ? "—" : $"{picks.Preferred}/{picks.WithPreference}";
+            _page.Children.Add(Label(T(
+                $"本次自动编排（含预取） · {picks.Programs} 单，{picks.Playable} 首可播，近期重复 {repeated}，新歌手推荐 {picks.Discovery} 首，指定歌手命中 {hit}。",
+                $"Auto sets including preloads · {picks.Programs} sets, {picks.Playable} playable, {repeated} recent repeats, {picks.Discovery} discovery picks, preferred artist hits {hit}.")));
+        }
         if (_workspace.ModelUsage is { } u)
         {
             var mean = u.Completed == 0 ? "—" : $"{u.TotalMs / u.Completed} ms";
             _page.Children.Add(Label(T($"本次运行的模型调用 · 已结束 {u.Completed} 次，失败 {u.Failed} 次，取消或提前超时 {u.Cancelled} 次，平均耗时 {mean}。",
                 $"Model calls this session · {u.Completed} finished, {u.Failed} failed, {u.Cancelled} cancelled or cut short. Mean duration {mean}.")));
+            if (u.Reported > 0)
+                _page.Children.Add(Label(T(
+                    $"服务端回报 {u.Reported} 次 · 输入 {u.InputTokens}，输出 {u.OutputTokens} Token。",
+                    $"Usage reported for {u.Reported} responses · {u.InputTokens} input, {u.OutputTokens} output tokens.")));
+            if (u.Priced > 0)
+                _page.Children.Add(Label(T($"其中 {u.Priced} 次提供美元费用，合计 {u.CostUsd:G} USD。",
+                    $"USD cost reported for {u.Priced} responses · {u.CostUsd:G} USD.")));
         }
     }
 

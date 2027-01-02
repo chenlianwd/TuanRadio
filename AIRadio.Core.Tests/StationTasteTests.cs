@@ -38,6 +38,7 @@ public sealed class StationTasteTests
             });
             var picks = program.Tracks.Where(p => p.IsPlayable).ToArray();
             Assert.Equal(5, picks.Length);
+            Assert.Equal(new RecommendationService.SelectionStats(1, 5, 0, expectedNew, 0, 0), station.SessionSelection);
             Assert.Equal(5, picks.Select(p => p.Track.Title).Distinct().Count());
             Assert.Equal(expectedNew, picks.Count(p => p.SelectionBasis == "discovery"));
             Assert.Equal(5 - expectedNew, picks.Count(p => p.SelectionBasis == "familiar"));
@@ -125,8 +126,12 @@ public sealed class StationTasteTests
         Assert.Equal("Alpha", (await _service.GetOpeningTrackAsync(request, default))?.Artist);
         _service.StationFeedback("多来点类似的", pick.Track);
         Assert.Equal("Beta", (await _service.GetOpeningTrackAsync(request, default))?.Artist);
+        var auto = _service.SessionSelection;
+        Assert.Equal(1, auto.Preferred);
+        Assert.Equal(1, auto.WithPreference);
         request.UserIntentKey = RecommendationIntentKeys.SimilarToCurrent;
         Assert.Equal("Alpha", Assert.Single((await _service.CreateOpeningProgramAsync(request, default)).Tracks).Track.Artist);
+        Assert.Equal(auto, _service.SessionSelection);
     }
 
     [Fact]
@@ -495,6 +500,7 @@ public sealed class StationTasteTests
             // Manual explicit request for the same song is never suppressed by recent history.
             var manualProgram = await rec.CreateProgramAsync(new RecommendationRequest { SkipLlm = true, UserIntent = "Solo Artist Only Song" });
             Assert.Single(manualProgram.Tracks, t => t.IsPlayable && t.Track.Title == "Only Song");
+            Assert.Equal(new RecommendationService.SelectionStats(1, 1, 1, 0, 0, 0), rec.SessionSelection);
         }
         finally
         {

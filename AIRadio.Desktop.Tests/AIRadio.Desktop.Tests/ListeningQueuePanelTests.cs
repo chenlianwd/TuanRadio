@@ -19,6 +19,56 @@ namespace AIRadio.Desktop.Tests;
 public sealed class ListeningQueuePanelTests
 {
     [AvaloniaFact]
+    public async Task DiagnosticsShowReportedUsageAndGeneratedPicksInBothLanguages()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        var previous = AppLanguage.Current;
+        var window = new Window { Width = 320, Height = 640 };
+        try
+        {
+            AppLanguage.Apply("en");
+            using var client = new System.Net.Http.HttpClient();
+            var llm = new LLMService(client);
+            using var response = System.Text.Json.JsonDocument.Parse("""
+                {"usage":{"input_tokens":123,"output_tokens":42,"cost_usd":0.03}}
+                """);
+            llm.RecordUsage(response.RootElement);
+            var search = new Mock<IMusicSearchService>();
+            search.Setup(s => s.SearchAsync(It.IsAny<string>(), 8)).ReturnsAsync(
+                [new OnlineTrack { Id = "audius:a", Source = "audius", Title = "One", Artist = "Ada" }]);
+            search.Setup(s => s.GetPlayUrlAsync(It.IsAny<string>())).ReturnsAsync("https://example.invalid/a");
+            var station = new RecommendationService(llm, search.Object);
+            await station.CreateProgramAsync(new() { SkipLlm = true });
+            var workspace = new LibraryWorkspace(new FixedAppPaths(directory.FullName), Mock.Of<IAudioService>(),
+                station, () => Task.FromResult(LibraryBundle.Empty), (_, _) => Task.CompletedTask, _ => Task.CompletedTask);
+            using var panel = new ListeningPanel(workspace);
+            window.Content = new ScrollViewer { Content = panel };
+            window.Show();
+            Dispatcher.UIThread.RunJobs();
+            panel.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Playback diagnostics"))
+                .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            string Text()
+            {
+                Dispatcher.UIThread.RunJobs();
+                return string.Join(" / ", panel.GetVisualDescendants().OfType<TextBlock>().Select(b => b.Text));
+            }
+            Assert.Contains("1 playable", Text());
+            Assert.Contains("123 input, 42 output tokens", Text());
+            Assert.Contains("USD cost reported for 1", Text());
+            AppLanguage.Apply("zh");
+            panel.ApplyLanguage();
+            Assert.Contains("1 首可播", Text());
+            Assert.Contains("输入 123，输出 42", Text());
+        }
+        finally
+        {
+            window.Close();
+            AppLanguage.Apply(previous);
+            directory.Delete(true);
+        }
+    }
+
+    [AvaloniaFact]
     public async Task ExploreFiltersFavoritesAndNavigatesAlbumsWithoutPlayback()
     {
         var directory = Directory.CreateTempSubdirectory();

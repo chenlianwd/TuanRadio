@@ -16,6 +16,12 @@ public class RecommendationService : IRecommendationService
     internal Music.IMusicSourceBroker? RematchBroker => _musicSearch as Music.IMusicSourceBroker;
     internal LLMService.Usage? ModelUsage => (_llm as LLMService)?.SessionUsage;
 
+    internal readonly record struct SelectionStats(long Programs, long Playable, long Repeats,
+        long Discovery, long Preferred, long WithPreference);
+    private SelectionStats _selection;
+    private readonly object _selectionGate = new();
+    internal SelectionStats SessionSelection { get { lock (_selectionGate) return _selection; } }
+
     internal (int? Percent, DateTime? Until) Discovery
     {
         get
@@ -533,6 +539,16 @@ public class RecommendationService : IRecommendationService
             DjOpening = BuildProgramOpening(tracks)
         };
         ApplyLocalization(program);
+        if (automatic)
+        {
+            var picks = tracks.Where(t => t.IsPlayable).ToArray();
+            var repeatsCount = picks.Count(t => IsExcluded(t.Track, recent) || IsRecent(t.Track.Title, t.Track.Artist));
+            var preferredCount = preferred == null ? 0 : picks.Count(t => ArtistKey(t.Track.Artist) == preferred);
+            lock (_selectionGate)
+                _selection = new(_selection.Programs + 1, _selection.Playable + picks.Length,
+                    _selection.Repeats + repeatsCount, _selection.Discovery + picks.Count(t => t.SelectionBasis == "discovery"),
+                    _selection.Preferred + preferredCount, _selection.WithPreference + (preferred == null ? 0 : picks.Length));
+        }
         return program;
     }
 
