@@ -237,12 +237,14 @@ public class WebRemoteServiceTests
 
         // 超过 32KB 上限的请求体应直接返回 413
         var bigPayload = new string('x', 40 * 1024);
-        var oversizedReq = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/api/command")
+        using var oversizedReq = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/api/command")
         {
             Content = new StringContent($$"""{"action":"chat","text":"{{bigPayload}}"}""", Encoding.UTF8, "application/json")
         };
         oversizedReq.Headers.Add("X-Remote-Token", token);
-        var oversizedResp = await http.SendAsync(oversizedReq);
+        // 服务端按 Content-Length 直接拒绝。先等响应，避免客户端仍在写正文时连接已关闭。
+        oversizedReq.Headers.ExpectContinue = true;
+        using var oversizedResp = await http.SendAsync(oversizedReq);
         Assert.Equal(HttpStatusCode.RequestEntityTooLarge, oversizedResp.StatusCode);
     }
 
