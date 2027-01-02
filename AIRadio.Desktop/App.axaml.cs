@@ -24,6 +24,7 @@ public partial class App : Application
     private PluginManager? _pluginManager;
     private MainWindowViewModel? _mainVm;
     private SmtcService? _smtcService;
+    private OutputLossGuard? _outputLoss;
     private ThumbnailToolbarService? _thumbnailToolbar;
     private TrayIconService? _trayIconService;
     private IDisposable? _thumbnailFavoriteSub;
@@ -93,6 +94,7 @@ public partial class App : Application
 
                 desktop.MainWindow = mainWindow;
                 desktop.ShutdownRequested += OnShutdownRequested;
+                _outputLoss = OutputLossGuard.Start(_serviceProvider.GetRequiredService<IAudioService>());
                 // SMTC（系统媒体面板 + 耳机媒体键）挂载须待窗口 Show 后：Win32 HWND
                 // 在 Show 时才创建，此处拿不到句柄；失败静默降级（同 KillOnCloseJob 语义）
                 _smtcService = new SmtcService(
@@ -435,6 +437,7 @@ public partial class App : Application
     private void PrepareForUpdateRestart()
     {
         Log.Information("Preparing for Velopack update restart...");
+        _outputLoss?.Dispose();
         // 更新前是不是停着的记下来：重启后的第一次启动照此停在待机，不自动开播（要在停播之前看）
         var wasPlaying = _serviceProvider?.GetService<IAudioService>() is { IsPlaying: true };
         _updateRestartMarker?.Save(_mainVm?.SettingsVM.UpdateTargetVersion, paused: !wasPlaying);
@@ -456,6 +459,7 @@ public partial class App : Application
 
     private void OnShutdownRequested(object? sender, ShutdownRequestedEventArgs e)
     {
+        _outputLoss?.Dispose();
         Log.Information("AI Radio shutting down...");
         // 声音是"应用还活着"最直接的信号：关窗第一步先停播，不让窗口消失后
         // 音乐继续放。AudioService.Dispose 幂等且原生清理在后台线程进行（UI
@@ -481,6 +485,7 @@ public partial class App : Application
         Log.Information("Shutdown trace: tray icon disposed");
         // 先于 DI 容器释放（AudioService 随后销毁），移除按钮回调并置 SMTC 关闭态
         _smtcService?.Dispose();
+        _outputLoss?.Dispose();
         Log.Information("Shutdown trace: smtc disposed");
         // 还原 wndproc 子类化并销毁按钮图标（窗口仍在，安全拆除）
         _thumbnailFavoriteSub?.Dispose();

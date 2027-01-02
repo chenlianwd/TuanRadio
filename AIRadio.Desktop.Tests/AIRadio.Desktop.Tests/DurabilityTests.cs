@@ -199,6 +199,41 @@ public class DurabilityTests
     }
 
     [Fact]
+    public async Task RealPlayback_RepeatedPauseDoesNotRestartAudio()
+    {
+        var dir = Directory.CreateTempSubdirectory("tr-pause-");
+        try
+        {
+            var path = WriteSilenceWav(Path.Combine(dir.FullName, "pause.wav"), 12000);
+            using var engine = new LibVlcPlaybackEngine("--aout=dummy");
+            var playing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var paused = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var resumed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            engine.Playing += _ =>
+            {
+                if (paused.Task.IsCompleted) resumed.TrySetResult();
+                else playing.TrySetResult();
+            };
+            engine.Paused += _ => paused.TrySetResult();
+            var timeout = TimeSpan.FromSeconds(10);
+            engine.OpenAndPlay(new PlaybackMediaRequest(1, "pause", "silence", path,
+                IsUrl: false, IsLiveStream: false, ResumePositionMs: null, Headers: null, CollectMediaInfo: false));
+            await playing.Task.WaitAsync(timeout);
+            engine.Pause();
+            await paused.Task.WaitAsync(timeout);
+            engine.Pause();
+            await Task.Delay(500);
+            Assert.False(resumed.Task.IsCompleted);
+            engine.Play();
+            await resumed.Task.WaitAsync(timeout);
+        }
+        finally
+        {
+            dir.Delete(true);
+        }
+    }
+
+    [Fact]
     public async Task RealPlayback_TruncatedHttp_ResumesAtMissingByteAndEnds()
     {
         var dir = Directory.CreateTempSubdirectory("tr-disconnect-");

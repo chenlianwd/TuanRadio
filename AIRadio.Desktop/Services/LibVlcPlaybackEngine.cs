@@ -154,7 +154,7 @@ public sealed class LibVlcPlaybackEngine : IPlaybackEngine
     }
 
     public void Play() => _player.Play();
-    public void Pause() => _player.Pause();
+    public void Pause() => _player.SetPause(true);
     public void Stop()
     {
         _pluginInput?.Cancel();
