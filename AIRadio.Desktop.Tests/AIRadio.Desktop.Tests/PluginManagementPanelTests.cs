@@ -573,7 +573,9 @@ public sealed class PluginManagementPanelTests
             platform.Items = [original with { SignerSha256 = newSigner }];
             await manager.RefreshAsync();
             await Wait(() => HasText("身份或域名不符"));
-            Assert.True(HasText("请向发布者核实签名"));
+            Assert.True(HasText("向发布者核实签名"));
+            Assert.True(HasText("保留原安装和登录"));
+            Assert.True(HasText("同签名的新版本"));
             Assert.NotNull(Find("解除信任"));
             Assert.Null(Find("重新连接"));
             Assert.Null(Find("更改授权"));
@@ -1157,7 +1159,10 @@ public sealed class PluginManagementPanelTests
             await File.WriteAllBytesAsync(broken, [1, 2, 3]);
             var rejectedDrop = Drag(DragDrop.DropEvent, broken);
             heading.RaiseEvent(rejectedDrop);
-            await Wait(() => Controls<TextBlock>().Any(t => t.Text == "Check signature, format and version. Installation unchanged."));
+            await Wait(() => Controls<TextBlock>().Any(t =>
+                t.Text?.Contains("Check the package format") == true &&
+                t.Text.Contains("newer build with the same signature") &&
+                t.Text.Contains("Installation unchanged.")));
             Assert.True(rejectedDrop.Handled);
             Assert.False(Has("Agree and install"));
             Assert.Empty(Directory.GetFiles(root, "*.tmp"));

@@ -267,14 +267,14 @@ internal sealed class PluginManagementPanel : StackPanel
         catch (PluginCompatibilityException)
         {
             if (request == _previewRequest)
-                _notice.Text = T("插件协议或所需功能与当前播放器不兼容。请检查双方版本，原安装未变。",
-                    "Incompatible protocol or features. Check player and plugin versions. Installation unchanged.");
+                _notice.Text = T("插件协议或所需功能与当前播放器不兼容。请先更新播放器，或向发布者索取兼容版本。原安装未变。",
+                    "Incompatible protocol or features. Update the player or request a compatible build. Installation unchanged.");
             return false;
         }
         catch
         {
             if (request == _previewRequest)
-                _notice.Text = T("无法导入。请核对签名、格式和版本，原安装未变。", "Check signature, format and version. Installation unchanged.");
+                _notice.Text = T("无法导入。请核对包格式，升级需同签名且版本更高。请保留旧安装和登录，向发布者索取匹配的包。原安装未变。", "Check the package format. Ask the publisher for a newer build with the same signature. Keep your existing installation and login. Installation unchanged.");
             return false;
         }
         if (request != _previewRequest || _window == null) { preview.Dispose(); return true; }
@@ -337,8 +337,8 @@ internal sealed class PluginManagementPanel : StackPanel
             "Duplicate ID, package or display name. Keep only the trusted copy, then rescan."),
         PluginStatus.Downgrade => T("请安装同一发布者的已授权版本或更新版本，再重新扫描。",
             "Install the approved version or a newer one from the same publisher, then rescan."),
-        PluginStatus.Untrusted => T("请向发布者核实签名、包名及域名的变化。确认可信后，解除旧信任并重新配对。",
-            "Verify changes to the signer, package and domains with the publisher. Only then forget the old pairing and pair again."),
+        PluginStatus.Untrusted => T("请保留原安装和登录，向发布者核实签名、包名及域名变化。升级请索取同签名的新版本。",
+            "Keep your installation and login. Verify signer, package and domain changes with the publisher and request a newer build with the same signature."),
         _ => null
     };
 

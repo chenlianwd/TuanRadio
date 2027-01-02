@@ -217,6 +217,7 @@ internal sealed class PluginManager : IDisposable
         var lost = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         CancellationToken lifetime = default;
         PluginMusicProvider? provider = null;
+        var connectingAt = Environment.TickCount64;
         var failure = PluginFailure.Disconnected;
         try
         {
@@ -246,7 +247,9 @@ internal sealed class PluginManager : IDisposable
                 {
                     _waiting.Remove(id);
                     if (_restarts.GetValueOrDefault(id) >= 3) _restarts.Remove(id);
-                    _failures.Remove(id);
+                    if (_failures.Remove(id))
+                        Serilog.Log.Information("Plugin {PluginId} reconnected in {ElapsedMs} ms",
+                            id, Environment.TickCount64 - connectingAt);
                 }
                 return Task.CompletedTask;
             }, false).ConfigureAwait(false);
@@ -263,6 +266,9 @@ internal sealed class PluginManager : IDisposable
             _waiting[id] = ticket;
             attempt = _restarts[id] = _restarts.GetValueOrDefault(id) + 1;
             _failures[id] = failure;
+            Serilog.Log.Warning("Plugin {PluginId} {Failure} attempt={Attempt} handshakeMs={HandshakeMs} connectedMs={ConnectedMs} retryMs={RetryMs}",
+                id, failure, attempt, started - connectingAt, active == null ? 0L : Environment.TickCount64 - started,
+                attempt <= 2 ? 500 * attempt : -1);
             return Task.CompletedTask;
         }, false).ConfigureAwait(false);
         if (attempt is < 1 or > 2) return;
