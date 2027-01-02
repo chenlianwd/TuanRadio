@@ -36,13 +36,18 @@ public sealed class AndroidSafeToggleSwitchTests
     public void ClickFromAccessibility_TogglesTheSwitch()
     {
         using var _ = new Fluent();
-        var toggle = new SafeToggleSwitch();
+        var toggle = new SafeToggleSwitch { AccessibleTitle = () => "Radio" };
+        var peer = ControlAutomationPeer.CreatePeerForElement(toggle);
+        var off = peer.GetName();
+        Assert.StartsWith("Radio · ", off);
         var changes = new List<bool?>();
         toggle.IsCheckedChanged += (_, _) => changes.Add(toggle.IsChecked);
         var click = (IInvokeProvider)ControlAutomationPeer.CreatePeerForElement(toggle);
 
         click.Invoke();
+        Assert.NotEqual(off, peer.GetName());
         click.Invoke();
+        Assert.Equal(off, peer.GetName());
 
         Assert.Equal([true, false], changes);
         Assert.False(toggle.IsChecked);

@@ -94,6 +94,7 @@ public sealed partial class SettingsTabView
             };
             var toggle = new SafeToggleSwitch
             {
+                AccessibleTitle = () => captured.Descriptor.LocalizedName,
                 OnContent = null,
                 OffContent = null,
                 MinWidth = 0,

@@ -1277,6 +1277,7 @@ public sealed partial class SettingsTabView : UserControl
 
         var sw = new SafeToggleSwitch
         {
+            AccessibleTitle = titleFactory,
             OnContent = null,
             OffContent = null,
             MinWidth = 0,
